@@ -58,6 +58,7 @@ func (r PermissionsMiddleware) Handle() echo.MiddlewareFunc {
 				// found cached connection
 				if found {
 					connectionId := cachedConn.(uint)
+					request.SetAuthorizedConnectionID(c, connectionId)
 					if connectionId > 0 {
 						pass := r.permissions.CanAccessResource(c, user, connectionId)
 

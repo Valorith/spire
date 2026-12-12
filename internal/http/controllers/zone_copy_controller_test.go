@@ -12,6 +12,7 @@ import (
 
 	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/env"
+	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/EQEmuTools/spire/internal/permissions"
 	"github.com/gertd/go-pluralize"
@@ -69,7 +70,7 @@ func TestZoneCopyRejectsMissingAndUnauthorizedConnections(t *testing.T) {
 	cache := gocache.New(gocache.NoExpiration, 0)
 	resolver := database.NewResolver(database.NewConnections(db, nil, nil), nil, nil, cache)
 	service := permissions.NewService(resolver, cache, nil, pluralize.NewClient())
-	controller := NewZoneCopyController(resolver, service, nil)
+	controller := NewZoneEditorController(resolver, service, nil)
 	for _, id := range []uint{0, 17} {
 		cache.Set("active-user-db-connection-2", models.UserServerDatabaseConnection{
 			ID: id, UserId: 2, ServerDatabaseConnectionId: id, Active: 1,
@@ -80,6 +81,13 @@ func TestZoneCopyRejectsMissingAndUnauthorizedConnections(t *testing.T) {
 		rec := httptest.NewRecorder()
 		ctx := echo.New().NewContext(req, rec)
 		ctx.Set("user", models.User{ID: 2})
+		if id > 0 {
+			request.SetAuthorizedConnectionID(ctx, id+1)
+			if _, _, problem := controller.authorizedDatabase(ctx, true, nil, "zone"); problem == nil || problem.Code != http.StatusConflict {
+				t.Fatal("connection changed between middleware and controller without a conflict")
+			}
+			request.SetAuthorizedConnectionID(ctx, id)
+		}
 		if err := controller.duplicate(ctx); err != nil || rec.Code != http.StatusForbidden {
 			t.Fatalf("connection %d: expected forbidden, got %d %s, %v", id, rec.Code, rec.Body, err)
 		}
@@ -88,7 +96,8 @@ func TestZoneCopyRejectsMissingAndUnauthorizedConnections(t *testing.T) {
 
 // The optional DSN ends with / and points to a disposable MariaDB/MySQL
 // server. Create and drop only the uniquely named test schema.
-func TestZoneCopyIntegration(t *testing.T) {
+func zoneTestDatabase(t *testing.T) *gorm.DB {
+	t.Helper()
 	t.Setenv("APP_ENV", env.AppEnvTesting)
 	dsn := os.Getenv("SPIRE_ZONE_COPY_TEST_DSN")
 	if dsn == "" {
@@ -119,7 +128,11 @@ func TestZoneCopyIntegration(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	db := open(schema)
+	return open(schema)
+}
+
+func TestZoneCopyIntegration(t *testing.T) {
+	db := zoneTestDatabase(t)
 	exec := func(stmt string) {
 		if err := db.Exec(stmt).Error; err != nil {
 			t.Fatal(err)
@@ -135,8 +148,8 @@ func TestZoneCopyIntegration(t *testing.T) {
 	exec("INSERT INTO graveyard VALUES (5,36,10,20,30,96), (6,37,10,20,30,96)")
 	exec("ALTER TABLE doors ADD dest_zone VARCHAR(32) DEFAULT 'elsewhere'")
 	exec("UPDATE doors SET dest_zone='befallen' WHERE doorid=2")
-	exec("CREATE TABLE zone_points (id INT AUTO_INCREMENT PRIMARY KEY, zone VARCHAR(32), version INT, target_zone_id INT) ENGINE=InnoDB")
-	exec("INSERT INTO zone_points VALUES (1,'befallen',-1,36), (2,'befallen',2,37)")
+	exec("CREATE TABLE zone_points (id INT AUTO_INCREMENT PRIMARY KEY, zone VARCHAR(32), version INT, target_zone_id INT, target_instance INT) ENGINE=InnoDB")
+	exec("INSERT INTO zone_points VALUES (1,'befallen',-1,36,17), (2,'befallen',2,37,18)")
 	exec("CREATE TABLE global_loot (id INT AUTO_INCREMENT PRIMARY KEY, zone MEDIUMTEXT, loottable_id INT) ENGINE=InnoDB")
 	exec("INSERT INTO global_loot VALUES (1,'36',9),(2,'2|36|37',10),(3,'136|360',11),(4,'',12),(5,NULL,13)")
 	exec("CREATE TABLE spawn_conditions (id INT, zone VARCHAR(32), PRIMARY KEY(zone,id)) ENGINE=InnoDB")
@@ -157,7 +170,7 @@ func TestZoneCopyIntegration(t *testing.T) {
 	exec("INSERT INTO ground_spawns VALUES (1,36,2)")
 	exec("CREATE TABLE traps (id INT AUTO_INCREMENT PRIMARY KEY, zone VARCHAR(32), version INT) ENGINE=MyISAM")
 	resolver := database.NewResolver(database.NewConnections(nil, db, nil), nil, nil, nil)
-	controller := NewZoneCopyController(resolver, nil, nil)
+	controller := NewZoneEditorController(resolver, nil, nil)
 	duplicate := func(in zoneCopyRequest, want int) zoneCopyResult {
 		t.Helper()
 		body, err := json.Marshal(in)
@@ -212,7 +225,8 @@ func TestZoneCopyIntegration(t *testing.T) {
 	check("SELECT COUNT(*) FROM spawn_condition_values WHERE zone='copy' AND instance_id<>0", 0)
 	check("SELECT COUNT(*) FROM doors WHERE zone='copy' AND dest_zone='copy'", 1)
 	check("SELECT COUNT(*) FROM doors WHERE zone='copy' AND dest_zone='elsewhere'", 1)
-	check("SELECT COUNT(*) FROM zone_points WHERE zone='copy' AND target_zone_id IN (501,37)", 2)
+	check("SELECT COUNT(*) FROM zone_points WHERE zone='copy' AND version=-1 AND target_zone_id=501 AND target_instance=0", 1)
+	check("SELECT COUNT(*) FROM zone_points WHERE zone='copy' AND version=2 AND target_zone_id=37 AND target_instance=18", 1)
 	check("SELECT COUNT(*) FROM global_loot WHERE zone='501' AND loottable_id IN (9,10)", 2)
 	check("SELECT COUNT(*) FROM global_loot", 7)
 	check("SELECT COUNT(*) FROM global_loot WHERE zone='2|36|37'", 1)

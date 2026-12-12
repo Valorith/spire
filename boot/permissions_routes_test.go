@@ -67,7 +67,7 @@ func TestCurrentPermissionsRouteDoesNotRequireResourceGrants(t *testing.T) {
 				nil,       // analytics
 				nil,       // connections
 				nil,       // taskClassRestrictions
-				nil,       // zoneCopy
+				nil,       // zoneEditor
 				nil,       // factionEditor
 				nil,       // contentFlagEditor
 				nil,       // alternateCurrencyEditor

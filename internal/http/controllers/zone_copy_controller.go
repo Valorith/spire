@@ -8,32 +8,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/EQEmuTools/spire/internal/auditlog"
-	"github.com/EQEmuTools/spire/internal/database"
-	"github.com/EQEmuTools/spire/internal/env"
-	"github.com/EQEmuTools/spire/internal/http/request"
-	"github.com/EQEmuTools/spire/internal/http/routes"
 	"github.com/EQEmuTools/spire/internal/models"
-	"github.com/EQEmuTools/spire/internal/permissions"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
 )
-
-type ZoneCopyController struct {
-	db          *database.Resolver
-	permissions *permissions.Service
-	audit       *auditlog.UserEvent
-}
-
-func NewZoneCopyController(db *database.Resolver, permissions *permissions.Service, audit *auditlog.UserEvent) *ZoneCopyController {
-	return &ZoneCopyController{db, permissions, audit}
-}
-
-func (z *ZoneCopyController) Routes() []*routes.Route {
-	return []*routes.Route{
-		routes.RegisterRoute(http.MethodPost, "zone-editor/duplicate", z.duplicate, nil),
-	}
-}
 
 type zoneCopyRequest struct {
 	SourceID  int      `json:"source_id"`
@@ -124,7 +102,7 @@ func (in *zoneCopyRequest) plan() ([]zoneCopyTable, error) {
 	return plan, nil
 }
 
-func (z *ZoneCopyController) duplicate(c echo.Context) error {
+func (z *ZoneEditorController) duplicate(c echo.Context) error {
 	var in zoneCopyRequest
 	if err := c.Bind(&in); err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "Invalid zone copy request"})
@@ -133,33 +111,20 @@ func (z *ZoneCopyController) duplicate(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": err.Error()})
 	}
-	user := request.GetUser(c)
-	var connectionID uint
-	if user.ID > 0 {
-		conn := z.db.GetUserConnection(user)
-		connectionID = conn.ServerDatabaseConnectionId
-		for _, table := range plan {
-			path := "/api/v1/" + table.resource
-			if connectionID > 0 && (!z.permissions.CanAccessRoute(c, user, connectionID, path, false) ||
-				!z.permissions.CanAccessRoute(c, user, connectionID, path, true)) {
-				return c.JSON(http.StatusForbidden, echo.Map{"error": "Read and write access required for " + table.resource})
-			}
-			if conn.ServerDatabaseConnection.ContentDbUsername != "" && table.model.Connection() != (models.Zone{}).Connection() {
-				return c.JSON(http.StatusConflict, echo.Map{"error": "Cannot copy across database connections. Deselect " + table.model.TableName()})
-			}
+	resources := make([]string, 0, len(plan))
+	for _, table := range plan {
+		resources = append(resources, table.resource)
+	}
+	db, conn, problem := z.authorizedDatabase(c, true, nil, resources...)
+	if problem != nil {
+		return c.JSON(problem.Code, echo.Map{"error": problem.Message})
+	}
+	for _, table := range plan {
+		if conn.ServerDatabaseConnection.ContentDbUsername != "" && table.model.Connection() != (models.Zone{}).Connection() {
+			return c.JSON(http.StatusConflict, echo.Map{"error": "Cannot copy across database connections. Deselect " + table.model.TableName()})
 		}
 	}
-	if env.IsAppEnvProduction() && connectionID == 0 {
-		return c.JSON(http.StatusForbidden, echo.Map{"error": "Select a server connection before copying zones"})
-	}
-	db := z.db.Get(models.Zone{}, c)
-	if db == nil {
-		return c.JSON(http.StatusServiceUnavailable, echo.Map{"error": "Zone database unavailable"})
-	}
-	if user.ID > 0 && z.db.GetUserConnection(user).ServerDatabaseConnectionId != connectionID {
-		return c.JSON(http.StatusConflict, echo.Map{"error": "Server connection changed. Reload the zone."})
-	}
-	result, err := copyZone(db.WithContext(c.Request().Context()), in, plan)
+	result, err := copyZone(db, in, plan)
 	if err != nil {
 		var conflict operationalEditorConflictError
 		if errors.As(err, &conflict) {
@@ -169,7 +134,7 @@ func (z *ZoneCopyController) duplicate(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": "Could not duplicate zone"})
 	}
 	if z.audit != nil && z.db.GetSpireDb() != nil {
-		z.audit.LogUserEvent(c, "ZONE_DUPLICATE", fmt.Sprintf("Copied zone row %d to %s (%d), records %v",
+		z.audit.LogBoundEvent(c, conn, "ZONE_DUPLICATE", fmt.Sprintf("Copied zone row %d to %s (%d), records %v",
 			in.SourceID, in.ShortName, in.ZoneID, result.Counts))
 	}
 	return c.JSON(http.StatusOK, result)
@@ -393,6 +358,10 @@ func copyZoneRows(tx *gorm.DB, table zoneCopyTable, columns map[string][]string,
 		case name == "doors" && field == "dest_zone":
 			values = append(values, "IF("+quoted+" = ?, ?, "+quoted+")")
 			args = append(args, source.ShortName.String, in.ShortName)
+		case name == "zone_points" && field == "target_instance":
+			// A source instance cannot belong to the newly allocated zone.
+			values = append(values, "IF(target_zone_id = ?, 0, "+quoted+")")
+			args = append(args, source.Zoneidnumber)
 		case name == "zone_points" && field == "target_zone_id",
 			name == "adventure_template" && (field == "zone_in_zone_id" || field == "graveyard_zone_id"):
 			// Preserve links to external zones. Only redirect self-references.
