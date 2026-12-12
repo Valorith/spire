@@ -12,7 +12,8 @@ export const spawnPayload = (spawn) => Object.fromEntries(
   spawnColumns.filter((key) => key in spawn).map((key) => [key, spawn[key]])
 );
 
-export const spawnFields = ['x', 'y', 'z', 'heading', 'respawntime', 'variance'];
+const positionFields = ['x', 'y', 'z', 'heading'];
+export const spawnFields = [...positionFields, 'respawntime', 'variance'];
 
 const sameValues = (left, right) =>
   spawnFields.every((key) => left[key] === right[key]);
@@ -57,9 +58,17 @@ export async function deleteSpawn(Spire, spawn, flush) {
 // back to the original position can still require a write if one is in flight.
 export function createSpawnWriter({ save, read, settled, delay = 350 }) {
   const edits = new Map();
+  // An unknown outcome is not a pending write. Keep it out of the exit
+  // drain so a broken connection cannot trap the user in a reload loop.
+  const unconfirmed = new Map();
 
   const flush = async (id) => {
-    const edit = edits.get(id);
+    let edit = edits.get(id);
+    if (!edit && unconfirmed.has(id)) {
+      const saved = unconfirmed.get(id);
+      edit = { saved, next: saved };
+      edits.set(id, edit);
+    }
     if (!edit) {
       return;
     }
@@ -72,7 +81,26 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
       let failed = false;
       let conflict = false;
       let unknown = false;
-      while (!sameValues(edit.saved, edit.next)) {
+      if (unconfirmed.has(id)) {
+        const before = unconfirmed.get(id);
+        try {
+          const current = await read(id);
+          if (!current || scope.some((key) => current[key] !== before[key])) {
+            failed = conflict = true;
+          } else {
+            unconfirmed.delete(id);
+            const changed = spawnFields.filter((key) => edit.next[key] !== before[key]);
+            if (changed.some((key) => current[key] !== before[key] && current[key] !== edit.next[key])) {
+              failed = conflict = true;
+            }
+            edit.saved = current;
+            edit.next = { ...current, ...Object.fromEntries(changed.map((key) => [key, edit.next[key]])) };
+          }
+        } catch {
+          failed = unknown = true;
+        }
+      }
+      while (!failed && !sameValues(edit.saved, edit.next)) {
         const row = edit.next;
         const before = edit.saved;
         // A field queued during this request was edited against the visible
@@ -97,27 +125,26 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
           if (!current || scope.some((key) => current[key] !== before[key])) {
             failed = true;
             conflict = error instanceof RecordConflict || Boolean(current);
+            if (read) {
+              unconfirmed.set(id, before);
+            }
             break;
           }
           edit.saved = current;
           const touched = spawnFields.filter((key) => before[key] !== row[key]);
-          const matches = (candidate) => touched.every((key) =>
-            current[key] === candidate[key] || (typeof candidate[key] === 'number' &&
-              current[key] === Math.fround(candidate[key])));
-          if (error instanceof RecordConflict || queuedConflict() || (!matches(row) && !matches(before))) {
+          const unchanged = touched.every((key) => current[key] === before[key]);
+          const applied = touched.every((key) => current[key] === row[key] ||
+            (positionFields.includes(key) && Math.fround(current[key]) === Math.fround(row[key])));
+          if (error instanceof RecordConflict || queuedConflict() || (!applied && !unchanged)) {
             failed = conflict = true;
             break;
           }
-          if (!matches(row)) {
-            if (edit.next === row) {
-              failed = true;
-              break;
-            }
-            // Nothing was committed. Keep the full intent for the next
-            // attempt, including other changes made during this request.
-            const wanted = spawnFields.filter((key) => edit.next[key] !== before[key]);
-            edit.next = { ...current, ...Object.fromEntries(wanted.map((key) => [key, edit.next[key]])) };
-            continue;
+          // An unchanged row cannot confirm a failed write, even if the
+          // attempted move rounds to the original value. Settle once so
+          // pointer input during the request cannot start a retry loop.
+          if (unchanged) {
+            failed = true;
+            break;
           }
         }
         // Preserve only input entered during this write. The server may
@@ -141,7 +168,7 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
     change(spawn, values) {
       let edit = edits.get(spawn.id);
       if (!edit) {
-        const saved = spawnPayload(spawn);
+        const saved = unconfirmed.get(spawn.id) ?? spawnPayload(spawn);
         edit = { saved, next: saved };
         edits.set(spawn.id, edit);
       }

@@ -840,7 +840,8 @@ test.describe('Sage preview UI', () => {
     // renderer only clones an idle animation for the same model.
     const hum = await fs.promises.readFile(path.join(eqRoot, 'eqsage', 'models', 'hum.glb'))
     const humDocument = JSON.parse(hum.toString('utf8', 20, 20 + hum.readUInt32LE(12)))
-    const sourceClips = humDocument.animations.map((clip: { name: string }) => clip.name)
+    const sourceClips = humDocument.animations.map((clip: { name?: string }) =>
+      (clip.name ?? '').replace(/^Clone of /, '') || 'Pose')
     expect(sourceClips.length).toBeGreaterThan(1)
     const options = await page.getByLabel('Clip').locator('option').allTextContents()
     expect(options).toEqual(expect.arrayContaining(sourceClips))
@@ -1797,9 +1798,11 @@ test.describe('Sage preview UI', () => {
     )
     await npcInput.click()
     await npcInput.pressSequentially('Sage Validation Erudite befallen')
-    await npcSearchResponse
+    const erudite = (await (await npcSearchResponse).json()).find((npc: any) =>
+      npc.name === 'Sage Validation Erudite befallen')
+    expect(erudite?.id).toBeGreaterThan(0)
     const npcOption = page.locator('li[role="option"]')
-    await expect(npcOption).toContainText('Sage Validation Erudite befallen - Level')
+    await expect(npcOption).toHaveText(`${erudite.name} - Level ${erudite.level} (#${erudite.id})`)
     await npcOption.click({ force: true })
 
     await page.evaluate(() => {
@@ -1819,7 +1822,9 @@ test.describe('Sage preview UI', () => {
     const createdEntries = await (await page.request.get(
       `${previewBaseUrl}/api/v1/spawnentries?where=spawngroupID__${createdSpawn.spawngroup_id}`
     )).json()
-    expect(createdEntries).toMatchObject([{ spawngroup_id: createdSpawn.spawngroup_id, chance: 100 }])
+    expect(createdEntries).toMatchObject([{
+      spawngroup_id: createdSpawn.spawngroup_id, npc_id: erudite.id, chance: 100,
+    }])
     await expect(spawnDialog).not.toBeVisible()
 
     await expect.poll(() => readSpawnSceneState(page, createdSpawn.id), {
@@ -2068,6 +2073,96 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('distinguishes rejected spawn transactions from a lost response and keeps the draft', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const base = previewBaseUrl + '/api/v1'
+    const [first] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen&includes=Spawnentries.NpcType')).json()
+    const npc = first.spawnentries[0].npc_type
+    let creates = 0
+    await page.route(base + '/sage-edit/spawn_2', route => ++creates === 1
+      ? route.fulfill({ status: 409, json: { error: 'Selected NPC no longer exists' } })
+      : route.abort('failed'))
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    const input = page.getByRole('combobox', { name: 'NPC for New Spawn' })
+    await input.fill(String(npc.id))
+    await page.getByRole('option', { name: new RegExp('#' + npc.id) }).click()
+    const add = page.getByRole('button', { name: 'Add Spawn', exact: true })
+    const place = async () => {
+      await add.click()
+      await expect(page.locator('.raycast-tooltip')).toBeVisible()
+      const hit = await visibleTerrain(page)
+      await page.mouse.click(hit.clientX, hit.clientY)
+      await expect(add).toBeEnabled()
+    }
+    await place()
+    await expect(page.getByText('Selected NPC no longer exists')).toBeVisible()
+    await expect(page.getByText(/Could not confirm spawn creation/)).toHaveCount(0)
+    await expect(input).toHaveValue(new RegExp('#' + npc.id))
+    await place()
+    await expect(page.getByText(/Could not confirm spawn creation/)).toBeVisible()
+    expect(creates).toBe(2)
+    await page.getByRole('button', { name: 'Done', exact: true }).click()
+
+    await selectSpawnFromScene(page, first.id)
+    await page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add/Edit Spawn Entries' })
+    const chance = dialog.getByLabel(npc.name + ' chance', { exact: true })
+    const save = dialog.getByRole('button', { name: 'Save', exact: true })
+    await chance.fill('43')
+    await page.route(base + '/sage-edit/spawnentry', route =>
+      route.fulfill({ status: 400, json: { error: 'Invalid entry weight' } }))
+    await save.click()
+    await expect(page.getByText('Invalid entry weight')).toBeVisible()
+    await expect(page.getByText(/Could not confirm the spawn entries/)).toHaveCount(0)
+    await expect(save).toBeEnabled()
+    await expect(chance).toHaveValue('43')
+    expect(errors).toEqual([])
+  })
+
+  test('installs a first visual at the edited position and discards deleted models during loading', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const base = previewBaseUrl + '/api/v1'
+    const [first, second] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const show = settings.getByRole('checkbox', { name: 'Show Spawns' })
+    await show.uncheck()
+    await page.evaluate(async (rows) => {
+      const actors = (window as any).gameController.SpawnController
+      for (const row of rows) await actors.deleteSpawn(row)
+      const original = actors.groupSpawnsByModel
+      const gate = new Promise<void>(resolve => { actors.releaseModels = resolve })
+      actors.groupSpawnsByModel = async function (...args: any[]) {
+        const grouped = await original.apply(this, args)
+        this.groupSpawnsByModel = original
+        this.waitingForModels = true
+        await gate
+        return grouped
+      }
+    }, [first, second])
+    try {
+      await show.check()
+      await settings.getByRole('button', { name: 'Done' }).click()
+      await page.waitForFunction(() => (window as any).gameController.SpawnController.waitingForModels)
+      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      const row = page.getByRole('row').filter({ hasText: '#' + first.id })
+      await row.getByRole('button', { name: 'Edit' }).click()
+      const saved = page.waitForResponse(base + '/sage-edit/spawn_2/' + first.id)
+      await page.getByLabel('Spawn X', { exact: true }).fill('-37.25')
+      expect(await (await saved).json()).toMatchObject({ id: first.id, x: -37.25 })
+      expect((await readSpawnSceneState(page, first.id)).exists).toBe(false)
+      await page.evaluate(row => (window as any).gameController.SpawnController.deleteSpawn(row), second)
+    } finally {
+      await page.evaluate(() => (window as any).gameController.SpawnController.releaseModels())
+    }
+    await expect.poll(() => readSpawnSceneState(page, first.id)).toMatchObject({
+      exists: true, position: { z: -37.25 }, spawnEntry: { x: -37.25 },
+    })
+    await page.waitForFunction(() => !(window as any).gameController.SpawnController.spawnUpdates.size)
+    expect((await readSpawnSceneState(page, second.id)).exists).toBe(false)
+    expect(errors).toEqual([])
+  })
+
   test('keeps spawn saves and selection consistent through rapid edits and failed requests', async ({ page }) => {
     const errors = await openBefallen(page)
     const rows = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()
@@ -2099,13 +2194,18 @@ test.describe('Sage preview UI', () => {
     await expect(x).toHaveValue('-33.75')
     let release: () => void
     const blocked = new Promise<void>(resolve => { release = resolve })
+    let fail!: () => void
+    const rejection = new Promise<void>(resolve => { fail = resolve })
     const writes: number[] = []
     await page.route(`**/api/v1/sage-edit/spawn_2/${first.id}`, async route => {
       if (route.request().method() !== 'PATCH') return route.continue()
       const payload = route.request().postDataJSON().changes
       writes.push(payload.x)
       if (payload.x === 88) await blocked
-      if (payload.x === 99) return route.fulfill({ status: 500, json: { error: 'write failed' } })
+      if (payload.x === 99) {
+        await rejection
+        return route.fulfill({ status: 500, json: { error: 'write failed' } })
+      }
       await route.continue()
     })
     try {
@@ -2117,9 +2217,17 @@ test.describe('Sage preview UI', () => {
     }
     await expect.poll(() => writes).toEqual([88, -33.75])
     await expect.poll(getSpawn).toMatchObject({ x: -33.75 })
-    await x.fill('99')
+    try {
+      await x.fill('99')
+      await expect.poll(() => writes).toEqual([88, -33.75, 99])
+      await x.fill('100')
+      await x.fill('101')
+    } finally {
+      fail()
+    }
     await expect(page.getByText(/Restored saved values/)).toBeVisible()
     await expect(x).toHaveValue('-33.75')
+    expect(writes).toEqual([88, -33.75, 99])
     await expect.poll(() => readSpawnSceneState(page, first.id)).toMatchObject({ position: { z: -33.75 } })
     await page.getByLabel('Facing', { exact: true }).fill('128')
     await page.getByLabel('Respawn (s)').fill('720')
@@ -3625,6 +3733,39 @@ test.describe('Sage preview UI', () => {
     expect(await position()).toEqual(start)
     expect(errors).toEqual([])
   })
+  test('reloads a renumbered waypoint instead of applying a stale edit to its replacement', async ({ page }) => {
+    const spawn = preview.state.spawns.find((row: any) => row.zone === 'befallen' && row.pathgrid)
+    const onPath = (row: any) => row.zoneid === 36 && row.gridid === spawn.pathgrid
+    const [, second] = preview.state.gridEntries.filter(onPath)
+    const third = { ...second, number: 3, y: second.y + 27 }
+    preview.state.gridEntries.push(third)
+    const errors = await openBefallen(page)
+    await selectSpawnFromScene(page, spawn.id)
+    await page.getByRole('button', { name: 'Next waypoint' }).click()
+    const x = page.getByLabel('Waypoint X', { exact: true })
+    const y = page.getByLabel('Waypoint Y', { exact: true })
+    await expect(y).toHaveValue(String(second.y))
+    const endpoint = previewBaseUrl + '/api/v1/sage-edit/grid_entry'
+    const deletion = await page.request.post(endpoint, { data: {
+      action: 'delete', gridid: spawn.pathgrid, zoneid: 36, number: 2,
+      expected: preview.state.gridEntries.filter(onPath),
+    } })
+    expect(deletion.ok()).toBeTruthy()
+    const failed = page.waitForResponse(endpoint + '/' + spawn.pathgrid)
+    await x.fill('-88.5')
+    await x.press('Enter')
+    expect((await failed).status()).toBe(409)
+    await expect(page.getByText(/Path changed on the server/)).toBeVisible()
+    await expect(y).toHaveValue(String(third.y))
+    await expect(x).toHaveValue(String(second.x))
+    expect(third).toMatchObject({ number: 2, x: second.x })
+    await expect(x).toBeEnabled()
+    await x.fill('-31.5')
+    await x.press('Enter')
+    await expect.poll(() => third.x).toBe(-31.5)
+    expect(errors).toEqual([])
+  })
+
   test('preserves concurrent path edits and refuses to delete a changed spawn', async ({ page }) => {
     const errors = await openBefallen(page)
     const base = previewBaseUrl + '/api/v1/'
@@ -3912,6 +4053,42 @@ test.describe('Sage preview UI', () => {
     await expect(warning).toHaveCount(0)
     expect(errors).toEqual([])
   })
+  test('rereads an unconfirmed spawn move before creating the first waypoint', async ({ page }) => {
+    const base = previewBaseUrl + '/api/v1'
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    row.pathgrid = 0
+    preview.state.spawnentries = preview.state.spawnentries.filter((e: any) => e.spawngroup_id !== row.spawngroup_id)
+    const originalX = row.x
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await page.getByRole('row').filter({ hasText: '#' + row.id }).getByRole('button', { name: 'Edit' }).click()
+    const x = page.getByLabel('Spawn X', { exact: true })
+    const add = page.getByRole('button', { name: 'Add grid waypoint' })
+    const attempts: number[] = []
+    page.on('request', request => {
+      if (request.url() === base + '/sage-edit/grid_entry') attempts.push(request.postDataJSON().point.x)
+    })
+    await page.route(base + '/sage-edit/spawn_2/' + row.id, async route => {
+      const saved = await route.fetch()
+      expect(saved.ok()).toBe(true)
+      await saved.dispose()
+      await route.abort('failed')
+    }, { times: 1 })
+    await page.route(base + '/spawn_2/' + row.id,
+      route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 })
+    await x.fill(String(originalX + 17))
+    await add.click()
+    await expect(x).toHaveValue(String(originalX))
+    await expect(add).toBeEnabled()
+    expect(attempts).toEqual([])
+    expect(await (await page.request.get(base + '/spawn_2/' + row.id)).json()).toMatchObject({ x: originalX + 17 })
+    await add.click()
+    await expect(page.getByLabel('Waypoint X', { exact: true })).toHaveValue(String(originalX + 17))
+    await expect(x).toHaveValue(String(originalX + 17))
+    expect(attempts).toEqual([originalX + 17])
+    expect(errors).toEqual([])
+  })
+
   test('recovers a committed first waypoint after losing the response and the first link lookup', async ({ page }) => {
     const base = previewBaseUrl + '/api/v1'
     const original = preview.state.spawns.find((row: any) => row.zone === 'befallen')
@@ -4092,20 +4269,24 @@ test.describe('Sage preview UI', () => {
     await page.evaluate(() => {
       const zone = (window as any).gameController.ZoneController
       const state = window as any
-      const old: any = { scene: zone.scene, read: Blob.prototype.arrayBuffer }
-      state.oldExport = old
       const read = Blob.prototype.arrayBuffer
-      const gate = new Promise<void>(resolve => { old.release = resolve })
-      Blob.prototype.arrayBuffer = async function () {
-        const data = await read.call(this)
-        if (data.byteLength >= 12 && new DataView(data).getUint32(0, true) === 0x46546c67) {
-          Blob.prototype.arrayBuffer = read
-          old.waiting = true
-          await gate
+      state.holdExport = (name: string) => {
+        const task: any = { scene: zone.scene, read }
+        const gate = new Promise<void>(resolve => { task.release = resolve })
+        Blob.prototype.arrayBuffer = async function () {
+          const data = await read.call(this)
+          if (data.byteLength >= 12 && new DataView(data).getUint32(0, true) === 0x46546c67) {
+            Blob.prototype.arrayBuffer = read
+            task.waiting = true
+            await gate
+          }
+          return data
         }
-        return data
+        task.finished = zone.exportZone(name)
+        task.job = zone.exportJob
+        return task
       }
-      old.finished = zone.exportZone('old-scene')
+      state.oldExport = state.holdExport('old-scene')
     })
     try {
       await page.waitForFunction(() => (window as any).oldExport.waiting, null, { timeout: 30000 })
@@ -4115,22 +4296,38 @@ test.describe('Sage preview UI', () => {
         return zone.scene !== (window as any).oldExport.scene && zone.zoneLoaded
       }, null, { timeout: 30000 })
       await waitForRealZoneReadiness(page)
+      await page.evaluate(() => {
+        const state = window as any
+        state.replacement = state.holdExport('befallen')
+      })
+      await page.waitForFunction(() => (window as any).replacement.waiting, null, { timeout: 30000 })
+      expect(await page.evaluate(async () => {
+        const { oldExport, replacement, gameController } = window as any
+        oldExport.release()
+        await oldExport.finished
+        const zone = gameController.ZoneController
+        return zone.exportJob === replacement.job && zone.exportJob?.scene === zone.scene
+      })).toBe(true)
+      expect(names).toEqual([])
       const [file] = await Promise.all([
         page.waitForEvent('download'),
-        page.getByRole('button', { name: 'Export STL' }).click(),
+        page.evaluate(() => (window as any).replacement.release()),
       ])
-      expect(file.suggestedFilename()).toBe('befallen.stl')
+      expect(file.suggestedFilename()).toBe('befallen.glb')
       await file.delete()
     } finally {
       await page.evaluate(async () => {
-        const old = (window as any).oldExport
-        Blob.prototype.arrayBuffer = old.read
-        old.release()
-        await old.finished
-        delete (window as any).oldExport
+        const state = window as any
+        Blob.prototype.arrayBuffer = state.oldExport.read
+        state.oldExport.release()
+        state.replacement?.release()
+        await Promise.allSettled([state.oldExport.finished, state.replacement?.finished])
+        delete state.oldExport
+        delete state.replacement
+        delete state.holdExport
       })
     }
-    expect(names).toEqual(['befallen.stl'])
+    expect(names).toEqual(['befallen.glb'])
     expect(await page.evaluate(() => (window as any).gameController.ZoneController.exportJob)).toBeNull()
     expect(errors).toEqual([])
   })

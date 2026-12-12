@@ -1998,14 +1998,14 @@ class SpawnController extends GameControllerChild {
           babylonSpawn.dispose();
           return;
         }
-        if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent())) {
+        const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
+        if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent(id))) {
           babylonSpawn.dispose();
           return;
         }
-        const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
-        // A pending position write can settle or roll back during model
-        // initialization. Install the replacement at the live placement.
-        const previous = isCurrent && this.spawns[id]?.spawnEntry;
+        // The first visual may still be loading when an edit settles. Use
+        // the latest editor row even when there is no model to replace.
+        const previous = this.spawnUpdates.get(id)?.latest ?? this.spawns[id]?.spawnEntry;
         if (previous) {
           for (const key of ['x', 'y', 'z', 'heading', 'respawntime', 'variance', 'pathgrid', 'grid']) {
             if (Object.hasOwn(previous, key)) {
@@ -2153,7 +2153,7 @@ class SpawnController extends GameControllerChild {
     }
     const id = spawn.id;
     const token = this.spawnLoadToken;
-    const update = Symbol();
+    const update = { source: spawn };
     this.spawnUpdates.set(id, update);
     const current = () => token === this.spawnLoadToken && this.spawnUpdates.get(id) === update;
     try {
@@ -3032,6 +3032,18 @@ class SpawnController extends GameControllerChild {
     return { spawnList, unresolvedModelSpawns, skippedNoNpcType, count };
   }
 
+  syncPendingSpawns(rows) {
+    if (!this.spawnUpdates.size) {
+      return;
+    }
+    for (const row of rows) {
+      const update = this.spawnUpdates.get(row.id);
+      if (update && row !== update.source) {
+        update.latest = row;
+      }
+    }
+  }
+
   async addSpawns(spawns, skipDispose = false) {
     if (!this.currentScene) {
       return;
@@ -3048,6 +3060,7 @@ class SpawnController extends GameControllerChild {
     this.zoneSpawnsNode.id = 'zone-spawns';
     this.clearPostLoadGroundSnapTimers();
     if (!skipDispose) {
+      this.spawnUpdates.clear();
       this.clearSpawnSelection();
       for (const spawn of Object.values(this.spawns)) {
         spawn?.dispose?.();
@@ -3081,6 +3094,25 @@ class SpawnController extends GameControllerChild {
       return;
     }
 
+    // Register before model resolution. A deletion or newer load invalidates
+    // just its own row, even when the rest of the population is still loading.
+    const batch = new Map(spawns.map((row) => [row.id, { source: row }]));
+    for (const [id, update] of batch) {
+      this.spawnUpdates.set(id, update);
+    }
+    const current = (id) => this.spawnUpdates.get(id) === batch.get(id);
+    try {
+      await this.loadSpawnModels(spawns, loadToken, skipDispose, current);
+    } finally {
+      for (const id of batch.keys()) {
+        if (current(id)) {
+          this.spawnUpdates.delete(id);
+        }
+      }
+    }
+  }
+
+  async loadSpawnModels(spawns, loadToken, skipDispose, current) {
     const grouped = await this.groupSpawnsByModel(spawns, loadToken);
     if (!grouped || loadToken !== this.spawnLoadToken) {
       return;
@@ -3130,7 +3162,7 @@ class SpawnController extends GameControllerChild {
         this.actions.setLoadingText(
           `Loaded ${loadedCount} of ${count} spawns`
         );
-        const loadedForModel = await this.addSpawn(modelName, models, loadToken, null, options);
+        const loadedForModel = await this.addSpawn(modelName, models, loadToken, current, options);
         if (loadToken !== this.spawnLoadToken) {
           return;
         }

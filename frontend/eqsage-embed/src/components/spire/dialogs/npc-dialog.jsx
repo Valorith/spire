@@ -13,7 +13,7 @@ import { gameController } from '../../../viewer/controllers/GameController';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
-import { postEdit } from '../record-edit';
+import { editRejectionMessage, postEdit } from '../record-edit';
 import { EntitySearch } from '../entity-search';
 import { makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 
@@ -81,8 +81,8 @@ export const NpcDialog = ({ onClose }) => {
         }
         onClose();
       })()).catch((error) => {
-        const message = error.response?.status < 500 ? 'Could not create spawn'
-          : 'Could not confirm spawn creation. Reload the zone before retrying.';
+        const message = editRejectionMessage(error, 'Could not create spawn')
+          ?? 'Could not confirm spawn creation. Reload the zone before retrying.';
         openAlert(message, 'warning');
       }).finally(() => setCreating(false));
     });

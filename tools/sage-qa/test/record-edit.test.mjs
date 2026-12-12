@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeRecord, RecordConflict } from '../../../frontend/eqsage-embed/src/components/spire/record-edit.js';
-import { createSpawnWriter, saveSpawnPosition } from '../../../frontend/eqsage-embed/src/components/spire/nav-bar/spawn-nav/spawn-edits.js';
+import { committedSpawn, createSpawnWriter, PositionSaveFailed, saveSpawnPosition } from '../../../frontend/eqsage-embed/src/components/spire/nav-bar/spawn-nav/spawn-edits.js';
 import {
   newLocation, locationError, placeAt, positionOf, objectPlacement, locationApi,
 } from '../../../frontend/eqsage-embed/src/components/spire/drawers/location-data.js';
@@ -129,6 +129,7 @@ test('a queued edit cannot silently replace a concurrent change returned by the 
     const start = { id: 8, x: 10, y: 15 };
     const remote = { ...start, x: 20, y: 99 };
     const attempted = [];
+    const outcomes = [];
     const writer = createSpawnWriter({
       async save(row) {
         attempted.push([row.x, row.y]);
@@ -136,17 +137,14 @@ test('a queued edit cannot silently replace a concurrent change returned by the 
         return remote;
       },
       read: () => remote,
-      settled(row, failed, conflict) {
-        assert.equal(failed, true);
-        assert.equal(conflict, true);
-        assert.deepEqual(row, remote);
-      },
+      settled: (...args) => outcomes.push(args),
     });
     writer.change(start, { x: 20 });
     const pending = writer.flush(8);
     writer.change(start, { y: 25 });
     assert.equal(await pending, null);
     assert.deepEqual(attempted, [[20, 15]]);
+    assert.deepEqual(outcomes, [[remote, true, true, false]]);
   }
 });
 
@@ -155,6 +153,7 @@ test('an undo entered while the acknowledgement was lost is written against the 
     const start = { id: 8, zone: 'airplane', x: 10 };
     let remote = start;
     const attempted = [];
+    const outcomes = [];
     const writer = createSpawnWriter({
       async save(row, saved) {
         attempted.push([saved.x, row.x]);
@@ -166,11 +165,7 @@ test('an undo entered while the acknowledgement was lost is written against the 
         if (readFails) throw new Error('offline');
         return remote;
       },
-      settled(row, failed, conflict, unknown) {
-        assert.equal(unknown, readFails);
-        assert.equal(failed, readFails);
-        assert.equal(row.x, 10);
-      },
+      settled: (...args) => outcomes.push(args),
     });
     writer.change(start, { x: 20 });
     const pending = writer.flush(8);
@@ -179,5 +174,63 @@ test('an undo entered while the acknowledgement was lost is written against the 
     assert.deepEqual(attempted, readFails ? [[10, 20]] : [[10, 20], [20, 10]]);
     assert.equal(result?.x ?? null, readFails ? null : 10);
     assert.equal(remote.x, readFails ? 20 : 10);
+    assert.deepEqual(outcomes, [[start, readFails, false, readFails]]);
+  }
+});
+
+test('dependent edits recheck an unconfirmed position and share one recovery read', async () => {
+  const start = { id: 8, zone: 'airplane', x: 10 };
+  const remote = { ...start, x: 20 };
+  const outcomes = [];
+  let writes = 0;
+  let reads = 0;
+  const writer = createSpawnWriter({
+    async save() {
+      writes++;
+      throw new Error('lost response');
+    },
+    async read() {
+      if (++reads <= 2) throw new Error('offline');
+      return remote;
+    },
+    settled: (...args) => outcomes.push(args),
+  });
+  writer.change(start, { x: 20 });
+  const dependent = () => committedSpawn(start, writer.flush);
+  await assert.rejects(dependent(), PositionSaveFailed);
+  assert.equal(writer.hasChanges(), false);
+  await assert.rejects(dependent(), PositionSaveFailed);
+  assert.deepEqual(await Promise.all([dependent(), dependent()]), [remote, remote]);
+  assert.equal(writes, 1);
+  assert.equal(reads, 3);
+  assert.deepEqual(outcomes, [[start, true, false, true], [start, true, false, true], [remote, false, false, false]]);
+  assert.equal(await writer.flush(8), undefined);
+});
+
+test('new input after an unknown save is compared to the recovered row before writing', async () => {
+  for (const concurrent of [false, true]) {
+    const start = { id: 8, zone: 'airplane', x: 10, y: 11 };
+    const remote = { ...start, x: 20, y: concurrent ? 33 : 11 };
+    const writes = [];
+    let offline = true;
+    const writer = createSpawnWriter({
+      async save(row, before) {
+        writes.push([before, row]);
+        if (offline) throw new Error('lost response');
+        return row;
+      },
+      async read() {
+        if (offline) throw new Error('offline');
+        return remote;
+      },
+      settled() {},
+    });
+    writer.change(start, { x: 20 });
+    assert.equal(await writer.flush(8), null);
+    offline = false;
+    writer.change(start, { y: 25 });
+    const result = await writer.flush(8);
+    assert.deepEqual(result, concurrent ? null : { ...remote, y: 25 });
+    assert.deepEqual(writes.slice(1), concurrent ? [] : [[remote, { ...remote, y: 25 }]]);
   }
 });

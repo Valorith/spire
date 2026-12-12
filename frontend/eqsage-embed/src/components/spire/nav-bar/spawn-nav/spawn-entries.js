@@ -1,4 +1,4 @@
-import { postEdit, RecordConflict } from '../../record-edit.js';
+import { editRejectionMessage, postEdit } from '../../record-edit.js';
 
 export const makeSpawnEntry = (groupId, npc, chance = 100) => ({
   spawngroup_id         : groupId,
@@ -46,9 +46,7 @@ export async function saveSpawnEntries(Spire, id, initial, desired) {
       group_id: id, expected: initial.map(payload), entries: desired.map(payload),
     });
   } catch (error) {
-    if (error instanceof RecordConflict) {
-      throw new Error('Spawn entries changed. Reload the zone before saving.');
-    }
-    throw new Error('Could not confirm the spawn entries. Reload the zone before saving.');
+    throw new Error(editRejectionMessage(error, 'Could not save spawn entries')
+      ?? 'Could not confirm the spawn entries. Reload the zone before saving.');
   }
 }

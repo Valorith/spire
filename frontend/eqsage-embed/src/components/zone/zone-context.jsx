@@ -1101,8 +1101,9 @@ export const ZoneProvider = ({ children }) => {
   const setSpawns = useCallback((next) => {
     const rows = typeof next === 'function' ? next(spawnRows.current) : next;
     spawnRows.current = rows;
+    gameController.SpawnController.syncPendingSpawns?.(rows);
     setSpawnRows(rows);
-  }, []);
+  }, [gameController]);
   const [doors, setDoors] = useState([]);
   const refreshRunRef = useRef(0);
   const invalidateRefresh = useCallback(() => ++refreshRunRef.current, []);

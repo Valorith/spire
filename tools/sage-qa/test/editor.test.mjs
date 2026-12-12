@@ -205,6 +205,62 @@ test('failed late writes roll back to the last confirmed values and permit retry
   assert.deepEqual(settled, [[9, true], [1, false]]);
 });
 
+test('a failed position flush settles once while pointer changes arrive and allows a later edit', async () => {
+  const attempts = [];
+  const outcomes = [];
+  let reads = 0;
+  let offline = true;
+  const writer = createSpawnWriter({
+    async save(row) {
+      attempts.push(row.x);
+      if (!offline) return row;
+      // Stop generating input after four writes so a regression cannot hang the test.
+      if (attempts.length <= 4) writer.change(spawn, { x: row.x + 1 });
+      throw new Error('write failed');
+    },
+    async read() {
+      if (++reads <= 4) writer.change(spawn, { x: 100 + reads });
+      return spawn;
+    },
+    settled(row, failed) { outcomes.push([row.x, failed]); },
+  });
+  writer.change(spawn, { x: 20 });
+  const pending = writer.flush(spawn.id);
+  const draining = writer.flushAll();
+  assert.equal(await pending, null);
+  assert.deepEqual(await draining, [null]);
+  assert.deepEqual(attempts, [20]);
+  assert.equal(reads, 1);
+  assert.deepEqual(outcomes, [[spawn.x, true]]);
+  assert.equal(writer.hasChanges(), false);
+  offline = false;
+  writer.change(spawn, { x: 30 });
+  assert.equal((await writer.flush(spawn.id)).x, 30);
+  assert.deepEqual(attempts, [20, 30]);
+  assert.deepEqual(outcomes, [[spawn.x, true], [30, false]]);
+});
+
+test('an unchanged position after a lost response cannot confirm a sub-float32 move', async () => {
+  const start = { ...spawn, x: 10 };
+  const attempts = [];
+  const outcomes = [];
+  const writer = createSpawnWriter({
+    async save(row) {
+      attempts.push(row.x);
+      throw new Error('response lost');
+    },
+    read: async () => start,
+    settled: (...args) => outcomes.push(args),
+  });
+  writer.change(start, { x: 10.0000001 });
+  const saving = writer.flush(start.id);
+  writer.change(start, { x: 12 });
+  assert.equal(await saving, null);
+  assert.deepEqual(attempts, [10.0000001]);
+  assert.deepEqual(outcomes, [[start, true, false, false]]);
+  assert.equal(writer.hasChanges(), false);
+});
+
 test('spawn group chance validation rejects duplicates, fractions and negative offsets', () => {
   const list = (a, b) => [{ npc_id: 1, chance: a }, { npc_id: 2, chance: b }];
   assert.ok(validChances(list(100, 0)));
@@ -286,7 +342,7 @@ test('spawn entries use one guarded batch and never compensate an unacknowledged
   });
   await assert.rejects(saveSpawnEntries(api, 4, rows, [
     { ...rows[0], chance: 75 }, { npc_id: 3, npc_type: { id: 3 }, chance: 25 },
-  ]), /Reload the zone/);
+  ]), /Could not confirm the spawn entries/);
   assert.deepEqual(calls, [['sage-edit/spawnentry', {
     group_id: 4, expected: rows, entries: [
       { ...rows[0], chance: 75 }, { spawngroup_id: 4, npc_id: 3, chance: 25 },
@@ -294,6 +350,20 @@ test('spawn entries use one guarded batch and never compensate an unacknowledged
   }]]);
   await assert.rejects(saveSpawnEntries(api, 4, [], rows), /changed/);
   assert.equal(calls.length, 2);
+});
+
+test('entry saves distinguish rejected input, stale records and an unknown write outcome', async () => {
+  const rows = [{ spawngroup_id: 4, npc_id: 8, chance: 100 }];
+  for (const [status, detail, expected] of [
+    [400, 'Invalid entry weight', 'Invalid entry weight'],
+    [403, '', 'Could not save spawn entries'],
+    [409, 'Spawn entries changed. Reload the zone.', 'Spawn entries changed. Reload the zone.'],
+    [408, 'Timeout', 'Could not confirm the spawn entries. Reload the zone before saving.'],
+    [502, 'Unavailable', 'Could not confirm the spawn entries. Reload the zone before saving.'],
+  ]) {
+    const api = bridge({ async post() { throw { response: { status, data: { error: detail } } }; } });
+    await assert.rejects(saveSpawnEntries(api, 4, [], rows), { message: expected });
+  }
 });
 
 test('deleting a spawn checks pending writes and the latest server row', async () => {
@@ -321,16 +391,21 @@ test('waypoint writes guard the composite key and only send edited fields', asyn
   const point = { gridid: 2, zoneid: 36, number: 1, x: 0, pause: 5 };
   const latest = { ...point, pause: 20 };
   const editor = gridEditor(bridge({
-    async patch(url, { changes, expected }) {
+    async patch(url, { changes, expected, expected_path }) {
       assert.equal(url, 'sage-edit/grid_entry/2');
+      assert.deepEqual(expected_path, [point]);
       assert.deepEqual(expected, { zoneid: 36, number: 1, x: 0 });
       if (latest.x !== expected.x) throw { response: { status: 409 } };
       Object.assign(latest, changes);
       return { data: latest };
     },
   }), 36);
-  assert.deepEqual(await editor.update(point, { x: 5 }), { ...point, pause: 20, x: 5 });
-  await assert.rejects(editor.update(point, { x: 7 }), /changed/);
+  assert.deepEqual(await editor.update(point, { x: 5 }, [point]), { ...point, pause: 20, x: 5 });
+  await assert.rejects(editor.update(point, { x: 7 }, [point]), /changed/);
+  for (const wrong of [{ zoneid: 37 }, { number: 2 }, { gridid: 3 }]) {
+    const mismatched = gridEditor(bridge({ patch: async () => ({ data: { ...point, ...wrong } }) }), 36);
+    await assert.rejects(mismatched.update(point, { x: 6 }, [point]), /Unexpected edit response/);
+  }
 });
 
 test('lost first grid response never triggers destructive cleanup and the link can be re-read', async () => {
