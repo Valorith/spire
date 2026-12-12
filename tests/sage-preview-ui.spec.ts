@@ -2163,6 +2163,50 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('keeps a pending NPC swap and a reverted placement during an overlapping spawn reload', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const [first, second] = await (await page.request.get(previewBaseUrl +
+      '/api/v1/spawn_2s?where=zone__befallen&includes=Spawnentries.NpcType')).json()
+    const alternative = second.spawnentries[0]
+    expect(alternative.npc_id).not.toBe(first.spawnentries[0].npc_id)
+    const result = await page.evaluate(async ({ first, second, alternative }) => {
+      const actors = (window as any).gameController.SpawnController
+      await actors.deleteSpawn(first)
+      await actors.deleteSpawn(second)
+      const selected = { ...first, spawnentries: [...first.spawnentries, alternative] }
+      const resolveModel = actors.resolveAvailableSpawnModel
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      actors.resolveAvailableSpawnModel = async function (npc: any) {
+        this.resolveAvailableSpawnModel = resolveModel
+        await gate
+        return resolveModel.call(this, npc)
+      }
+      const swap = actors.updateSpawn(selected, alternative.npc_id)
+      let premature
+      try {
+        const reload = actors.addSpawns([first, second], true)
+        actors.syncPendingSpawns([selected, { ...second, x: second.x + 98 }])
+        actors.syncPendingSpawns([selected, second])
+        await reload
+        premature = Boolean(actors.spawns[first.id])
+      } finally {
+        release()
+        actors.resolveAvailableSpawnModel = resolveModel
+        await swap
+      }
+      const visual = actors.spawns[second.id]
+      return {
+        premature, npc: actors.spawns[first.id]?.spawnEntry.npcTypeId,
+        placement: visual?.spawnEntry.x, rendered: visual?.rootNode.position.z, pending: actors.spawnUpdates.size,
+      }
+    }, { first, second, alternative })
+    expect(result).toEqual({
+      premature: false, npc: alternative.npc_id, placement: second.x, rendered: second.x, pending: 0,
+    })
+    expect(errors).toEqual([])
+  })
+
   test('keeps spawn saves and selection consistent through rapid edits and failed requests', async ({ page }) => {
     const errors = await openBefallen(page)
     const rows = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()

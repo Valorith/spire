@@ -1983,7 +1983,8 @@ class SpawnController extends GameControllerChild {
     let loaded = 0;
     const spawnEntries = Object.values(models);
     const initializeEntry = async (spawnEntry) => {
-      if (loadToken !== this.spawnLoadToken) {
+      const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
+      if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent(id))) {
         return;
       }
       let babylonSpawn = null;
@@ -1998,7 +1999,6 @@ class SpawnController extends GameControllerChild {
           babylonSpawn.dispose();
           return;
         }
-        const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
         if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent(id))) {
           babylonSpawn.dispose();
           return;
@@ -3038,7 +3038,9 @@ class SpawnController extends GameControllerChild {
     }
     for (const row of rows) {
       const update = this.spawnUpdates.get(row.id);
-      if (update && row !== update.source) {
+      // Once a pending row has changed, returning to its original object
+      // is also an edit (for example, after a rejected move).
+      if (update && (update.latest || row !== update.source)) {
         update.latest = row;
       }
     }
@@ -3047,6 +3049,14 @@ class SpawnController extends GameControllerChild {
   async addSpawns(spawns, skipDispose = false) {
     if (!this.currentScene) {
       return;
+    }
+    if (skipDispose) {
+      // An incremental visibility reload only fills gaps. A pending NPC
+      // swap or earlier load already owns the visual for that spawn.
+      spawns = spawns.filter((row) => !this.spawnUpdates.has(row.id));
+      if (!spawns.length) {
+        return;
+      }
     }
     const loadToken = skipDispose
       ? this.spawnLoadToken
