@@ -81,11 +81,12 @@
 
 <script lang="ts">
   import Vue from 'vue'
-  import { SpireApi } from '@/app/api/spire-api'
+  import { achievementApi } from '@/app/achievement-schema'
 
   export default Vue.extend({
     name: 'AchievementReferencePicker',
     props: {
+      schema: { type: Object, required: true },
       id: { type: String, required: true },
       label: { type: String, required: true },
       help: { type: String, required: true },
@@ -144,7 +145,7 @@
         this.searched = true
         this.error = ''
         try {
-          const response = await SpireApi.v1().get('/achievement-editor/lookups/' + encodeURIComponent(this.apiKind), {
+          const response = await achievementApi(this.schema as any).get('/achievement-editor/lookups/' + encodeURIComponent(this.apiKind), {
             params: { q: query, limit: Math.min(Math.max(Number(this.limit), 1), 50) }
           })
           if (this.query.trim() === query) {

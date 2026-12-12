@@ -1,3 +1,4 @@
+import { holdAchievementRequest } from './hold-achievement-request';
 import { expect, Page, test } from '@playwright/test';
 
 const characterID = 1015;
@@ -95,6 +96,7 @@ function detailFixture(): Record<string, any> {
     definitions: [
       {
         id: achievementID,
+        state_revision: 'reviewed-100',
         name: 'Master Duelist',
         description: 'Reach the authored combat milestone.',
         icon_id: 42,
@@ -111,6 +113,7 @@ function detailFixture(): Record<string, any> {
       },
       {
         id: orphanAchievementID,
+        state_revision: 'reviewed-orphan',
         name: `Deleted definition #${orphanAchievementID}`,
         description: '',
         icon_id: 0,
@@ -347,6 +350,7 @@ async function installCharacterAchievementMocks(page: Page, state: CharacterAchi
         message: 'Required version column is missing.',
       };
       return fulfill({
+        connection_id: 0,
         ready: state.schemaReady,
         content: { ready: state.schemaReady, database: 'peq_content', tables: {}, issues: state.schemaReady ? [] : [issue] },
         character: { ready: state.schemaReady, database: 'peq_characters', tables: {}, issues: state.schemaReady ? [] : [issue] },
@@ -364,8 +368,14 @@ async function installCharacterAchievementMocks(page: Page, state: CharacterAchi
       if (state.detailDelays[requestedCharacterID]) {
         await new Promise(resolve => setTimeout(resolve, state.detailDelays[requestedCharacterID]));
       }
+      const detail = detailSnapshot(state, requestedCharacterID);
+      const filter = url.searchParams.get('state');
+      if (filter === 'orphaned') detail.definitions = detail.definitions.filter((row: any) => row.orphaned);
+      if (filter === 'version_mismatch') detail.definitions = detail.definitions.filter((row: any) => row.version_mismatch);
+      const query = url.searchParams.get('q');
+      if (query && /^\d+$/.test(query)) detail.definitions = detail.definitions.filter((row: any) => row.id === Number(query));
       return fulfill({
-        detail: detailSnapshot(state, requestedCharacterID),
+        detail,
         total: requestedCharacterID === characterID ? state.detailTotal : state.details[requestedCharacterID].definitions.length,
         page: Number(url.searchParams.get('page') || 1),
         limit: Number(url.searchParams.get('limit') || 25),
@@ -412,7 +422,10 @@ async function installCharacterAchievementMocks(page: Page, state: CharacterAchi
         );
         if (progress) progress.current_count = String(body.current_count);
       } else if (path.endsWith('/reward/retry')) {
-        state.detail.reward_ledgers[0].status = 2;
+        const ledger = state.detail.reward_ledgers.find((entry: any) =>
+          entry.achievement_id === body.achievement_id && entry.reward_id === body.reward_id);
+        if (!ledger) return fulfill({ error: 'Missing reward ledger' }, 404);
+        ledger.status = 2;
       } else if (path.endsWith('/selection/retry')) {
         state.detail.reward_selections[0].status = 2;
       } else if (path.endsWith('/update/retry')) {
@@ -420,7 +433,7 @@ async function installCharacterAchievementMocks(page: Page, state: CharacterAchi
       } else if (path.endsWith('/update') && request.method() === 'DELETE') {
         state.detail.pending_updates = [];
       }
-      return fulfill({ detail: detailSnapshot(state), audit_id: 901 });
+      return fulfill({ updated: true, character_id: characterID, audit_id: 901 });
     }
 
     return fulfill({ error: `unmocked character-achievement route: ${request.method()} ${path}` }, 501);
@@ -588,6 +601,11 @@ test.describe('Character Achievement Editor', () => {
 
     await page.getByText('Rewards & Selections', { exact: true }).click();
     await expect(page.getByText('Showing ledgers for achievement result page 1 of 3.')).toBeVisible();
+    const firstLedger = state.detail.reward_ledgers[0].last_error;
+    const firstUpdate = state.detail.pending_updates[0].last_error;
+    await expect(page.getByText(firstLedger, { exact: true })).toBeVisible();
+    state.detail.reward_ledgers[0].last_error = 'Second page ledger diagnostic';
+    state.detail.pending_updates[0].last_error = 'Second page queue diagnostic';
     const secondPage = page.waitForRequest(request => {
       const url = new URL(request.url());
       return url.pathname.endsWith(`/character-achievement-editor/character/${characterID}`) && url.searchParams.get('page') === '2';
@@ -595,9 +613,15 @@ test.describe('Character Achievement Editor', () => {
     await page.getByRole('button', { name: 'Next reward achievement page' }).click();
     await secondPage;
     await expect(page.getByText('Showing ledgers for achievement result page 2 of 3.')).toBeVisible();
+    await expect(page.getByText('Second page ledger diagnostic')).toBeVisible();
+    await expect(page.getByText(firstLedger, { exact: true })).toHaveCount(0);
 
     await page.getByText('Pending Queue', { exact: true }).click();
     await expect(page.getByText('Showing queued rows for achievement result page 2 of 3.')).toBeVisible();
+    await expect(page.getByText('Second page queue diagnostic')).toBeVisible();
+    await expect(page.getByText(firstUpdate, { exact: true })).toHaveCount(0);
+    state.detail.reward_ledgers[0].last_error = firstLedger;
+    state.detail.pending_updates[0].last_error = firstUpdate;
     const queuedOnly = page.waitForRequest(request => {
       const url = new URL(request.url());
       return url.pathname.endsWith(`/character-achievement-editor/character/${characterID}`) &&
@@ -605,6 +629,8 @@ test.describe('Character Achievement Editor', () => {
     });
     await page.getByRole('button', { name: 'Show queued only' }).click();
     await queuedOnly;
+    await expect(page.getByText(firstUpdate, { exact: true })).toBeVisible();
+    await expect(page.getByText('Second page queue diagnostic')).toHaveCount(0);
   });
 
   test('honors the server aggregate mismatch flag after page-scoped state hydration', async ({ page }) => {
@@ -818,6 +844,9 @@ test.describe('Character Achievement Editor', () => {
     });
     await expect(page.getByTestId('character-achievement-action-modal')).toBeHidden();
 
+    await expect(rewardRow).toContainText('Retryable failure');
+    await expect(mappedRewardRow).toContainText('In-flight / ambiguous');
+
     const selectionRow = page.locator('tr').filter({ hasText: 'Ornament choice' }).first();
     await expect(selectionRow).toContainText('Ambiguous delivery');
     await selectionRow.getByRole('button', { name: 'Retry' }).click();
@@ -932,8 +961,12 @@ test.describe('Character Achievement Editor', () => {
       new URL(request.url()).pathname.endsWith(`/character-achievement-editor/character/${characterID}/reset`)
     );
     await submit.click();
-    const resetPayload = (await resetRequest).postDataJSON();
+    const request = await resetRequest;
+    expect(request.headers()['x-spire-connection-id']).toBe('0');
+    const resetPayload = request.postDataJSON();
     expect(resetPayload).toMatchObject({
+      expected_state_revision: 'reviewed-100',
+      reviewed_processing_ids: [String(updateID)],
       achievement_id: achievementID,
       clear_reward_history: false,
       acknowledge_regrant_risk: false,
@@ -1011,4 +1044,132 @@ test.describe('Character Achievement Editor', () => {
     expect(state.characterRequests).toBe(0);
     expect(state.requests).toHaveLength(0);
   });
+});
+
+test('inspects a character while optional metadata is still loading', async ({ page }) => {
+  await installCharacterAchievementMocks(page, mockState());
+  const metadata = await holdAchievementRequest(page, '**/character-achievement-editor/metadata');
+  await openCharacterEditor(page);
+  await metadata.request;
+  await expect(page.getByTestId(`character-achievement-record-${achievementID}`)).toBeVisible();
+  await metadata.resume();
+  await expect(page.getByTestId('character-achievement-inspector')).toBeVisible();
+});
+
+for (const staleError of [false, true]) {
+  test(`ignores an earlier character directory response (error=${staleError})`, async ({ page }) => {
+    await installCharacterAchievementMocks(page, mockState());
+    await openCharacterEditor(page);
+    await page.route('**/character-achievement-editor/characters?**', route => {
+      const query = new URL(route.request().url()).searchParams.get('q');
+      if (query === 'Lyric' && staleError) return route.fulfill({ status: 503, json: { error: 'Earlier search failed' } });
+      const record = query === 'Aria' ? { ...characterRecord(), id: 3033, name: 'Aria' } : characterRecord();
+      return route.fulfill({ json: { data: [record], total: 1, page: 1 } });
+    });
+    const pending = await holdAchievementRequest(page, /character-achievement-editor\/characters\?.*q=Lyric/);
+    const search = page.getByTestId('character-achievement-character-search');
+    await search.fill('Lyric');
+    await pending.request;
+    await search.fill('Aria');
+    const directory = page.getByTestId('character-achievement-character-directory');
+    await expect(directory).toContainText('Aria');
+    await pending.resume();
+    await expect(directory).toContainText('Aria');
+    await expect(directory).not.toContainText('Lyric');
+    await expect(page.getByText('Earlier search failed')).toHaveCount(0);
+  });
+}
+
+test('renders exact numeric search matches returned for a zero-padded ID', async ({ page }) => {
+  const state = mockState();
+  await installCharacterAchievementMocks(page, state);
+  await openCharacterEditor(page);
+  const accepted = page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === '001001');
+  await page.getByTestId('character-achievement-definition-search').fill('001001');
+  await accepted;
+  await expect(page.getByTestId(`character-achievement-record-${orphanAchievementID}`)).toHaveCount(0);
+  await expect(page.getByTestId(`character-achievement-record-${achievementID}`)).toBeVisible();
+});
+
+test('never offers the previous character’s repairs when the new detail fails', async ({ page }) => {
+  const state = mockState();
+  state.characters.push({ ...characterRecord(), id: 2020, name: 'Aria' });
+  await installCharacterAchievementMocks(page, state);
+  await openCharacterEditor(page);
+  await expandAchievement(page);
+  const directory = page.getByTestId('character-achievement-character-directory');
+  await directory.getByRole('button', { name: /Aria/ }).click();
+  await expect(page.getByText('Character not found')).toBeVisible();
+  await expect(page.getByTestId('character-achievement-inspector')).toHaveCount(0);
+  await expect(page.getByTestId(`character-achievement-reset-${achievementID}`)).toHaveCount(0);
+  await directory.getByRole('button', { name: /Lyric/ }).click();
+  await expect(page.getByTestId('character-achievement-inspector').locator('h2')).toHaveText('Lyric');
+  expect(state.requests).toEqual([]);
+});
+
+test('keeps queue mismatches diagnostic and blocks only mismatched stored progress', async ({ page }) => {
+  const state = mockState();
+  state.detail.definitions[0].version_mismatch = true;
+  state.detail.pending_updates[0].version = 3;
+  await installCharacterAchievementMocks(page, state);
+  await openCharacterEditor(page);
+  const card = await expandAchievement(page);
+  await expect(card).toContainText('Version mismatch');
+  const progress = page.getByTestId(`character-achievement-progress-${achievementID}-1-152250`);
+  const complete = page.getByTestId(`character-achievement-complete-${achievementID}`);
+  await expect(progress).toBeEnabled();
+  await expect(complete).toBeEnabled();
+  state.detail.progress[0].version = 3;
+  await page.locator('.ca-character-header__actions').getByRole('button', { name: 'Refresh' }).click();
+  await expect(progress).toHaveAttribute('title', /version does not match/i);
+  await expect(complete).toHaveAttribute('title', /version mismatch/i);
+  await expect(progress).toBeDisabled();
+  await expect(complete).toBeDisabled();
+});
+
+test('requires agreeing enabled criteria before offering exact progress', async ({ page }) => {
+  const state = mockState();
+  const criterion = state.detail.criteria[0];
+  state.detail.criteria = [];
+  await installCharacterAchievementMocks(page, state);
+  await openCharacterEditor(page);
+  await expandAchievement(page);
+  const progress = page.getByTestId(`character-achievement-progress-${achievementID}-1-152250`);
+  await expect(progress).toHaveAttribute('title', /enabled criteria/);
+  await expect(progress).toBeDisabled();
+  const refresh = page.locator('.ca-character-header__actions').getByRole('button', { name: 'Refresh' });
+  for (const count of [0, 31, 30]) {
+    state.detail.criteria = [criterion, { ...criterion, id: 'criterion-2', required_count: count }];
+    const response = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/character/' + characterID));
+    await refresh.click();
+    await response;
+    if (count === 30) await expect(progress).toBeEnabled();
+    else await expect(progress).toHaveAttribute('title', /enabled criteria/);
+  }
+});
+
+test('prevents a blind repair retry after a lost response until state is refreshed', async ({ page }) => {
+  const state = mockState();
+  await installCharacterAchievementMocks(page, state);
+  await openCharacterEditor(page);
+  const card = await expandAchievement(page);
+  const progress = page.getByTestId(`character-achievement-progress-${achievementID}-1-152250`);
+  let submits = 0;
+  await page.route('**/character-achievement-editor/character/*/progress', route => {
+    submits++;
+    state.detail.progress[0].current_count = String(route.request().postDataJSON().current_count);
+    return route.abort('connectionreset');
+  });
+  await progress.click();
+  await page.getByTestId('character-achievement-action-progress').fill('25');
+  await fillSafetyConfirmation(page, 'PROGRESS ' + achievementID, 'Apply the verified count once');
+  await page.getByTestId('character-achievement-action-submit').click();
+  await expect(page.getByTestId('character-achievement-action-modal')).toBeHidden();
+  await expect(page.locator('.ca-inline-error')).toContainText('outcome is unknown');
+  await expect(progress).toBeDisabled();
+  await expect(page.getByTestId(`character-achievement-reset-${achievementID}`)).toBeDisabled();
+  await page.locator('.ca-character-header__actions').getByRole('button', { name: 'Refresh' }).click();
+  await expect(card).toContainText('25 / 30');
+  await expect(progress).toBeEnabled();
+  expect(submits).toBe(1);
 });

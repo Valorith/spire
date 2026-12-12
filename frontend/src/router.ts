@@ -6,7 +6,7 @@ import {AppEnv} from "@/app/env/app-env";
 import {EventBus} from "@/app/event-bus/event-bus";
 import qs from "qs";
 import {scrollToHash} from "@/app/utility/scrollToTarget";
-import {canAccessAdminRoute, refreshServerAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
+import {canAccessAdminRoute, refreshServerAdminAccess, resolveServerAdminLandingRoute} from "@/app/user/server-admin-access";
 
 Vue.use(Router)
 
@@ -563,7 +563,7 @@ router.beforeEach(async (to, from, next) => {
   // Vue Router matches paths case-insensitively; use the matched route record
   // so differently cased URLs cannot bypass the admin boundary.
   if (to.matched.some(route => route.path === ROUTE.ADMIN_ROOT) && !canAccessAdminRoute(to.path)) {
-    next({ path: serverAdminLandingRoute() || '/', replace: true });
+    next({ path: await resolveServerAdminLandingRoute() || '/', replace: true });
     return;
   }
 

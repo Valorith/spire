@@ -286,7 +286,7 @@ import {App}                  from "@/constants/app";
 import NavbarDropdownMenu     from "@/components/layout/NavbarDropdownMenu";
 import NavbarUserSettingsCog  from "@/components/layout/NavbarUserSettingsCog";
 import UserContext            from "@/app/user/UserContext";
-import {canAccessServerAdmin, canAccessAdminRoute, refreshServerAdminAccess, serverAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
+import {canAccessServerAdmin, canAccessAdminRoute, refreshServerAdminAccess, resolveServerAdminLandingRoute, serverAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
 import {achievementAccess, setAchievementConnection} from "@/app/achievement-schema";
 import NavSectionComponent    from "@/components/layout/NavSectionComponent";
 import {ROUTE}                from "@/routes";
@@ -1060,7 +1060,7 @@ export default {
       setAchievementConnection(null, false, false)
       await refreshServerAdminAccess()
       if (this.isInAdmin() && !canAccessAdminRoute(this.$route.path)) {
-        this.$router.replace(serverAdminLandingRoute() || '/').catch(() => {})
+        this.$router.replace(await resolveServerAdminLandingRoute() || '/').catch(() => {})
       }
     },
     handleAppEnvLoaded() {

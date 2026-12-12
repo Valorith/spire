@@ -24,6 +24,7 @@ on:
       - 'tests/restart-schedules.spec.ts'
       - 'tests/server-admin-access.spec.ts'
       - 'tests/admin-header-layout.spec.ts'
+      - 'tests/hold-achievement-request.ts'
       - 'tests/achievement-editor.spec.ts'
       - 'tests/character-achievement-editor.spec.ts'
   workflow_dispatch:

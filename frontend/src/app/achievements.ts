@@ -410,18 +410,19 @@ export function normalizeDefinition (raw: any): any {
         behavior: numberValue(criterion.behavior),
         target_id: numberValue(criterion.target_id),
         target_id2: numberValue(criterion.target_id2),
-        target_value: stringValue(criterion.target_value, '0'),
+        target_value: normalizedUnsignedDecimal(stringValue(criterion.target_value, '0')),
         required_count: numberValue(criterion.required_count, 1),
         enabled: boolValue(criterion.enabled)
       }))
     }
   })
   graph.rewards = (source.rewards || []).map((reward: any) => ({
-    reward_id: stringValue(reward.reward_id),
+    reward_id: normalizedUnsignedDecimal(reward.reward_id),
+    ...(reward.also_automatic ? { also_automatic: true } : {}),
     sequence: numberValue(reward.sequence),
     reward_type: numberValue(reward.reward_type),
     reward_data_id: numberValue(reward.reward_data_id),
-    amount: stringValue(reward.amount, '1'),
+    amount: normalizedUnsignedDecimal(stringValue(reward.amount, '1')),
     description: stringValue(reward.description),
     enabled: boolValue(reward.enabled)
   }))
@@ -444,7 +445,7 @@ export function normalizeDefinition (raw: any): any {
     mappings: (source.reward_set.mappings || []).map((mapping: any) => ({
       option_id: numberValue(mapping.option_id),
       sequence: numberValue(mapping.sequence),
-      reward_id: stringValue(mapping.reward_id)
+      reward_id: normalizedUnsignedDecimal(mapping.reward_id)
     }))
     }
     : null
@@ -513,8 +514,9 @@ export function validateDefinition (raw: any, metadata: any = FALLBACK_METADATA)
   const limits = { ...FALLBACK_METADATA.limits, ...((metadata && metadata.limits) || {}) }
   if (!Number.isInteger(graph.id) || graph.id <= 0 || graph.id > 4294967295) addIssue(issues, 'general.id', 'Achievement ID must be an integer from 1 through 4,294,967,295.')
   if (!graph.name.trim()) addIssue(issues, 'general.name', 'Name is required.')
+  if (Array.from(graph.name).length > 255) addIssue(issues, 'general.name', 'Name may not exceed 255 characters.')
   if (new Blob([graph.description]).size > limits.text_bytes) addIssue(issues, 'general.description', 'Achievement description may not exceed 65,535 UTF-8 bytes (the MySQL TEXT limit).')
-  if (!Number.isInteger(graph.version) || graph.version < 0) addIssue(issues, 'general.version', 'Definition version must be an unsigned integer (0 is valid).')
+  if (!Number.isInteger(graph.version) || graph.version < 0 || graph.version > 4294967295) addIssue(issues, 'general.version', 'Definition version must be an integer from 0 through 4,294,967,295.')
   if (graph.icon_id < 0 || graph.points < 0) addIssue(issues, 'general', 'Icon and points values cannot be negative.')
   if (!Number.isInteger(graph.client_flag) || graph.client_flag < 0 || graph.client_flag > 255) addIssue(issues, 'general.client_flag', 'Client flag must be an unsigned 8-bit integer from 0 through 255.')
   if (graph.associations.length > limits.associations) addIssue(issues, 'categories', 'The graph exceeds the association limit of ' + limits.associations + '.')
@@ -531,7 +533,7 @@ export function validateDefinition (raw: any, metadata: any = FALLBACK_METADATA)
   const events = enumOptions(metadata, 'events')
   graph.components.forEach((component: any, componentIndex: number) => {
     const base = 'components.' + componentIndex
-    criterionCount += component.criteria.length
+    if (!component.recovery_only || component.recovery_action !== 'delete') criterionCount += component.criteria.length
     if (new Blob([component.name]).size > limits.text_bytes) addIssue(issues, base + '.name', 'Component name may not exceed 65,535 UTF-8 bytes (the MySQL TEXT limit).')
     if (new Blob([component.description]).size > limits.text_bytes) addIssue(issues, base + '.description', 'Component description may not exceed 65,535 UTF-8 bytes (the MySQL TEXT limit).')
     if (component.recovery_only) {
@@ -626,12 +628,12 @@ export function validateDefinition (raw: any, metadata: any = FALLBACK_METADATA)
         ? graph.rewards[Number(token.slice(1))]
         : graph.rewards.find((row: any) => String(row.reward_id) === token)
       const retiredSharedLink = set.shared && !set.source_enabled
-      if (graph.enabled && reward && reward.enabled && !retiredSharedLink && (!set.source_enabled || !set.enabled || !option || !option.enabled)) {
+      if (graph.enabled && reward && reward.enabled && !reward.also_automatic && !retiredSharedLink && (!set.source_enabled || !set.enabled || !option || !option.enabled)) {
         addIssue(issues, 'reward_set.mappings.' + mappingIndex, 'This enabled reward is excluded from automatic delivery by its mapping, but its source link, selectable set, or option is disabled. Enable the reachable path, disable the reward, or remove the mapping.')
       }
     })
     const mappedRewardIDs = new Set(set.mappings.map((mapping: any) => String(mapping.reward_id)))
-    const automaticRewards = graph.rewards.filter((reward: any, index: number) => !mappedRewardIDs.has(String(reward.reward_id || ('@' + index))))
+    const automaticRewards = graph.rewards.filter((reward: any, index: number) => reward.also_automatic || !mappedRewardIDs.has(String(reward.reward_id || ('@' + index))))
     duplicateValues(automaticRewards, row => String(row.sequence)).forEach(sequence => addIssue(issues, 'rewards', 'Automatic grant order ' + sequence + ' is duplicated; reward_source_entries requires unique source order.'))
     if (graph.enabled && set.source_enabled && set.enabled && !set.options.some((row: any) => row.enabled && !row.common_to_all)) addIssue(issues, 'reward_set.options', 'An enabled selectable source needs at least one enabled non-common choice.')
     if (graph.enabled && set.source_enabled && set.enabled) {
@@ -707,6 +709,7 @@ export function runtimePolicySnapshot (raw: any): string {
   })).sort(runtimeSort)
   const rewards = graph.rewards.filter((reward: any) => reward.enabled).map((reward: any) => ({
     reward_id: rewardIdentity(reward),
+    also_automatic: Boolean(reward.also_automatic),
     sequence: reward.sequence,
     reward_type: reward.reward_type,
     reward_data_id: reward.reward_data_id,

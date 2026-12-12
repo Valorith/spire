@@ -1,6 +1,6 @@
 import Vue from 'vue'
 import { SpireApi } from '@/app/api/spire-api'
-import { achievementAccess, setAchievementConnection } from '@/app/achievement-schema'
+import { achievementAccess, setAchievementConnection, waitForCharacterSchema } from '@/app/achievement-schema'
 import { AppEnv } from '@/app/env/app-env'
 import UserContext from '@/app/user/UserContext'
 import { ROUTE } from '@/routes'
@@ -139,6 +139,13 @@ export function serverAdminLandingRoute (): string | null {
   const tool = serverAdminTools.find(tool => canAccessAdminRoute(tool.path) &&
     (tool.path !== ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS || achievementAccess.character))
   return tool ? tool.path : null
+}
+
+export async function resolveServerAdminLandingRoute (): Promise<string | null> {
+  const landing = serverAdminLandingRoute()
+  if (landing || !canAccessAdminRoute(ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS)) return landing
+  await waitForCharacterSchema()
+  return serverAdminLandingRoute()
 }
 
 export function canAccessServerAdmin (): boolean {

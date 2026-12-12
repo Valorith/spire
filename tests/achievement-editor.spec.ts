@@ -1,3 +1,4 @@
+import { holdAchievementRequest } from './hold-achievement-request';
 import { expect, Page, test } from '@playwright/test';
 
 type AchievementMockState = {
@@ -126,6 +127,7 @@ function clone<T> (value: T): T {
 
 function persistedDefinition (submitted: any) {
   const saved = clone(submitted);
+  saved.components = saved.components.filter((component: any) => !(component.recovery_only && component.recovery_action === 'delete'));
   const allocated: Record<string, string> = {};
   saved.rewards = (saved.rewards || []).map((reward: any, index: number) => {
     const id = reward.reward_id || String(8000 + index);
@@ -164,6 +166,7 @@ async function installAchievementMocks(page: Page, state: AchievementMockState) 
 
   await page.route('**/api/v1/achievement-editor/metadata**', route => json(route, metadata));
   await page.route('**/api/v1/achievement-editor/schema**', route => json(route, {
+    connection_id: 0,
     ready: state.schemaReady !== false,
     content: {
       ready: state.schemaReady !== false,
@@ -329,6 +332,8 @@ test.describe('Achievement Editor', () => {
     const oversized = 'é'.repeat(32768);
 
     await expect(page.locator('#achievement-description-help')).toContainText('65,535 UTF-8 bytes');
+    await page.locator('#achievement-name').fill('N'.repeat(256));
+    await page.locator('#achievement-version').fill('4294967296');
     await page.locator('#achievement-description').fill(oversized);
     await selectGraphTab(page, 'Components');
     await expect(page.locator('#achievement-component-name-help-0')).toContainText('65,535 UTF-8 bytes');
@@ -339,6 +344,8 @@ test.describe('Achievement Editor', () => {
     await selectGraphTab(page, 'Validation');
     const validation = page.getByTestId('achievement-tab-validation');
     await expect(validation.getByText('general.description', { exact: true })).toBeVisible();
+    await expect(validation.getByText('general.name', { exact: true })).toBeVisible();
+    await expect(validation.getByText('general.version', { exact: true })).toBeVisible();
     await expect(validation.getByText('components.0.name', { exact: true })).toBeVisible();
     await expect(validation.getByText('components.0.description', { exact: true })).toBeVisible();
     await expect(validation.getByText('Achievement description may not exceed 65,535 UTF-8 bytes (the MySQL TEXT limit).', { exact: true })).toBeVisible();
@@ -404,7 +411,7 @@ test.describe('Achievement Editor', () => {
 
     await selectGraphTab(page, 'General');
     await page.getByTestId('achievement-save').click();
-    await expect(page.getByText('Definition graph saved transactionally.')).toBeVisible();
+    await expect(page.getByText('Definition saved.')).toBeVisible();
     expect(state.savePayload.definition.components[1]).toMatchObject({
       component_type: 1,
       component_id: 2000,
@@ -413,6 +420,8 @@ test.describe('Achievement Editor', () => {
       recovery_criteria_count: 1,
     });
     expect(state.savePayload.definition.components[1].criteria.map((row: any) => row.id)).toEqual(['4999']);
+    await selectGraphTab(page, 'Components');
+    await expect(recovery).toHaveCount(0);
   });
 
   test('authors a nested graph and submits transient reward mappings with an audit reason', async ({ page }) => {
@@ -446,7 +455,7 @@ test.describe('Achievement Editor', () => {
     expect(state.savePayload).toBeUndefined();
     await page.locator('#achievement-audit-reason').fill('Add a disabled test definition for reviewed progression content.');
     await page.getByTestId('achievement-save').click();
-    await expect(page.getByText('Definition graph saved transactionally.')).toBeVisible();
+    await expect(page.getByText('Definition saved.')).toBeVisible();
 
     expect(state.savePayload).toBeTruthy();
     expect(state.savePayload.reason).toBe('Add a disabled test definition for reviewed progression content.');
@@ -478,7 +487,7 @@ test.describe('Achievement Editor', () => {
     await page.locator('#achievement-version').fill('3');
     await page.locator('#achievement-audit-reason').fill('Raise the reviewed runtime threshold while preserving exact integer precision.');
     await page.getByTestId('achievement-save').click();
-    await expect(page.getByText('Definition graph saved transactionally.')).toBeVisible();
+    await expect(page.getByText('Definition saved.')).toBeVisible();
 
     await expect.poll(() => state.savePayload).toBeTruthy();
     expect(state.savePayload.expected_version).toBe(2);
@@ -538,6 +547,10 @@ test.describe('Achievement Editor', () => {
     await expect(page.getByTestId('achievement-tab-validation')).not.toContainText(staleFinding);
     await expect(page.getByTestId('achievement-tab-validation')).not.toContainText('Runtime evaluation or reward policy changed.');
 
+    await selectGraphTab(page, 'Components');
+    await page.locator('#achievement-criterion-0-0-value').fill('050');
+    await selectGraphTab(page, 'Validation');
+    await expect(page.getByTestId('achievement-tab-validation')).not.toContainText('Increment the definition version');
     await selectGraphTab(page, 'Components');
     await page.locator('#achievement-criterion-0-0-value').fill('51');
     await selectGraphTab(page, 'Validation');
@@ -705,6 +718,8 @@ test.describe('Achievement Editor', () => {
     await page.locator('#achievement-clone-id').fill('200');
     await page.locator('#achievement-clone-name').fill('Pathfinder Clone');
     await page.locator('#achievement-clone-reason').fill('Create a disabled variant for review.');
+    await page.locator('#achievement-clone-confirmation').fill('CLONE 200');
+    await expect(cloneSubmit).toBeDisabled();
     await page.locator('#achievement-clone-confirmation').fill('CLONE 100');
     await expect(cloneSubmit).toBeEnabled();
     await cloneSubmit.click();
@@ -716,6 +731,8 @@ test.describe('Achievement Editor', () => {
     const deleteSubmit = page.getByTestId('achievement-confirm-delete');
     await expect(deleteSubmit).toBeDisabled();
     await page.locator('#achievement-delete-reason').fill('Remove the unneeded disabled test clone.');
+    await page.locator('#achievement-delete-confirmation').fill('DELETE 100');
+    await expect(deleteSubmit).toBeDisabled();
     await page.locator('#achievement-delete-confirmation').fill('DELETE 200');
     await expect(deleteSubmit).toBeEnabled();
     await deleteSubmit.click();
@@ -763,4 +780,191 @@ test.describe('Achievement Editor', () => {
     expect(layout.gridColumns.trim().split(/\s+/)).toHaveLength(1);
     expect(layout.cardsFit).toBe(true);
   });
+});
+
+test.describe('Achievement draft safety', () => {
+  test('keeps new definition and category drafts when earlier details arrive', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    const earlier = await holdAchievementRequest(page, '**/achievement-editor/definition/100');
+    await page.getByTestId('achievement-directory').getByText(definition.name, { exact: true }).click();
+    await earlier.request;
+    await page.getByTestId('achievement-new-definition').click();
+    const published = page.locator('[aria-describedby="achievement-enabled-help"] input[type=checkbox]');
+    await expect(published).toBeDisabled();
+    await expect(published).not.toBeChecked();
+    await page.locator('#achievement-name').fill('Unpublished draft');
+    await earlier.resume();
+    await expect(page.locator('#achievement-name')).toHaveValue('Unpublished draft');
+    await expect(page.locator('#achievement-id')).toBeEditable();
+
+    page.on('dialog', dialog => dialog.accept());
+    await page.getByTestId('achievement-mode-categories').click();
+    const pending = await holdAchievementRequest(page, '**/achievement-editor/category/1');
+    await page.getByTestId('achievement-category-directory').getByText(category.name, { exact: true }).click();
+    await pending.request;
+    await page.getByTestId('achievement-new-category').click();
+    await page.locator('#achievement-category-name').fill('New category draft');
+    await pending.resume();
+    await expect(page.locator('#achievement-category-name')).toHaveValue('New category draft');
+    await expect(page.locator('#achievement-category-id')).toBeEditable();
+  });
+
+  test('shows the first detail error and supports retry', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    await page.route('**/achievement-editor/definition/100', route => json(route, { error: 'Detail unavailable' }, 503), { times: 1 });
+    await page.getByTestId('achievement-directory').getByText(definition.name, { exact: true }).click();
+    const alert = page.getByRole('alert').filter({ hasText: 'Detail unavailable' });
+    await expect(alert).toBeVisible();
+    await alert.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.locator('#achievement-name')).toHaveValue(definition.name);
+  });
+
+  test('locks the submitted draft and keeps its connection until the write finishes', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    await openDefinition(page);
+    const pending = await holdAchievementRequest(page, '**/achievement-editor/definition/100');
+    const name = page.locator('#achievement-name');
+    await name.fill('A reviewed title');
+    await page.locator('#achievement-audit-reason').fill('Rename for publication.');
+    await page.getByTestId('achievement-save').click();
+    expect((await pending.request).headers()['x-spire-connection-id']).toBe('0');
+    await expect(name).toBeDisabled();
+    await expect(page.getByTestId('achievement-new-definition')).toBeDisabled();
+    await pending.resume();
+    await expect(name).toBeEditable();
+    await expect(name).toHaveValue('A reviewed title');
+    await expect(page.getByText('Definition saved.')).toBeVisible();
+  });
+
+  test('keeps a new draft across an occupied ID and a connection change', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    await page.getByTestId('achievement-new-definition').click();
+    await page.locator('#achievement-id').fill('100');
+    await page.locator('#achievement-name').fill('Untouched draft');
+    await page.locator('#achievement-audit-reason').fill('Create an unpublished definition.');
+    const submit = page.getByTestId('achievement-save');
+    let attempt = 0;
+    await page.route('**/achievement-editor/definition', route => {
+      expect(route.request().headers()['x-spire-connection-id']).toBe('0');
+      expect(route.request().postDataJSON().definition.enabled).toBe(false);
+      return json(route, ++attempt === 1
+        ? { field: 'id', error: 'Already occupied' }
+        : { field: 'connection_id', error: 'Server connection changed' }, 409);
+    });
+    await submit.click();
+    await expect(page.getByText('Already occupied')).toBeVisible();
+    await page.locator('#achievement-id').fill('101');
+    await submit.click();
+    await expect(page.getByText('Server connection changed')).toBeVisible();
+    await expect(page.getByText('Reload server graph')).toHaveCount(0);
+    await expect(page.locator('#achievement-name')).toHaveValue('Untouched draft');
+    await expect(page.locator('#achievement-audit-reason')).toHaveValue('Create an unpublished definition.');
+  });
+
+  test('can repeat server validation and only offers reload for a stale graph revision', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    await openDefinition(page);
+    await page.locator('#achievement-name').fill('Edited name');
+    await page.locator('#achievement-audit-reason').fill('Review referenced item.');
+    let attempt = 0;
+    await page.route('**/achievement-editor/definition/100', route => {
+      if (++attempt === 1) return json(route, {
+        error: 'Item is unavailable',
+        validation: { findings: [{ path: 'rewards.0', level: 'error', message: 'Missing reference' }] },
+      }, 422);
+      if (attempt === 2) return json(route, { field: 'expected_revision', error: 'Stale revision' }, 409);
+      return route.fallback();
+    });
+    const save = page.getByTestId('achievement-save');
+    await save.click();
+    await expect(page.getByText('Item is unavailable')).toBeVisible();
+    await save.click();
+    await expect(page.getByText('Reload server graph')).toBeVisible();
+    await page.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(page.locator('#achievement-name')).toHaveValue('Edited name');
+    await save.click();
+    await expect(page.getByText('Definition saved.')).toBeVisible();
+    expect(attempt).toBe(3);
+  });
+
+  test('distinguishes a category refresh failure from the successful write', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    await page.getByTestId('achievement-mode-categories').click();
+    await page.getByTestId('achievement-category-directory').getByText(category.name, { exact: true }).click();
+    await page.locator('#achievement-category-name').fill('Updated category');
+    await page.locator('#achievement-category-reason').fill('Clarify the category.');
+    const pending = await holdAchievementRequest(page, '**/achievement-editor/category/1');
+    await page.route('**/achievement-editor/categories**', route => json(route, {}, 503), { times: 1 });
+    await page.getByTestId('achievement-save-category').click();
+    expect((await pending.request).headers()['x-spire-connection-id']).toBe('0');
+    await expect(page.locator('#achievement-category-name')).toBeDisabled();
+    await pending.resume();
+    const alert = page.getByRole('alert').filter({ hasText: 'Could not refresh the category directory.' });
+    await expect(alert).toBeVisible();
+    await expect(page.locator('#achievement-category-name')).toHaveValue('Updated category');
+    await expect(page.getByTestId('achievement-save-category')).toBeDisabled();
+    await alert.getByRole('button', { name: 'Retry' }).click();
+    await expect(alert).toHaveCount(0);
+    await expect(page.locator('#achievement-category-name')).toBeEditable();
+  });
+});
+
+test('keeps the newer definition search when the previous response arrives later', async ({ page }) => {
+  await gotoAchievementEditor(page);
+  const search = page.locator('#achievement-directory-search');
+  await page.route('**/achievement-editor/definitions?**', route => {
+    const name = new URL(route.request().url()).searchParams.get('q');
+    return json(route, { data: [{ ...summary, name }], total: 1, page: 1 });
+  });
+  const slow = await holdAchievementRequest(page, /achievement-editor\/definitions\?.*q=Earlier/);
+  await search.fill('Earlier');
+  await slow.request;
+  await search.fill('Latest');
+  const directory = page.getByTestId('achievement-directory');
+  await expect(directory).toContainText('Latest');
+  await slow.resume();
+  await expect(directory).toContainText('Latest');
+  await expect(directory).not.toContainText('Earlier');
+});
+
+test('keeps NPC lookup names with the surviving criterion', async ({ page }) => {
+  const graph = clone(definition);
+  const criterion = graph.components[0].criteria[0];
+  criterion.event_type = 12;
+  graph.components[0].criteria.push({ ...criterion, id: '5001' });
+  await gotoAchievementEditor(page, { definitionOverride: graph });
+  await openDefinition(page);
+  await selectGraphTab(page, 'Components');
+  await page.locator('#achievement-criterion-0-0-npc-name').fill('First NPC');
+  await page.locator('#achievement-criterion-0-1-npc-name').fill('Second NPC');
+  await page.getByTitle('Remove criterion', { exact: true }).first().click();
+  await expect(page.locator('#achievement-criterion-0-0-npc-name')).toHaveValue('Second NPC');
+  await expect(page.locator('#achievement-criterion-0-1-npc-name')).toHaveCount(0);
+});
+
+test('edits imported automatic and selectable grant orders independently', async ({ page }) => {
+  const state: AchievementMockState = {
+    definitionOverride: {
+      ...definition,
+      rewards: [{ ...definition.rewards[0], also_automatic: true }],
+      reward_set: {
+        reward_set_id: 700, title: 'Choices', enabled: true, source_enabled: true,
+        options: [{ option_id: 1, sequence: 1, label: 'Choice', common_to_all: false, flags: 0, enabled: true }],
+        mappings: [{ option_id: 1, sequence: 42, reward_id: '5000' }],
+      },
+    },
+  };
+  await gotoAchievementEditor(page, state);
+  await openDefinition(page);
+  await selectGraphTab(page, 'Rewards');
+  await expect(page.locator('#achievement-reward-sequence-0')).toHaveValue('42');
+  await expect(page.locator('#achievement-automatic-sequence-0')).toHaveValue('1');
+  await page.locator('#achievement-automatic-sequence-0').fill('7');
+  await selectGraphTab(page, 'General');
+  await page.locator('#achievement-version').fill('3');
+  await page.locator('#achievement-audit-reason').fill('Preserve the selectable order.');
+  await page.getByTestId('achievement-save').click();
+  await expect(page.getByText('Definition saved.')).toBeVisible();
+  expect(state.savePayload.definition.rewards[0]).toMatchObject({ sequence: 7, also_automatic: true });
+  expect(state.savePayload.definition.reward_set.mappings[0].sequence).toBe(42);
 });

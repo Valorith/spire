@@ -270,7 +270,6 @@
                         @input="queueAchievementSearch"
                       >
                     </div>
-                    <small>Search is sent to the bounded definition query; numeric IDs remain directly addressable.</small>
                   </div>
                   <div class="ca-filter-field">
                     <label for="character-achievement-state-filter">
@@ -292,7 +291,7 @@
                   </div>
                   <div class="ca-filter-field ca-filter-summary">
                     <span>Result page</span>
-                    <strong>{{ number(visibleAchievementRows.length) }} shown</strong>
+                    <strong>{{ number(detailRows.length) }} shown</strong>
                     <small>{{ number(achievementTotal) }} matching definitions &middot; page {{ achievementPage }}</small>
                   </div>
                 </div>
@@ -304,13 +303,13 @@
                   <i class="fa fa-spinner fa-spin" aria-hidden="true"></i>Refreshing definition state…
                 </div>
 
-                <div v-if="!visibleAchievementRows.length && !loadingDetail" class="operations-empty-inline ca-empty-results">
+                <div v-if="!detailRows.length && !loadingDetail" class="operations-empty-inline ca-empty-results">
                   No definitions match this search and state filter. Orphaned rows appear under the <strong>Orphaned state</strong> filter.
                 </div>
 
                 <div class="ca-achievement-list" data-testid="character-achievement-definition-list">
                   <article
-                    v-for="row in visibleAchievementRows"
+                    v-for="row in detailRows"
                     :key="'character-achievement-' + row.id"
                     class="ca-achievement-card"
                     :class="{ 'ca-achievement-card--expanded': isExpanded(row.id), 'ca-achievement-card--orphan': row.definitionMissing }"
@@ -737,8 +736,7 @@
   import EqTabs from '@/components/eq-ui/EQTabs.vue'
   import EqTab from '@/components/eq-ui/EQTab.vue'
   import CharacterAchievementActionModal from './CharacterAchievementActionModal.vue'
-  import { SpireApi } from '@/app/api/spire-api'
-  import { loadAchievementSchema } from '@/app/achievement-schema'
+  import { achievementApi, loadAchievementSchema } from '@/app/achievement-schema'
   import { DB_PLAYER_CLASSES } from '@/app/constants/eq-classes-constants'
 
   const UINT32_MAX = 4294967295
@@ -865,7 +863,6 @@
       return {
         metadata: {},
         schema: blankSchema(),
-        metadataLoading: false,
         schemaLoading: false,
         initialized: false,
         characters: [],
@@ -886,6 +883,7 @@
         stateFilter: 'all',
         loadingDetail: false,
         detailError: '',
+        directoryRequestGeneration: 0,
         detailRequestGeneration: 0,
         expandedAchievements: {},
         selectedTab: 'Achievements',
@@ -931,7 +929,7 @@
     },
     computed: {
       initialLoading () {
-        return !this.initialized || this.metadataLoading || this.schemaLoading
+        return !this.initialized || this.schemaLoading
       },
       schemaReady () {
         return Boolean(this.schema && this.schema.ready === true && this.schema.content && this.schema.content.ready === true && this.schema.character && this.schema.character.ready === true)
@@ -966,14 +964,6 @@
       activeStateHelp () {
         const option = this.stateOptions.find(row => row.value === this.stateFilter)
         return option ? option.help : ''
-      },
-      visibleAchievementRows () {
-        const query = String(this.achievementSearch || '').trim().toLowerCase()
-        return this.detailRows.filter(row => {
-          if (!this.rowMatchesState(row, this.stateFilter)) return false
-          if (!query) return true
-          return [row.id, row.name, row.description].concat(row.categories).join(' ').toLowerCase().includes(query)
-        })
       },
       achievementTotalPages () {
         return Math.max(1, Math.ceil(this.achievementTotal / this.achievementLimit))
@@ -1091,6 +1081,9 @@
       await this.initialize()
     },
     beforeDestroy () {
+      this.directoryRequestGeneration++
+      this.detailRequestGeneration++
+      this.auditRequestGeneration++
       window.clearTimeout(this.characterSearchTimer)
       window.clearTimeout(this.achievementSearchTimer)
       window.clearTimeout(this.notification.timer)
@@ -1114,23 +1107,23 @@
         await this.loadSchema(refreshSchema)
         this.initialized = true
         if (!this.schemaReady) return
-        await Promise.all([this.loadMetadata(), this.loadCharacters()])
-        if (this.selectedCharacterID) await this.selectCharacter(this.selectedCharacterID, false)
+        this.loadMetadata()
+        await Promise.all([
+          this.loadCharacters(),
+          this.selectedCharacterID ? this.selectCharacter(this.selectedCharacterID, false) : Promise.resolve()
+        ])
       },
       async retryInitialization () {
         await this.initialize(true)
       },
       async loadMetadata () {
-        this.metadataLoading = true
         try {
-          const response = await SpireApi.v1().get('/character-achievement-editor/metadata')
+          const response = await achievementApi(this.schema).get('/character-achievement-editor/metadata')
           const payload = response.data && response.data.data ? response.data.data : response.data
           this.metadata = payload || {}
         } catch (error) {
           this.metadata = {}
           this.showNotification(this.errorMessage(error, 'Server metadata was unavailable; conservative labels are being used.'), 'error')
-        } finally {
-          this.metadataLoading = false
         }
       },
       async loadSchema (refreshSchema = false) {
@@ -1147,10 +1140,12 @@
       },
       async loadCharacters () {
         if (!this.schemaReady) return
+        window.clearTimeout(this.characterSearchTimer)
+        const generation = ++this.directoryRequestGeneration
         this.loadingCharacters = true
         this.characterError = ''
         try {
-          const response = await SpireApi.v1().get('/character-achievement-editor/characters', {
+          const response = await achievementApi(this.schema).get('/character-achievement-editor/characters', {
             params: {
               q: this.characterSearch,
               page: this.characterPage,
@@ -1159,6 +1154,7 @@
             }
           })
           const payload = response.data || {}
+          if (generation !== this.directoryRequestGeneration) return
           let records = array(payload.data)
           if (this.presenceFilter !== 'all') {
             const online = this.presenceFilter === 'online'
@@ -1171,14 +1167,16 @@
             return this.loadCharacters()
           }
         } catch (error) {
+          if (generation !== this.directoryRequestGeneration) return
           this.characters = []
           this.characterTotal = 0
           this.characterError = this.errorMessage(error, 'Unable to load character achievement summaries.')
         } finally {
-          this.loadingCharacters = false
+          if (generation === this.directoryRequestGeneration) this.loadingCharacters = false
         }
       },
       queueCharacterSearch () {
+        this.directoryRequestGeneration++
         window.clearTimeout(this.characterSearchTimer)
         this.characterPage = 1
         this.characterSearchTimer = window.setTimeout(async () => {
@@ -1206,6 +1204,12 @@
       async selectCharacter (id, updateRoute = true) {
         this.auditRequestGeneration += 1
         this.loadingAudit = false
+        if (this.selectedCharacterID !== numeric(id)) {
+          this.detail = null
+          this.detailRows = []
+          this.achievementTotal = 0
+          this.achievementPage = 1
+        }
         this.selectedCharacterID = numeric(id)
         this.actionOpen = false
         this.expandedAchievements = {}
@@ -1214,6 +1218,7 @@
         this.auditPage = 1
         this.auditError = ''
         await this.loadDetail(false)
+        if (this.selectedCharacterID !== numeric(id)) return
         if (this.selectedTab === 'Audit & Safety') await this.loadAudit()
         if (updateRoute) await this.syncRoute()
       },
@@ -1222,6 +1227,7 @@
         this.auditRequestGeneration += 1
         this.loadingAudit = false
         this.selectedCharacterID = null
+        this.actionOpen = false
         this.detail = null
         this.detailRows = []
         this.achievementTotal = 0
@@ -1283,7 +1289,7 @@
         this.loadingDetail = true
         this.detailError = ''
         try {
-          const response = await SpireApi.v1().get(`/character-achievement-editor/character/${snapshot.characterID}`, {
+          const response = await achievementApi(this.schema).get(`/character-achievement-editor/character/${snapshot.characterID}`, {
             params: {
               q: snapshot.search,
               state: snapshot.state,
@@ -1294,6 +1300,9 @@
           if (!isCurrent()) return
           const envelope = response.data || {}
           const payload = envelope.detail || envelope.data || envelope
+          if (!payload.character || numeric(payload.character.id) !== snapshot.characterID) {
+            throw new Error('The response does not match the selected character. Reload to continue.')
+          }
           this.applyDetail(payload, envelope)
           if (this.achievementPage > this.achievementTotalPages) {
             this.achievementPage = this.achievementTotalPages
@@ -1330,16 +1339,14 @@
           const rewardSets = array(detail.reward_sets).filter(row => numeric(row.source_id) === id)
           const selections = array(detail.reward_selections).filter(row => numeric(row.achievement_id) === id)
           const updates = array(detail.pending_updates).filter(row => numeric(row.achievement_id) === id)
-          const definitionMissing = Boolean(definition.definition_missing || array(detail.orphan_achievement_ids).some(value => numeric(value) === id))
+          const definitionMissing = Boolean(definition.orphaned || definition.definition_missing || array(detail.orphan_achievement_ids).some(value => numeric(value) === id))
           const componentRows = this.buildComponentRows(id, components, criteria, progress)
           const rewardViews = this.buildRewardViews(id, rewards, ledgers, detail)
           const selectionViews = this.buildSelectionViews(id, rewardSets, selections, detail)
           const definitionVersion = numeric(definition.version)
-          const versionedRows = []
-          if (completion) versionedRows.push(completion)
-          progress.forEach(row => versionedRows.push(row))
-          updates.forEach(row => versionedRows.push(row))
-          const versionMismatch = Boolean(definition.version_mismatch) || (!definitionMissing && versionedRows.some(row => numeric(row.version) !== definitionVersion))
+          const outdated = row => numeric(row.version) !== definitionVersion
+          const storedVersionMismatch = Boolean(completion && outdated(completion)) || progress.some(outdated)
+          const versionMismatch = Boolean(definition.version_mismatch) || (!definitionMissing && (storedVersionMismatch || updates.some(outdated)))
           const rewardAttention = Boolean(definition.reward_attention) || rewardViews.some(reward => reward.ledger && numeric(reward.ledger.status) !== 1) || selectionViews.some(selection => ![0, 1].includes(numeric(selection.status)) || (numeric(selection.status) === 0 && numeric(selection.selected_option_id) > 0))
           const inProgress = definition.state === 'in_progress' || (!completion && componentRows.some(component => numeric(component.currentCount) > 0))
           const row = {
@@ -1350,6 +1357,7 @@
             points: numeric(definition.points),
             enabled: Boolean(definition.enabled),
             definitionVersion,
+            stateRevision: definition.state_revision || '',
             definitionMissing,
             categories: associations.reduce((values, association) => values.concat([
               association.category_name,
@@ -1362,6 +1370,7 @@
             rewardViews,
             selectionViews,
             updates,
+            storedVersionMismatch,
             versionMismatch,
             rewardAttention,
             inProgress,
@@ -1390,11 +1399,13 @@
         return rows.map(component => {
           const componentCriteria = criteria.filter(criterion => numeric(criterion.component_type) === numeric(component.component_type) && numeric(criterion.component_id) === numeric(component.component_id))
           const state = progress.find(row => numeric(row.component_type) === numeric(component.component_type) && numeric(row.component_id) === numeric(component.component_id)) || null
-          const required = componentCriteria.filter(criterion => Boolean(criterion.enabled)).reduce((maximum, criterion) => Math.max(maximum, numeric(criterion.required_count)), 0)
+          const counts = componentCriteria.filter(criterion => criterion.enabled).map(criterion => numeric(criterion.required_count))
+          const required = counts.length && counts[0] > 0 && counts.every(count => count === counts[0]) ? counts[0] : 0
           return Object.assign({}, component, {
             criteria: componentCriteria,
             progress: state,
             currentCount: state ? String(state.current_count === undefined || state.current_count === null ? '0' : state.current_count) : '0',
+            runtimeCount: required,
             requiredCount: required || numeric(component.presentation_count) || 1,
             completed: Boolean(state && state.completed)
           })
@@ -1451,17 +1462,6 @@
         if (!row.enabled && !row.definitionMissing) badges.push({ label: 'Definition disabled', tone: 'neutral', help: 'The content definition is not in the active server snapshot.' })
         return badges
       },
-      rowMatchesState (row, state) {
-        if (state === 'completed') return Boolean(row.completion)
-        if (state === 'not_completed') return !row.completion
-        if (state === 'in_progress') return row.inProgress
-        if (state === 'not_started') return !row.completion && !row.inProgress
-        if (state === 'version_mismatch') return row.versionMismatch
-        if (state === 'reward_attention') return row.rewardAttention
-        if (state === 'pending_update') return row.updates.length > 0
-        if (state === 'orphaned') return row.definitionMissing
-        return true
-      },
       isExpanded (id) {
         return Boolean(this.expandedAchievements[String(id)])
       },
@@ -1484,7 +1484,7 @@
         this.loadingAudit = true
         this.auditError = ''
         try {
-          const response = await SpireApi.v1().get(`/character-achievement-editor/character/${characterID}/audit`, { params: { page, limit } })
+          const response = await achievementApi(this.schema).get(`/character-achievement-editor/character/${characterID}/audit`, { params: { page, limit } })
           if (!this.isAuditContextCurrent(requestGeneration, characterID, page, limit)) return
           const payload = response.data || {}
           this.auditRows = array(payload.data)
@@ -1511,7 +1511,8 @@
       },
       updateGuardReason () {
         if (!this.schemaReady) return 'Achievement schema diagnostics are not ready.'
-        if (!this.detail || !this.detail.character) return 'Select a character first.'
+        if (!this.detail || !this.detail.character || numeric(this.detail.character.id) !== this.selectedCharacterID) return 'Select a character first.'
+        if (this.loadingDetail || this.detailError) return 'Reload the character before making changes.'
         if (this.characterOnline) return `${this.detail.character.name} is online. Log the character out before changing durable state.`
         if (this.operationBusy) return 'Another achievement operation is still running.'
         return ''
@@ -1522,7 +1523,7 @@
         if (row.definitionMissing) return 'A missing definition cannot be force-completed.'
         if (!row.enabled) return 'This definition is disabled. Enable it in the Achievement Editor before forcing completion.'
         if (row.completion) return 'This achievement is already completed.'
-        if (row.versionMismatch) return 'Resolve the version mismatch or reset stale state before forcing completion.'
+        if (row.storedVersionMismatch) return 'Resolve the version mismatch or reset stale state before forcing completion.'
         return ''
       },
       isStaleProcessingLease (update) {
@@ -1539,6 +1540,7 @@
       resetDisabledReason (row) {
         const guard = this.updateGuardReason()
         if (guard) return guard
+        if (!row.stateRevision) return 'Reload the character to review its current state.'
         if (!row.hasState) return 'No durable completion, progress, reward, selection, or update row exists to reset.'
         const activeProcessing = this.activeProcessingUpdates(row)
         if (activeProcessing.length) return `Update #${activeProcessing[0].update_id} still has an active 60-second processing lease.`
@@ -1551,8 +1553,9 @@
         if (!row.enabled) return 'This definition is disabled. Enable it in the Achievement Editor before adding positive progress.'
         if (component.canonical_missing) return 'This durable progress row no longer has a canonical component; reset the achievement instead.'
         if (row.completion) return 'Completed achievements cannot receive exact progress edits.'
-        if (row.versionMismatch) return 'Progress version does not match the current definition.'
+        if (row.storedVersionMismatch) return 'Progress version does not match the current definition.'
         if (numeric(component.component_type) === 3) return 'Type 3 is presentation-only and has no durable progress channel.'
+        if (!component.runtimeCount) return 'Exact progress requires enabled criteria with the same positive required count.'
         return ''
       },
       rewardRetryDisabledReason (row, reward) {
@@ -1669,7 +1672,12 @@
             ? [{ label: 'Expired processing update IDs', value: staleProcessing.map(update => update.update_id).join(', ') }]
             : []),
           endpoint: 'reset',
-          payload: { achievement_id: row.id, expected_version: row.definitionVersion }
+          payload: {
+            achievement_id: row.id,
+            expected_version: row.definitionVersion,
+            expected_state_revision: row.stateRevision,
+            reviewed_processing_ids: staleProcessing.map(update => String(update.update_id))
+          }
         }
         this.actionOpen = true
       },
@@ -1773,7 +1781,7 @@
         this.actionOpen = true
       },
       async submitAction (form) {
-        if (!this.activeAction.endpoint || !this.selectedCharacterID || this.operationBusy) return
+        if (!this.actionOpen || !this.activeAction.endpoint || !this.selectedCharacterID || this.operationBusy) return
         if (this.updateGuardReason()) {
           this.actionOpen = false
           return this.showNotification(this.updateGuardReason(), 'error')
@@ -1795,24 +1803,36 @@
         if (this.activeAction.showStaleLeaseAcknowledgement) {
           payload.acknowledge_stale_processing_lease = Boolean(form.acknowledge_stale_processing_lease)
         }
-        const path = `/character-achievement-editor/character/${this.selectedCharacterID}/${this.activeAction.endpoint}`
+        const characterID = this.selectedCharacterID
+        const path = `/character-achievement-editor/character/${characterID}/${this.activeAction.endpoint}`
         try {
           const response = this.activeAction.delete
-            ? await SpireApi.v1().delete(path, { data: payload })
-            : await SpireApi.v1().patch(path, payload)
+            ? await achievementApi(this.schema).delete(path, { data: payload })
+            : await achievementApi(this.schema).patch(path, payload)
+          if (this.selectedCharacterID !== characterID) return
           const envelope = response.data || {}
-          if (envelope.detail) this.applyDetail(envelope.detail, envelope)
           this.actionOpen = false
           await Promise.all([this.loadDetail(false), this.loadCharacters(), this.loadAudit()])
           this.showNotification(`${this.activeAction.title} completed${envelope.audit_id ? ' · audit #' + envelope.audit_id : ''}`)
         } catch (error) {
           const status = error && error.response ? numeric(error.response.status) : 0
-          if (status === 409) {
+          if (this.selectedCharacterID !== characterID) return
+          if ((!status && error.request) || status >= 500 || status === 408 || status === 409 && error.response.data?.field === 'connection_id') {
+            // The server may have committed before the response was lost.
+            // Invalidate reads started before the repair and require a fresh view.
+            this.detailRequestGeneration++
+            this.loadingDetail = false
+            this.actionOpen = false
+            this.detailError = status === 409
+              ? this.errorMessage(error, 'The active connection changed.')
+              : 'The repair outcome is unknown. Refresh the character before retrying.'
+            this.showNotification(this.detailError, 'error')
+          } else if (status === 409) {
             this.actionOpen = false
             await this.loadDetail(false)
-            this.showNotification(`Conflict: ${this.errorMessage(error, 'Durable state changed after this page loaded. The latest state has been reloaded.')}`, 'error')
+            this.showNotification(`Conflict: ${this.errorMessage(error, 'Durable state changed after this page loaded. Review it before retrying.')}`, 'error')
           } else {
-            this.showNotification(this.errorMessage(error, 'The achievement operation failed. No partial change was kept.'), 'error')
+            this.showNotification(this.errorMessage(error, 'Could not confirm the operation. Reload the character before retrying.'), 'error')
           }
         } finally {
           this.operationBusy = false
@@ -1916,7 +1936,7 @@
         const data = error && error.response && error.response.data
         if (data && typeof data === 'object') return data.error || data.message || fallback
         if (typeof data === 'string' && data.trim()) return data
-        return fallback
+        return (error && error.message) || fallback
       },
       showNotification (message, type = 'success') {
         window.clearTimeout(this.notification.timer)
