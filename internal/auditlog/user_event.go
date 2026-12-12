@@ -53,12 +53,15 @@ func (e *UserEvent) LogBoundEvent(c echo.Context, conn models.UserServerDatabase
 // development connections are recorded with connection ID 0 so sensitive
 // editor operations never succeed without a trace.
 func (e *UserEvent) LogEditorEvent(c echo.Context, eventName string, description string) (uint, error) {
-	return e.logUserEvent(c, eventName, description, true, nil)
+	return e.logUserEvent(c, eventName, description, true, request.BoundConnection(c))
 }
 
 // ActiveConnectionID returns the authenticated user's active Spire database
 // connection ID. Local/default development sessions use zero.
 func (e *UserEvent) ActiveConnectionID(c echo.Context) uint {
+	if conn := request.BoundConnection(c); conn != nil {
+		return conn.ServerDatabaseConnectionId
+	}
 	user := request.GetUser(c)
 	connectionIdKey := fmt.Sprintf("active-connection-%v", user.ID)
 	cachedConn, found := e.cache.Get(connectionIdKey)

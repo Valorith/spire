@@ -1,3 +1,8 @@
+## [Unreleased] (Beta)
+
+* Added achievement definition and reward editing under World Data for servers with achievement support.
+* Added Character Achievements under Player Operations to inspect progress and repair offline character state.
+
 ## [5.10.0] (Beta) 11/10/2026
 
 **Player Support: new tools**

@@ -1,3 +1,4 @@
+import { holdAchievementRequest } from './hold-achievement-request';
 import { expect, Page, test } from '@playwright/test';
 
 type Session = {
@@ -140,6 +141,61 @@ test('local installations with authentication disabled retain access', async ({ 
 
 const scopedPermissions = (read: string[] = [], write: string[] = []) => ({
   connection_id: 1, read_all: false, write_all: false, read, write,
+});
+
+const achievementLinks = (page: Page) => page.locator('ninja-keys').evaluate((element: any) =>
+  element.data.filter((entry: any) => entry.title.endsWith('Achievements')).map((entry: any) => entry.title).sort()
+);
+
+test('an unpatched connection keeps existing tools and omits achievement links and data requests', async ({ page }) => {
+  await mockServer(page);
+  const requests: string[] = [];
+  await page.route('**/api/v1/*achievement-editor/**', route => {
+    requests.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ json: { connection_id: 1, ready: false, content: { ready: false }, character: { ready: false } } });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Version (desktop) 5.6.1' })).toBeVisible();
+  await expect.poll(() => requests.length).toBe(1);
+  await expect(page.locator('#sidebar a[href="/achievements"]')).toHaveCount(0);
+  await expect.poll(() => achievementLinks(page)).toEqual([]);
+  await page.getByRole('link', { name: 'Server Admin', exact: false }).click();
+  await expect(page.getByText('Server Processes', { exact: true })).toBeVisible();
+  await expect(page.locator('#sidebar a[href="/admin/character-achievements"]')).toHaveCount(0);
+  await expect(page.locator('#sidebar a[href="/admin/player-support"]')).toHaveCount(1);
+  expect(requests).toEqual(['/api/v1/character-achievement-editor/schema']);
+});
+
+test('a failed achievement check never blocks other editors', async ({ page }) => {
+  await mockServer(page);
+  await page.route('**/api/v1/*achievement-editor/schema**', route => route.fulfill({ status: 503, json: {} }));
+  const failed = page.waitForResponse(response =>
+    new URL(response.url()).pathname.endsWith('/character-achievement-editor/schema') && response.status() === 503);
+  await page.goto('/admin/configuration/motd');
+  await failed;
+  await expect(page.getByRole('textbox')).toHaveValue('Welcome to the test server');
+  await expect.poll(() => achievementLinks(page)).toEqual([]);
+});
+
+test('achievement grants are independent for navigation, search and direct admin access', async ({ page }) => {
+  await mockServer(page, { permissions: scopedPermissions(['achievement-editor']) });
+  const probes: string[] = [];
+  await page.route('**/api/v1/*achievement-editor/schema**', route => {
+    probes.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ json: { connection_id: 1, ready: true, content: { ready: true }, character: { ready: true } } });
+  });
+  await page.goto('/admin/character-achievements');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('#sidebar a[href="/achievements"]')).toHaveCount(1);
+  await expect.poll(() => achievementLinks(page)).toEqual(['[World Data] Achievements']);
+  expect(probes).toEqual(['/api/v1/achievement-editor/schema']);
+
+  await page.route('**/api/v1/permissions/me', route => route.fulfill({ json: scopedPermissions(['character-achievement-editor']) }));
+  await page.goto('/admin/character-achievements');
+  await expect(page.getByTestId('character-achievement-character-directory')).toBeVisible();
+  await expect(page.locator('#sidebar a[href="/admin/character-achievements"]').filter({ hasText: 'Character Achievements' })).toHaveCount(1);
+  await expect.poll(() => achievementLinks(page)).toEqual(['[Admin] [Player Operations] Character Achievements']);
+  expect(probes[1]).toBe('/api/v1/character-achievement-editor/schema');
 });
 
 for (const path of ['/admin/chat-administration', '/ADMIN/CHAT-ADMINISTRATION']) {
@@ -425,7 +481,10 @@ test('switching connections refreshes the menu without navigating away', async (
   await page.route('**/api/v1/connections', route => route.fulfill({ json: { data: [connection(1), connection(2)] } }));
   await page.route('**/api/v1/connection-check/*', route => route.fulfill({ json: { data: { message: 'Online' } } }));
   await page.route('**/api/v1/permissions/me', route => route.fulfill({ json: {
-    ...scopedPermissions(active === 1 ? ['variables'] : ['items']), connection_id: active,
+    ...scopedPermissions(active === 1 ? ['variables', 'achievement-editor', 'character-achievement-editor'] : ['items', 'achievement-editor', 'character-achievement-editor']), connection_id: active,
+  } }));
+  await page.route('**/api/v1/character-achievement-editor/schema**', route => route.fulfill({ json: {
+    connection_id: active, ready: active === 1, content: { ready: active === 1 }, character: { ready: active === 1 },
   } }));
   await page.route('**/api/v1/connection/*/set-active', route => {
     active = Number(new URL(route.request().url()).pathname.split('/')[4]);
@@ -433,9 +492,48 @@ test('switching connections refreshes the menu without navigating away', async (
   });
   await page.goto('/connections');
   await expect(page.getByRole('link', { name: 'Server Admin', exact: false })).toBeVisible();
+  await expect.poll(() => achievementLinks(page)).toHaveLength(2);
+  await expect(page.locator('#sidebar a[href="/achievements"]')).toHaveCount(1);
   await page.getByText('Set Active', { exact: true }).click();
   await expect(page.getByRole('link', { name: 'Server Admin', exact: false })).toHaveCount(0);
+  await expect.poll(() => achievementLinks(page)).toEqual([]);
+  await expect(page.locator('#sidebar a[href="/achievements"]')).toHaveCount(0);
   await expect(page).toHaveURL(/\/connections$/);
   await page.getByText('Set Active', { exact: true }).click();
   await expect(page.getByRole('link', { name: 'Server Admin', exact: false })).toBeVisible();
+  await expect.poll(() => achievementLinks(page)).toHaveLength(2);
 });
+
+test('a failed character probe falls back to independently available authoring', async ({ page }) => {
+  await mockServer(page, { permissions: scopedPermissions(['achievement-editor', 'character-achievement-editor']) });
+  const probes: string[] = [];
+  await page.route('**/api/v1/*achievement-editor/schema**', route => {
+    probes.push(new URL(route.request().url()).pathname);
+    expect(route.request().headers()['x-spire-connection-id']).toBe('1');
+    if (probes.at(-1)?.includes('character-achievement-editor')) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: { connection_id: 1, ready: true, content: { ready: true }, character: { ready: false } } });
+  });
+  await page.goto('/');
+  await expect.poll(() => achievementLinks(page)).toEqual(['[World Data] Achievements']);
+  expect(probes).toEqual(['/api/v1/character-achievement-editor/schema', '/api/v1/achievement-editor/schema']);
+});
+
+for (const ready of [true, false]) {
+  test(`character-only admin landing waits for the pending schema probe (ready=${ready})`, async ({ page }) => {
+    await mockServer(page, { permissions: scopedPermissions(['character-achievement-editor']) });
+    await page.route('**/api/v1/character-achievement-editor/schema**', route => route.fulfill({ json: {
+      connection_id: 1, ready, content: { ready }, character: { ready },
+    } }));
+    const probe = await holdAchievementRequest(page, '**/api/v1/character-achievement-editor/schema**');
+    await page.goto('/admin', { waitUntil: 'domcontentloaded' });
+    await probe.request;
+    await probe.resume();
+    if (ready) {
+      await expect(page).toHaveURL(/\/admin\/character-achievements$/);
+      await expect(page.getByTestId('character-achievement-character-directory')).toBeVisible();
+    } else {
+      await expect(page).toHaveURL(/\/$/);
+      await expect.poll(() => achievementLinks(page)).toEqual([]);
+    }
+  });
+}

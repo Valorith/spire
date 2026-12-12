@@ -128,7 +128,7 @@
 
             <nav-section-component :config="npcNav"/>
 
-            <nav-section-component :config="worldDataNav"/>
+            <nav-section-component :config="permittedWorldDataNav"/>
 
             <li class="nav-item">
               <router-link class="nav-link " to="/quest-api-explorer">
@@ -286,7 +286,8 @@ import {App}                  from "@/constants/app";
 import NavbarDropdownMenu     from "@/components/layout/NavbarDropdownMenu";
 import NavbarUserSettingsCog  from "@/components/layout/NavbarUserSettingsCog";
 import UserContext            from "@/app/user/UserContext";
-import {canAccessServerAdmin, canAccessAdminRoute, refreshServerAdminAccess, serverAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
+import {canAccessServerAdmin, canAccessAdminRoute, refreshServerAdminAccess, resolveServerAdminLandingRoute, serverAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
+import {achievementAccess, setAchievementConnection} from "@/app/achievement-schema";
 import NavSectionComponent    from "@/components/layout/NavSectionComponent";
 import {ROUTE}                from "@/routes";
 import {EventBus}             from "@/app/event-bus/event-bus";
@@ -302,6 +303,10 @@ export default {
     supportPendingLabel () {
       return this.supportPending === 1 ? '1 petition pending GM action' : this.supportPending + ' petitions pending GM action'
     },
+    permittedWorldDataNav() {
+      const navs = this.worldDataNav.navs.filter(nav => nav.to !== ROUTE.ACHIEVEMENTS || achievementAccess.content)
+      return { ...this.worldDataNav, navs }
+    },
     permittedAdminNavs() {
       return this.adminNavs.map(nav => {
         if (nav.to === ROUTE.ADMIN_ROOT) {
@@ -312,7 +317,8 @@ export default {
           return { ...nav, badge: this.supportPending, badgeLabel: this.supportPendingLabel }
         }
         if (nav.to) return canAccessAdminRoute(nav.to) ? nav : null
-        const navs = nav.navs.filter(child => canAccessAdminRoute(child.to))
+        const navs = nav.navs.filter(child => canAccessAdminRoute(child.to) &&
+          (child.to !== ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS || achievementAccess.character))
         return navs.length ? { ...nav, navs } : null
       }).filter(Boolean)
     },
@@ -493,8 +499,16 @@ export default {
       worldDataNav: {
         label: "World Data",
         labelIcon: "ra ra-compass mr-1",
-        routePrefixMatches: ["content-flags", "data-buckets", "qglobals", "tasks", "strings-database", "titles", "zones"],
+        routePrefixMatches: ["/achievements", "content-flags", "data-buckets", "qglobals", "tasks", "strings-database", "titles", "zones"],
         navs: [
+          {
+            title: "Achievements",
+            to: ROUTE.ACHIEVEMENTS,
+            icon: "ra ra-trophy mr-1",
+            isNew: true,
+            isAlpha: true,
+            routes: ["/achievements"]
+          },
           {
             title: "Content Flags",
             to: ROUTE.CONTENT_FLAGS,
@@ -556,7 +570,7 @@ export default {
         {
           label: "Player Operations",
           labelIcon: "ra ra-player mr-1",
-          routePrefixMatches: ["admin/player-operations", "admin/mail-parcels", "admin/inventory-keyring"],
+          routePrefixMatches: ["admin/player-operations", "admin/character-achievements", "admin/mail-parcels", "admin/inventory-keyring"],
           navs: [
             {
               title: "Characters",
@@ -569,6 +583,13 @@ export default {
               title: "Accounts",
               to: ROUTE.ADMIN_PLAYER_OPERATIONS + "?mode=accounts",
               icon: "fa fa-id-card mr-1",
+              isNew: true,
+              isAlpha: true
+            },
+            {
+              title: "Character Achievements",
+              to: ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS,
+              icon: "ra ra-trophy mr-1",
               isNew: true,
               isAlpha: true
             },
@@ -916,7 +937,7 @@ export default {
         [this.botNav],
         [this.itemNav],
         [this.npcNav],
-        [this.worldDataNav],
+        [this.permittedWorldDataNav],
         [this.viewerNav],
         [this.spireApiNav],
         [this.componentNavs],
@@ -1036,9 +1057,10 @@ export default {
     async handleConnectionChange() {
       // Stop displaying the previous connection's tools while the new ACL loads.
       serverAdminAccess.grants = null
+      setAchievementConnection(null, false, false)
       await refreshServerAdminAccess()
       if (this.isInAdmin() && !canAccessAdminRoute(this.$route.path)) {
-        this.$router.replace(serverAdminLandingRoute() || '/').catch(() => {})
+        this.$router.replace(await resolveServerAdminLandingRoute() || '/').catch(() => {})
       }
     },
     handleAppEnvLoaded() {
@@ -1087,6 +1109,9 @@ export default {
     }
   },
   watch: {
+    permittedWorldDataNav() {
+      this.parseNinjaKeys()
+    },
     permittedAdminNavs() {
       this.parseNinjaKeys()
     },

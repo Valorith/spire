@@ -13,12 +13,20 @@ on:
       - 'frontend/src/views/admin/components/ServerProcessButtonComponent.vue'
       - 'frontend/src/app/api/spire-api.ts'
       - 'frontend/src/app/user/server-admin-access.ts'
+      - 'frontend/src/app/achievement-schema.ts'
+      - 'frontend/src/app/achievements.ts'
+      - 'frontend/src/assets/css/achievement-editor.css'
+      - 'frontend/src/views/achievements/**'
+      - 'frontend/src/views/admin/character-achievements/**'
       - 'frontend/src/components/layout/Navbar.vue'
       - 'frontend/src/router.ts'
       - 'frontend/src/routes.ts'
       - 'tests/restart-schedules.spec.ts'
       - 'tests/server-admin-access.spec.ts'
       - 'tests/admin-header-layout.spec.ts'
+      - 'tests/hold-achievement-request.ts'
+      - 'tests/achievement-editor.spec.ts'
+      - 'tests/character-achievement-editor.spec.ts'
   workflow_dispatch:
 
 permissions:
@@ -31,7 +39,8 @@ concurrency:
 jobs:
   browser:
     name: Restart schedules and permissions
-    runs-on: ubuntu-latest
+    # Playwright 1.56 ships Chromium builds for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       NODE_OPTIONS: --openssl-legacy-provider
@@ -67,8 +76,11 @@ jobs:
           done
           cat "$RUNNER_TEMP/restart-schedules-ui.log"
           exit 1
-      - name: Test schedules, permissions, and shared layout
-        run: npx playwright test tests/restart-schedules.spec.ts tests/server-admin-access.spec.ts tests/admin-header-layout.spec.ts --reporter=line
+      - name: Test schedules, permissions, achievements, and shared layout
+        run: >-
+          npx playwright test tests/restart-schedules.spec.ts tests/server-admin-access.spec.ts
+          tests/admin-header-layout.spec.ts tests/achievement-editor.spec.ts
+          tests/character-achievement-editor.spec.ts --reporter=line
       - name: Save browser results
         if: always()
         uses: actions/upload-artifact@v4

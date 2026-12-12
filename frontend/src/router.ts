@@ -6,7 +6,7 @@ import {AppEnv} from "@/app/env/app-env";
 import {EventBus} from "@/app/event-bus/event-bus";
 import qs from "qs";
 import {scrollToHash} from "@/app/utility/scrollToTarget";
-import {canAccessAdminRoute, refreshServerAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
+import {canAccessAdminRoute, refreshServerAdminAccess, resolveServerAdminLandingRoute} from "@/app/user/server-admin-access";
 
 Vue.use(Router)
 
@@ -199,6 +199,11 @@ const router = new Router({
           meta: {title: "Content Flag Editor"},
         },
         {
+          path: ROUTE.ACHIEVEMENTS,
+          component: () => import('./views/achievements/AchievementEditor.vue'),
+          meta: {title: "Achievement Editor"},
+        },
+        {
           path: ROUTE.DATA_BUCKETS,
           component: () => import('./views/data-buckets/DataBucketEditor.vue'),
           meta: {title: "Data Buckets"},
@@ -382,6 +387,11 @@ const router = new Router({
           meta: {title: "Player Operations"},
         },
         {
+          path: 'character-achievements',
+          component: () => import('./views/admin/character-achievements/CharacterAchievementEditor.vue'),
+          meta: {title: "Character Achievements"},
+        },
+        {
           path: 'player-support',
           component: () => import('./views/admin/player-support/PlayerSupport.vue'),
           meta: {title: "Player Support"},
@@ -553,7 +563,7 @@ router.beforeEach(async (to, from, next) => {
   // Vue Router matches paths case-insensitively; use the matched route record
   // so differently cased URLs cannot bypass the admin boundary.
   if (to.matched.some(route => route.path === ROUTE.ADMIN_ROOT) && !canAccessAdminRoute(to.path)) {
-    next({ path: serverAdminLandingRoute() || '/', replace: true });
+    next({ path: await resolveServerAdminLandingRoute() || '/', replace: true });
     return;
   }
 

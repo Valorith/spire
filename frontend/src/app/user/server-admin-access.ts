@@ -1,5 +1,6 @@
 import Vue from 'vue'
 import { SpireApi } from '@/app/api/spire-api'
+import { achievementAccess, setAchievementConnection, waitForCharacterSchema } from '@/app/achievement-schema'
 import { AppEnv } from '@/app/env/app-env'
 import UserContext from '@/app/user/UserContext'
 import { ROUTE } from '@/routes'
@@ -33,7 +34,12 @@ export async function refreshServerAdminAccess (): Promise<void> {
   const version = ++refreshVersion
   const publish = (grants: PermissionSnapshot | null) => {
     // A slower response from a previous navigation must not replace newer grants.
-    if (version === refreshVersion) serverAdminAccess.grants = grants
+    if (version !== refreshVersion) return
+    serverAdminAccess.grants = grants
+    const ready = Boolean(grants && AppEnv.isSpireInitialized())
+    setAchievementConnection(grants ? grants.connection_id : null,
+      ready && canReadAdminApi('achievement-editor'),
+      ready && canReadAdminApi('character-achievement-editor'))
   }
   try {
     if (typeof AppEnv.getEnv() === 'undefined') await AppEnv.init()
@@ -96,6 +102,7 @@ export const serverAdminTools: AdminTool[] = [
   { path: ROUTE.ADMIN_PLAYERS_ONLINE, read: ['eqemuserver/client-list'] },
   { path: ROUTE.ADMIN_PLAYER_OPERATIONS, read: ['player-operations'] },
   { path: ROUTE.ADMIN_PLAYER_SUPPORT, read: ['player-support'] },
+  { path: ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS, read: ['character-achievement-editor'] },
   { path: ROUTE.ADMIN_MAIL_PARCELS, read: ['mail-parcels-editor'] },
   { path: ROUTE.ADMIN_INVENTORY_KEYRING, read: ['inventory-keyring'] },
   { path: ROUTE.ADMIN_CHAT_ADMINISTRATION, read: ['chat-administration'] },
@@ -129,8 +136,16 @@ export function canAccessAdminRoute (url: string): boolean {
 
 export function serverAdminLandingRoute (): string | null {
   if (canAccessAdminRoute(ROUTE.ADMIN_ROOT)) return ROUTE.ADMIN_ROOT
-  const tool = serverAdminTools.find(tool => canAccessAdminRoute(tool.path))
+  const tool = serverAdminTools.find(tool => canAccessAdminRoute(tool.path) &&
+    (tool.path !== ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS || achievementAccess.character))
   return tool ? tool.path : null
+}
+
+export async function resolveServerAdminLandingRoute (): Promise<string | null> {
+  const landing = serverAdminLandingRoute()
+  if (landing || !canAccessAdminRoute(ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS)) return landing
+  await waitForCharacterSchema()
+  return serverAdminLandingRoute()
 }
 
 export function canAccessServerAdmin (): boolean {
