@@ -298,3 +298,36 @@ func TestSpireApplicationUpdateIsRegisteredAsManualResource(t *testing.T) {
 		t.Fatalf("Spire Application Update resource = %#v, want [app/update]", prefixes)
 	}
 }
+
+func TestAchievementEditorGrantsDoNotOverlap(t *testing.T) {
+	// The character route contains the authoring resource name. Ensure a
+	// grant for one editor cannot read or mutate anything in the other.
+	e := echo.New()
+	cache := gocache.New(gocache.NoExpiration, 0)
+	service := &Service{cache: cache}
+	resources := service.RegisterManualResources()
+	user := models.User{ID: 2}
+	for _, grant := range []string{"Achievement Editor", "Character Achievements"} {
+		for _, write := range []bool{false, true} {
+			cache.Set("user-permissions-2", userPermissions{connectionID: 1, permissions: []Resource{{
+				RouteMatchPrefixes: resources[grant], CanRead: true, CanWrite: write,
+			}}}, gocache.NoExpiration)
+			for _, tc := range []struct{ editor, method, path string }{
+				{"Achievement Editor", http.MethodGet, "/achievement-editor/schema"},
+				{"Achievement Editor", http.MethodPut, "/achievement-editor/definition"},
+				{"Achievement Editor", http.MethodPatch, "/achievement-editor/category/1"},
+				{"Achievement Editor", http.MethodDelete, "/achievement-editor/definition/1"},
+				{"Character Achievements", http.MethodGet, "/character-achievement-editor/character/19"},
+				{"Character Achievements", http.MethodGet, "/character-achievement-editor/character/19/audit"},
+				{"Character Achievements", http.MethodPatch, "/character-achievement-editor/character/19/reset"},
+				{"Character Achievements", http.MethodDelete, "/character-achievement-editor/character/19/update"},
+			} {
+				c := e.NewContext(httptest.NewRequest(tc.method, "/api/v1"+tc.path, nil), httptest.NewRecorder())
+				want := tc.editor == grant && (tc.method == http.MethodGet || write)
+				if got := service.CanAccessResource(c, user, 1); got != want {
+					t.Errorf("grant=%q write=%t, %s %s: got %t, want %t", grant, write, tc.method, tc.path, got, want)
+				}
+			}
+		}
+	}
+}
