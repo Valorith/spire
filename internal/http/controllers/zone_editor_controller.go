@@ -80,7 +80,7 @@ func (z *ZoneEditorController) authorizedDatabase(c echo.Context, duplicate bool
 type zoneEdit struct {
 	resources   []string
 	readOnly    []string
-	apply       func(*gorm.DB, pathRevisions) (any, error)
+	apply       func(*gorm.DB, *database.PathRevisions) (any, error)
 	description string
 }
 
@@ -147,7 +147,7 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 			return operationalEditorConflict("Editing requires transactional tables: %s", strings.Join(tables, ", "))
 		}
 		var editErr error
-		result, editErr = edit.apply(tx, z.pathRevisions(db, tx, conn.ServerDatabaseConnectionId))
+		result, editErr = edit.apply(tx, z.db.PathRevisions(db, tx))
 		return editErr
 	}
 	// Two different empty groups may occupy the same InnoDB index gap.

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -25,7 +26,7 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 	return zoneEdit{
 		resources: []string{"spawngroup", "spawn_2", "spawnentry"}, readOnly: []string{"npc_type"},
 		description: fmt.Sprintf("Created spawn for NPC %d in %s, group %s", in.NPCID, in.Spawn.Zone.String, in.Name),
-		apply: func(tx *gorm.DB, _ pathRevisions) (any, error) {
+		apply: func(tx *gorm.DB, _ *database.PathRevisions) (any, error) {
 			if err := requireNPC(tx, in.NPCID); err != nil {
 				return nil, err
 			}
@@ -114,7 +115,7 @@ func parseEntryEdit(c echo.Context) (zoneEdit, error) {
 	}
 	return zoneEdit{
 		resources: []string{"spawnentry"}, readOnly: readOnly, description: fmt.Sprintf("Edited entries in spawn group %d", in.GroupID),
-		apply: func(tx *gorm.DB, _ pathRevisions) (any, error) {
+		apply: func(tx *gorm.DB, _ *database.PathRevisions) (any, error) {
 			// Lock shared NPCs in the same order as spawn creation and before
 			// taking any entry range locks, even for an empty group.
 			for _, id := range added {

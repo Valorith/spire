@@ -164,7 +164,11 @@ func (e *{{.EntityName}}Controller) update{{.EntityName}}(c echo.Context) error 
 
 	// save top-level using only changes
 	diff := database.ResultDifference(result, request)
+{{- if eq .EntityName "GridEntry" }}
+	err = e.db.UpdateGridEntries(query.Session(&gorm.Session{FullSaveAssociations: false, Context: c.Request().Context()}), diff)
+{{- else }}
 	err = query.Session(&gorm.Session{FullSaveAssociations: false}).Updates(diff).Error
+{{- end }}
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": fmt.Sprintf("Error updating entity [%v]", err.Error())})
 	}
@@ -216,8 +220,11 @@ func (e *{{.EntityName}}Controller) create{{.EntityName}}(c echo.Context) error 
 	if c.QueryParam("save_associations") != "true" {
 		db = db.Omit(clause.Associations)
 	}
-
+{{ if eq .EntityName "GridEntry" }}
+	err := e.db.CreateGridEntry(db.WithContext(c.Request().Context()), gridEntry)
+{{- else }}
 	err := db.Create(&{{.EntityNameCamel}}).Error
+{{- end }}
 	if err != nil {
 		return c.JSON(
 			http.StatusInternalServerError,
@@ -278,8 +285,11 @@ func (e *{{.EntityName}}Controller) delete{{.EntityName}}(c echo.Context) error 
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
 	}
-
+{{ if eq .EntityName "GridEntry" }}
+	err = e.db.DeleteGridEntries(query.WithContext(c.Request().Context()).Limit(10000))
+{{- else }}
 	err = query.Limit(10000).Delete(&result).Error
+{{- end }}
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": "Error deleting entity"})
 	}

@@ -1,0 +1,284 @@
+package controllers
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/EQEmuTools/spire/internal/auditlog"
+	"github.com/EQEmuTools/spire/internal/database"
+	"github.com/EQEmuTools/spire/internal/http/crudcontrollers"
+	"github.com/EQEmuTools/spire/internal/http/request"
+	"github.com/EQEmuTools/spire/internal/models"
+	"github.com/EQEmuTools/spire/internal/permissions"
+	"github.com/gertd/go-pluralize"
+	"github.com/labstack/echo/v4"
+	gocache "github.com/patrickmn/go-cache"
+	"gorm.io/gorm"
+)
+
+type waypointSnapshot struct {
+	Revision string
+	Points   []models.GridEntry
+}
+
+func seedEditorPath(t *testing.T, content, spire *gorm.DB) {
+	t.Helper()
+	if err := spire.Migrator().CreateTable(&database.SagePathRevision{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"CREATE TABLE grid (id INT, zoneid INT, PRIMARY KEY(id,zoneid)) ENGINE=InnoDB",
+		"CREATE TABLE grid_entries (gridid INT, zoneid INT, number INT, x FLOAT, y FLOAT, z FLOAT, heading FLOAT, pause INT, centerpoint TINYINT, PRIMARY KEY(gridid,zoneid,number)) ENGINE=InnoDB",
+		"INSERT INTO grid VALUES (1,36),(1,37),(2,36)",
+		"INSERT INTO grid_entries VALUES (1,36,1,5,10,0,-1,3,0),(1,37,1,5,10,0,-1,3,0),(2,36,1,5,10,0,-1,3,0)",
+	} {
+		if err := content.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func pathRequest(t *testing.T, e *echo.Echo, method, path string, body any, want int) []byte {
+	t.Helper()
+	input, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := sendEditorRequest(e, method, path, input)
+	if rec.Code != want {
+		t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+	}
+	return rec.Body.Bytes()
+}
+
+func getSnapshot(t *testing.T, e *echo.Echo, path string) waypointSnapshot {
+	t.Helper()
+	var current waypointSnapshot
+	body := pathRequest(t, e, http.MethodGet, path, nil, 200)
+	if err := json.Unmarshal(body, &current); err != nil || current.Revision == "" || current.Points == nil {
+		t.Fatalf("invalid path snapshot: %s, %v", body, err)
+	}
+	return current
+}
+
+func (s waypointSnapshot) move() echo.Map {
+	return echo.Map{"expected": echo.Map{"zoneid": 36, "number": 1, "x": 5}, "expected_path": s.Points, "revision": s.Revision, "changes": echo.Map{"x": 9}}
+}
+
+func TestZoneEditorPathAliases(t *testing.T) {
+	f := newEditorConnections(t)
+	seedEditorPath(t, f.content, f.spire)
+	for _, sql := range []string{
+		"ALTER TABLE zone ADD zoneidnumber INT DEFAULT 36, ADD short_name VARCHAR(32) DEFAULT 'befallen'",
+		"CREATE TABLE spawn2 (id INT PRIMARY KEY, zone VARCHAR(32), pathgrid INT) ENGINE=InnoDB",
+		"INSERT INTO spawn2 VALUES (1,'befallen',1)",
+	} {
+		if err := f.content.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := permissions.NewService(f.resolver, f.cache, nil, pluralize.NewClient())
+	z := NewZoneEditorController(f.resolver, service, auditlog.NewUserEvent(f.resolver, f.cache))
+	schema := f.content.Migrator().CurrentDatabase()
+	server := func(id uint) *echo.Echo {
+		e := echo.New()
+		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c echo.Context) error {
+				f.activate(id, schema)
+				c.Set("user", f.user)
+				request.SetAuthorizedConnectionID(c, id)
+				return next(c)
+			}
+		})
+		e.GET("/:resource/:id", z.readPath)
+		e.PATCH("/:resource/:id", z.mutate)
+		e.POST("/:resource", z.mutate)
+		return e
+	}
+	for _, id := range []uint{17, 18} {
+		db := f.resolver.BoundDatabase(models.GridEntry{}, f.user, f.activate(id, schema))
+		if db == nil {
+			t.Fatal("cannot open content alias")
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pool.Close() })
+	}
+	a, b := server(17), server(18)
+	const path = "/grid_entry/1?zoneid=36"
+	before := getSnapshot(t, b, path)
+	current := getSnapshot(t, a, path)
+	removed := pathRequest(t, a, http.MethodPost, "/grid_entry", pathEdit{
+		Action: "delete", ZoneID: 36, GridID: 1, Number: 1, Expected: current.Points, Revision: current.Revision,
+	}, 200)
+	empty := getSnapshot(t, a, path)
+	var deleted waypointSnapshot
+	if err := json.Unmarshal(removed, &deleted); err != nil || deleted.Points == nil || len(deleted.Points) != 0 || !reflect.DeepEqual(deleted, empty) {
+		t.Fatalf("delete and reopen must return the same empty array and revision: %s, %+v, %v", removed, empty, err)
+	}
+	pathRequest(t, a, http.MethodPost, "/grid_entry", pathEdit{
+		Action: "add", ZoneID: 36, GridID: 1, SpawnID: 1, Point: &current.Points[0], Expected: empty.Points, Revision: empty.Revision,
+	}, 200)
+	after := getSnapshot(t, b, path)
+	if !reflect.DeepEqual(after.Points, before.Points) {
+		t.Fatal("expected identical replacement")
+	}
+	pathRequest(t, b, http.MethodPatch, "/grid_entry/1", before.move(), 409)
+	if before.Revision != current.Revision || after.Revision == before.Revision || after.Revision != getSnapshot(t, a, path).Revision {
+		t.Fatal("connections to the same content path disagreed on its revision")
+	}
+	// A matching database identity must not confer another connection's grants.
+	pathRequest(t, server(19), http.MethodGet, path, nil, 403)
+	pathRequest(t, server(19), http.MethodPatch, "/grid_entry/1", after.move(), 403)
+	pathRequest(t, b, http.MethodPatch, "/grid_entry/1", after.move(), 200)
+	var ids []uint
+	if err := f.spire.Model(&models.UserEventLog{}).Order("id").Pluck("server_database_connection_id", &ids).Error; err != nil || !reflect.DeepEqual(ids, []uint{17, 17, 18}) {
+		t.Fatalf("unexpected audit connections: %v, %v", ids, err)
+	}
+}
+
+func gridCRUDServer(db, spire *gorm.DB) *echo.Echo {
+	resolver := database.NewResolver(database.NewConnections(spire, db, nil), nil, nil, nil)
+	e := editorServer(resolver)
+	crud := crudcontrollers.NewGridEntryController(resolver, auditlog.NewUserEvent(resolver, gocache.New(gocache.NoExpiration, 0)))
+	for _, route := range crud.Routes() {
+		e.Add(route.Method(), "/crud/"+route.Route(), route.Handler())
+	}
+	return e
+}
+
+func TestZoneEditorPathCRUDReplacement(t *testing.T) {
+	db := zoneTestDatabase(t)
+	seedEditorPath(t, db, db)
+	e := gridCRUDServer(db, db)
+	const path = "/grid_entry/1?zoneid=36"
+	const entry = "/crud/grid_entry/1?zoneid=36&number=1"
+	before := getSnapshot(t, e, path)
+	other := getSnapshot(t, e, "/grid_entry/1?zoneid=37")
+	pathRequest(t, e, http.MethodDelete, entry, nil, 200)
+	empty := getSnapshot(t, e, path)
+	if empty.Revision == before.Revision || len(empty.Points) != 0 {
+		t.Fatal("CRUD delete did not invalidate the original path")
+	}
+	pathRequest(t, e, http.MethodPut, "/crud/grid_entry", before.Points[0], 200)
+	current := getSnapshot(t, e, path)
+	if !reflect.DeepEqual(before.Points, current.Points) {
+		t.Fatal("expected identical replacement")
+	}
+	pathRequest(t, e, http.MethodPatch, "/grid_entry/1", before.move(), 409)
+	if before.Revision == current.Revision || empty.Revision == current.Revision || getSnapshot(t, e, "/grid_entry/1?zoneid=37").Revision != other.Revision {
+		t.Fatal("replacement did not invalidate only the affected path")
+	}
+	changed := current.Points[0]
+	changed.Pause = 42
+	pathRequest(t, e, http.MethodPatch, entry, changed, 200)
+	pathRequest(t, e, http.MethodPatch, "/grid_entry/1", current.move(), 200)
+	merged := getSnapshot(t, e, path)
+	if merged.Points[0].X != 9 || merged.Points[0].Pause != 42 || merged.Revision != current.Revision {
+		t.Fatalf("unexpected merge: %+v", merged)
+	}
+}
+
+func TestZoneEditorPathCRUDMovesAndFilteredDelete(t *testing.T) {
+	db, spire := zoneTestDatabase(t), zoneTestDatabase(t)
+	seedEditorPath(t, db, spire)
+	e := gridCRUDServer(db, spire)
+	const first = "/grid_entry/1?zoneid=36"
+	const second = "/grid_entry/2?zoneid=36"
+	const other = "/grid_entry/1?zoneid=37"
+	read := func(path string) waypointSnapshot { return getSnapshot(t, e, path) }
+	a, b, c := read(first), read(second), read(other)
+	moved := a.Points[0]
+	moved.Number = 2
+	pathRequest(t, e, http.MethodPatch, "/crud/grid_entry/1?zoneid=36&number=1", moved, 200)
+	next := read(first)
+	if next.Revision == a.Revision || next.Points[0] != moved {
+		t.Fatalf("renumbered waypoint kept its old revision: %+v", next)
+	}
+	moved.Gridid = 2
+	pathRequest(t, e, http.MethodPatch, "/crud/grid_entry/1?zoneid=36&number=2", moved, 200)
+	a, changed := read(first), read(second)
+	if len(a.Points) != 0 || a.Revision == next.Revision || b.Revision == changed.Revision ||
+		len(changed.Points) != 2 || changed.Points[1] != moved || !reflect.DeepEqual(read(other), c) {
+		t.Fatalf("grid transfer affected the wrong paths: %+v %+v", a, changed)
+	}
+	moved.Gridid, moved.Zoneid = 1, 37
+	pathRequest(t, e, http.MethodPatch, "/crud/grid_entry/2?zoneid=36&number=2", moved, 200)
+	b, transferred := read(second), read(other)
+	if len(b.Points) != 1 || b.Revision == changed.Revision || transferred.Revision == c.Revision ||
+		len(transferred.Points) != 2 || transferred.Points[1] != moved {
+		t.Fatalf("zone transfer affected the wrong paths: %+v %+v", b, transferred)
+	}
+	pathRequest(t, e, http.MethodPut, "/crud/grid_entry", next.Points[0], 200)
+	before := read(first)
+	// A grid ID without a zone can span several paths, but only rows
+	// matching the original number filter may be removed.
+	pathRequest(t, e, http.MethodDelete, "/crud/grid_entry/1?where=number__2", nil, 200)
+	after, remaining := read(first), read(other)
+	if after.Revision == before.Revision || len(after.Points) != 0 ||
+		remaining.Revision == transferred.Revision || !reflect.DeepEqual(remaining.Points, c.Points) ||
+		!reflect.DeepEqual(read(second), b) {
+		t.Fatalf("filtered delete missed a revision or changed unrelated data: %+v %+v", after, remaining)
+	}
+}
+
+func TestZoneEditorPathCRUDRechecksFilteredDelete(t *testing.T) {
+	db := zoneTestDatabase(t)
+	seedEditorPath(t, db, db)
+	e := gridCRUDServer(db, db)
+	const first = "/grid_entry/1?zoneid=36"
+	const other = "/grid_entry/1?zoneid=37"
+	before, concurrent := getSnapshot(t, e, first), getSnapshot(t, e, other)
+	// After discovering the candidate keys but before acquiring the grid
+	// locks, another connection changes one match and adds a new match.
+	var changed bool
+	if err := db.Callback().Query().After("gorm:query").Register("test:change_filter", func(tx *gorm.DB) {
+		if _, selecting := tx.Statement.Dest.(*[]models.GridEntry); !selecting || changed {
+			return
+		}
+		changed = true
+		for _, sql := range []string{
+			"UPDATE grid_entries SET pause=22 WHERE gridid=1 AND zoneid=37 AND number=1",
+			"INSERT INTO grid_entries VALUES (1,36,2,5,10,0,-1,3,0)",
+		} {
+			if err := db.Exec(sql).Error; err != nil {
+				tx.AddError(err)
+				return
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pathRequest(t, e, http.MethodDelete, "/crud/grid_entry/1?where=pause__3", nil, 500)
+	added := before.Points[0]
+	added.Number = 2
+	before.Points = append(before.Points, added)
+	concurrent.Points[0].Pause = 22
+	if !changed || !reflect.DeepEqual(getSnapshot(t, e, first), before) || !reflect.DeepEqual(getSnapshot(t, e, other), concurrent) {
+		t.Fatal("filtered delete failed to preserve the other connection's changes or rolled back only part of the delete")
+	}
+}
+
+func TestZoneEditorPathCRUDFailedRevisionRollsBack(t *testing.T) {
+	db, spire := zoneTestDatabase(t), zoneTestDatabase(t)
+	seedEditorPath(t, db, spire)
+	e := gridCRUDServer(db, spire)
+	const path = "/grid_entry/1?zoneid=36"
+	const entry = "/crud/grid_entry/1?zoneid=36&number=1"
+	before := getSnapshot(t, e, path)
+	if err := spire.Exec("CREATE TRIGGER fail_path BEFORE INSERT ON spire_sage_path_revisions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='unavailable'").Error; err != nil {
+		t.Fatal(err)
+	}
+	added := before.Points[0]
+	added.Number = 2
+	pathRequest(t, e, http.MethodPut, "/crud/grid_entry", added, 500)
+	pathRequest(t, e, http.MethodPatch, entry, added, 500)
+	pathRequest(t, e, http.MethodDelete, entry, nil, 500)
+	if after := getSnapshot(t, e, path); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a failed revision write modified content: %+v", after)
+	}
+}

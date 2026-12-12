@@ -118,7 +118,16 @@ func TestZoneEditorAuditUsesTheCommittedConnection(t *testing.T) {
 	}
 }
 
-func TestZoneEditorHandlerKeepsAuditWithBoundWrite(t *testing.T) {
+type editorConnections struct {
+	spire, content *gorm.DB
+	resolver       *database.Resolver
+	cache          *gocache.Cache
+	user           models.User
+	activate       func(uint, string) models.UserServerDatabaseConnection
+}
+
+func newEditorConnections(t *testing.T) editorConnections {
+	t.Helper()
 	t.Setenv("DISCORD_MONITOR_URL", "")
 	spire, content := zoneTestDatabase(t), zoneTestDatabase(t)
 	cfg, err := mysql.ParseDSN(os.Getenv("SPIRE_ZONE_COPY_TEST_DSN"))
@@ -164,7 +173,12 @@ func TestZoneEditorHandlerKeepsAuditWithBoundWrite(t *testing.T) {
 		cache.Set("active-user-db-connection-2", conn, gocache.NoExpiration)
 		return conn
 	}
-	bound := resolver.BoundDatabase(models.Zone{}, user, activate(17, content.Migrator().CurrentDatabase()))
+	return editorConnections{spire, content, resolver, cache, user, activate}
+}
+
+func TestZoneEditorHandlerKeepsAuditWithBoundWrite(t *testing.T) {
+	f := newEditorConnections(t)
+	bound := f.resolver.BoundDatabase(models.Zone{}, f.user, f.activate(17, f.content.Migrator().CurrentDatabase()))
 	if bound == nil {
 		t.Fatal("could not bind the test connection")
 	}
@@ -174,33 +188,33 @@ func TestZoneEditorHandlerKeepsAuditWithBoundWrite(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pool.Close() })
 	// Switch immediately after the real UPDATE, before mutate logs its event.
-	other := spire.Migrator().CurrentDatabase()
+	other := f.spire.Migrator().CurrentDatabase()
 	if err := bound.Callback().Update().After("gorm:update").Register("test:switch", func(*gorm.DB) {
-		activate(18, other)
+		f.activate(18, other)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	service := permissions.NewService(resolver, cache, nil, pluralize.NewClient())
-	z := NewZoneEditorController(resolver, service, auditlog.NewUserEvent(resolver, cache))
+	service := permissions.NewService(f.resolver, f.cache, nil, pluralize.NewClient())
+	z := NewZoneEditorController(f.resolver, service, auditlog.NewUserEvent(f.resolver, f.cache))
 	e := echo.New()
 	e.PATCH("/:resource/:id", func(c echo.Context) error {
-		c.Set("user", user)
+		c.Set("user", f.user)
 		request.SetAuthorizedConnectionID(c, 17)
 		return z.mutate(c)
 	})
 	rec := sendEditorRequest(e, http.MethodPatch, "/zone/1", []byte(`{"expected":{"safe_x":10},"changes":{"safe_x":42}}`))
-	if rec.Code != 200 || resolver.GetUserConnection(user).ServerDatabaseConnectionId != 18 {
+	if rec.Code != 200 || f.resolver.GetUserConnection(f.user).ServerDatabaseConnectionId != 18 {
 		t.Fatalf("edit failed or connection did not switch: %d %s", rec.Code, rec.Body)
 	}
-	for db, want := range map[*gorm.DB]int{content: 42, spire: 10} {
+	for db, want := range map[*gorm.DB]int{f.content: 42, f.spire: 10} {
 		var x int
 		if err := db.Raw("SELECT safe_x FROM zone WHERE id=1").Scan(&x).Error; err != nil || x != want {
 			t.Fatalf("misdirected write: got %d, want %d, %v", x, want, err)
 		}
 	}
 	var logs []models.UserEventLog
-	if err := spire.Find(&logs).Error; err != nil || len(logs) != 1 || logs[0].ServerDatabaseConnectionId != 17 ||
-		logs[0].UserId != user.ID || logs[0].EventName != "ZONE_EDIT" || !strings.Contains(logs[0].Data, "safe_x") {
+	if err := f.spire.Find(&logs).Error; err != nil || len(logs) != 1 || logs[0].ServerDatabaseConnectionId != 17 ||
+		logs[0].UserId != f.user.ID || logs[0].EventName != "ZONE_EDIT" || !strings.Contains(logs[0].Data, "safe_x") {
 		t.Fatalf("misdirected audit event: %+v, %v", logs, err)
 	}
 }
@@ -363,13 +377,22 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 		t.Fatal("new handler did not load the committed path and revision")
 	}
 	remove(409)
+	resolver := database.NewResolver(database.NewConnections(spire, content, nil), nil, nil, nil)
 	for _, scope := range []struct {
-		connection uint
+		db         *gorm.DB
 		zone, grid int
-	}{{1, 36, 1}, {0, 37, 1}, {0, 36, 2}} {
-		other := pathRevisions{store: spire, connection: scope.connection}
-		if revision, err := other.current(scope.zone, scope.grid); err != nil || revision == current.Revision || revision == before.Revision {
-			t.Fatalf("path revision escaped its scope: %s, %v", revision, err)
+	}{{spire, 36, 1}, {content, 37, 1}, {content, 36, 2}} {
+		var revision string
+		err := scope.db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			revision, err = resolver.PathRevisions(scope.db, tx).Current(scope.zone, scope.grid)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if revision == current.Revision || revision == before.Revision {
+			t.Fatalf("path revision escaped its scope: %s", revision)
 		}
 	}
 }
@@ -512,6 +535,15 @@ func TestZoneEditorIntegration(t *testing.T) {
 	patch("/zone_point/1", echo.Map{"zone": "befallen", "number": 3}, echo.Map{"number": 8}, 409, nil)
 	check("SELECT COUNT(*) FROM zone_points WHERE zone='other' AND number=3", 1)
 	check("SELECT COUNT(*) FROM zone_points WHERE zone='befallen' AND number=9", 1)
+	// An explicit move can repair a dangling zone name. The destination
+	// and number must still be valid and the locked point must match.
+	exec("INSERT INTO zone_points(id,zone,number,version,target_zone_id) VALUES (51,'gone',77,0,36)")
+	patch("/zone_point/51", echo.Map{"zone": "gone"}, echo.Map{"zone": "missing"}, 409, nil)
+	patch("/zone_point/51", echo.Map{"number": 77}, echo.Map{"number": 78}, 409, nil)
+	patch("/zone_point/51", echo.Map{"zone": "gone", "number": 77}, echo.Map{"zone": "befallen", "number": 9}, 409, nil)
+	patch("/zone_point/51", echo.Map{"zone": "gone"}, echo.Map{"zone": "befallen"}, 200, nil)
+	patch("/zone_point/51", echo.Map{"zone": "gone"}, echo.Map{"zone": "other"}, 409, nil)
+	check("SELECT COUNT(*) FROM zone_points WHERE id=51 AND zone='befallen' AND number=77", 1)
 
 	// A failure in the last statement must undo even the generated IDs' rows.
 	spawn := echo.Map{"zone": "befallen", "x": 17, "y": 8, "z": -2, "respawntime": 1200}

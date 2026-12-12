@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"github.com/volatiletech/null/v8"
@@ -151,7 +152,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 	}
 	return zoneEdit{
 		resources: []string{resource}, readOnly: readOnly, description: description,
-		apply: func(tx *gorm.DB, revisions pathRevisions) (any, error) {
+		apply: func(tx *gorm.DB, revisions *database.PathRevisions) (any, error) {
 			model := editorTable(resource)
 			query := func() *gorm.DB { return tx.Table(model.TableName()).Where(keyFields) }
 			if resource == "grid_entry" {
@@ -159,7 +160,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 				if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", id, zoneID).Take(&models.Grid{}).Error; err != nil {
 					return nil, err
 				}
-				if err := revisions.check(zoneID, id, in.Revision); err != nil {
+				if err := checkPathRevision(revisions, zoneID, id, in.Revision); err != nil {
 					return nil, err
 				}
 				if _, err := lockPath(tx, id, zoneID, in.ExpectedPath, &number); err != nil {
@@ -179,11 +180,11 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 					}
 					source = original.Zone
 				}
-				zones := []string{source.String}
-				if target, moving := changes["zone"].(null.String); moving && target.String != source.String {
-					zones = append(zones, target.String)
+				destination := source.String
+				if target, moving := changes["zone"].(null.String); moving {
+					destination = target.String
 				}
-				if err := lockPointZones(tx, zones...); err != nil {
+				if err := lockPointZones(tx, source.String, destination); err != nil {
 					return nil, err
 				}
 			}
@@ -247,7 +248,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 
 // Creation and renumbering always lock the source zones before any points.
 // Opposing moves between zones must acquire the same locks in the same order.
-func lockPointZones(tx *gorm.DB, zones ...string) error {
+func lockPointZones(tx *gorm.DB, source, destination string) error {
 	// Resolve names using the table's collation. Case variants may refer
 	// to the same zone or to distinct zones. Lock by the actual primary
 	// keys, then recheck each name to catch a concurrent rename or delete.
@@ -255,13 +256,21 @@ func lockPointZones(tx *gorm.DB, zones ...string) error {
 		id   int
 		name string
 	}
-	keys := make([]zoneKey, len(zones))
-	for i, zone := range zones {
-		keys[i].name = zone
-		if err := tx.Raw("SELECT id FROM zone WHERE short_name=? ORDER BY id LIMIT 1", zone).Scan(&keys[i].id).Error; err != nil {
+	// Only an explicit move may repair an orphan. Creation and number
+	// changes still require the point's proposed zone to exist.
+	zones := []string{destination}
+	if source != "" && source != destination {
+		zones = append(zones, source)
+	}
+	keys := make([]zoneKey, 0, len(zones))
+	for _, zone := range zones {
+		key := zoneKey{name: zone}
+		if err := tx.Raw("SELECT id FROM zone WHERE short_name=? ORDER BY id LIMIT 1", zone).Scan(&key.id).Error; err != nil {
 			return err
 		}
-		if keys[i].id == 0 {
+		if key.id != 0 {
+			keys = append(keys, key)
+		} else if zone == destination {
 			return operationalEditorConflict("Zone no longer exists")
 		}
 	}
@@ -297,9 +306,9 @@ func parseZonePointCreation(c echo.Context) (zoneEdit, error) {
 		return zoneEdit{}, errors.New("Invalid zone point")
 	}
 	return zoneEdit{resources: []string{"zone_point"}, readOnly: []string{"zone"}, description: fmt.Sprintf("Created zone point %s #%d", draft.Zone.String, draft.Number),
-		apply: func(tx *gorm.DB, _ pathRevisions) (any, error) {
+		apply: func(tx *gorm.DB, _ *database.PathRevisions) (any, error) {
 			point := draft
-			if err := lockPointZones(tx, point.Zone.String); err != nil {
+			if err := lockPointZones(tx, "", point.Zone.String); err != nil {
 				return nil, err
 			}
 			if err := checkPointNumber(tx, &point); err != nil {

@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -62,7 +63,7 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 
 // The zone row serializes first-waypoint creation even when there are no
 // grids yet. An existing grid is always scoped by both parts of its key.
-func (in pathEdit) apply(tx *gorm.DB, revisions pathRevisions) (any, error) {
+func (in pathEdit) apply(tx *gorm.DB, revisions *database.PathRevisions) (any, error) {
 	var grid models.Grid
 	if in.Action == "add" {
 		var spawn models.Spawn2
@@ -93,7 +94,7 @@ func (in pathEdit) apply(tx *gorm.DB, revisions pathRevisions) (any, error) {
 		}
 	} else if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", in.GridID, in.ZoneID).Take(&grid).Error; err != nil {
 		return nil, err
-	} else if err := revisions.check(in.ZoneID, in.GridID, in.Revision); err != nil {
+	} else if err := checkPathRevision(revisions, in.ZoneID, in.GridID, in.Revision); err != nil {
 		return nil, err
 	}
 
@@ -138,12 +139,12 @@ func (in pathEdit) apply(tx *gorm.DB, revisions pathRevisions) (any, error) {
 			return nil, err
 		}
 	}
-	var updated []models.GridEntry
+	updated := []models.GridEntry{}
 	if err := tx.Where("gridid=? AND zoneid=?", in.GridID, in.ZoneID).Order("number").Find(&updated).Error; err != nil {
 		return nil, err
 	}
 	result["points"] = updated
-	revision, err := revisions.advance(in.ZoneID, in.GridID)
+	revision, err := revisions.Advance(in.ZoneID, in.GridID)
 	if err != nil {
 		return nil, err
 	}
