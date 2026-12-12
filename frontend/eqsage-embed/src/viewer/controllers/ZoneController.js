@@ -518,6 +518,7 @@ class ZoneController extends GameControllerChild {
     this.activeMeshEditCleanup?.(false);
     this.pickingRaycast = true;
 
+    const zoneMesh = this.scene.getMeshByName('zone');
     const originalPosition = mesh.position.clone();
     const originalScale = mesh.scaling.clone();
     const originalRotation = mesh.rotation.clone();
@@ -573,7 +574,9 @@ class ZoneController extends GameControllerChild {
       const pickResult = this.scene.pick(
         this.scene.pointerX,
         this.scene.pointerY,
-        (candidate) => candidate !== mesh && candidate.isPickable,
+        (candidate) => candidate === zoneMesh ||
+          (candidate !== mesh && candidate.isPickable &&
+            candidate.parent === this.objectContainer),
         false,
         this.CameraController.camera
       );
@@ -660,6 +663,7 @@ class ZoneController extends GameControllerChild {
 
     material.emissiveColor = new Color3(1, 1, 0);
     raycastMesh.material = material;
+    raycastMesh.isPickable = false;
     let chosenLocation = null;
 
     const tooltip = document.createElement('div');
@@ -672,7 +676,7 @@ class ZoneController extends GameControllerChild {
       const pickResult = this.scene.pick(
         this.scene.pointerX,
         this.scene.pointerY,
-        null,
+        (candidate) => candidate === zoneMesh,
         false,
         this.CameraController.camera,
         (p0, p1, p2, ray) => {
@@ -684,7 +688,15 @@ class ZoneController extends GameControllerChild {
       );
 
       // Check if the ray intersects with the specific mesh
-      if (pickResult.hit && pickResult.pickedMesh === zoneMesh) {
+      if (!pickResult.hit || !pickResult.pickedPoint) {
+        chosenLocation = null;
+        raycastMesh.isVisible = false;
+        tooltip.hidden = true;
+        return;
+      }
+      raycastMesh.isVisible = true;
+      tooltip.hidden = false;
+      if (pickResult.pickedMesh === zoneMesh) {
         // Perform actions based on the hit
         const hitPoint = pickResult.pickedPoint;
         raycastMesh.position.set(hitPoint.x, hitPoint.y + 5, hitPoint.z);
@@ -706,7 +718,7 @@ class ZoneController extends GameControllerChild {
       window.removeEventListener('keydown', keyHandler);
       this.canvas.removeEventListener('mousemove', mouseMove);
       zoneMesh.isPickable = originalZonePickable;
-      raycastMesh.dispose();
+      raycastMesh.dispose(false, true);
       pointLight.dispose();
       tooltip.remove();
       this.activeRaycastCleanup = null;
@@ -1214,6 +1226,7 @@ class ZoneController extends GameControllerChild {
           rootNode.checkCollisions = true;
           rootNode.scaling.z = rootNode.scaling.y = rootNode.scaling.x = scale;
           rootNode.metadata = {
+            placementIndex: idx,
             animated  : hasAnimations,
             zoneObject: true,
           };
@@ -1226,7 +1239,7 @@ class ZoneController extends GameControllerChild {
           // the cutoff, which is especially noticeable from the overview camera.
           rootNode.id = `${modelName}_${idx}`;
           if (!hasAnimations) {
-            rootNode.freezeWorldMatrix();
+            if (!options.editable) rootNode.freezeWorldMatrix();
           } else {
             setTimeout(() => {
               if (isCancelled() || isSceneDisposed(targetScene)) {

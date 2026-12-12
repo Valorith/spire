@@ -9,6 +9,7 @@ import {
   PREVIEW_MODEL_ALIASES,
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
+import { influencingBoneNames } from '../helpers/headSkinning';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
 import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
@@ -111,9 +112,9 @@ const previewAnimationDonorDisabled = () =>
 const PREVIEW_CHARACTER_HEAD_MATERIAL_PATTERN =
   /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const isPreviewHeadOrNeckRotationTarget = (name) =>
-  /^(?:he|head|hehead|head_point|ne|neck|neneck\d*)$/i.test(`${name ?? ''}`);
+  /^(?:he|head|hehead|head_head|head_point|ne|neck|neneck\d*|neck_neck\d*)$/i.test(`${name ?? ''}`);
 const hasSemanticPreviewHeadTarget = (names) =>
-  ['he', 'head', 'hehead'].some((name) => names.has(name));
+  ['he', 'head', 'hehead', 'head_head'].some((name) => names.has(name));
 
 const getPreviewHeadInfluencingBoneNames = (container) => {
   const names = new Set();
@@ -131,31 +132,7 @@ const getPreviewHeadInfluencingBoneNames = (container) => {
       continue;
     }
     const skeleton = mesh?.skeleton ?? container?.skeletons?.[0];
-    const bones = skeleton?.bones ?? [];
-    const addWeightedBoneIndices = (indices = [], weights = []) => {
-      indices = indices ?? [];
-      weights = weights ?? [];
-      const count = Math.min(indices.length, weights.length);
-      for (let index = 0; index < count; index++) {
-        if (Number(weights[index]) <= 0) {
-          continue;
-        }
-        const boneName = normalizeAnimationTargetName(
-          bones[Number(indices[index])]?.name
-        );
-        if (boneName) {
-          names.add(boneName);
-        }
-      }
-    };
-    addWeightedBoneIndices(
-      mesh.getVerticesData?.('matricesIndices'),
-      mesh.getVerticesData?.('matricesWeights')
-    );
-    addWeightedBoneIndices(
-      mesh.getVerticesData?.('matricesIndicesExtra'),
-      mesh.getVerticesData?.('matricesWeightsExtra')
-    );
+    for (const name of influencingBoneNames(mesh, skeleton)) names.add(name);
   }
   return names;
 };
@@ -222,7 +199,7 @@ class SpawnController extends GameControllerChild {
 
   dispose() {
     this.spawnLoadToken++;
-    this.assetContainers = {};
+    this.clearAssetContainer();
     this.modelAvailabilityPromises = {};
     this.clearPostLoadGroundSnapTimers();
     this.clearSpawnSelection();
@@ -848,12 +825,12 @@ class SpawnController extends GameControllerChild {
    * @param {string} modelName
    * @returns {Promise<AssetContainer>}
    */
-  async loadAssetContainerFromEQ(folder, file) {
+  async loadAssetContainerFromEQ(folder, file, scene = this.currentScene) {
     let fileBuffer = await this.gc.loadEQGltfFile?.(folder, file);
     if (!fileBuffer && folder === 'models') {
       fileBuffer = await this.gc.loadEQGltfFile?.('objects', file);
     }
-    if (!fileBuffer) {
+    if (!fileBuffer || scene !== this.currentScene || scene?.isDisposed) {
       return null;
     }
     const rawData = ArrayBuffer.isView(fileBuffer)
@@ -862,7 +839,7 @@ class SpawnController extends GameControllerChild {
     return SceneLoader.LoadAssetContainerAsync(
       '',
       rawData,
-      this.currentScene,
+      scene,
       undefined,
       '.glb'
     );
@@ -870,16 +847,30 @@ class SpawnController extends GameControllerChild {
 
   getCachedAssetContainer(folder, file) {
     const key = `${folder}/${file}`;
-    if (!this.assetContainers[key]) {
-      this.assetContainers[key] = this.loadAssetContainerFromEQ(
-        folder,
-        file
-      ).catch((e) => {
-        console.warn(`Error loading asset container ${key}`, e);
-        return null;
-      });
+    const cache = this.assetContainers;
+    if (!cache[key]) {
+      const scene = this.currentScene;
+      const load = () => this.loadAssetContainerFromEQ(folder, file, scene);
+      cache[key] = (async () => {
+        // The local file bridge can briefly fail while a zone archive is
+        // being written. Retry existing files before substituting a model.
+        try {
+          const container = await load();
+          if (container) return container;
+          if (!(await getEQFileExists(folder, file))) return null;
+        } catch (error) {
+          console.warn(`Error loading asset container ${key}`, error);
+        }
+        if (this.assetContainers !== cache || scene?.isDisposed) return null;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (this.assetContainers !== cache || scene?.isDisposed) return null;
+        return load().catch((error) => {
+          console.warn(`Error retrying asset container ${key}`, error);
+          return null;
+        });
+      })();
     }
-    return this.assetContainers[key];
+    return cache[key];
   }
 
   getStaleHeadOrientationMaterials(container) {
@@ -1057,6 +1048,7 @@ class SpawnController extends GameControllerChild {
           }
         }
         if (folder === 'models') {
+          delete this.missingAssets[originalName];
           this.resolvedModelAssets[originalName] = `${file}`.replace(/\.glb$/i, '');
         }
         if (file !== requestedFile && !aliasFileSet.has(file)) {
@@ -1088,11 +1080,11 @@ class SpawnController extends GameControllerChild {
       if (generated) {
         for (const file of files) {
           delete this.assetContainers[`${folder}/${file}`];
-          const container = await this.getCachedAssetContainer(folder, file);
-          if (container) {
-            return container;
-          }
         }
+        return this.getFirstAssetContainer(folder, files, originalName, {
+          ...options,
+          skipMissingRefresh: true,
+        });
       }
     }
     if (!optional) {
@@ -2166,7 +2158,7 @@ class SpawnController extends GameControllerChild {
   }
 
   async updateSpawn(spawn) {
-    const firstSpawn = spawn.spawnentries?.[0]?.npc_type;
+    const firstSpawn = spawn.spawnentries?.find((entry) => entry?.npc_type)?.npc_type;
     if (!firstSpawn) {
       console.warn('Cannot update spawn without an associated NPC type', spawn);
       return;
@@ -2563,13 +2555,6 @@ class SpawnController extends GameControllerChild {
         }
       }
 
-      const expectedGroundY = Number(
-        root.metadata?.spawnGroundY ?? spawn.spawn?.z ?? spawn.spawnEntry?.z
-      );
-      if (Number.isFinite(expectedGroundY)) {
-        spawn.normalizeToSpawnGround?.(expectedGroundY);
-      }
-
       const meshes = [root, ...(root.getChildMeshes?.(false) ?? [])]
         .filter((mesh) =>
           mesh?.name !== 'nameplate' &&
@@ -2682,7 +2667,7 @@ class SpawnController extends GameControllerChild {
             material.metadata?.extras?.spireSkinnedVFlipped === true ||
             material.metadata?.spireSkinnedVFlipped === true;
           const orientationPolicy =
-            getCharacterHeadOrientationPolicy(material.name);
+            getCharacterHeadOrientationPolicy(material);
           const expectsGeometryUvFlip =
             orientationPolicy.geometryUvFlipped;
           const expectsRuntimeTextureVFlip =
@@ -3062,7 +3047,7 @@ class SpawnController extends GameControllerChild {
           // continue;
         }
       }
-      const firstSpawn = spawn.spawnentries?.[0]?.npc_type;
+      const firstSpawn = spawn.spawnentries?.find((entry) => entry?.npc_type)?.npc_type;
       if (!firstSpawn) {
         skippedNoNpcType++;
         continue;

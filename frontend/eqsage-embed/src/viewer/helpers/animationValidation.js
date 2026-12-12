@@ -209,6 +209,7 @@ export const evaluateAnimatedBoundsSafety = ({
 export const evaluateHeadRotationSafety = ({
   baselineQuaternion,
   currentQuaternion,
+  allowWorldYaw = false,
   maximumDegrees = 120,
 } = {}) => {
   const components = (value) => [value?.x, value?.y, value?.z, value?.w]
@@ -233,7 +234,15 @@ export const evaluateHeadRotationSafety = ({
       0
     )
   ));
-  const angleDegrees = (2 * Math.acos(dot) * 180) / Math.PI;
+  // The world-space delta is current * inverse(baseline). Its W and Y
+  // components give the angle between the original and rotated up axes,
+  // so a horizontal turn in a native clip cannot register as an inversion.
+  const deltaY = (
+    current[1] * baseline[3] - current[3] * baseline[1] +
+    current[0] * baseline[2] - current[2] * baseline[0]
+  ) / (baselineLength * currentLength);
+  const cosine = allowWorldYaw ? Math.min(1, Math.hypot(dot, deltaY)) : dot;
+  const angleDegrees = (2 * Math.acos(cosine) * 180) / Math.PI;
   return {
     pass: angleDegrees <= maximumDegrees,
     measurable: true,
