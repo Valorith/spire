@@ -2008,23 +2008,27 @@ export class BabylonSpawn {
       baselineMaxDimension,
       currentMaxDimension: this.getVisualMaxDimension(),
     });
-    if (!fallbackHeadSafe || !fallbackSafety.pass) {
+    const fallbackSafe = fallbackHeadSafe && fallbackSafety.pass;
+    if (!fallbackSafe) {
       this.restoreAnimationTargetValues(snapshot);
+      // The neutral pose can set these before the head and bounds checks.
+      this.neutralSkeletonPoseApplied = false;
+      this.staticPreviewPoseTargetCount = 0;
+      this.staticPreviewPoseMaxDelta = 0;
       this.synchronizeSkeletonPose();
-    }
-    this.animationBoundsRejected = true;
-    this.animationBoundsFallbackSafe = fallbackSafety.pass;
-    if (fallbackSafety.pass) {
-      this.staticPreviewPoseApplied = true;
+    } else {
       this.staticPreviewPoseTargetCount = Math.max(
         1,
         Number(this.staticPreviewPoseTargetCount ?? 0)
       );
     }
+    this.animationBoundsRejected = true;
+    this.animationBoundsFallbackSafe = fallbackSafe;
+    this.staticPreviewPoseApplied = fallbackSafe;
     this.releaseStaticAnimationResources();
     if (this.rootNode?.metadata) {
       this.rootNode.metadata.animationBoundsRejected = true;
-      this.rootNode.metadata.animationBoundsFallbackSafe = fallbackSafety.pass;
+      this.rootNode.metadata.animationBoundsFallbackSafe = fallbackSafe;
       this.rootNode.metadata.animationBoundsSafety = this.animationBoundsSafety;
     }
   }

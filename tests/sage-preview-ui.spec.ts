@@ -1605,6 +1605,38 @@ test.describe('Sage preview UI', () => {
 
     await waitForRealZoneReadiness(page)
     page.setDefaultTimeout(20_000)
+    const rejectedPose = await page.evaluate(() => {
+      // Exercise the loaded spawn implementation without mutating a live NPC.
+      const visual = Object.values((window as any).gameController.SpawnController.spawns)[0]
+      const spawn = Object.create(Object.getPrototypeOf(visual))
+      const head = { name: 'head', rotationQuaternion: { x: 0, y: 0, z: 0, w: 1 } }
+      spawn.rootNode = { metadata: {} }
+      spawn.animationGroups = [{
+        targetedAnimations: [{ target: head, animation: { targetPropertyPath: ['rotationQuaternion'] } }],
+      }]
+      spawn.isPoseAnimation = () => false
+      spawn.synchronizeSkeletonPose = () => {}
+      spawn.getVisualMaxDimension = () => 6
+      spawn.applyNeutralSkeletonPose = () => {
+        head.rotationQuaternion = { x: 1, y: 0, z: 0, w: 0 }
+        spawn.neutralSkeletonPoseApplied = spawn.staticPreviewPoseApplied = true
+        spawn.staticPreviewPoseTargetCount = spawn.staticPreviewPoseMaxDelta = 1
+      }
+      spawn.applyAnimationBoundsFallback()
+      return {
+        rotation: head.rotationQuaternion,
+        safe: spawn.animationBoundsFallbackSafe,
+        reportedSafe: spawn.rootNode.metadata.animationBoundsFallbackSafe,
+        neutral: spawn.neutralSkeletonPoseApplied,
+        applied: spawn.staticPreviewPoseApplied,
+        targets: spawn.staticPreviewPoseTargetCount,
+        delta: spawn.staticPreviewPoseMaxDelta,
+      }
+    })
+    expect(rejectedPose).toEqual({
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      safe: false, reportedSafe: false, neutral: false, applied: false, targets: 0, delta: 0,
+    })
     expect(await page.evaluate(() => (
       (window as any).__spireSageLastZoneValidation?.spawns?.placement ?? null
     ))).toMatchObject({
