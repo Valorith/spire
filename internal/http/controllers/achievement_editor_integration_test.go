@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,8 @@ func TestAchievementEditorConnectionSwitchIntegration(t *testing.T) {
 }
 
 // Use an isolated database, never the server's configured EQEmu database.
-func TestAchievementEditorLegacyServerIntegration(t *testing.T) {
+func newAchievementEditorTestDatabase(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL")
 	if dsn == "" {
 		t.Skip("set SPIRE_ACHIEVEMENT_IT_MYSQL to a test DSN without a database name")
@@ -106,7 +108,54 @@ func TestAchievementEditorLegacyServerIntegration(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	db := open()
+	return open()
+}
+
+func TestAchievementEditorLockedPolicyIntegration(t *testing.T) {
+	db := newAchievementEditorTestDatabase(t)
+	for _, sql := range []string{
+		"CREATE TABLE achievements (id INT PRIMARY KEY, version INT, enabled INT)",
+		"CREATE TABLE achievement_components (achievement_id INT, component_type INT, component_id INT, sequence INT)",
+		"CREATE TABLE achievement_criteria (id INT PRIMARY KEY, achievement_id INT, component_type INT, component_id INT, enabled INT, required_count INT)",
+		"INSERT INTO achievements VALUES (1, 5, 1)",
+		"INSERT INTO achievement_components VALUES (1, 0, 100, 7)",
+		"INSERT INTO achievement_criteria VALUES (10, 1, 0, 100, 1, 12), (11, 1, 0, 100, 0, 25)",
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	lockName := db.Migrator().CurrentDatabase()
+	err := achievementEditorWithAdvisoryLock(db, lockName, 1, func(locked *gorm.DB) error {
+		// Follow the exact progress handler's policy reads on one connection.
+		if _, err := loadAchievementDefinitionPolicyFromDB(locked, 1); err != nil {
+			return err
+		}
+		sequence, required, err := loadAchievementEditorComponentRuntimePolicy(locked, 1, 0, 100)
+		if err != nil {
+			return err
+		}
+		if sequence != 7 || required != 12 {
+			t.Errorf("got sequence %d, required %d", sequence, required)
+		}
+		var ownsLock bool
+		if err := locked.Raw("SELECT IS_USED_LOCK(?) = CONNECTION_ID()", lockName).Scan(&ownsLock).Error; err != nil || !ownsLock {
+			t.Errorf("lost lock during policy reads: %v", err)
+		}
+		_, err = loadAchievementDefinitionPolicyFromDB(locked, 2)
+		return err
+	})
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("expected only the missing definition to fail: %v", err)
+	}
+	var released bool
+	if err := db.Raw("SELECT IS_FREE_LOCK(?)", lockName).Scan(&released).Error; err != nil || !released {
+		t.Fatalf("failed policy read left the lock held: %v", err)
+	}
+}
+
+func TestAchievementEditorLegacyServerIntegration(t *testing.T) {
+	db := newAchievementEditorTestDatabase(t)
 	if err := db.Exec("CREATE TABLE character_data (id INT PRIMARY KEY, name VARCHAR(64))").Error; err != nil {
 		t.Fatal(err)
 	}

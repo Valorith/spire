@@ -165,6 +165,8 @@ func withCharacterAchievementEditorLock(
 ) error {
 	lockName := achievementEditorCharacterLockName(characterID)
 	return db.Connection(func(connection *gorm.DB) (err error) {
+		// Isolate lock acquisition, the transaction and release on this connection.
+		connection = connection.Session(&gorm.Session{NewDB: true})
 		var lock struct {
 			Acquired int `gorm:"column:acquired"`
 		}

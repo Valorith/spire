@@ -24,6 +24,10 @@ func achievementEditorWithAdvisoryLock(
 	work func(*gorm.DB) error,
 ) error {
 	return db.Connection(func(connection *gorm.DB) (err error) {
+		// Connection supplies a mutable GORM statement. Start each query
+		// fresh on the pinned connection so neither predicates nor a failed
+		// policy read can leak into another query or RELEASE_LOCK.
+		connection = connection.Session(&gorm.Session{NewDB: true})
 		var lock struct {
 			Acquired *int `gorm:"column:acquired"`
 		}
