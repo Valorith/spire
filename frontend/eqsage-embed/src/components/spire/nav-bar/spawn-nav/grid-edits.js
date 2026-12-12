@@ -5,17 +5,15 @@ import { readSpawn } from './spawn-edits.js';
 // the complete path for operations that append, link or renumber rows.
 export function gridEditor(Spire, zoneid) {
   const api = new Spire.SpireApiTypes.GridApi(...Spire.SpireApi.cfg());
-  const entries = new Spire.SpireApiTypes.GridEntryApi(...Spire.SpireApi.cfg());
-  const gridKey = { query: { zoneid } };
-  const readPoints = async (id) => {
-    const query = new Spire.SpireQueryBuilder()
-      .where('zoneid', '=', zoneid)
-      .where('gridid', '=', id)
-      .orderBy(['number'])
-      .limit(100000);
-    const { data } = await entries.listGridEntries(query.get());
-    return data.filter((p) => p.zoneid === zoneid && p.gridid === id)
-      .sort((a, b) => a.number - b.number);
+  // A revision identifies this exact sequence of waypoints, including
+  // paths that regain the same values after a delete and an append.
+  const snapshot = (id, { grid, points, revision }) => {
+    if (!id || grid?.id !== id || grid.zoneid !== zoneid || typeof revision !== 'string' || !revision ||
+      !Array.isArray(points) || !points.every((p, i) => p?.zoneid === zoneid && p.gridid === id &&
+        Number.isInteger(p.number) && (i === 0 || points[i - 1].number < p.number))) {
+      throw new Error('Unexpected grid response');
+    }
+    return { grid, points, revision };
   };
   return {
     async list() {
@@ -25,17 +23,14 @@ export function gridEditor(Spire, zoneid) {
       return data.filter((row) => row.zoneid === zoneid && row.id > 0);
     },
     async read(id) {
-      const [{ data: grid }, points] = await Promise.all([api.getGrid({ id }, gridKey), readPoints(id)]);
-      if (grid?.id !== id || grid.zoneid !== zoneid) {
-        throw new Error('Grid does not belong to this zone');
-      }
-      return { grid, points };
+      const { data } = await Spire.SpireApi.v1().get(`sage-edit/grid_entry/${id}`, { params: { zoneid } });
+      return snapshot(id, data);
     },
     saveGrid(saved, changes) {
       return patchRecord(Spire, 'grid', saved.id, saved, changes, ['zoneid']);
     },
-    update(point, changes, points) {
-      return patchRecord(Spire, 'grid_entry', point.gridid, point, changes, ['zoneid', 'number'], points);
+    update(point, changes, path) {
+      return patchRecord(Spire, 'grid_entry', point.gridid, point, changes, ['zoneid', 'number'], path);
     },
     link(spawn, pathgrid) {
       return patchRecord(Spire, 'spawn_2', spawn.id, spawn, { pathgrid }, ['zone', 'version', 'spawngroup_id']);
@@ -47,14 +42,16 @@ export function gridEditor(Spire, zoneid) {
       }
       return latest.pathgrid;
     },
-    add(spawn, points, location) {
+    async add(spawn, path, location) {
+      const points = path?.points ?? [];
       const last = points.at(-1);
-      return postEdit(Spire, 'grid_entry', {
+      const result = await postEdit(Spire, 'grid_entry', {
         action  : 'add',
         zoneid,
         gridid  : spawn.pathgrid ?? 0,
         spawn_id: spawn.id,
         expected: points,
+        ...(path && { revision: path.revision }),
         point   : {
           x          : location?.x ?? (last ? last.x + 15 : spawn.x),
           y          : location?.y ?? last?.y ?? spawn.y,
@@ -64,13 +61,15 @@ export function gridEditor(Spire, zoneid) {
           centerpoint: 0,
         },
       });
+      const grid = path?.grid ?? result.grid;
+      return snapshot(spawn.pathgrid || result.point?.gridid, { ...result, grid });
     },
-    async deletePoint(points, index) {
+    async deletePoint({ grid, points, revision }, index) {
       const { gridid, number } = points[index];
       const result = await postEdit(Spire, 'grid_entry', {
-        action: 'delete', zoneid, gridid, number, expected: points,
+        action: 'delete', zoneid, gridid, number, expected: points, revision,
       });
-      return result.points;
+      return snapshot(gridid, { ...result, grid });
     },
   };
 }

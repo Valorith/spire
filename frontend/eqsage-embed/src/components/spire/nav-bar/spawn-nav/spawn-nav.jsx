@@ -277,7 +277,8 @@ export default function SpawnNavBar({ loadingRecords }) {
             </Stack>
           </Stack>
           <Divider />
-          <SpawnGrid spawn={spawn} index={index} setIndex={setIndex} busy={locked} setBusy={setBusy} pickLocation={pickLocation} />
+          <SpawnGrid key={spawn.id} spawn={spawn} index={index} setIndex={setIndex}
+            busy={locked} setBusy={setBusy} pickLocation={pickLocation} />
         </Stack>
       </Box>
     </>

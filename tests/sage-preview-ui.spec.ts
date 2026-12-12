@@ -3780,33 +3780,43 @@ test.describe('Sage preview UI', () => {
   test('reloads a renumbered waypoint instead of applying a stale edit to its replacement', async ({ page }) => {
     const spawn = preview.state.spawns.find((row: any) => row.zone === 'befallen' && row.pathgrid)
     const onPath = (row: any) => row.zoneid === 36 && row.gridid === spawn.pathgrid
-    const [, second] = preview.state.gridEntries.filter(onPath)
-    const third = { ...second, number: 3, y: second.y + 27 }
-    preview.state.gridEntries.push(third)
+    const [first, second] = preview.state.gridEntries.filter(onPath)
+    first.x = second.x
+    first.y = second.y + 27
     const errors = await openBefallen(page)
     await selectSpawnFromScene(page, spawn.id)
-    await page.getByRole('button', { name: 'Next waypoint' }).click()
     const x = page.getByLabel('Waypoint X', { exact: true })
     const y = page.getByLabel('Waypoint Y', { exact: true })
-    await expect(y).toHaveValue(String(second.y))
+    await expect(y).toHaveValue(String(first.y))
     const endpoint = previewBaseUrl + '/api/v1/sage-edit/grid_entry'
+    const before = await (await page.request.get(endpoint + '/' + spawn.pathgrid + '?zoneid=36')).json()
+    expect(before.points).toHaveLength(2)
     const deletion = await page.request.post(endpoint, { data: {
-      action: 'delete', gridid: spawn.pathgrid, zoneid: 36, number: 2,
-      expected: preview.state.gridEntries.filter(onPath),
+      action: 'delete', gridid: spawn.pathgrid, zoneid: 36, number: 1,
+      expected: before.points, revision: before.revision,
     } })
     expect(deletion.ok()).toBeTruthy()
+    const removed = await deletion.json()
+    const append = await page.request.post(endpoint, { data: {
+      action: 'add', gridid: spawn.pathgrid, zoneid: 36, spawn_id: spawn.id,
+      expected: removed.points, revision: removed.revision, point: before.points[1],
+    } })
+    expect(append.ok()).toBeTruthy()
+    const replacement = await append.json()
+    expect(replacement.points).toEqual([{ ...before.points[1], number: 1 }, before.points[1]])
+    expect(replacement.revision).not.toBe(before.revision)
     const failed = page.waitForResponse(endpoint + '/' + spawn.pathgrid)
     await x.fill('-88.5')
     await x.press('Enter')
     expect((await failed).status()).toBe(409)
     await expect(page.getByText(/Path changed on the server/)).toBeVisible()
-    await expect(y).toHaveValue(String(third.y))
-    await expect(x).toHaveValue(String(second.x))
-    expect(third).toMatchObject({ number: 2, x: second.x })
+    await expect(y).toHaveValue(String(second.y))
+    await expect(x).toHaveValue(String(before.points[0].x))
+    expect(second).toMatchObject({ number: 1, x: before.points[0].x })
     await expect(x).toBeEnabled()
     await x.fill('-31.5')
     await x.press('Enter')
-    await expect.poll(() => third.x).toBe(-31.5)
+    await expect.poll(() => second.x).toBe(-31.5)
     expect(errors).toEqual([])
   })
 

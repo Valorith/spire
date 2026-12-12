@@ -28,6 +28,7 @@ import (
 func editorServer(db *database.Resolver) *echo.Echo {
 	e := echo.New()
 	z := NewZoneEditorController(db, nil, nil)
+	e.GET("/:resource/:id", z.readPath)
 	e.PATCH("/:resource/:id", z.mutate)
 	e.DELETE("/:resource/:id", z.mutate)
 	e.POST("/:resource", z.mutate)
@@ -44,6 +45,11 @@ func sendEditorRequest(e *echo.Echo, method, path string, body []byte) *httptest
 
 func TestZoneEditorRejectsInvalidRequests(t *testing.T) {
 	e := editorServer(nil)
+	for _, path := range []string{"/grid_entry/1", "/grid_entry/0?zoneid=5", "/grid_entry/1?zoneid=-1", "/npc_type/1?zoneid=5"} {
+		if rec := sendEditorRequest(e, http.MethodGet, path, nil); rec.Code != 400 {
+			t.Errorf("accepted invalid grid read %s", path)
+		}
+	}
 	for _, path := range []string{"/object/1", "/zone/1", "/spawnentry/1", "/grid/1", "/npc_type/1"} {
 		if rec := sendEditorRequest(e, http.MethodDelete, path, []byte(`{"expected":{"id":1}}`)); rec.Code != 400 {
 			t.Errorf("accepted incomplete or unsupported delete %s", path)
@@ -61,6 +67,7 @@ func TestZoneEditorRejectsInvalidRequests(t *testing.T) {
 		{"/grid_entry/1", `{"expected":{"x":2},"changes":{"x":5}}`},
 		{"/grid_entry/1", `{"expected":{"zoneid":5,"number":2},"changes":{"number":5}}`},
 		{"/grid_entry/1", `{"expected":{"zoneid":5,"number":2,"x":1},"changes":{"x":5}}`},
+		{"/grid_entry/1", `{"expected":{"zoneid":5,"number":2,"x":1},"expected_path":[{"zoneid":5,"gridid":1,"number":2,"x":1}],"changes":{"x":5}}`},
 		{"/zone_point/1", `{"expected":{"target_zone_id":36},"changes":{"target_zone_id":0}}`},
 	} {
 		if rec := sendEditorRequest(e, http.MethodPatch, tc.path, []byte(tc.body)); rec.Code != 400 {
@@ -73,6 +80,7 @@ func TestZoneEditorRejectsInvalidRequests(t *testing.T) {
 		{"/spawnentry", `{"group_id":1,"expected":[],"entries":[{"spawngroup_id":1,"npc_id":1,"chance":1},{"spawngroup_id":1,"npc_id":1,"chance":2}]}`},
 		{"/spawnentry", `{"group_id":1,"expected":[],"entries":[{"spawngroup_id":2,"npc_id":1,"chance":100}]}`},
 		{"/grid_entry", `{"action":"delete","zoneid":1,"gridid":3,"number":5}`},
+		{"/grid_entry", `{"action":"delete","zoneid":1,"gridid":3,"number":5,"expected":[]}`},
 		{"/grid_entry", `{"action":"add","zoneid":1,"gridid":0,"expected":[]}`},
 	} {
 		if rec := sendEditorRequest(e, http.MethodPost, tc.path, []byte(tc.body)); rec.Code != 400 {
@@ -287,10 +295,89 @@ func TestZoneEditorPointLocksAcrossCaseVariants(t *testing.T) {
 	}
 }
 
+// Hosted installations keep Spire metadata in a separate database. Both
+// handlers must agree on the revision, even when they have no shared cache.
+func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
+	content, spire := zoneTestDatabase(t), zoneTestDatabase(t)
+	for _, db := range []*gorm.DB{content, spire} {
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool.SetMaxOpenConns(1)
+	}
+	if err := spire.Migrator().CreateTable(&database.SagePathRevision{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"CREATE TABLE grid (id INT, zoneid INT, PRIMARY KEY(id,zoneid)) ENGINE=InnoDB",
+		"CREATE TABLE grid_entries (gridid INT, zoneid INT, number INT, PRIMARY KEY(gridid,zoneid,number)) ENGINE=InnoDB",
+		"INSERT INTO grid VALUES (1,36),(1,37)",
+		"INSERT INTO grid_entries VALUES (1,36,1),(1,36,2)",
+	} {
+		if err := content.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := func() *echo.Echo {
+		return editorServer(database.NewResolver(database.NewConnections(spire, content, nil), nil, nil, nil))
+	}
+	read := func() pathEdit {
+		t.Helper()
+		rec := sendEditorRequest(server(), http.MethodGet, "/grid_entry/1?zoneid=36", nil)
+		var path struct {
+			Revision string
+			Points   []models.GridEntry
+		}
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" ||
+			json.Unmarshal(rec.Body.Bytes(), &path) != nil || path.Revision == "" {
+			t.Fatalf("invalid path response: %d %s", rec.Code, rec.Body.String())
+		}
+		return pathEdit{Action: "delete", ZoneID: 36, GridID: 1, Number: 1, Expected: path.Points, Revision: path.Revision}
+	}
+	before := read()
+	data, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func(want int) {
+		t.Helper()
+		rec := sendEditorRequest(server(), http.MethodPost, "/grid_entry", data)
+		if rec.Code != want {
+			t.Fatalf("delete got %d, wanted %d: %s", rec.Code, want, rec.Body.String())
+		}
+	}
+	if err := spire.Exec("CREATE TRIGGER fail_revision BEFORE INSERT ON spire_sage_path_revisions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='revision unavailable'").Error; err != nil {
+		t.Fatal(err)
+	}
+	remove(500)
+	if current := read(); current.Revision != before.Revision || len(current.Expected) != 2 {
+		t.Fatal("failed revision write did not abort renumbering")
+	}
+	if err := spire.Exec("DROP TRIGGER fail_revision").Error; err != nil {
+		t.Fatal(err)
+	}
+	remove(200)
+	current := read()
+	if current.Revision == before.Revision || len(current.Expected) != 1 || current.Expected[0].Number != 1 {
+		t.Fatal("new handler did not load the committed path and revision")
+	}
+	remove(409)
+	for _, scope := range []struct {
+		connection uint
+		zone, grid int
+	}{{1, 36, 1}, {0, 37, 1}, {0, 36, 2}} {
+		other := pathRevisions{store: spire, connection: scope.connection}
+		if revision, err := other.current(scope.zone, scope.grid); err != nil || revision == current.Revision || revision == before.Revision {
+			t.Fatalf("path revision escaped its scope: %s, %v", revision, err)
+		}
+	}
+}
+
 func TestZoneEditorIntegration(t *testing.T) {
 	db := zoneTestDatabase(t)
 	db.Config.DisableForeignKeyConstraintWhenMigrating = true
-	if err := db.Migrator().CreateTable(&models.Spawngroup{}, &models.Spawn2{}, &models.Spawnentry{}, &models.Grid{}, &models.GridEntry{}, &models.ZonePoint{}); err != nil {
+	if err := db.Migrator().CreateTable(&models.Spawngroup{}, &models.Spawn2{}, &models.Spawnentry{}, &models.Grid{}, &models.GridEntry{}, &models.ZonePoint{}, &database.SagePathRevision{}); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(sql string) {
@@ -318,7 +405,7 @@ func TestZoneEditorIntegration(t *testing.T) {
 	exec("INSERT INTO npc_types VALUES (47,'an_orc',11),(51,'a_rat',1)")
 	exec("CREATE TABLE object (id INT PRIMARY KEY, zoneid INT, xpos FLOAT, itemid INT, objectname VARCHAR(32), extra INT) ENGINE=InnoDB")
 	exec("INSERT INTO object VALUES (3,36,0.25,5,NULL,28)")
-	e := editorServer(database.NewResolver(database.NewConnections(nil, db, nil), nil, nil, nil))
+	e := editorServer(database.NewResolver(database.NewConnections(db, db, nil), nil, nil, nil))
 	send := func(method, path string, body any, status int, result any) {
 		t.Helper()
 		data, err := json.Marshal(body)
@@ -503,10 +590,28 @@ func TestZoneEditorIntegration(t *testing.T) {
 	check("SELECT COUNT(*) FROM grid_entries", 0)
 	exec("DROP TRIGGER fail_link")
 	exec("INSERT INTO grid(id,zoneid,type,type2) VALUES (2147483647,36,0,1)")
-	var path struct {
-		Grid   models.Grid
-		Points []models.GridEntry
+	// Local installations can share one SQL pool for metadata and content.
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
 	}
+	pool.SetMaxOpenConns(1)
+	type gridSnapshot struct {
+		Grid     models.Grid
+		Points   []models.GridEntry
+		Revision string
+	}
+	var path gridSnapshot
+	readPath := func(id int) gridSnapshot {
+		t.Helper()
+		var current gridSnapshot
+		send(http.MethodGet, "/grid_entry/"+strconv.Itoa(id)+"?zoneid=36", nil, 200, &current)
+		if current.Grid.Zoneid != 36 || current.Grid.ID != id || current.Revision == "" {
+			t.Fatalf("missing grid scope or revision: %+v", current)
+		}
+		return current
+	}
+	send(http.MethodGet, "/grid_entry/1?zoneid=37", nil, 404, nil)
 	post("/grid_entry", add, 200, &path)
 	if path.Grid.ID != 2 || len(path.Points) != 1 || path.Points[0].Number != 1 {
 		t.Fatalf("unexpected new grid %+v", path)
@@ -516,8 +621,12 @@ func TestZoneEditorIntegration(t *testing.T) {
 	add.GridID = 2
 	for i := 2; i <= 4; i++ {
 		add.Expected = path.Points
+		add.Revision = path.Revision
 		add.Point.X = float32(i)
 		post("/grid_entry", add, 200, &path)
+		if path.Revision == add.Revision || path.Revision != readPath(2).Revision {
+			t.Fatal("an append must return a fresh stored revision")
+		}
 	}
 	post("/grid_entry", add, 409, nil)
 	exec("INSERT INTO grid_entries(gridid,zoneid,number,x) VALUES (2,37,2,77)")
@@ -525,35 +634,75 @@ func TestZoneEditorIntegration(t *testing.T) {
 	exec("UPDATE grid_entries SET x=3,y=99 WHERE zoneid=36 AND number=2")
 	path.Points[1].X, path.Points[1].Y = 3, 99
 	snapshot := append([]models.GridEntry(nil), path.Points...)
-	remove := pathEdit{Action: "delete", ZoneID: 36, GridID: 2, Number: 2, Expected: snapshot}
+	remove := pathEdit{Action: "delete", ZoneID: 36, GridID: 2, Number: 2, Expected: snapshot, Revision: path.Revision}
 	exec("CREATE TRIGGER fail_shift BEFORE UPDATE ON grid_entries FOR EACH ROW IF OLD.number=4 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cannot shift'; END IF")
 	post("/grid_entry", remove, 500, nil)
 	check("SELECT COUNT(*) FROM grid_entries WHERE zoneid=36 AND number=x", 2)
 	check("SELECT y FROM grid_entries WHERE zoneid=36 AND number=2", 99)
+	if readPath(2).Revision != remove.Revision {
+		t.Fatal("failed renumbering changed the path revision")
+	}
 	exec("DROP TRIGGER fail_shift")
 	post("/grid_entry", remove, 200, &path)
 	if len(path.Points) != 3 || path.Points[1].X != 3 || path.Points[2].Number != 3 {
 		t.Fatalf("wrong renumber %+v", path.Points)
 	}
 	check("SELECT x FROM grid_entries WHERE zoneid=37 AND number=2", 77)
-	editX := func(points []models.GridEntry, status int) {
+	editX := func(points []models.GridEntry, revision string, status int) {
 		t.Helper()
 		send(http.MethodPatch, "/grid_entry/2", echo.Map{
 			"expected":      echo.Map{"zoneid": 36, "number": 2, "x": 3},
-			"expected_path": points, "changes": echo.Map{"x": 9},
+			"expected_path": points, "revision": revision, "changes": echo.Map{"x": 9},
 		}, status, nil)
 	}
-	editX(snapshot, 409)
+	editX(snapshot, remove.Revision, 409)
 	check("SELECT x FROM grid_entries WHERE zoneid=36 AND number=2", 3)
 	// A subsequent append can restore the old length and number sequence.
-	add.Expected, add.Point.X = path.Points, 25
+	add.Expected, add.Point.X, add.Revision = path.Points, 25, path.Revision
 	post("/grid_entry", add, 200, &path)
-	editX(snapshot, 409)
+	editX(snapshot, remove.Revision, 409)
+	editX(snapshot, path.Revision, 409)
 	exec("UPDATE grid_entries SET pause=31 WHERE zoneid=36 AND number=2")
-	editX(path.Points, 200)
+	editX(path.Points, path.Revision, 200)
+	if readPath(2).Revision != path.Revision {
+		t.Fatal("a field edit invalidated a structural revision")
+	}
 	check("SELECT pause FROM grid_entries WHERE zoneid=36 AND number=2", 31)
+	// A two-point path can regain the exact same second waypoint after
+	// deleting the first one. The new first row still has the old X.
+	exec("INSERT INTO grid(id,zoneid,type,type2) VALUES (8,36,0,1)")
+	exec("INSERT INTO grid_entries(gridid,zoneid,number,x,y) VALUES (8,36,1,5,10),(8,36,2,5,20)")
+	patch(route, echo.Map{"pathgrid": 2}, echo.Map{"pathgrid": 8}, 200, nil)
+	before := readPath(8)
+	post("/grid_entry", pathEdit{Action: "delete", ZoneID: 36, GridID: 8, Number: 1, Expected: before.Points, Revision: before.Revision}, 200, &path)
+	post("/grid_entry", pathEdit{Action: "add", ZoneID: 36, GridID: 8, SpawnID: created.ID, Expected: path.Points, Point: &before.Points[1], Revision: path.Revision}, 200, &path)
+	if len(path.Points) != 2 || path.Points[1] != before.Points[1] || path.Points[0].Y != 20 || path.Revision == before.Revision {
+		t.Fatalf("unexpected reconstructed path: %+v", path.Points)
+	}
+	move := func(snapshot gridSnapshot, status int) {
+		t.Helper()
+		send(http.MethodPatch, "/grid_entry/8", echo.Map{
+			"expected": echo.Map{"zoneid": 36, "number": 1, "x": 5}, "expected_path": snapshot.Points,
+			"revision": snapshot.Revision, "changes": echo.Map{"x": 9},
+		}, status, nil)
+	}
+	move(before, 409)
+	check("SELECT COUNT(*) FROM grid_entries WHERE gridid=8 AND zoneid=36 AND x=5 AND y=20", 2)
+	// Repeat with two identical points, so no column or row count can
+	// distinguish the new path from the previous one.
+	same := readPath(8)
+	stale := pathEdit{Action: "delete", ZoneID: 36, GridID: 8, Number: 1, Expected: same.Points, Revision: same.Revision}
+	post("/grid_entry", stale, 200, &path)
+	post("/grid_entry", pathEdit{Action: "add", ZoneID: 36, GridID: 8, SpawnID: created.ID, Expected: path.Points, Point: &same.Points[1], Revision: path.Revision}, 200, &path)
+	if path.Points[0] != same.Points[0] || path.Points[1] != same.Points[1] {
+		t.Fatal("test requires an identical path after delete and append")
+	}
+	post("/grid_entry", stale, 409, nil)
+	move(same, 409)
+	move(readPath(8), 200)
+	check("SELECT x FROM grid_entries WHERE gridid=8 AND zoneid=36 AND number=1", 9)
 	patch("/grid/2", echo.Map{"zoneid": 36, "type_2": 1}, echo.Map{"type_2": 0}, 200, nil)
-	check("SELECT x FROM grid_entries WHERE zoneid=36 AND number=2", 9)
+	check("SELECT x FROM grid_entries WHERE gridid=2 AND zoneid=36 AND number=2", 9)
 	check("SELECT type2 FROM grid WHERE zoneid=36 AND id=2", 0)
 	exec("ALTER TABLE object ENGINE=MyISAM")
 	patch("/object/3", echo.Map{"itemid": 22}, echo.Map{"itemid": 31}, 409, nil)

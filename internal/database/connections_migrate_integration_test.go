@@ -64,7 +64,7 @@ func TestSpireMigrateIntegration(t *testing.T) {
 	if !migrator.HasColumn(&models.PlayerSupportEntry{}, "subject") {
 		t.Error("spire_player_support_entries has no subject column")
 	}
-	for _, table := range []models.Modelable{&models.PlayerSupportAccountNote{}, &models.PlayerSupportCaseLink{}, &models.Setting{}, &models.CrashReport{}} {
+	for _, table := range []models.Modelable{&models.PlayerSupportAccountNote{}, &models.PlayerSupportCaseLink{}, &models.Setting{}, &models.CrashReport{}, &SagePathRevision{}} {
 		if !migrator.HasTable(table) {
 			t.Errorf("%s was not created after the failing table", table.TableName())
 		}

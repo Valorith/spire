@@ -22,6 +22,7 @@ type rowEdit struct {
 	Expected     map[string]json.RawMessage `json:"expected"`
 	Changes      map[string]json.RawMessage `json:"changes"`
 	ExpectedPath []models.GridEntry         `json:"expected_path"`
+	Revision     string                     `json:"revision"`
 }
 
 // Decode each value using the generated model's own JSON type and database
@@ -102,8 +103,8 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 		keyFields["zoneid"] = zoneID
 		if resource == "grid_entry" {
 			number, ok := expected["number"].(int)
-			if !ok || len(in.ExpectedPath) == 0 {
-				return zoneEdit{}, errors.New("Missing waypoint number or original path")
+			if !ok || len(in.ExpectedPath) == 0 || in.Revision == "" {
+				return zoneEdit{}, errors.New("Missing waypoint number, original path or revision")
 			}
 			keyFields = map[string]any{"zoneid": zoneID, "gridid": id, "number": number}
 		}
@@ -150,12 +151,15 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 	}
 	return zoneEdit{
 		resources: []string{resource}, readOnly: readOnly, description: description,
-		apply: func(tx *gorm.DB) (any, error) {
+		apply: func(tx *gorm.DB, revisions pathRevisions) (any, error) {
 			model := editorTable(resource)
 			query := func() *gorm.DB { return tx.Table(model.TableName()).Where(keyFields) }
 			if resource == "grid_entry" {
 				zoneID, number := keyFields["zoneid"].(int), keyFields["number"].(int)
 				if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", id, zoneID).Take(&models.Grid{}).Error; err != nil {
+					return nil, err
+				}
+				if err := revisions.check(zoneID, id, in.Revision); err != nil {
 					return nil, err
 				}
 				if _, err := lockPath(tx, id, zoneID, in.ExpectedPath, &number); err != nil {
@@ -293,7 +297,7 @@ func parseZonePointCreation(c echo.Context) (zoneEdit, error) {
 		return zoneEdit{}, errors.New("Invalid zone point")
 	}
 	return zoneEdit{resources: []string{"zone_point"}, readOnly: []string{"zone"}, description: fmt.Sprintf("Created zone point %s #%d", draft.Zone.String, draft.Number),
-		apply: func(tx *gorm.DB) (any, error) {
+		apply: func(tx *gorm.DB, _ pathRevisions) (any, error) {
 			point := draft
 			if err := lockPointZones(tx, point.Zone.String); err != nil {
 				return nil, err

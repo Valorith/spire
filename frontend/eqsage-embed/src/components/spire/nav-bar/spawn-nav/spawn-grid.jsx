@@ -29,15 +29,14 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   const { spawns, setSpawns, trackEdit, flushSpawn } = useZoneContext();
   const { openAlert } = useAlertContext();
   const confirm = useConfirm();
-  const [grid, setGrid] = useState(null);
+  const [path, setPath] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [available, setAvailable] = useState(null);
-  const [reload, setReload] = useState(0);
   const editor = useMemo(() => gridEditor(Spire, Number(selectedZone.zoneidnumber)),
     [Spire, selectedZone.zoneidnumber]);
   const { id, pathgrid } = spawn;
-  const points = spawn.grid ?? noPoints;
+  const { grid, points = noPoints } = path ?? {};
   const point = points[index];
   const locked = busy || loadError || Boolean(pathgrid && grid?.id !== pathgrid);
   const controller = gameController.SpawnController;
@@ -65,8 +64,9 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   }, [choosing, editor, openAlert, pathgrid]);
 
   // Grids may be shared. Keep the list and each pickable model in sync.
-  const publish = useCallback((gridId, rows) => {
-    const changes = { grid: rows, pathgrid: gridId };
+  const publish = useCallback((snapshot, gridId = snapshot?.grid.id ?? 0) => {
+    setPath(snapshot);
+    const changes = { grid: snapshot?.points ?? [], pathgrid: gridId };
     const matches = (s) => s.id === id || (gridId && s.pathgrid === gridId);
     setSpawns((list) => list.map((s) => matches(s) ? { ...s, ...changes } : s));
     for (const visual of Object.values(controller.spawns)) {
@@ -78,43 +78,46 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
 
   useEffect(() => {
     let current = true;
-    setLoadError(false);
     if (!pathgrid) {
-      setGrid(null);
+      setPath(null);
       return;
     }
-    editor.read(pathgrid).then(({ grid, points }) => {
+    if (grid?.id === pathgrid || loadError) {
+      return;
+    }
+    editor.read(pathgrid).then((snapshot) => {
       if (!current) {
         return;
       }
-      publish(pathgrid, points);
-      setGrid(grid);
-      setIndex((old) => Math.max(0, Math.min(old, points.length - 1)));
+      publish(snapshot);
+      setIndex((old) => Math.max(0, Math.min(old, snapshot.points.length - 1)));
     }).catch(() => {
       if (!current) {
         return;
       }
-      setGrid(null);
+      setPath(null);
       setLoadError(true);
       openAlert(`Cannot load grid #${pathgrid}`, 'warning');
     });
     return () => {
       current = false;
     };
-  }, [editor, pathgrid, publish, setIndex, openAlert, reload]);
+  }, [editor, pathgrid, publish, setIndex, openAlert, grid?.id, loadError]);
 
   // The first waypoint can commit a new link even if its response is lost.
   // Retry the link lookup as well as the grid read before allowing more edits.
   const refreshPath = async () => {
-    setGrid(null);
     try {
       const latest = await editor.currentPath(spawn);
+      setLoadError(false);
       if (latest !== pathgrid) {
-        publish(latest, []);
+        publish(null, latest);
         setIndex(0);
+      } else {
+        setPath(null);
       }
-      setReload((count) => count + 1);
     } catch {
+      setPath(null);
       setLoadError(true);
       openAlert('Could not confirm the path. Retry before editing it.', 'warning');
     }
@@ -157,8 +160,8 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
     }
     savingPoint.current = true;
     run('save waypoint', async () => {
-      const saved = await editor.update(entry, changes, points);
-      publish(pathgrid, points.map((p) => p === entry ? saved : p));
+      const saved = await editor.update(entry, changes, path);
+      publish({ ...path, points: points.map((p) => p === entry ? saved : p) });
     });
     return true;
   };
@@ -187,23 +190,22 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
 
   const saveType = (key, value) => {
     run('update grid', async () => {
-      setGrid(await editor.saveGrid(grid, { [key]: value }));
+      setPath({ ...path, grid: await editor.saveGrid(grid, { [key]: value }) });
     });
   };
 
   const add = (location) => run('add waypoint', async () => {
     const current = await committedSpawn(spawn, flushSpawn);
-    const result = await editor.add(current, points, location);
-    publish(result.point.gridid, result.points);
+    const result = await editor.add(current, path, location);
+    publish(result);
     setIndex(points.length);
   });
 
   const attach = (row) => run('attach grid', async () => {
-    const { grid, points } = await editor.read(row.id);
+    const snapshot = await editor.read(row.id);
     const current = await committedSpawn(spawn, flushSpawn);
-    await editor.link(current, grid.id);
-    publish(grid.id, points);
-    setGrid(grid);
+    await editor.link(current, snapshot.grid.id);
+    publish(snapshot);
     setIndex(0);
   });
 
@@ -217,9 +219,9 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
       }
     }
     run('delete waypoint', async () => {
-      const remaining = await editor.deletePoint(points, index);
-      publish(pathgrid, remaining);
-      setIndex(Math.min(index, remaining.length - 1));
+      const remaining = await editor.deletePoint(path, index);
+      publish(remaining);
+      setIndex(Math.max(0, Math.min(index, remaining.points.length - 1)));
     });
   };
 
@@ -239,7 +241,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
     run('detach grid', async () => {
       const current = await committedSpawn(spawn, flushSpawn);
       await editor.link(current, 0);
-      publish(0, []);
+      publish(null);
       setIndex(0);
     });
   };

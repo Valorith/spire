@@ -1,7 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { editPreview, validCopyTables, hasPointNumber } = require('./sage-preview-edits');
+const { editPreview, validCopyTables, hasPointNumber, advancePath } = require('./sage-preview-edits');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 
@@ -1916,7 +1916,23 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
 
   const edit = reqPath.match(/^\/api\/v1\/sage-edit\/([a-z_0-9]+)(?:\/(\d+))?$/);
   if (edit) {
-    const [status, result] = editPreview(state, req.method, edit[1], edit[2] ? Number(edit[2]) : null, await readJsonBody(req));
+    const id = edit[2] ? Number(edit[2]) : null;
+    const body = req.method === 'GET' ? { zoneid: Number(reqUrl.searchParams.get('zoneid')) } : await readJsonBody(req);
+    if (req.method === 'GET' && edit[1] === 'grid_entry') {
+      const { zoneid } = body;
+      // Seed a database-backed path once. All preview changes stay in memory.
+      const key = `${zoneid}/${id}`;
+      if (databaseBridge && id > 0 && Number.isSafeInteger(zoneid) && zoneid > 0 && !state.pathRevisions?.has(key)) {
+        const [grid, points] = await tryDatabase((db) => Promise.all([db.loadGrid(id, zoneid), db.loadGridEntries(zoneid)])) ?? [];
+        if (grid?.id === id && grid.zoneid === zoneid && Array.isArray(points) && !state.pathRevisions?.has(key)) {
+          const onPath = (p) => p.zoneid === zoneid && p.gridid === id;
+          state.grids = state.grids.filter((g) => g.zoneid !== zoneid || g.id !== id).concat(clone(grid));
+          state.gridEntries = state.gridEntries.filter((p) => !onPath(p)).concat(clone(points.filter(onPath)));
+          advancePath(state, zoneid, id);
+        }
+      }
+    }
+    const [status, result] = editPreview(state, req.method, edit[1], id, body);
     return json(res, status, result);
   }
 
@@ -2365,6 +2381,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
     state.nextGridId = Math.max(state.nextGridId, Number(body.id) + 1);
     state.grids.push(body);
+    advancePath(state, body.zoneid, body.id);
     json(res, 200, clone(body));
     return;
   }
@@ -2408,6 +2425,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
 
     if (req.method === 'DELETE') {
       const [removed] = state.grids.splice(gridIndex, 1);
+      advancePath(state, removed.zoneid, id);
       state.gridEntries = state.gridEntries.filter(
         (entry) => Number(entry.gridid) !== id || Number(entry.zoneid) !== Number(removed.zoneid)
       );
@@ -2441,6 +2459,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   if (req.method === 'PUT' && reqPath === '/api/v1/grid_entry') {
     const body = normalizeGridEntry(await readJsonBody(req));
     state.gridEntries.push(body);
+    advancePath(state, body.zoneid, body.gridid);
     json(res, 200, clone(body));
     return;
   }
@@ -2476,7 +2495,8 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
 
     if (req.method === 'DELETE') {
-      state.gridEntries.splice(gridEntryIndex, 1);
+      const [removed] = state.gridEntries.splice(gridEntryIndex, 1);
+      advancePath(state, removed.zoneid, id);
       json(res, 200, 'ok');
       return;
     }

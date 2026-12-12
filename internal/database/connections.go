@@ -59,6 +59,7 @@ var spireTables = []models.Modelable{
 	&models.UserServerResourcePermission{},
 	&models.CrashReport{},
 	&models.Setting{},
+	&SagePathRevision{},
 }
 
 // SpireMigrate creates and updates every Spire table. A table that cannot be

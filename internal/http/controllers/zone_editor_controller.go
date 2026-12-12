@@ -32,6 +32,7 @@ func NewZoneEditorController(db *database.Resolver, permissions *permissions.Ser
 func (z *ZoneEditorController) Routes() []*routes.Route {
 	return []*routes.Route{
 		routes.RegisterRoute(http.MethodPost, "zone-editor/duplicate", z.duplicate, nil),
+		routes.RegisterRoute(http.MethodGet, "sage-edit/:resource/:id", z.readPath, nil),
 		routes.RegisterRoute(http.MethodPatch, "sage-edit/:resource/:id", z.mutate, nil),
 		routes.RegisterRoute(http.MethodDelete, "sage-edit/:resource/:id", z.mutate, nil),
 		routes.RegisterRoute(http.MethodPost, "sage-edit/:resource", z.mutate, nil),
@@ -79,7 +80,7 @@ func (z *ZoneEditorController) authorizedDatabase(c echo.Context, duplicate bool
 type zoneEdit struct {
 	resources   []string
 	readOnly    []string
-	apply       func(*gorm.DB) (any, error)
+	apply       func(*gorm.DB, pathRevisions) (any, error)
 	description string
 }
 
@@ -146,7 +147,7 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 			return operationalEditorConflict("Editing requires transactional tables: %s", strings.Join(tables, ", "))
 		}
 		var editErr error
-		result, editErr = edit.apply(tx)
+		result, editErr = edit.apply(tx, z.pathRevisions(db, tx, conn.ServerDatabaseConnectionId))
 		return editErr
 	}
 	// Two different empty groups may occupy the same InnoDB index gap.

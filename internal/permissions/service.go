@@ -366,7 +366,7 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 	// all additional tables on the same connection before starting work.
 	switch c.Path() {
 	case "/api/v1/sage-edit/:resource", "/api/v1/sage-edit/:resource/:id":
-		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+c.Param("resource"), true)
+		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+c.Param("resource"), c.Request().Method != http.MethodGet)
 	}
 	return s.CanAccessRoute(c, user, connectionId, c.Request().URL.Path, s.IsWriteRequest(c))
 }

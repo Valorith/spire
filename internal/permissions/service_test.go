@@ -98,6 +98,7 @@ func TestZoneEditsShareOnlyTheRequestedCRUDGrant(t *testing.T) {
 		permissions: []Resource{
 			{RouteMatchPrefixes: []string{"spawn_2"}, CanRead: true, CanWrite: true},
 			{RouteMatchPrefixes: []string{"npc_type"}, CanRead: true},
+			{RouteMatchPrefixes: []string{"grid_entry"}, CanRead: true},
 		},
 	}, gocache.NoExpiration)
 	service := &Service{cache: cache}
@@ -111,6 +112,8 @@ func TestZoneEditsShareOnlyTheRequestedCRUDGrant(t *testing.T) {
 		{http.MethodDelete, "/api/v1/sage-edit/:resource/:id", "spawn_2", true},
 		{http.MethodDelete, "/api/v1/sage-edit/:resource/:id", "npc_type", false},
 		{http.MethodPost, "/api/v1/sage-edit/:resource", "spawnentry", false},
+		{http.MethodGet, "/api/v1/sage-edit/:resource/:id", "grid_entry", true},
+		{http.MethodPatch, "/api/v1/sage-edit/:resource/:id", "grid_entry", false},
 	} {
 		ctx := echo.New().NewContext(httptest.NewRequest(tc.method, "/api/v1/sage-edit/"+tc.resource, nil), httptest.NewRecorder())
 		ctx.SetPath(tc.path)

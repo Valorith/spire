@@ -34,7 +34,7 @@ export function editRejectionMessage(error, fallback) {
 
 // The server locks the row and checks the original values in the same
 // transaction as the write. Guard related values used for validation too.
-export async function patchRecord(Spire, resource, id, current, changes, guard = [], expectedPath) {
+export async function patchRecord(Spire, resource, id, current, changes, guard = [], path) {
   const keys = Object.keys(changes);
   if (!keys.length) {
     return current;
@@ -44,7 +44,8 @@ export async function patchRecord(Spire, resource, id, current, changes, guard =
     .map((key) => [key, current[key] ?? null]));
   const body = { expected, changes };
   if (resource === 'grid_entry') {
-    body.expected_path = expectedPath;
+    body.expected_path = path.points;
+    body.revision = path.revision;
   }
   const data = await editResult(Spire.SpireApi.v1().patch(`sage-edit/${resource}/${id}`, body));
   const matched = resource === 'grid_entry'

@@ -291,7 +291,7 @@ const bridge = (api) => {
     },
     SpireQueryBuilder: Query,
     SpireApiTypes: {
-      GridApi: Endpoint, GridEntryApi: Endpoint, Spawn2Api: Endpoint, SpawnentryApi: Endpoint,
+      GridApi: Endpoint, Spawn2Api: Endpoint, SpawnentryApi: Endpoint,
     },
   };
 };
@@ -389,10 +389,12 @@ test('deleting a spawn checks pending writes and the latest server row', async (
 
 test('waypoint writes guard the composite key and only send edited fields', async () => {
   const point = { gridid: 2, zoneid: 36, number: 1, x: 0, pause: 5 };
+  const path = { points: [point], revision: 'saved' };
   const latest = { ...point, pause: 20 };
   const editor = gridEditor(bridge({
-    async patch(url, { changes, expected, expected_path }) {
+    async patch(url, { changes, expected, expected_path, revision }) {
       assert.equal(url, 'sage-edit/grid_entry/2');
+      assert.equal(revision, path.revision);
       assert.deepEqual(expected_path, [point]);
       assert.deepEqual(expected, { zoneid: 36, number: 1, x: 0 });
       if (latest.x !== expected.x) throw { response: { status: 409 } };
@@ -400,11 +402,11 @@ test('waypoint writes guard the composite key and only send edited fields', asyn
       return { data: latest };
     },
   }), 36);
-  assert.deepEqual(await editor.update(point, { x: 5 }, [point]), { ...point, pause: 20, x: 5 });
-  await assert.rejects(editor.update(point, { x: 7 }, [point]), /changed/);
+  assert.deepEqual(await editor.update(point, { x: 5 }, path), { ...point, pause: 20, x: 5 });
+  await assert.rejects(editor.update(point, { x: 7 }, path), /changed/);
   for (const wrong of [{ zoneid: 37 }, { number: 2 }, { gridid: 3 }]) {
     const mismatched = gridEditor(bridge({ patch: async () => ({ data: { ...point, ...wrong } }) }), 36);
-    await assert.rejects(mismatched.update(point, { x: 6 }, [point]), /Unexpected edit response/);
+    await assert.rejects(mismatched.update(point, { x: 6 }, path), /Unexpected edit response/);
   }
 });
 
@@ -417,7 +419,7 @@ test('lost first grid response never triggers destructive cleanup and the link c
     },
     getSpawn2: () => ({ data: { ...spawn, pathgrid: 6 } }),
   }), 45);
-  await assert.rejects(editor.add({ ...spawn, x: 15, pathgrid: 0 }, []), /response lost/);
+  await assert.rejects(editor.add({ ...spawn, x: 15, pathgrid: 0 }, null), /response lost/);
   assert.equal(await editor.currentPath(spawn), 6);
   assert.deepEqual(calls, [['sage-edit/grid_entry', {
     action: 'add', zoneid: 45, gridid: 0, spawn_id: spawn.id, expected: [],
@@ -434,8 +436,10 @@ test('an interrupted waypoint delete sends no follow-up writes and leaves the sn
       throw new Error('interrupted');
     },
   }), 45);
-  await assert.rejects(editor.deletePoint(rows, 0), /interrupted/);
-  assert.deepEqual(calls, [['sage-edit/grid_entry', { action: 'delete', zoneid: 45, gridid: 3, number: 1, expected: rows }]]);
+  await assert.rejects(editor.deletePoint({ points: rows, revision: 'original' }, 0), /interrupted/);
+  assert.deepEqual(calls, [['sage-edit/grid_entry', {
+    action: 'delete', zoneid: 45, gridid: 3, number: 1, expected: rows, revision: 'original',
+  }]]);
   assert.deepEqual(rows.map((p) => p.number), [1, 2, 3]);
 });
 
@@ -443,22 +447,41 @@ test('grid reads and waypoint renumbering target a single zone and old point num
   const calls = [];
   const grid = { id: 9, zoneid: 36 };
   const editor = gridEditor(bridge({
-    getGrid({ id }, { query }) {
-      assert.equal(query.zoneid, 36);
-      return { data: { ...grid, id } };
+    get(url, { params }) {
+      assert.equal(url, 'sage-edit/grid_entry/9');
+      assert.deepEqual(params, { zoneid: 36 });
+      return { data: { grid, revision: 'v1', points: [1, 2, 3].map((number) => ({ gridid: 9, zoneid: 36, number })) } };
     },
-    listGridEntries: () => ({ data: [
-      { gridid: 9, zoneid: 37, number: 1 },
-      ...[3, 1, 2].map((number) => ({ gridid: 9, zoneid: 36, number })),
-    ] }),
-    async post(url, { gridid, zoneid, number, expected }) {
-      calls.push([url, gridid, zoneid, number]);
-      return { data: { points: expected.slice(1).map((point) => ({ ...point, number: point.number - 1 })) } };
+    async post(url, { gridid, zoneid, number, expected, revision, action, point }) {
+      calls.push([url, gridid, zoneid, number, revision]);
+      if (action === 'add') {
+        return { data: { revision: 'v3', points: [...expected, { ...point, number: 3, gridid, zoneid }] } };
+      }
+      return { data: { revision: 'v2', points: expected.slice(1).map((point) => ({ ...point, number: point.number - 1 })) } };
     },
   }), 36);
-  const { points } = await editor.read(9);
-  assert.deepEqual(points.map((p) => p.number), [1, 2, 3]);
-  assert.deepEqual((await editor.deletePoint(points, 0)).map((p) => p.number), [1, 2]);
-  assert.deepEqual(calls, [['sage-edit/grid_entry', 9, 36, 1]]);
-  assert.deepEqual(points.map((p) => p.number), [1, 2, 3]);
+  const original = await editor.read(9);
+  const deleted = await editor.deletePoint(original, 0);
+  assert.deepEqual(deleted.points.map((p) => p.number), [1, 2]);
+  const added = await editor.add({ ...spawn, pathgrid: 9 }, deleted, { x: 8, y: 4, z: 0 });
+  assert.equal(added.revision, 'v3');
+  assert.equal(added.points[2].x, 8);
+  assert.deepEqual(calls, [
+    ['sage-edit/grid_entry', 9, 36, 1, 'v1'],
+    ['sage-edit/grid_entry', 9, 36, undefined, 'v2'],
+  ]);
+  assert.deepEqual(original.points.map((p) => p.number), [1, 2, 3]);
+});
+
+test('grid snapshots reject missing revisions, duplicate numbers and cross-zone rows', async () => {
+  const grid = { id: 9, zoneid: 36 };
+  const point = { gridid: 9, zoneid: 36, number: 1 };
+  for (const malformed of [
+    { revision: '' }, { grid: { ...grid, id: 8 } }, { points: [point, point] },
+    { points: [{ ...point, zoneid: 37 }] }, { points: [{ ...point, gridid: 1 }] },
+  ]) {
+    const data = { grid, revision: 'v1', points: [point], ...malformed };
+    const editor = gridEditor(bridge({ get: () => ({ data }) }), 36);
+    await assert.rejects(editor.read(9), /Unexpected grid response/);
+  }
 });

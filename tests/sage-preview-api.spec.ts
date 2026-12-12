@@ -365,6 +365,41 @@ test.describe('Sage preview API', () => {
     for (const { id } of [first, second]) expect((await api.delete('/api/v1/zone_point/' + id)).ok()).toBeTruthy()
   })
 
+  test('reads one scoped database path and keeps preview changes isolated across rereads', async ({ request }) => {
+    const grid = { id: 64, zoneid: 987, type: 0, type_2: 1 }
+    const row = { gridid: grid.id, zoneid: grid.zoneid, number: 1, x: 8, y: 5, z: 6 }
+    const source = [row, { ...row, gridid: 65 }, { ...row, zoneid: 988 }]
+    const loads: number[][] = []
+    const preview = createPreviewServer({ databaseBridge: {
+      async loadGrid(id: number, zone: number) {
+        loads.push([id, zone])
+        return id === grid.id && zone === grid.zoneid ? grid : null
+      },
+      async loadGridEntries() { return source },
+    } })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/grid_entry/64'
+      expect((await request.get(url)).status()).toBe(400)
+      const read = () => request.get(url + '?zoneid=987')
+      const response = await read()
+      expect(response.headers()['cache-control']).toContain('no-store')
+      const snapshot = await response.json()
+      expect(snapshot).toEqual({ grid, points: [row], revision: expect.any(String) })
+      const update = await request.patch(url, { data: {
+        expected_path: snapshot.points, revision: snapshot.revision,
+        expected: { zoneid: grid.zoneid, number: 1, x: 8 }, changes: { x: 12 },
+      } })
+      expect(update.ok()).toBeTruthy()
+      expect(await (await read()).json()).toEqual({ ...snapshot, points: [{ ...row, x: 12 }] })
+      expect(row.x).toBe(8)
+      expect(loads).toEqual([[64, 987]])
+      expect((await request.get(url + '?zoneid=988')).status()).toBe(404)
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('protects a reused waypoint number and skips orphaned grid IDs in both allocation paths', async ({ request }) => {
     const preview = createPreviewServer({ databaseBridge: null })
     try {
@@ -378,20 +413,32 @@ test.describe('Sage preview API', () => {
       expect(points).toHaveLength(2)
       const third = { ...points[1], number: 3, y: 87 }
       state.gridEntries.push(third)
-      const snapshot = structuredClone([...points, third])
-      const patch = (expected_path?: any[]) => request.patch(url + '/' + gridid, { data: {
-        expected: { zoneid, number: 2, x: snapshot[1].x }, changes: { x: -101 }, expected_path,
+      const read = async () => (await request.get(url + '/' + gridid + '?zoneid=' + zoneid)).json()
+      const before = await read()
+      const snapshot = before.points
+      expect(snapshot).toEqual([...points, third])
+      expect(before.revision).toBeTruthy()
+      const patch = (expected_path?: any[], revision?: string) => request.patch(url + '/' + gridid, { data: {
+        expected: { zoneid, number: 2, x: snapshot[1].x }, changes: { x: -101 }, expected_path, revision,
       } })
-      expect((await patch()).status()).toBe(400)
+      expect((await patch(undefined, before.revision)).status()).toBe(400)
+      expect((await patch(snapshot)).status()).toBe(400)
+      const remove = { action: 'delete', zoneid, gridid, number: 2, expected: snapshot }
+      expect((await request.post(url, { data: remove })).status()).toBe(400)
       const deletion = await request.post(url, { data: {
-        action: 'delete', zoneid, gridid, number: 2, expected: snapshot,
+        ...remove, revision: before.revision,
       } })
       expect(deletion.ok()).toBeTruthy()
-      const current = (await deletion.json()).points
-      expect((await patch(snapshot)).status()).toBe(409)
+      const current = await deletion.json()
+      expect(current.revision).not.toBe(before.revision)
+      expect(await read()).toMatchObject(current)
+      expect((await patch(snapshot, before.revision)).status()).toBe(409)
+      expect((await patch(current.points, before.revision)).status()).toBe(409)
+      expect((await patch(snapshot, current.revision)).status()).toBe(409)
       expect(third).toMatchObject({ number: 2, x: snapshot[1].x, y: 87 })
       third.pause = 12
-      expect(await (await patch(current)).json()).toMatchObject({ number: 2, x: -101, y: 87, pause: 12 })
+      expect(await (await patch(current.points, current.revision)).json()).toMatchObject({ number: 2, x: -101, y: 87, pause: 12 })
+      expect((await read()).revision).toBe(current.revision)
 
       for (const max of [1, 2147483647, 2147483646]) {
         spawn.pathgrid = 0

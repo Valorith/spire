@@ -1,3 +1,5 @@
+const { randomUUID } = require('node:crypto');
+
 // Keep the preview's editor writes synchronous after reading the body. No
 // other request can observe or modify a partially validated transaction.
 const copyTables = new Set([
@@ -33,7 +35,16 @@ const pathPoints = (state, zoneid, gridid) => state.gridEntries
 const samePath = (points, expected, editing) => points.length === expected.length &&
   points.every((row, i) => expected[i] && same(row, expected[i], row === editing ? pointKeys : pointFields));
 
-function editRow(state, resource, id, { expected, changes, expected_path }, remove) {
+const currentRevision = (state, zoneid, gridid) =>
+  state.pathRevisions?.get(`${zoneid}/${gridid}`) ?? `initial-0-${zoneid}-${gridid}`;
+function advancePath(state, zoneid, gridid) {
+  const revision = randomUUID();
+  state.pathRevisions ??= new Map();
+  state.pathRevisions.set(`${zoneid}/${gridid}`, revision);
+  return revision;
+}
+
+function editRow(state, resource, id, { expected, changes, expected_path, revision }, remove) {
   const collections = {
     spawn_2: state.spawns, spawngroup: state.spawngroups, npc_type: state.npcTypes,
     object: state.objects, trap: state.traps, ground_spawn: state.groundSpawns, zone_point: state.zonePoints,
@@ -55,7 +66,8 @@ function editRow(state, resource, id, { expected, changes, expected_path }, remo
     return ok({ id });
   }
   if (!changes || !Object.keys(changes).length) return invalid();
-  if (resource === 'grid_entry' && (!Array.isArray(expected_path) || !expected_path.length)) return invalid();
+  if (resource === 'grid_entry' && (!Array.isArray(expected_path) || !expected_path.length ||
+      typeof revision !== 'string' || !revision)) return invalid();
   if (resource === 'zone_point' && Object.hasOwn(changes, 'target_zone_id') &&
       (!Number.isInteger(changes.target_zone_id) || changes.target_zone_id <= 0)) return invalid();
   const keys = resource === 'grid_entry' ? ['zoneid', 'number', 'gridid'] : resource === 'grid' ? ['zoneid', 'id'] : ['id'];
@@ -65,6 +77,7 @@ function editRow(state, resource, id, { expected, changes, expected_path }, remo
     same(row, expected, keys.slice(0, -1)));
   if (!row || !same(row, expected, Object.keys(expected))) return conflict();
   if (resource === 'grid_entry' && (!state.grids.some((g) => g.id === id && g.zoneid === row.zoneid) ||
+      revision !== currentRevision(state, row.zoneid, id) ||
       !samePath(pathPoints(state, row.zoneid, id), expected_path, row))) return conflict('The path changed');
   if (resource === 'spawn_2' && Object.hasOwn(changes, 'pathgrid')) {
     if (!Number.isInteger(changes.pathgrid) || changes.pathgrid < 0 || Object.hasOwn(changes, 'zone')) return invalid();
@@ -114,13 +127,15 @@ function nextGridId(state, zoneid) {
   return free;
 }
 
-function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, number }) {
+function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, number, revision }) {
   if (!Array.isArray(expected) || !['delete', 'add'].includes(action) || !(zoneid > 0) ||
       !Number.isInteger(gridid) || gridid < 0 || (action === 'add' && !point)) return invalid();
   const creating = gridid === 0;
   if (creating && (action !== 'add' || expected.length)) return invalid();
+  if (!creating && (typeof revision !== 'string' || !revision)) return invalid();
   if (creating) gridid = nextGridId(state, zoneid);
-  else if (!state.grids.some((grid) => grid.zoneid === zoneid && grid.id === gridid)) return conflict();
+  else if (!state.grids.some((grid) => grid.zoneid === zoneid && grid.id === gridid) ||
+    revision !== currentRevision(state, zoneid, gridid)) return conflict();
   const points = pathPoints(state, zoneid, gridid);
   if (!samePath(points, expected)) return conflict();
   if (action === 'delete') {
@@ -129,7 +144,7 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
     const [removed] = points.splice(index, 1);
     state.gridEntries.splice(state.gridEntries.indexOf(removed), 1);
     for (const row of points.slice(index)) row.number--;
-    return ok({ points });
+    return ok({ points, revision: advancePath(state, zoneid, gridid) });
   }
   const spawn = state.spawns.find((row) => row.id === spawn_id);
   if (!spawn || spawn.pathgrid !== (creating ? 0 : gridid) ||
@@ -142,11 +157,18 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
     spawn.pathgrid = gridid;
   }
   state.gridEntries.push(added);
-  return ok({ grid, point: added, points: [...points, added] });
+  return ok({ grid, point: added, points: [...points, added], revision: advancePath(state, zoneid, gridid) });
 }
 
 function editPreview(state, method, resource, id, body) {
   if (!body || typeof body !== 'object') return invalid();
+  if (method === 'GET' && resource === 'grid_entry') {
+    const { zoneid } = body;
+    if (!(id > 0) || !Number.isSafeInteger(zoneid) || zoneid <= 0) return invalid();
+    const grid = state.grids.find((row) => row.zoneid === zoneid && row.id === id);
+    if (!grid) return [404, { error: 'Grid no longer exists' }];
+    return ok({ grid, points: pathPoints(state, zoneid, id), revision: currentRevision(state, zoneid, id) });
+  }
   if ((method === 'PATCH' || method === 'DELETE') && id > 0) {
     return editRow(state, resource, id, body, method === 'DELETE');
   }
@@ -181,4 +203,4 @@ function editPreview(state, method, resource, id, body) {
   return invalid();
 }
 
-module.exports = { editPreview, validCopyTables, hasPointNumber };
+module.exports = { editPreview, validCopyTables, hasPointNumber, advancePath };

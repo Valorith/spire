@@ -18,6 +18,7 @@ type pathEdit struct {
 	GridID   int                `json:"gridid"`
 	SpawnID  int                `json:"spawn_id"`
 	Expected []models.GridEntry `json:"expected"`
+	Revision string             `json:"revision"`
 	Point    *models.GridEntry  `json:"point"`
 	Number   int                `json:"number"`
 }
@@ -26,6 +27,9 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 	var in pathEdit
 	if c.Bind(&in) != nil || in.ZoneID <= 0 || in.GridID < 0 || in.Expected == nil {
 		return zoneEdit{}, errors.New("Invalid grid or missing original path")
+	}
+	if in.GridID > 0 && in.Revision == "" {
+		return zoneEdit{}, errors.New("Missing path revision")
 	}
 	edit := zoneEdit{
 		resources: []string{"grid_entry"}, readOnly: []string{"grid"},
@@ -58,7 +62,7 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 
 // The zone row serializes first-waypoint creation even when there are no
 // grids yet. An existing grid is always scoped by both parts of its key.
-func (in pathEdit) apply(tx *gorm.DB) (any, error) {
+func (in pathEdit) apply(tx *gorm.DB, revisions pathRevisions) (any, error) {
 	var grid models.Grid
 	if in.Action == "add" {
 		var spawn models.Spawn2
@@ -88,6 +92,8 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 			return nil, err
 		}
 	} else if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", in.GridID, in.ZoneID).Take(&grid).Error; err != nil {
+		return nil, err
+	} else if err := revisions.check(in.ZoneID, in.GridID, in.Revision); err != nil {
 		return nil, err
 	}
 
@@ -137,11 +143,16 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 		return nil, err
 	}
 	result["points"] = updated
+	revision, err := revisions.advance(in.ZoneID, in.GridID)
+	if err != nil {
+		return nil, err
+	}
+	result["revision"] = revision
 	return result, nil
 }
 
-// Waypoint numbers are reused after deletion. Check the ordered path under
-// the grid lock, not just the number and the field being edited. A partial
+// The grid lock and revision check protect against number reuse. Also
+// compare the path to detect changes made outside Sage. A partial
 // edit checks the selected row's changed fields separately, so another
 // editor can still adjust its pause while we move it.
 func lockPath(tx *gorm.DB, gridID, zoneID int, expected []models.GridEntry, editing *int) ([]models.GridEntry, error) {
