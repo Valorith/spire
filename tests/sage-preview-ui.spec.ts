@@ -4154,6 +4154,42 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('accepts a retried float32 move during recovery and saves only the new timer', async ({ page }) => {
+    const base = previewBaseUrl + '/api/v1'
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const original = row.x
+    const target = original + 17.1234567
+    const stored = Math.fround(target)
+    expect(stored).not.toBe(target)
+    const timer = row.respawntime + 1
+    const url = base + '/spawn_2/' + row.id
+    const write = base + '/sage-edit/spawn_2/' + row.id
+    const errors = await openBefallen(page)
+    await selectSpawnFromScene(page, row.id)
+    const x = page.getByLabel('Spawn X', { exact: true })
+    const writes: Record<string, number>[] = []
+    await page.route(write, async route => {
+      const body = route.request().postDataJSON()
+      writes.push(body.changes)
+      if (writes.length > 1) return route.continue()
+      const response = await route.fetch({ postData: { ...body, changes: { x: stored } } })
+      expect(response.ok()).toBe(true)
+      await response.dispose()
+      await route.abort('failed')
+    })
+    await page.route(url, route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 })
+    await x.fill(String(target))
+    await expect(page.getByText(/Could not confirm the save for spawn/)).toBeVisible()
+    await expect(x).toHaveValue(String(original))
+    await x.fill(String(target))
+    await page.getByLabel('Respawn (s)').fill(String(timer))
+    await page.getByRole('button', { name: 'Close spawn editor' }).click()
+    await expect.poll(async () => (await page.request.get(url)).json()).toMatchObject({ x: stored, respawntime: timer })
+    expect(writes).toEqual([{ x: target }, { respawntime: timer }])
+    await expect(page.getByText(/changed on the server/)).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
   test('rereads an unconfirmed spawn move before creating the first waypoint', async ({ page }) => {
     const base = previewBaseUrl + '/api/v1'
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')

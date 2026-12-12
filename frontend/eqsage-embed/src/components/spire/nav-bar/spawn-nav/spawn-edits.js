@@ -18,6 +18,12 @@ export const spawnFields = [...positionFields, 'respawntime', 'variance'];
 const sameValues = (left, right) =>
   spawnFields.every((key) => left[key] === right[key]);
 
+// Compare server values at the precision of the spawn2 column. Keep raw
+// input for new edits and use exact comparisons for the integer timers.
+const sameStoredValue = (key, left, right) => left === right ||
+  (positionFields.includes(key) && Number.isFinite(left) && Number.isFinite(right) &&
+    Math.fround(left) === Math.fround(right));
+
 const scope = ['id', 'zone', 'version', 'spawngroup_id'];
 
 export async function readSpawn(Spire, id) {
@@ -92,8 +98,9 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
             unconfirmed.delete(id);
             // Returning to the displayed value while this read is in flight
             // is explicit input too. Never discard it as an untouched field.
-            const changed = spawnFields.filter((key) => edit.touched.has(key));
-            if (changed.some((key) => current[key] !== before[key] && current[key] !== edit.next[key])) {
+            const changed = spawnFields.filter((key) =>
+              edit.touched.has(key) && !sameStoredValue(key, current[key], edit.next[key]));
+            if (changed.some((key) => !sameStoredValue(key, current[key], before[key]))) {
               failed = conflict = true;
             }
             edit.saved = current;
@@ -106,11 +113,13 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
       while (!failed && !sameValues(edit.saved, edit.next)) {
         const row = edit.next;
         const before = edit.saved;
+        edit.touched.clear();
         // A field queued during this request was edited against the visible
-        // row, not a newer value returned by an unrelated write.
+        // row. Undoing that input still conflicts with a concurrent change.
         const queuedConflict = () => spawnFields.some((key) =>
-          row[key] === before[key] && edit.next[key] !== row[key] &&
-          edit.saved[key] !== before[key] && edit.saved[key] !== edit.next[key]);
+          row[key] === before[key] && edit.touched.has(key) &&
+          !sameStoredValue(key, edit.saved[key], before[key]) &&
+          !sameStoredValue(key, edit.saved[key], edit.next[key]));
         try {
           const result = await save(row, before);
           edit.saved = result?.id === row.id ? result : row;
@@ -135,9 +144,8 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
           }
           edit.saved = current;
           const touched = spawnFields.filter((key) => before[key] !== row[key]);
-          const unchanged = touched.every((key) => current[key] === before[key]);
-          const applied = touched.every((key) => current[key] === row[key] ||
-            (positionFields.includes(key) && Math.fround(current[key]) === Math.fround(row[key])));
+          const unchanged = touched.every((key) => sameStoredValue(key, current[key], before[key]));
+          const applied = touched.every((key) => sameStoredValue(key, current[key], row[key]));
           if (error instanceof RecordConflict || queuedConflict() || (!applied && !unchanged)) {
             failed = conflict = true;
             break;
@@ -156,7 +164,8 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
           failed = conflict = true;
           break;
         }
-        const queued = spawnFields.filter((key) => edit.next[key] !== row[key]);
+        const queued = spawnFields.filter((key) =>
+          edit.next[key] !== row[key] && !sameStoredValue(key, edit.saved[key], edit.next[key]));
         edit.next = { ...edit.saved, ...Object.fromEntries(queued.map((key) => [key, edit.next[key]])) };
       }
       clearTimeout(edit.timer);

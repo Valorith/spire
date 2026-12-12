@@ -148,6 +148,33 @@ test('a queued edit cannot silently replace a concurrent change returned by the 
   }
 });
 
+test('a queued coordinate restored during a timer save accepts rounding and detects a real conflict', async () => {
+  for (const lost of [false, true]) {
+    for (const conflict of [false, true]) {
+      const start = { id: 8, x: 12.1, respawntime: 500 };
+      const remote = { ...start, x: conflict ? 30 : Math.fround(start.x), respawntime: 600 };
+      const outcomes = [];
+      const writes = [];
+      const writer = createSpawnWriter({
+        async save(row) {
+          writes.push(row);
+          if (lost) throw new Error('lost acknowledgement');
+          return remote;
+        },
+        read: () => remote,
+        settled: (...args) => outcomes.push(args),
+      });
+      writer.change(start, { respawntime: 600 });
+      const pending = writer.flush(8);
+      writer.change(start, { x: 24 });
+      writer.change(start, { x: start.x });
+      assert.deepEqual(await pending, conflict ? null : remote);
+      assert.deepEqual(writes, [{ ...start, respawntime: 600 }]);
+      assert.deepEqual(outcomes, [[remote, conflict, conflict, false]]);
+    }
+  }
+});
+
 test('an undo entered while the acknowledgement was lost is written against the actual saved position', async () => {
   for (const readFails of [false, true]) {
     const start = { id: 8, zone: 'airplane', x: 10 };
@@ -205,6 +232,80 @@ test('dependent edits recheck an unconfirmed position and share one recovery rea
   assert.equal(reads, 3);
   assert.deepEqual(outcomes, [[start, true, false, true], [start, true, false, true], [remote, false, false, false]]);
   assert.equal(await writer.flush(8), undefined);
+});
+
+test('recovery accepts the stored float32 value of explicit input without a second write', async () => {
+  for (const key of ['x', 'y', 'z', 'heading']) {
+    const start = { id: 8, [key]: 12.1 };
+    const rounded = Math.fround(start[key]);
+    assert.notEqual(rounded, start[key]);
+    const current = { ...start, [key]: rounded };
+    for (const target of [start[key], 14.3]) {
+      const writes = [];
+      const outcomes = [];
+      let offline = true;
+      let resume;
+      const pending = new Promise((resolve) => { resume = resolve; });
+      const writer = createSpawnWriter({
+        async save(row, saved) {
+          writes.push([saved[key], row[key]]);
+          if (offline) throw new Error('lost response');
+          return row;
+        },
+        async read() {
+          if (offline) throw new Error('offline');
+          return pending;
+        },
+        settled: (...args) => outcomes.push(args),
+      });
+      writer.change(start, { [key]: 20 });
+      assert.equal(await writer.flush(8), null);
+      offline = false;
+      writer.change(start, { [key]: 18 });
+      const recovery = writer.flush(8);
+      writer.change(start, { [key]: target });
+      resume(current);
+      const restored = target === start[key];
+      const expected = restored ? current : { ...current, [key]: target };
+      assert.deepEqual(await recovery, expected);
+      assert.deepEqual(writes, restored ? [[12.1, 20]] : [[12.1, 20], [rounded, target]]);
+      assert.deepEqual(outcomes, [[start, true, false, true], [expected, false, false, false]]);
+      assert.equal(writer.hasChanges(), false);
+    }
+  }
+});
+
+test('recovery distinguishes a matching rounded move from different coordinates and integer timers', async () => {
+  for (const [key, target, stored, conflict] of [
+    ['x', 20.1, Math.fround(20.1), false],
+    ['x', 20.1, Math.fround(20.100002), true],
+    ['respawntime', 16777217, 16777216, true],
+    ['variance', 16777217, 16777216, true],
+  ]) {
+    const start = { id: 8, [key]: 10 };
+    const current = { ...start, [key]: stored };
+    const outcomes = [];
+    let writes = 0;
+    let offline = true;
+    const writer = createSpawnWriter({
+      async save() {
+        writes++;
+        throw new Error('lost response');
+      },
+      async read() {
+        if (offline) throw new Error('offline');
+        return current;
+      },
+      settled: (...args) => outcomes.push(args),
+    });
+    writer.change(start, { [key]: target });
+    assert.equal(await writer.flush(8), null);
+    offline = false;
+    writer.change(start, { [key]: target });
+    assert.deepEqual(await writer.flush(8), conflict ? null : current);
+    assert.deepEqual(outcomes, [[start, true, false, true], [current, conflict, conflict, false]]);
+    assert.equal(writes, 1);
+  }
 });
 
 test('returning to the original value during a recovery read is still explicit input', async () => {
