@@ -38,7 +38,8 @@ concurrency:
 jobs:
   browser:
     name: Restart schedules and permissions
-    runs-on: ubuntu-latest
+    # Playwright 1.56 ships Chromium builds for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       NODE_OPTIONS: --openssl-legacy-provider
