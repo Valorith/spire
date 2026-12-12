@@ -300,7 +300,11 @@ const readDoorSceneState = (page: Page, doorId?: number) =>
       : meshes.find((candidate: any) =>
         Number(candidate.dataReference?.id) === Number(id)
       )
+    const world = mesh?.computeWorldMatrix(true).m
     return {
+      worldPosition: world ? { x: world[12], y: world[13], z: world[14] } : null,
+      worldRoll: world ? Math.atan2(world[1], world[5]) : null,
+      worldForward: world ? { x: world[8], z: world[10] } : null,
       exists  : id === undefined ? undefined : Boolean(mesh && !mesh.isDisposed?.()),
       ids     : meshes.map((candidate: any) => candidate.dataReference?.id),
       position: mesh
@@ -369,13 +373,7 @@ test.describe('Sage preview UI', () => {
   })
 
   test('shows an in-page notice when the directory bridge is unavailable', async ({ page }) => {
-    await page.route('**/api/v1/app/sage-fs/validate', route =>
-      route.fulfill({
-        status     : 503,
-        contentType: 'application/json',
-        body       : JSON.stringify({ error: 'Filesystem bridge unavailable' }),
-      })
-    )
+    await page.route('**/api/v1/app/sage-fs/select-directory', route => route.abort())
 
     await page.goto(`${previewBaseUrl}/sage`, { waitUntil: 'load' })
     await expect.poll(() => page.evaluate(() => Boolean((window as any).electronAPI))).toBe(true)
@@ -390,39 +388,26 @@ test.describe('Sage preview UI', () => {
     await expect(selection).resolves.toBe('')
   })
 
-  test('uses an in-page path form to select a validated EQ directory', async ({ page }) => {
+  test('validates the native directory selection and preserves it on cancel', async ({ page }) => {
     const selectedRoot = 'D:/EverQuest'
-    await page.route('**/api/v1/app/sage-fs/validate', async route => {
-      const requestRoot = route.request().postDataJSON()?.root
-      if (requestRoot === selectedRoot) {
-        await route.fulfill({
-          status     : 200,
-          contentType: 'application/json',
-          body       : JSON.stringify({ root: selectedRoot }),
-        })
-        return
-      }
-
-      await route.fulfill({
-        status     : 400,
-        contentType: 'application/json',
-        body       : JSON.stringify({ error: 'Choose another EverQuest directory' }),
-      })
-    })
-
+    const picker = '**/api/v1/app/sage-fs/select-directory'
     await page.goto(`${previewBaseUrl}/sage`, { waitUntil: 'load' })
     await expect.poll(() => page.evaluate(() => Boolean((window as any).electronAPI))).toBe(true)
-    const selection = page.evaluate(() => (window as any).electronAPI.selectDirectory())
 
-    const pathDialog = page.getByRole('dialog', { name: 'Select EverQuest Directory' })
-    const pathInput = pathDialog.getByLabel('Enter the full path to your EverQuest directory:')
-    await expect(pathDialog).toBeVisible()
-    await expect(pathInput).toBeFocused()
-    await pathInput.fill(selectedRoot)
-    await pathDialog.getByRole('button', { name: 'Use Directory' }).click()
+    const validated: string[] = []
+    await page.route('**/api/v1/app/sage-fs/validate', route => {
+      validated.push(route.request().postDataJSON().root)
+      return route.fulfill({ json: { root: selectedRoot } })
+    })
+    await page.route(picker, route => route.fulfill({ json: { root: selectedRoot } }))
+    const selectDirectory = () => page.evaluate(() => (window as any).electronAPI.selectDirectory())
+    await expect(selectDirectory()).resolves.toBe(selectedRoot)
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(selectedRoot)
 
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('eqdir'))).toBe(selectedRoot)
-    await expect(selection).resolves.toBe(selectedRoot)
+    await page.route(picker, route => route.fulfill({ status: 204 }))
+    await expect(selectDirectory()).resolves.toBe('')
+    expect(validated).toEqual([selectedRoot])
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(selectedRoot)
   })
 
   test('opens the integrated zone editor canvas after directory and zone selection', async ({ page }) => {
@@ -808,7 +793,7 @@ test.describe('Sage preview UI', () => {
     ))
     const faceFocusButton = page.getByRole('button', { name: 'Face focus' })
     await expect(faceFocusButton).toHaveAttribute('aria-pressed', 'false')
-    await page.keyboard.press('4')
+    await page.keyboard.press('c')
     await waitForReady('hum', 'front', true)
     await expectModelFramedInVisibleStage(true, true)
     await expect(faceFocusButton).toHaveAttribute('aria-pressed', 'true')
@@ -818,9 +803,9 @@ test.describe('Sage preview UI', () => {
       (window as any).__spireSageModelReview?.framing?.distance
     ))).toBeLessThan(fullModelDistance)
 
-    await page.locator('[title="Side view (2)"]').click()
+    await page.locator('[title="Side view (S)"]').click()
     await waitForReady('hum', 'side', true)
-    await page.locator('[title="Front view (1)"]').click()
+    await page.locator('[title="Front view (F)"]').click()
     await waitForReady('hum', 'front', true)
 
     await page.getByLabel('Face').selectOption('3')
@@ -860,10 +845,16 @@ test.describe('Sage preview UI', () => {
     )
 
     const reviewNote = 'E2E: inspect face 3, body 2, helm 1 with face focus'
-    await page.getByRole('textbox', { name: 'Review note' }).fill(reviewNote)
+    await page.getByLabel('Review response').selectOption('other')
+    await page.getByRole('textbox', { name: 'Other review details' }).fill(reviewNote)
+    const reviewedVariantUrl = page.url()
     await page.getByRole('button', { name: 'Flag issue' }).click()
-    await expect(page.getByRole('button', { name: 'Flag issue' })).toHaveClass(/is-issue/)
     await expect(page.locator('.model-review-count span').nth(1)).toContainText('1 reviewed')
+    // Saving advances the queue. Reopen the exact face, body and helm.
+    await expect.poll(() => new URL(page.url()).searchParams.get('sageModel')).not.toBe('hum')
+    await page.goto(reviewedVariantUrl, { waitUntil: 'load' })
+    await waitForReady('hum', 'front', true)
+    await expect(page.getByLabel('Review response')).toHaveValue('other')
 
     await page.screenshot({
       path    : path.join(screenshotDirectory, '02-hum-face-focus-variant-flagged.png'),
@@ -872,7 +863,7 @@ test.describe('Sage preview UI', () => {
 
     await page.reload({ waitUntil: 'load' })
     await waitForReady('hum', 'front', true)
-    await expect(page.getByRole('textbox', { name: 'Review note' })).toHaveValue(reviewNote)
+    await expect(page.getByRole('textbox', { name: 'Other review details' })).toHaveValue(reviewNote)
     await expect(page.getByRole('button', { name: 'Flag issue' })).toHaveClass(/is-issue/)
     expect(new URL(page.url()).searchParams.get('sageModelFace')).toBe('3')
     expect(new URL(page.url()).searchParams.get('sageModelTexture')).toBe('2')
@@ -917,7 +908,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(() => page.evaluate(() => (
       (window as any).__spireSageModelReview?.diagnostics?.compactNativeArmNeutralized ?? false
     ))).toBe(true)
-    await page.locator('[title="Rear view (3)"]').click()
+    await page.locator('[title="Rear view (R)"]').click()
     await waitForReady('qcf', 'back')
     await expectModelFramedInVisibleStage(false, false)
 
@@ -956,6 +947,35 @@ test.describe('Sage preview UI', () => {
     expect(modelReviewErrors).toEqual([])
     expect(failedModelRequests).toEqual([])
   })
+
+  for (const model of ['ghu', 'gdm']) {
+    test(`keeps the native ${model} idle animated through head and neck turns`, async ({ page }) => {
+      const eqRoot = process.env.SPIRE_SAGE_EQ_DIR || 'C:/EQEmuCW-Live'
+      test.skip(
+        !fs.existsSync(path.join(eqRoot, 'eqsage', 'models', `${model}.glb`)),
+        'requires local Sage generated character assets'
+      )
+      await page.goto(
+        `${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}&sageModelReview=1&sageModel=${model}`,
+        { waitUntil: 'load' }
+      )
+      await expect.poll(() => page.evaluate(() => {
+        const review = (window as any).__spireSageModelReview
+        const safety = review?.animationSafety
+        return review?.ready && {
+          model: review.model,
+          animated: review.diagnostics?.animationPass,
+          orientation: review.diagnostics?.orientationPass,
+          safe: safety?.headOrientationPass,
+          sampledMidpoint: safety?.samples?.some((sample: any) =>
+            sample.fraction === 0.5 && sample.headRotation?.measurable
+          ),
+        }
+      }), { timeout: 30000 }).toEqual({
+        model, animated: true, orientation: true, safe: true, sampledMidpoint: true,
+      })
+    })
+  }
 
   test('lets the Sage QA harness drive model viewer checks', async ({ page }) => {
     test.setTimeout(180000)
@@ -1018,7 +1038,7 @@ test.describe('Sage preview UI', () => {
         },
       ],
     })
-    await expect(page.getByRole('button', { name: 'Face focus4' })).toHaveAttribute(
+    await expect(page.getByRole('button', { name: 'Face focus' })).toHaveAttribute(
       'aria-pressed',
       'true'
     )
@@ -1026,7 +1046,7 @@ test.describe('Sage preview UI', () => {
       qaApiVersion: (window as any).__spireSageModelReview?.qaApiVersion,
       hasQaDriver: typeof (window as any).__spireSageModelReview?.runQaStep === 'function',
     }))).toEqual({
-      qaApiVersion: 1,
+      qaApiVersion: 2,
       hasQaDriver: true,
     })
   })
@@ -1121,6 +1141,7 @@ test.describe('Sage preview UI', () => {
       `Zone validation summary: ${JSON.stringify({
         pass            : validationReport?.pass,
         geometry        : validationReport?.geometry,
+        placement       : validationReport?.spawns?.placement,
         runtimeAnimation: validationReport?.visuals?.runtimeAnimation,
         visualStats     : {
           animationGroupCount  : validationReport?.visuals?.animationGroupCount,
@@ -1288,6 +1309,8 @@ test.describe('Sage preview UI', () => {
     await expect.poll(() => readDoorSceneState(page, createdDoor.id)).toMatchObject({
       exists  : true,
       position: { x: 11, y: 12, z: 13 },
+      worldForward: { x: 0, z: 1 },
+      reference: { heading: 0 },
       stats   : {
         loaded          : 2,
         missingVisualCount: 0,
@@ -1312,23 +1335,28 @@ test.describe('Sage preview UI', () => {
     await expect(doorY).toHaveValue('11')
     await expect(doorZ).toHaveValue('12')
 
-    await updateDoorField(doorX, '25', createdDoor.id)
+    await updateDoorField(doorX, '-25.375', createdDoor.id)
     await updateDoorField(doorY, '35', createdDoor.id)
-    await updateDoorField(doorZ, '45', createdDoor.id)
+    await updateDoorField(doorZ, '45.125', createdDoor.id)
     await updateDoorField(doorHeading, '128', createdDoor.id)
+    await updateDoorField(page.getByRole('spinbutton', { name: 'Door Incline' }), '-128', createdDoor.id)
     await updateDoorField(doorSize, '125', createdDoor.id)
     await expect.poll(async () => {
       const doors = await fetchDoors()
       return doors.find((door: any) => door.id === createdDoor.id)
     }).toMatchObject({
       heading: 128,
-      pos_x  : 25,
+      incline: -128,
+      pos_x  : -25.375,
       pos_y  : 35,
-      pos_z  : 45,
+      pos_z  : 45.125,
       size   : 125,
     })
     await expect.poll(() => readDoorSceneState(page, createdDoor.id)).toMatchObject({
-      position        : { x: 35, y: 45, z: 25 },
+      position        : { x: 35, y: 45.125, z: -25.375 },
+      worldPosition   : { x: 35, y: 45.125, z: -25.375 },
+      worldForward    : { x: -1.25, z: expect.closeTo(0, 5) },
+      worldRoll       : expect.closeTo(-Math.PI / 2, 5),
       rotationYDegrees: 270,
       scale           : 1.25,
       stats           : { pass: true, transformMismatchCount: 0 },
@@ -1377,6 +1405,8 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await expect.poll(() => readDoorSceneState(page, createdDoor.id)).toMatchObject({
       position        : { x: 40, y: 50, z: 30 },
+      worldPosition   : { x: 40, y: 50, z: 30 },
+      worldForward    : { x: -1.5, z: expect.closeTo(0, 5) },
       rotationYDegrees: 270,
       scale           : 1.5,
     })

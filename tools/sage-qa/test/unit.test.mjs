@@ -475,6 +475,20 @@ test('animated bounds safety rejects exploding geometry without penalizing large
   assert.equal(stableLargeModel.measurable, true);
 });
 
+test('native world-space head turns stay upright even with a rotated bind pose', () => {
+  const s = Math.SQRT1_2;
+  const baselineQuaternion = { x: s, y: 0, z: 0, w: s };
+  // Compose 180 degrees about world Y or Z with the same bind orientation.
+  const turn = { x: 0, y: s, z: -s, w: 0 };
+  const flip = { x: 0, y: s, z: s, w: 0 };
+  const check = (currentQuaternion, allowWorldYaw) => evaluateHeadRotationSafety({
+    baselineQuaternion, currentQuaternion, allowWorldYaw,
+  });
+  assert.equal(check(turn, false).pass, false);
+  assert.equal(check(turn, true).pass, true);
+  assert.equal(check(flip, true).pass, false);
+});
+
 test('head rotation safety rejects upside-down animation samples', () => {
   const identity = { x: 0, y: 0, z: 0, w: 1 };
   const normalIdle = { x: Math.sin(Math.PI / 12), y: 0, z: 0, w: Math.cos(Math.PI / 12) };
@@ -519,12 +533,15 @@ test('semantic head orientation is explicit, model scoped, and fail closed', () 
 });
 
 test('spawn head safety samples deforming head bones, not attachment helpers', async () => {
-  const source = await fs.readFile(
-    path.resolve('frontend/eqsage-embed/src/viewer/models/BabylonSpawn.js'),
-    'utf8'
+  const { isPrimaryHeadBone } = await import(
+    '../../../frontend/eqsage-embed/src/viewer/helpers/headSkinning.js'
   );
-  assert.match(source, /PRIMARY_HEAD_BONE_PATTERN = \/\^\(\?:hehead\|head\)\$\/i/);
-  assert.doesNotMatch(source, /PRIMARY_HEAD_BONE_PATTERN[^\n]+head_point/);
+  for (const name of ['HE', 'hehead', 'head', 'HEAD_HEAD']) {
+    assert.equal(isPrimaryHeadBone(name), true);
+  }
+  for (const name of ['head_point', 'hair_point', 'hehead_01', 'ne']) {
+    assert.equal(isPrimaryHeadBone(name), false);
+  }
 });
 
 test('appearance swaps reject semantic object material names', () => {
@@ -1332,7 +1349,7 @@ test('door heading conversion preserves EQ orientation across a full turn', () =
     const roundTrip = degreesToEqHeading(degrees);
     assert.ok(Math.abs(roundTrip - heading) < 0.000001);
   }
-  assert.equal(eqHeadingToDegrees(Number.NaN), 180);
+  assert.equal(eqHeadingToDegrees(Number.NaN), 0);
   assert.equal(degreesToEqHeading(Number.NaN), 0);
 });
 

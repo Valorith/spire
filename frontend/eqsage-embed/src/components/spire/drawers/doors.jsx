@@ -28,12 +28,12 @@ import { useMainContext } from '@/components/main/context';
 import { useZoneContext } from '@/components/zone/zone-context';
 import { useAlertContext } from '@/context/alerts';
 import {
+  applyDoorPlacement,
   collectDoorLifecycleStats,
   getRenderableDoors,
   loadDoorModelCatalog,
   loadDoorsForZone,
   degreesToEqHeading,
-  eqHeadingToDegrees,
   stripDoorEditorFields,
   toDoorPlacement,
   toDoorPayload,
@@ -46,6 +46,39 @@ function getRandomNumber(min, max) {
 
 const getDoorController = () =>
   window.gameController?.ZoneController ?? gameController.ZoneController;
+
+const DoorField = ({ mesh, field, label, disabled, onSave, ...props }) => {
+  const [draft, setDraft] = useState(null);
+  const current = mesh?.dataReference?.[field] ??
+    (field === 'incline' && mesh ? 0 : '');
+  return (
+    <TextField
+      {...props}
+      label={field === 'size' ? 'Size (%)' : label}
+      disabled={disabled || !mesh?.dataReference}
+      size="small"
+      type="number"
+      inputProps={{
+        'aria-label': `Door ${label}`,
+        step: field === 'size' || field === 'incline' ? 1 : 'any',
+        min: field === 'size' ? 1 : undefined,
+        style: { textAlign: 'center' },
+      }}
+      value={draft ?? current ?? ''}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={(event) => {
+        setDraft(null);
+        const value = event.target.valueAsNumber;
+        if (!Number.isFinite(value) || value === current || !mesh || mesh.isDisposed()) return;
+        onSave(field, value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.target.blur();
+        if (event.key === 'Escape') setDraft(null);
+      }}
+    />
+  );
+};
 
 export const DoorsDrawer = ({ selectedObject }) => {
   const { openAlert } = useAlertContext();
@@ -66,12 +99,20 @@ export const DoorsDrawer = ({ selectedObject }) => {
   const doorsRef = useRef([]);
   const missingModelsRef = useRef([]);
   const persistQueueRef = useRef(Promise.resolve());
-  const persistVersionRef = useRef(0);
+  const latestSave = useRef(new WeakMap());
   const canTransformDoors = typeof getDoorController()?.editMesh === 'function';
   const availableModelSet = useMemo(
     () => new Set(availableModels.map((model) => model.toLowerCase())),
     [availableModels]
   );
+
+  useEffect(() => {
+    const controller = getDoorController();
+    return () => {
+      if (editing.current) controller?.activeMeshEditCleanup?.(false);
+      editing.current = false;
+    };
+  }, [selectedZone?.short_name, selectedZone?.version]);
 
   const createDoorApi = useCallback(() => {
     if (!Spire) {
@@ -117,10 +158,11 @@ export const DoorsDrawer = ({ selectedObject }) => {
       availableModelSet: availableModelsLoaded ? availableModelSet : null,
       forceReload,
     });
+    if (result.cancelled) return result;
     const doors = result.doors ?? [];
     doorsRef.current = doors;
     missingModelsRef.current = result.missingModels ?? [];
-    setDoors(doors);
+    setDoors([...doors]);
 
     return result;
   }, [
@@ -140,29 +182,36 @@ export const DoorsDrawer = ({ selectedObject }) => {
       const payload = stripDoorEditorFields(
         toDoorPayload(mesh.dataReference, selectedZone, mesh)
       );
-      const persistVersion = ++persistVersionRef.current;
+      latestSave.current.set(mesh, payload);
       const queued = persistQueueRef.current
         .catch(() => undefined)
         .then(async () => {
           const doorsApi = createDoorApi();
-          const response = await doorsApi.updateDoor({
-            id  : payload.id,
-            door: payload,
-          });
-          const updatedDoor = Array.isArray(response?.data)
-            ? response.data[0]
-            : response?.data ?? payload;
-          if (
-            persistVersion === persistVersionRef.current &&
-            !mesh.isDisposed?.()
-          ) {
-            mesh.dataReference = toDoorPlacement(updatedDoor);
+          let response;
+          try {
+            response = await doorsApi.updateDoor({ id: payload.id, door: payload });
+          } catch (error) {
+            const saved = doorsRef.current.find((door) => door.id === payload.id);
+            if (saved && latestSave.current.get(mesh) === payload && !mesh.isDisposed()) {
+              applyDoorPlacement(mesh, saved);
+              forceRender({});
+            }
+            throw error;
           }
-          doorsRef.current = doorsRef.current.map((door) =>
-            Number(door.id) === Number(updatedDoor.id) ? updatedDoor : door
-          );
-          setDoors(doorsRef.current);
-          if (persistVersion === persistVersionRef.current) {
+          const data = Array.isArray(response?.data) ? response.data[0] : response?.data;
+          const updatedDoor = { ...payload, ...data };
+          if (mesh.isDisposed() || mesh.parent !== getDoorController()?.doorNode) {
+            return updatedDoor;
+          }
+          if (latestSave.current.get(mesh) === payload) {
+            applyDoorPlacement(mesh, updatedDoor);
+            forceRender({});
+          }
+          // Keep the loader's shared result current when the drawer reopens.
+          const saved = doorsRef.current.find((door) => door.id === payload.id);
+          if (saved) Object.assign(saved, updatedDoor);
+          setDoors([...doorsRef.current]);
+          if (latestSave.current.get(mesh) === payload) {
             refreshDoorStats(doorsRef.current);
           }
           return updatedDoor;
@@ -179,34 +228,25 @@ export const DoorsDrawer = ({ selectedObject }) => {
     ]
   );
 
-  const editMesh = useCallback(() => {
+  const editMesh = useCallback(async () => {
     const controller = getDoorController();
-    if (typeof controller?.editMesh !== 'function' || !selectedMesh) {
+    if (typeof controller?.editMesh !== 'function' || !selectedMesh ||
+        mutationPending || editing.current || selectedMesh.isDisposed()) {
       return;
     }
     editing.current = true;
-
+    // Clicking Move blurs a numeric field first. Finish that save (or its
+    // rollback) before the gizmo captures the transform for Escape.
+    await persistQueueRef.current.catch(() => undefined);
+    if (!editing.current || selectedMesh.isDisposed() || selectedMesh.parent !== controller.doorNode) {
+      editing.current = false;
+      return;
+    }
     controller.editMesh(selectedMesh, (commit) => {
       editing.current = false;
       if (!commit) {
         return;
       }
-      selectedMesh.dataReference.x = selectedMesh.position.x;
-      selectedMesh.dataReference.y = selectedMesh.position.y;
-      selectedMesh.dataReference.z = selectedMesh.position.z;
-
-      selectedMesh.dataReference.rotateX = Tools.ToDegrees(
-        selectedMesh.rotation.x
-      );
-      selectedMesh.dataReference.rotateY = Tools.ToDegrees(
-        selectedMesh.rotation.y
-      );
-      selectedMesh.dataReference.rotateZ = Tools.ToDegrees(
-        selectedMesh.rotation.z
-      );
-
-      selectedMesh.dataReference.scale = selectedMesh.scaling.y;
-
       setMutationPending(true);
       persistDoor(selectedMesh)
         .then(() => openAlert(`Updated ${selectedMesh.name}`))
@@ -216,11 +256,11 @@ export const DoorsDrawer = ({ selectedObject }) => {
         })
         .finally(() => setMutationPending(false));
     });
-  }, [selectedMesh, persistDoor, openAlert]);
+  }, [selectedMesh, persistDoor, openAlert, mutationPending]);
 
   const deleteMesh = useCallback(async () => {
     const mesh = selectedMesh;
-    if (!mesh || mutationPending) {
+    if (!mesh || mutationPending || editing.current || mesh.isDisposed()) {
       return;
     }
 
@@ -313,7 +353,7 @@ export const DoorsDrawer = ({ selectedObject }) => {
     (async () => {
       try {
         const result = await loadDoors();
-        if (!current) {
+        if (!current || result.cancelled) {
           return;
         }
         doorsRef.current = result.doors ?? [];
@@ -404,9 +444,9 @@ export const DoorsDrawer = ({ selectedObject }) => {
         name                  : selectedModel,
         nokeyring             : 0,
         opentype              : 0,
-        pos_x                 : Math.round(z),
-        pos_y                 : Math.round(x),
-        pos_z                 : Math.round(y),
+        pos_x                 : z,
+        pos_y                 : x,
+        pos_z                 : y,
         size                  : Math.max(1, Math.round(scale * 100)),
         triggerdoor           : 0,
         triggertype           : 0,
@@ -470,12 +510,17 @@ export const DoorsDrawer = ({ selectedObject }) => {
   );
   const optionIdx = modelOptions.findIndex((option) => option.model === selectedModel);
 
-  const saveFieldEdit = useCallback(() => {
+  const saveFieldEdit = useCallback((field, value) => {
+    const door = { ...selectedMesh.dataReference, [field]: value };
+    if (field === 'size') door.size = Math.max(1, Math.min(65535, Math.round(value)));
+    if (field === 'incline') door.incline = Math.round(value);
+    applyDoorPlacement(selectedMesh, door);
+    forceRender({});
     persistDoor().catch((e) => {
       console.warn('Error saving door edits', e);
       openAlert('Error saving door edits', 'warning');
     });
-  }, [persistDoor, openAlert]);
+  }, [persistDoor, openAlert, selectedMesh]);
 
   return (
     <Stack direction="column" sx={{ height: '90%' }}>
@@ -530,127 +575,30 @@ export const DoorsDrawer = ({ selectedObject }) => {
                 Remove Door [Delete]
               </Typography>
             </Button>
-            <Stack
-              sx={{ margin: '10px' }}
-              direction="row"
-              justifyContent={'space-around'}
-            >
-              <Typography sx={{ fontSize: 18 }}>X</Typography>
-              <Typography sx={{ fontSize: 18 }}>Y</Typography>
-              <Typography sx={{ fontSize: 18 }}>Z</Typography>
-            </Stack>
-            <Stack direction="row">
-              <TextField
-                disabled={!selectedMesh?.dataReference || mutationPending}
-                size="small"
-                type="number"
-                inputProps={{
-                  'aria-label': 'Door X',
-                  style: { textAlign: 'center' },
-                }}
-                sx={{ margin: 0, padding: 0 }}
-                value={selectedMesh?.dataReference?.z}
-                onChange={(e) => {
-                  selectedMesh.dataReference.z = selectedMesh.position.z =
-                    +Math.round(e.target.value);
-                  forceRender({});
-                }}
-                onBlur={saveFieldEdit}
-                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              ></TextField>
-              <TextField
-                disabled={!selectedMesh?.dataReference || mutationPending}
-                size="small"
-                type="number"
-                inputProps={{
-                  'aria-label': 'Door Y',
-                  style: { textAlign: 'center' },
-                }}
-                sx={{ margin: 0, padding: 0 }}
-                value={selectedMesh?.dataReference?.x}
-                onChange={(e) => {
-                  selectedMesh.dataReference.x = selectedMesh.position.x =
-                    +Math.round(e.target.value);
-                  forceRender({});
-                }}
-                onBlur={saveFieldEdit}
-                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              ></TextField>
-              <TextField
-                disabled={!selectedMesh?.dataReference || mutationPending}
-                size="small"
-                type="number"
-                inputProps={{
-                  'aria-label': 'Door Z',
-                  style: { textAlign: 'center' },
-                }}
-                sx={{ margin: 0, padding: 0 }}
-                value={selectedMesh?.dataReference?.y}
-                onChange={(e) => {
-                  selectedMesh.dataReference.y = selectedMesh.position.y =
-                    +Math.round(e.target.value);
-                  forceRender({});
-                }}
-                onBlur={saveFieldEdit}
-                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              ></TextField>
+            <Stack direction="row" mt={2} gap={1} key={selectedMesh?.uniqueId}>
+              {['x', 'y', 'z'].map((axis) => (
+                <DoorField
+                  key={axis}
+                  field={`pos_${axis}`}
+                  label={axis.toUpperCase()}
+                  mesh={selectedMesh}
+                  disabled={mutationPending}
+                  onSave={saveFieldEdit}
+                />
+              ))}
             </Stack>
             <Stack direction="row" sx={{ marginTop: '8px', gap: '8px' }}>
-              <TextField
-                fullWidth
-                disabled={!selectedMesh?.dataReference || mutationPending}
-                size="small"
-                type="number"
-                label="Heading (0-512)"
-                inputProps={{
-                  'aria-label': 'Door Heading',
-                  min         : 0,
-                  max         : 512,
-                  step        : 1,
-                }}
-                value={selectedMesh?.dataReference?.heading ?? ''}
-                onChange={(event) => {
-                  const heading = Number(event.target.value);
-                  selectedMesh.dataReference.heading = heading;
-                  selectedMesh.dataReference.rotateY = eqHeadingToDegrees(heading);
-                  selectedMesh.rotation.y = Tools.ToRadians(
-                    selectedMesh.dataReference.rotateY
-                  );
-                  forceRender({});
-                }}
-                onBlur={saveFieldEdit}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-              <TextField
-                fullWidth
-                disabled={!selectedMesh?.dataReference || mutationPending}
-                size="small"
-                type="number"
-                label="Size (%)"
-                inputProps={{
-                  'aria-label': 'Door Size',
-                  min         : 1,
-                  step        : 1,
-                }}
-                value={selectedMesh?.dataReference?.size ?? ''}
-                onChange={(event) => {
-                  const size = Math.max(1, Number(event.target.value));
-                  selectedMesh.dataReference.size = size;
-                  selectedMesh.dataReference.scale = size / 100;
-                  selectedMesh.scaling.setAll(selectedMesh.dataReference.scale);
-                  forceRender({});
-                }}
-                onBlur={saveFieldEdit}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
+              {['heading', 'incline', 'size'].map((field) => (
+                <DoorField
+                  key={`${selectedMesh?.uniqueId}-${field}`}
+                  fullWidth
+                  field={field}
+                  label={field[0].toUpperCase() + field.slice(1)}
+                  mesh={selectedMesh}
+                  disabled={mutationPending}
+                  onSave={saveFieldEdit}
+                />
+              ))}
             </Stack>
           </>
         </Stack>

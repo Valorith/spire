@@ -1,4 +1,5 @@
 import BABYLON from '@bjs';
+import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
 import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
 import { AnimationNames, mapAnimations } from '../helpers/animationUtils';
@@ -43,7 +44,7 @@ const INVISIBLE_SPAWN_MODELS = new Set(['tpf', 'tpm', 'tpn']);
 const textureExistsCache = new Map();
 const transparentSentinelTextureCache = new Map();
 const modelExistsCache = new Map();
-const animationSafetyCache = new Map();
+const animationSafetyByAsset = new WeakMap();
 const pendingAppearanceMaterialsByScene = new WeakMap();
 const APPEARANCE_TEXTURE_DECODE_ATTEMPTS = 2;
 const APPEARANCE_TEXTURE_DECODE_TIMEOUT_MS = 10000;
@@ -52,11 +53,6 @@ const SPAWN_SIZE_SCALE_DIVISOR = 6;
 const FOOT_MATERIAL_PATTERN = /ft\d{4}$/i;
 const HEAD_MATERIAL_PATTERN = /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const HEAD_BONE_PATTERN = /^(?:he|ne|fa|head_point|hair_point)/i;
-// Validate the actual deforming head bone. `head_point` is an attachment
-// helper whose native bind offset is 120 degrees on classic player rigs; it
-// does not drive the face and treating it as a head bone creates a deterministic
-// false positive for every Human/Elf-sized model.
-const PRIMARY_HEAD_BONE_PATTERN = /^(?:hehead|head)$/i;
 const CLASSIC_MALE_LEG_SPIKE_MATERIAL_PATTERN = /^(?:bam|erm|hum)lg000[12]$/i;
 const BODY_VARIANT_CLOTHING_PREFIX_PATTERN = /(?:ch|fa|ua|lg|ft)$/i;
 const POSE_ANIMATION_PATTERN = /^(?:Clone of )?pos$/i;
@@ -299,7 +295,7 @@ const isCharacterHeadMaterial = (material) =>
   material?.metadata?.gltf?.extras?.spireCharacterHead === true ||
   material?.metadata?.extras?.spireCharacterHead === true ||
   material?.metadata?.spireCharacterHead === true ||
-  getCharacterHeadOrientationPolicy(material?.name).isCharacterHead;
+  getCharacterHeadOrientationPolicy(material).isCharacterHead;
 
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
@@ -481,13 +477,12 @@ const getBodyVariantCoverageTextureName = async (
 };
 
 const getCachedModelExists = async (fileName) => {
-  if (!modelExistsCache.has(fileName)) {
-    modelExistsCache.set(
-      fileName,
-      getEQFileExists('models', fileName).catch(() => false)
-    );
-  }
-  return modelExistsCache.get(fileName);
+  const revision = getEQFileDirectoryRevision('models');
+  const cached = modelExistsCache.get(fileName);
+  if (cached?.revision === revision) return cached.promise;
+  const promise = getEQFileExists('models', fileName).catch(() => false);
+  modelExistsCache.set(fileName, { revision, promise });
+  return promise;
 };
 
 const isTransparentSentinelMaterial = async (material) => {
@@ -619,39 +614,38 @@ export class BabylonSpawn {
     return this.secondaryHelm(modelName);
   }
 
-  hasIntegratedHeadMeshes() {
+  hasIntegratedHeadMeshes({ skinOnly = false } = {}) {
     return (this.rootNode?.getChildMeshes?.(false) ?? []).some((mesh) =>
-      this.isIntegratedHeadMesh(mesh)
+      (!skinOnly || this.getMeshMaterialNames(mesh).some((name) =>
+        /^[a-z0-9]{3}hesk\d{2}$/i.test(name)
+      )) && this.isIntegratedHeadMesh(mesh)
     );
   }
 
   async getSecondaryHeadContainer(variation) {
-    const requestedModel = `${this.modelName ?? ''}`.slice(0, 3).toLowerCase();
-    const resolvedModel = `${this.resolvedModelAsset ?? ''}`.slice(0, 3).toLowerCase();
-    if (resolvedModel && requestedModel && resolvedModel !== requestedModel) {
-      // A full-model fallback is already complete. Attaching the requested
-      // model's separate head to a different skeleton reintroduces the broken
-      // or floating geometry that the fallback was selected to replace.
-      return null;
-    }
-    const secondaryModelName = `${this.modelName}he${variation}`;
-    const isKnownSecondaryHeadModel = this.shouldAttachSecondaryHead(this.modelName);
-    if (!isKnownSecondaryHeadModel) {
-      if (this.hasIntegratedHeadMeshes()) {
-        return null;
-      }
-      const secondaryModelExists = await getCachedModelExists(
-        `${secondaryModelName}.glb`
-      );
-      if (!secondaryModelExists) {
-        return null;
-      }
-    }
+    // A substituted body can itself be a split rig. Only use heads belonging
+    // to that body, never the requested race's incompatible skeleton.
+    const resolved = String(this.resolvedModelAsset || this.modelName).toLowerCase();
+    const model = resolved.startsWith(this.modelName) ? this.modelName : resolved;
+    this.headModelName = model;
+    const known = this.shouldAttachSecondaryHead(model);
+    // A newer integrated HESK body can coexist with stale classic HE files
+    // (e.g. KEM/KEF). Numeric HE details on split rigs like CLM are partial.
+    if (this.hasIntegratedHeadMeshes({ skinOnly: known })) return null;
 
-    return window.gameController.SpawnController.getAssetContainer(
-      secondaryModelName,
-      true
-    );
+    // Some zones request a helm that the local archive doesn't supply.
+    // A split rig still needs its default head in that case.
+    for (const suffix of new Set([variation, '00'])) {
+      const name = `${model}he${suffix}`;
+      if (!known && !(await getCachedModelExists(`${name}.glb`))) continue;
+      const container = await window.gameController.SpawnController
+        .getAssetContainer(name, true);
+      if (container) {
+        this.secondaryHeadAsset = name;
+        return container;
+      }
+    }
+    return null;
   }
 
   skipTextureSwap(modelName) {
@@ -765,7 +759,7 @@ export class BabylonSpawn {
       if (!isCharacterHeadMaterial(material)) {
         continue;
       }
-      const policy = getCharacterHeadOrientationPolicy(material.name);
+      const policy = getCharacterHeadOrientationPolicy(material);
       const geometryUvFlipped =
         material.metadata?.gltf?.extras?.spireSkinnedVFlipped === true ||
         material.metadata?.extras?.spireSkinnedVFlipped === true ||
@@ -856,10 +850,9 @@ export class BabylonSpawn {
     const face = Number.isFinite(rawFace) && rawFace >= 0 && rawFace <= 9
       ? rawFace
       : 0;
-    const helmTexture = Math.max(
-      0,
-      Math.trunc(Number(this.spawnEntry.helmtexture ?? 0))
-    );
+    const helmTexture = this.secondaryHeadAsset?.endsWith('he00')
+      ? 0
+      : Math.max(0, Math.trunc(Number(this.spawnEntry.helmtexture ?? 0)));
     const bindings = this.getMaterialBindings(rootNode, multiMaterial);
 
     for (const { assign, material } of bindings) {
@@ -1086,9 +1079,18 @@ export class BabylonSpawn {
         continue;
       }
 
-      const scene = window.gameController.currentScene;
+      const scene = rootNode.getScene();
       const pendingAppearanceMaterials = getPendingAppearanceMaterials(scene);
-      const pendingMaterialKey = newFullName.toLowerCase();
+      // Only HE swaps use the head cache. The broader UV metadata also
+      // covers FA slots, which can be forearm armor on player models.
+      const headSourceName = isHead
+        ? material.metadata?.spireHeadSourceName ?? material.name
+        : null;
+      // A face bitmap may be shared by integrated and separate heads with
+      // opposite UV layouts. Reuse only a swap from the same source material.
+      const pendingMaterialKey = headSourceName
+        ? `${newFullName.toLowerCase()}:${material.metadata?.spireHeadSourceId ?? material.uniqueId}`
+        : newFullName.toLowerCase();
       const pendingMaterialPromise = pendingAppearanceMaterials.get(
         pendingMaterialKey
       );
@@ -1112,7 +1114,9 @@ export class BabylonSpawn {
 
       let existing = scene.materials
         .flat()
-        .find((entry) => entry.name === newFullName);
+        .find((entry) => entry.name === newFullName &&
+          (!headSourceName || entry.metadata?.spireHeadSwapKey === pendingMaterialKey)
+        );
       if (
         !isHead &&
         canSwapBodyTexture &&
@@ -1179,6 +1183,14 @@ export class BabylonSpawn {
         if (newMat.metadata) {
           delete newMat.metadata.transparentTextureSentinel;
           delete newMat.metadata.transparentTextureSentinelSuppressed;
+        }
+        if (headSourceName) {
+          newMat.metadata = {
+            ...newMat.metadata,
+            spireHeadSourceName: headSourceName,
+            spireHeadSourceId: material.metadata?.spireHeadSourceId ?? material.uniqueId,
+            spireHeadSwapKey: pendingMaterialKey,
+          };
         }
         if (isSecondaryHeadMaterial(material)) {
           markSecondaryHeadMaterial(newMat);
@@ -1810,31 +1822,38 @@ export class BabylonSpawn {
     return appliedTargetCount;
   }
 
-  inspectPrimaryHeadRotationSafety(animationGroup, snapshot) {
+  captureHeadReference(snapshot) {
+    // EQ's POS clip defines the visible rest orientation. A neck and head
+    // can counter-rotate by nearly 180 degrees (GHU), so compare the final
+    // transform including the parent chain instead of either local track.
+    const pose = this.animationGroups.find((group) => this.isPoseAnimation(group));
+    const reference = [];
+    try {
+      if (pose) this.applyAnimationGroupFrame(pose, Number(pose.from ?? 0));
+      for (const [node, properties] of snapshot) {
+        const targetName = String(node.name ?? '').replace(/^Clone of /i, '').trim();
+        if (!isPrimaryHeadBone(targetName)) continue;
+        if (pose) node.computeWorldMatrix?.(true);
+        const world = pose && node.absoluteRotationQuaternion?.clone?.();
+        const baselineQuaternion = world || properties.get('rotationQuaternion');
+        if (baselineQuaternion) {
+          reference.push({ node, targetName, baselineQuaternion, world: !!world });
+        }
+      }
+    } finally {
+      if (pose) this.restoreAnimationTargetValues(snapshot);
+    }
+    return reference;
+  }
+
+  inspectPrimaryHeadRotationSafety(reference, allowYaw = false) {
     const samples = [];
-    for (const targetedAnimation of animationGroup?.targetedAnimations ?? []) {
-      const targetName = `${targetedAnimation?.target?.name ?? ''}`
-        .replace(/^Clone of /, '')
-        .trim();
-      const path = targetedAnimation?.animation?.targetPropertyPath ?? [];
-      if (
-        !(
-          PRIMARY_HEAD_BONE_PATTERN.test(targetName) ||
-          (this.modelName === 'iks' && /^he$/i.test(targetName))
-        ) ||
-        path[path.length - 1] !== 'rotationQuaternion'
-      ) {
-        continue;
-      }
-      let owner = targetedAnimation.target;
-      for (let index = 0; owner && index < path.length - 1; index++) {
-        owner = owner[path[index]];
-      }
-      const property = path[path.length - 1];
-      const baselineQuaternion = snapshot?.get(owner)?.get(property);
+    for (const { node, targetName, baselineQuaternion, world } of reference) {
+      if (world) node.computeWorldMatrix(true);
       const result = evaluateHeadRotationSafety({
         baselineQuaternion,
-        currentQuaternion: owner?.[property],
+        currentQuaternion: world ? node.absoluteRotationQuaternion : node.rotationQuaternion,
+        allowWorldYaw: world && allowYaw,
       });
       if (result.measurable) {
         samples.push({ targetName, ...result });
@@ -1857,15 +1876,17 @@ export class BabylonSpawn {
     }
     const safetyCacheKey = [
       this.loadedModelVariation ?? this.modelName,
+      this.secondaryHeadAsset ?? 'integrated',
       animationGroup.name ?? 'unnamed',
     ].join(':').toLowerCase();
-    const cachedResult = animationSafetyCache.get(safetyCacheKey);
+    const cachedResult = this.animationSafetyCache.get(safetyCacheKey);
     if (cachedResult) {
       const result = { ...cachedResult, cached: true };
       this.animationBoundsSafety = result;
       return result;
     }
     const snapshot = this.captureAnimationTargetValues();
+    const headReference = this.captureHeadReference(snapshot);
     this.synchronizeSkeletonPose();
     const baselineBounds = this.getVisualBounds();
     const baselineMaxDimension = baselineBounds
@@ -1919,9 +1940,11 @@ export class BabylonSpawn {
             ? Math.max(currentBounds.width, currentBounds.height, currentBounds.depth)
             : null,
         });
+        // Require a correctly facing initial pose. Native idles can turn
+        // horizontally mid-clip (GDM). Donor clips retain the full check.
         const headRotation = this.inspectPrimaryHeadRotationSafety(
-          animationGroup,
-          snapshot
+          headReference,
+          fraction > 0 && !this.previewAnimationDonor?.expected
         );
         const samplePass = boundsResult.pass && headRotation.pass;
         samples.push({
@@ -1968,22 +1991,24 @@ export class BabylonSpawn {
       headOrientationPass: samples.every((sample) => sample.headRotation?.pass !== false),
       samples,
     };
-    animationSafetyCache.set(safetyCacheKey, result);
+    this.animationSafetyCache.set(safetyCacheKey, result);
     this.animationBoundsSafety = result;
     return result;
   }
 
   applyAnimationBoundsFallback() {
     const snapshot = this.captureAnimationTargetValues();
+    const headReference = this.captureHeadReference(snapshot);
     const baselineMaxDimension = this.getVisualMaxDimension();
     this.neutralSkeletonPoseApplied = false;
     this.applyNeutralSkeletonPose();
     this.synchronizeSkeletonPose();
+    const fallbackHeadSafe = this.inspectPrimaryHeadRotationSafety(headReference).pass;
     const fallbackSafety = evaluateAnimatedBoundsSafety({
       baselineMaxDimension,
       currentMaxDimension: this.getVisualMaxDimension(),
     });
-    if (!fallbackSafety.pass) {
+    if (!fallbackHeadSafe || !fallbackSafety.pass) {
       this.restoreAnimationTargetValues(snapshot);
       this.synchronizeSkeletonPose();
     }
@@ -2322,101 +2347,18 @@ export class BabylonSpawn {
     this.updateNameplatePosition();
   }
 
-  remapSecondaryMeshSkeleton(mesh, targetSkeleton) {
-    const sourceSkeleton = mesh?.skeleton;
-    if (!sourceSkeleton || !targetSkeleton || sourceSkeleton === targetSkeleton) {
-      return {
-        pass: !!targetSkeleton,
-        remappedIndexCount: 0,
-        unresolvedBones: [],
-      };
-    }
-
-    const normalizeBoneName = (name) => `${name ?? ''}`
-      .replace(/^Clone of /i, '')
-      .trim()
-      .toLowerCase();
-    const targetBoneIndexByName = new Map();
-    for (let index = 0; index < (targetSkeleton.bones?.length ?? 0); index++) {
-      const name = normalizeBoneName(targetSkeleton.bones[index]?.name);
-      if (name && !targetBoneIndexByName.has(name)) {
-        targetBoneIndexByName.set(name, index);
-      }
-    }
-
-    const sourceBones = sourceSkeleton.bones ?? [];
-    const unresolvedBones = new Set();
-    let remappedIndexCount = 0;
-    const indexKinds = [
-      VertexBuffer?.MatricesIndicesKind ?? BABYLON.VertexBuffer?.MatricesIndicesKind,
-      VertexBuffer?.MatricesIndicesExtraKind ??
-        BABYLON.VertexBuffer?.MatricesIndicesExtraKind,
-    ].filter(Boolean);
-
-    const pendingBuffers = [];
-    for (const kind of indexKinds) {
-      const values = mesh.getVerticesData?.(kind);
-      if (!values?.length) {
-        continue;
-      }
-      const remappedValues = ArrayBuffer.isView(values)
-        ? new values.constructor(values)
-        : [...values];
-      for (let index = 0; index < remappedValues.length; index++) {
-        const sourceIndex = Math.trunc(Number(remappedValues[index]));
-        const sourceBone = sourceBones[sourceIndex];
-        if (!sourceBone) {
-          unresolvedBones.add(`index:${sourceIndex}`);
-          continue;
-        }
-        const sourceName = normalizeBoneName(sourceBone.name);
-        const targetIndex = targetBoneIndexByName.get(sourceName);
-        if (targetIndex === undefined) {
-          unresolvedBones.add(sourceBone.name ?? `index:${sourceIndex}`);
-          continue;
-        }
-        if (targetIndex !== sourceIndex) {
-          remappedValues[index] = targetIndex;
-          remappedIndexCount++;
-        }
-      }
-      pendingBuffers.push([kind, remappedValues]);
-    }
-
-    if (unresolvedBones.size > 0) {
-      return {
-        pass: false,
-        remappedIndexCount,
-        unresolvedBones: [...unresolvedBones].sort(),
-      };
-    }
-
-    for (const [kind, values] of pendingBuffers) {
-      mesh.updateVerticesData?.(kind, values, false, false);
-    }
-    mesh.skeleton = targetSkeleton;
-    return {
-      pass: true,
-      remappedIndexCount,
-      unresolvedBones: [],
-    };
-  }
-
   attachSecondaryMeshes(secondaryModel, targetSkeleton) {
     const secondaryRootNode = secondaryModel?.rootNodes?.[0];
     const secondaryMeshes = (secondaryRootNode?.getChildMeshes?.(false) ?? [])
       .filter((mesh) =>
-        !SEPARATE_HEAD_MODELS.has(this.modelName) ||
+        !SEPARATE_HEAD_MODELS.has(this.headModelName) ||
         this.getMeshMaterialNames(mesh).some((name) =>
-          shouldAttachSecondaryMesh(this.modelName, name)
+          shouldAttachSecondaryMesh(this.headModelName, name)
         )
       );
-    const attachedMeshes = [];
-    for (const mesh of secondaryMeshes) {
-      const skeletonRemap = this.remapSecondaryMeshSkeleton(
-        mesh,
-        targetSkeleton
-      );
+    const remaps = secondaryMeshes.map((mesh) => remapHeadSkin(mesh, targetSkeleton));
+    for (const [index, mesh] of secondaryMeshes.entries()) {
+      const skeletonRemap = remaps[index];
       if (!skeletonRemap.pass) {
         this.secondaryHeadBoneRemapFailureCount =
           (this.secondaryHeadBoneRemapFailureCount ?? 0) + 1;
@@ -2427,8 +2369,12 @@ export class BabylonSpawn {
             unresolvedBones: skeletonRemap.unresolvedBones,
           },
         ];
-        continue;
       }
+    }
+    // Leave the entire incompatible head on the temporary root for disposal.
+    if (remaps.some((result) => !result.pass)) return [];
+    for (const [index, mesh] of secondaryMeshes.entries()) {
+      const skeletonRemap = remaps[index];
       mesh.parent = this.rootNode;
       markSecondaryHeadMaterial(mesh.material);
       mesh.metadata = {
@@ -2439,42 +2385,12 @@ export class BabylonSpawn {
         secondaryHeadBoneRemappedIndexCount:
           skeletonRemap.remappedIndexCount,
       };
-      attachedMeshes.push(mesh);
     }
-    for (const skeleton of secondaryModel?.skeletons ?? []) {
-      if (skeleton !== targetSkeleton) {
-        skeleton.dispose?.();
-      }
-    }
-    return attachedMeshes;
+    return secondaryMeshes;
   }
 
   getMeshInfluencingBoneNames(mesh) {
-    const skeleton = mesh?.skeleton ?? this.rootNode?.skeleton;
-    const bones = skeleton?.bones ?? [];
-    const matricesIndicesKind =
-      VertexBuffer?.MatricesIndicesKind ??
-      BABYLON.VertexBuffer?.MatricesIndicesKind;
-    if (!mesh?.getVerticesData || !matricesIndicesKind || bones.length === 0) {
-      return [];
-    }
-
-    const indices = mesh.getVerticesData(matricesIndicesKind);
-    if (!indices?.length) {
-      return [];
-    }
-
-    const names = new Set();
-    for (let i = 0; i < indices.length; i += 4) {
-      for (let j = 0; j < 4; j++) {
-        const boneIndex = indices[i + j];
-        const boneName = bones[boneIndex]?.name;
-        if (boneName) {
-          names.add(`${boneName}`.replace(/^Clone of /, ''));
-        }
-      }
-    }
-    return [...names];
+    return influencingBoneNames(mesh, mesh?.skeleton ?? this.rootNode?.skeleton);
   }
 
   isIntegratedHeadMesh(mesh) {
@@ -2494,7 +2410,7 @@ export class BabylonSpawn {
   }
 
   hideIntegratedHeadMeshes() {
-    if (this.modelName === 'ghu') {
+    if (this.headModelName === 'ghu') {
       return;
     }
 
@@ -2574,6 +2490,12 @@ export class BabylonSpawn {
       console.warn('Asset container not found for', modelVariation);
       return;
     }
+    // Cache only for clones of this exact imported rig. The same model code
+    // can resolve to another archive, donor or skeleton on a zone change.
+    if (!animationSafetyByAsset.has(assetContainer)) {
+      animationSafetyByAsset.set(assetContainer, new Map());
+    }
+    this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
         this.loadedModelVariation ?? this.modelName,
@@ -2659,7 +2581,7 @@ export class BabylonSpawn {
           this.attachSecondaryMeshes(secondaryModel, instanceSkeleton).length > 0;
         if (
           this.hasAttachedSecondaryHead &&
-          SEPARATE_HEAD_MODELS.has(this.modelName)
+          SEPARATE_HEAD_MODELS.has(this.headModelName)
         ) {
           this.hideIntegratedHeadMeshes();
         }
@@ -3010,7 +2932,7 @@ export class BabylonSpawn {
       this.startInitialAnimation({ schedulePostInitialize: false });
       return true;
     }
-    if (this.nativePoseOnly) {
+    if (this.nativePoseOnly || this.animationBoundsRejected) {
       return false;
     }
     if (this.selectedAnimationPromotionPromise) {
@@ -3028,7 +2950,8 @@ export class BabylonSpawn {
         return false;
       }
 
-      const temporaryInstance = assetContainer.instantiateModelsToScene();
+      const temporaryInstance = window.gameController.SpawnController
+        .instantiateSpawnModel(modelVariation, assetContainer);
       const animationGroups = [...(temporaryInstance.animationGroups ?? [])];
       const animationRetargeting = retargetDetachedAnimationTargets(
         animationGroups,

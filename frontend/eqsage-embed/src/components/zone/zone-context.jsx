@@ -229,7 +229,9 @@ const collectSpawnPlacementStats = (gameController, spawnPoints = []) => {
   const spawnController = gameController?.SpawnController;
   const tolerance = 0.25;
   const stats = {
-    expectedCount          : spawnPoints.length,
+    expectedCount          : 0,
+    skippedNoNpcType       : 0,
+    snappedToFloorCount    : 0,
     loadedCount            : 0,
     missingVisualCount     : 0,
     nonFinitePlacementCount: 0,
@@ -239,6 +241,11 @@ const collectSpawnPlacementStats = (gameController, spawnPoints = []) => {
   };
 
   for (const sourceSpawn of spawnPoints) {
+    if (!sourceSpawn.spawnentries?.some((entry) => entry?.npc_type)) {
+      stats.skippedNoNpcType++;
+      continue;
+    }
+    stats.expectedCount++;
     const spawnId = sourceSpawn?.id ?? sourceSpawn?.__spireSpawnId;
     const visual = spawnController?.spawns?.[spawnId];
     if (!visual?.rootNode || visual.rootNode.isDisposed?.()) {
@@ -250,6 +257,13 @@ const collectSpawnPlacementStats = (gameController, spawnPoints = []) => {
     }
 
     stats.loadedCount++;
+    // Validate the placement independently of the current animation frame.
+    // Floor contact is measured separately in collectSpawnVisualStats.
+    const metadata = visual.rootNode.metadata;
+    if (Number.isFinite(metadata?.zoneGroundY) &&
+        Math.abs(metadata.zoneGroundY - sourceSpawn.z) > tolerance) {
+      stats.snappedToFloorCount++;
+    }
     const expected = {
       x: Number(sourceSpawn.y),
       y: Number(sourceSpawn.z),
@@ -257,11 +271,7 @@ const collectSpawnPlacementStats = (gameController, spawnPoints = []) => {
     };
     const actual = {
       x: Number(visual.rootNode.position?.x),
-      y: Number(
-        visual.getGroundReferenceWorldY?.() ??
-        visual.rootNode.metadata?.spawnGroundY ??
-        visual.rootNode.position?.y
-      ),
+      y: Number(visual.rootNode.position?.y) - Number(metadata?.groundOffsetY ?? 0),
       z: Number(visual.rootNode.position?.z),
     };
     const finite = [...Object.values(expected), ...Object.values(actual)]
@@ -920,7 +930,8 @@ const emitZoneValidation = async ({
   const doorPass =
     doorPoints.length === 0 ||
     (
-      doorLoad?.loadedMeshes === visibleDoorCount &&
+      doorLoad?.lifecycle?.pass === true &&
+      doorLoad.loadedMeshes === visibleDoorCount &&
       (doorLoad?.missingModels?.length ?? 0) === 0 &&
       !!doorVisualStats &&
       doorVisualStats.doorMeshCount === doorLoad.loadedMeshes &&
@@ -955,6 +966,7 @@ const emitZoneValidation = async ({
     requestedSpawns: spawnPoints.length,
     gridPathPoints: gridPoints.length,
     doors: {
+      lifecycle    : doorLoad?.lifecycle ?? null,
       loaded       : doorLoad?.loadedMeshes ?? 0,
       hidden       : hiddenDoorCount,
       missingModels: doorLoad?.missingModels ?? [],
@@ -1096,6 +1108,7 @@ export const ZoneProvider = ({ children }) => {
           doorResult.status === 'fulfilled'
             ? {
               invisibleDoors : doorResult.value?.invisibleDoors ?? [],
+              lifecycle      : doorResult.value?.lifecycle,
               loadedMeshes   : doorResult.value?.loadedMeshes ?? 0,
               missingModels  : doorResult.value?.missingModels ?? [],
               renderableDoors: doorResult.value?.renderableDoors ?? [],
