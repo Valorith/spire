@@ -503,6 +503,47 @@ test.describe('Sage preview API', () => {
     }
   })
 
+  test('lists and counts preview paths across zones when no single zone is requested', async ({ request }) => {
+    const grids = [36, 37].map(zoneid => ({ id: 42, zoneid, type: 1, type_2: 0 }))
+    const points = grids.map(({ id, zoneid }) => ({ gridid: id, zoneid, number: 1, x: zoneid }))
+    const preview = createPreviewServer({ databaseBridge: {
+      async loadGrids(zone: number | null) { return grids.filter(g => zone === null || g.zoneid === zone) },
+      async loadGrid(id: number, zone: number) { return grids.find(g => g.id === id && g.zoneid === zone) },
+      async loadGridEntries(zone: number | null) { return points.filter(p => zone === null || p.zoneid === zone) },
+    } })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const api = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/'
+      const read = async (path: string) => {
+        const response = await request.get(api + path)
+        expect(response.ok()).toBe(true)
+        return response.json()
+      }
+      expect(await read('grids')).toEqual(grids)
+      expect(await read('grid_entries')).toEqual(points)
+      expect((await request.patch(api + 'grid/42?zoneid=36', { data: { type: 3 } })).ok()).toBe(true)
+      expect((await request.patch(api + 'grid_entry/42?zoneid=36&number=1', { data: { x: 8 } })).ok()).toBe(true)
+      const editedGrid = { ...grids[0], type: 3 }
+      const editedPoint = { ...points[0], x: 8 }
+      expect(await read('grids?orderBy=zoneid')).toEqual([editedGrid, grids[1]])
+      expect(await read('grid_entries?where=gridid__42&orderBy=zoneid')).toEqual([editedPoint, points[1]])
+      expect(await read('grids/count')).toBe(2)
+      expect(await read('grid_entries/count')).toBe(2)
+      expect(await read('grid_entries/count?where=x__8')).toBe(1)
+      expect(await read('grids?orderBy=zoneid&limit=1&page=1')).toEqual([grids[1]])
+      expect(await read('grid_entries?where=zoneid__36')).toEqual([editedPoint])
+      expect(await read('grids?where=zoneid__37')).toEqual([grids[1]])
+      expect(await read('grids/count?where=zoneid__36&whereOr=zoneid__37')).toBe(2)
+      expect((await request.delete(api + 'grid/42?zoneid=36')).ok()).toBe(true)
+      expect(await read('grids')).toEqual([grids[1]])
+      expect(await read('grid_entries')).toEqual([points[1]])
+      expect(await read('grids/count')).toBe(1)
+      expect(await read('grid_entries/count')).toBe(1)
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('initializes a complete database path on the first regular grid or waypoint write', async ({ request }) => {
     const grids = [61, 62].map(id => ({ id, zoneid: 987, type: 1, type_2: 0 }))
     const points = grids.map(grid => ({ gridid: grid.id, zoneid: grid.zoneid, number: 1, x: 4 }))

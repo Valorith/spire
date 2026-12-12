@@ -10,12 +10,11 @@ const defaultIndexPath = path.join(defaultDistRoot, 'index.html');
 const defaultChangelogPath = path.resolve(__dirname, '..', 'CHANGELOG.md');
 const defaultPackagePath = path.resolve(__dirname, '..', 'package.json');
 const repoRoot = path.resolve(__dirname, '..');
-const defaultZoneDataPath = path.join(
-  defaultDistRoot,
-  'eqsage-embed',
-  'static',
-  'zoneData.json'
-);
+const builtZoneDataPath = path.join(defaultDistRoot, 'eqsage-embed', 'static', 'zoneData.json');
+// API-only runs can use the same zone catalog before the UI is built.
+const defaultZoneDataPath = fs.existsSync(builtZoneDataPath)
+  ? builtZoneDataPath
+  : path.join(repoRoot, 'frontend', 'eqsage-embed', 'public', 'static', 'zoneData.json');
 
 const mimeTypes = {
   '.css' : 'text/css; charset=utf-8',
@@ -749,6 +748,13 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
   };
 
   const query = (columns, sql) => runMysqlRows(config, columns, sql);
+  // A null zone requests a cross-zone list. Keep scoped reads in SQL so
+  // opening a path never loads the rest of the database.
+  const pathQuery = (zoneId, key, columns, select, order) => {
+    if (zoneId !== null && (!Number.isSafeInteger(zoneId) || zoneId <= 0)) return null;
+    const where = zoneId === null ? '' : ` WHERE zoneid = ${zoneId}`;
+    return cached(`${key}:${zoneId}`, () => query(columns, `${select}${where} ORDER BY zoneid, ${order}`));
+  };
 
   return {
     async loadDoors(zone, version) {
@@ -770,35 +776,13 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
     },
 
     async loadGridEntries(zoneId) {
-      const id = Number(zoneId);
-      if (!Number.isFinite(id) || id <= 0) {
-        return null;
-      }
-      return cached(`grid_entries:${id}`, () =>
-        query(
-          DB_GRID_ENTRY_COLUMNS,
-          `SELECT gridid, zoneid, number, x, y, z, heading, pause, centerpoint
-             FROM grid_entries
-            WHERE zoneid = ${id}
-            ORDER BY gridid, number`
-        )
-      );
+      return pathQuery(zoneId, 'grid_entries', DB_GRID_ENTRY_COLUMNS,
+        'SELECT gridid, zoneid, number, x, y, z, heading, pause, centerpoint FROM grid_entries', 'gridid, number');
     },
 
     async loadGrids(zoneId) {
-      const id = Number(zoneId);
-      if (!Number.isFinite(id) || id <= 0) {
-        return null;
-      }
-      return cached(`grids:${id}`, () =>
-        query(
-          DB_GRID_COLUMNS,
-          `SELECT id, zoneid, type, type2 AS type_2
-             FROM grid
-            WHERE zoneid = ${id}
-            ORDER BY id`
-        )
-      );
+      return pathQuery(zoneId, 'grids', DB_GRID_COLUMNS,
+        'SELECT id, zoneid, type, type2 AS type_2 FROM grid', 'id');
     },
 
     async loadGrid(gridId, zoneId) {
@@ -1874,12 +1858,13 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     state.gridEntries = state.gridEntries.filter((p) => !onPath(p)).concat(clone(points.filter(onPath)));
     advancePath(state, zoneid, id);
   };
-  const pathRows = (zoneid, stored, field, reserveFixtures = false) => {
+  // Merge by the whole path key before applying list filters or counting.
+  // Both applyQuery and the grid allocator select their own matching zones.
+  const pathRows = (stored, field, reserveFixtures = false) => {
     const local = field === 'gridid' ? state.gridEntries : state.grids;
     if (!Array.isArray(stored)) return local;
     const known = (row) => initialized(row.zoneid, row[field]);
-    return stored.filter((row) => row.zoneid === zoneid && !known(row)).concat(local.filter((row) =>
-      row.zoneid === zoneid && (reserveFixtures || known(row))));
+    return stored.filter((row) => !known(row)).concat(reserveFixtures ? local : local.filter(known));
   };
 
   return async (req, res, reqPath, reqUrl) => {
@@ -1946,14 +1931,15 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
       await seedPath(id, body?.expected?.zoneid);
     }
     let allocation;
-    if (databaseBridge && req.method === 'POST' && edit[1] === 'grid_entry' && body?.action === 'add' && body.gridid === 0) {
+    if (databaseBridge && req.method === 'POST' && edit[1] === 'grid_entry' && body?.action === 'add' &&
+        body.gridid === 0 && Number.isSafeInteger(body.zoneid) && body.zoneid > 0) {
       // Merge only after both reads finish. Another request may have
       // allocated a path while we waited. Reserve fallback fixtures too.
       const { zoneid } = body;
       const [grids, entries] = await Promise.all([loadGrids(zoneid), loadEntries(zoneid)]);
       allocation = {
-        grids: pathRows(zoneid, grids, 'id', true),
-        gridEntries: pathRows(zoneid, entries, 'gridid', true),
+        grids: pathRows(grids, 'id', true),
+        gridEntries: pathRows(entries, 'gridid', true),
       };
     }
     const [status, result] = editPreview(state, req.method, edit[1], id, body, allocation);
@@ -2379,10 +2365,11 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
 
   const pathList = reqPath.match(/^\/api\/v1\/(grids|grid_entries)(\/count)?$/);
   if (req.method === 'GET' && pathList) {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
+    // An OR branch can match rows outside the first zone.
+    const zoneId = reqUrl.searchParams.get('whereOr') ? null : getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
     const rows = pathList[1] === 'grid_entries'
-      ? pathRows(zoneId, await loadEntries(zoneId), 'gridid')
-      : pathRows(zoneId, await loadGrids(zoneId), 'id');
+      ? pathRows(await loadEntries(zoneId), 'gridid')
+      : pathRows(await loadGrids(zoneId), 'id');
     const matches = applyQuery(rows, reqUrl.searchParams);
     return json(res, 200, pathList[2] ? matches.length : matches);
   }
