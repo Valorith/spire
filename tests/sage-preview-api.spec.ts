@@ -60,6 +60,54 @@ test.describe('Sage preview API', () => {
     expect((await api.delete(url + '?zoneid=11')).ok()).toBeTruthy()
   })
 
+  test('invalidates only affected path snapshots for structural waypoint changes through the regular API', async () => {
+    const zoneid = 991
+    const gridid = 7641
+    const other = 7642
+    const entry = '/api/v1/grid_entry'
+    const path = '/api/v1/sage-edit/grid_entry/'
+    const read = async (id: number) => (await api.get(path + id + '?zoneid=' + zoneid)).json()
+    const key = (id: number, number: number) => entry + '/' + id + '?zoneid=' + zoneid + '&number=' + number
+    const original = { zoneid, gridid, number: 1, x: 18, y: -7, z: 0 }
+    for (const id of [gridid, other]) {
+      expect((await api.put('/api/v1/grid', { data: { id, zoneid } })).ok()).toBe(true)
+    }
+    try {
+      expect((await api.put(entry, { data: original })).ok()).toBe(true)
+      const before = await read(gridid)
+      const unchanged = await read(other)
+      const move = (revision: string) => api.patch(path + gridid, { data: {
+        expected_path: before.points, revision, expected: { zoneid, number: 1, x: 18 }, changes: { x: 9 },
+      } })
+      expect((await api.delete(key(gridid, 1))).ok()).toBe(true)
+      expect((await api.put(entry, { data: original })).ok()).toBe(true)
+      const replacement = await read(gridid)
+      expect(replacement.points).toEqual(before.points)
+      expect((await move(before.revision)).status()).toBe(409)
+      expect((await api.patch(key(gridid, 1), { data: { pause: 22 } })).ok()).toBe(true)
+      expect((await move(replacement.revision)).ok()).toBe(true)
+      const merged = await read(gridid)
+      expect(merged.points).toMatchObject([{ x: 9, pause: 22 }])
+      expect(merged.revision).toBe(replacement.revision)
+      expect((await api.patch(key(gridid, 1), { data: { number: 2 } })).ok()).toBe(true)
+      const renumbered = await read(gridid)
+      expect(renumbered.revision).not.toBe(merged.revision)
+      expect(await read(other)).toEqual(unchanged)
+      expect((await api.patch(key(gridid, 1), { data: { x: 100 } })).status()).toBe(404)
+      expect((await api.patch(key(gridid, 2), { data: { gridid: other } })).ok()).toBe(true)
+      const from = await read(gridid)
+      const to = await read(other)
+      expect(from.points).toEqual([])
+      expect(from.revision).not.toBe(renumbered.revision)
+      expect(to.points).toMatchObject([{ number: 2, gridid: other, x: 9, pause: 22 }])
+      expect(to.revision).not.toBe(unchanged.revision)
+      expect((await api.put(entry, { data: to.points[0] })).status()).toBe(409)
+      expect(await read(other)).toEqual(to)
+    } finally {
+      for (const id of [gridid, other]) await api.delete('/api/v1/grid/' + id + '?zoneid=' + zoneid)
+    }
+  })
+
   test('serves seeded zone, spawn, grid, and npc data', async () => {
     const zonesResponse = await api.get('/api/v1/zones')
     expect(zonesResponse.ok()).toBeTruthy()
@@ -400,6 +448,55 @@ test.describe('Sage preview API', () => {
     }
   })
 
+  test('keeps edited fixture waypoints when a failed database read later recovers', async ({ request }) => {
+    let reads = 0
+    const preview = createPreviewServer({ databaseBridge: {
+      async loadGrid(id: number, zoneid: number) {
+        if (++reads === 1) throw new Error('temporary grid read failure')
+        return { id, zoneid, type: 3, type_2: 1 }
+      },
+      async loadGridEntries() { return [] },
+    } })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const { pathgrid } = preview.state.spawns.find((s: any) => s.zone === 'tutorial')
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/grid_entry/' + pathgrid
+      const read = async () => (await request.get(url + '?zoneid=183')).json()
+      const before = await read()
+      const { number, zoneid, x } = before.points[0]
+      const saved = await request.patch(url, { data: {
+        revision: before.revision, expected_path: before.points,
+        expected: { zoneid, number, x }, changes: { x: x + 20 },
+      } })
+      expect(saved.ok()).toBe(true)
+      const reopened = await read()
+      expect(reopened).toEqual({ ...before, points: [{ ...before.points[0], x: x + 20 }, ...before.points.slice(1)] })
+      expect(reads).toBe(1)
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('repairs a zone point with a deleted source only when its new zone and number are valid', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const source = { id: 901, zone: 'gone', number: 711, version: 0, target_zone_id: 36 }
+      preview.state.zonePoints.push(source, { ...source, id: 902, zone: 'tutorial' })
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/zone_point/901'
+      const move = (zone: string, number: number) => request.patch(url, { data: {
+        expected: { zone: 'gone', number: 711 }, changes: { zone, number },
+      } })
+      expect((await move('missing', 712)).status()).toBe(409)
+      expect((await move('tutorial', 711)).status()).toBe(409)
+      expect((await move('tutorial', 712)).status()).toBe(200)
+      expect(source).toMatchObject({ zone: 'tutorial', number: 712 })
+      expect((await move('tutorial', 713)).status()).toBe(409)
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('protects a reused waypoint number and skips orphaned grid IDs in both allocation paths', async ({ request }) => {
     const preview = createPreviewServer({ databaseBridge: null })
     try {
@@ -440,17 +537,17 @@ test.describe('Sage preview API', () => {
       expect(await (await patch(current.points, current.revision)).json()).toMatchObject({ number: 2, x: -101, y: 87, pause: 12 })
       expect((await read()).revision).toBe(current.revision)
 
-      for (const max of [1, 2147483647, 2147483646]) {
+      for (const [max, orphan, expected] of [[4, 5, 6], [2147483647, 2, 3], [2147483646, 2, 3]]) {
         spawn.pathgrid = 0
         state.grids = [{ id: 1, zoneid }, { id: 3, zoneid: 99 }]
         if (max > 1) state.grids.push({ id: max, zoneid })
-        state.gridEntries = [{ gridid: 2, zoneid, number: 1 }, { gridid: 3, zoneid: 99, number: 1 },
+        state.gridEntries = [{ gridid: orphan, zoneid, number: 1 }, { gridid: expected, zoneid: 99, number: 1 },
           { gridid: 2147483647, zoneid, number: 1 }]
         const added = await request.post(url, { data: {
           action: 'add', zoneid, gridid: 0, spawn_id: spawn.id, expected: [], point: { x: 12, y: 13, z: 14 },
         } })
-        expect(await added.json()).toMatchObject({ point: { gridid: 3, zoneid, x: 12 } })
-        expect(spawn.pathgrid).toBe(3)
+        expect(await added.json()).toMatchObject({ point: { gridid: expected, zoneid, x: 12 } })
+        expect(spawn.pathgrid).toBe(expected)
         expect(state.gridEntries).toHaveLength(4)
       }
     } finally {
@@ -500,17 +597,28 @@ test.describe('Sage preview API', () => {
     }
   })
 
-  test('isolates local client cache updates per preview without touching the underlying files', async ({ request }) => {
+  async function withClientCache(run: (root: string, url: (op: string, file: string, bridge?: string) => string) => Promise<void>) {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
-    const cache = path.join(root, 'eqsage', 'data')
-    const original = path.join(cache, 'version.json')
-    const other = path.join(cache, 'nested', 'preview.json')
     const preview = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: root })
     try {
       await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
       const base = 'http://127.0.0.1:' + preview.server.address().port
       const url = (op: string, file: string, bridge = '/api/v1/app/sage-fs/') =>
         base + bridge + op + '?' + new URLSearchParams({ root, path: file })
+      await fs.promises.writeFile(path.join(root, 'eqgame.exe'), '')
+      await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), 'data')
+      await run(root, url)
+    } finally {
+      await preview.close()
+      await fs.promises.rm(root, { force: true, recursive: true })
+    }
+  }
+
+  test('isolates local client cache updates per preview without touching the underlying files', async ({ request }) => {
+    await withClientCache(async (root, url) => {
+      const cache = path.join(root, 'eqsage', 'data')
+      const original = path.join(cache, 'version.json')
+      const other = path.join(cache, 'nested', 'preview.json')
       const contents = async (file: string) => {
         const response = await request.get(url('read-file', file, '/__sage-preview-fs/'))
         expect(response.ok()).toBe(true)
@@ -518,9 +626,6 @@ test.describe('Sage preview API', () => {
       }
       const names = async () => (await (await request.get(url('readdir', cache))).json())
         .map((entry: { name: string }) => entry.name).sort()
-
-      await fs.promises.writeFile(path.join(root, 'eqgame.exe'), '')
-      await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), 'data')
       await fs.promises.mkdir(cache, { recursive: true })
       await fs.promises.writeFile(original, 'original')
       expect(await contents(original)).toBe('original')
@@ -548,39 +653,38 @@ test.describe('Sage preview API', () => {
       expect(await names()).toEqual(['nested'])
       expect(await fs.promises.readdir(cache)).toEqual(['version.json'])
       expect(await fs.promises.readFile(original, 'utf8')).toBe('original')
+    })
+  })
 
-      // The zone loader embeds missing textures in GLBs before the viewer
-      // sees them. It must see exactly the same files as a direct cache read.
-      if (process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES !== '1' && process.env.SAGE_PREVIEW_FULL_TEXTURES !== '0') {
-        const texture = path.join(root, 'eqsage', 'textures', 'wall.png')
-        const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
-        await fs.promises.mkdir(path.dirname(texture), { recursive: true })
-        await fs.promises.writeFile(texture, 'disk pixels')
-        const json = JSON.stringify({ asset: { version: '2.0' }, images: [{ name: 'Wall' }] })
-        const size = Math.ceil(json.length / 4) * 4
-        const glb = Buffer.alloc(20 + size, 32)
-        for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
-        glb.write(json, 20)
-        expect((await request.post(url('write-file', zone), { data: glb })).ok()).toBe(true)
-        const embedded = async () => {
-          const bytes = await (await request.get(url('read-file', zone))).body()
-          const end = 20 + bytes.readUInt32LE(12)
-          const doc = JSON.parse(bytes.toString('utf8', 20, end))
-          if (doc.images[0].bufferView === undefined) return null
-          const view = doc.bufferViews[doc.images[0].bufferView]
-          const start = end + 8 + view.byteOffset
-          return bytes.toString('utf8', start, start + view.byteLength)
-        }
-        expect(await embedded()).toBe('disk pixels')
-        expect((await request.post(url('write-file', texture), { data: 'new pixels' })).ok()).toBe(true)
-        expect(await embedded()).toBe('new pixels')
-        expect((await request.delete(url('delete-file', texture))).ok()).toBe(true)
-        expect(await embedded()).toBeNull()
-        expect(await fs.promises.readFile(texture, 'utf8')).toBe('disk pixels')
+  test('hydrates GLB textures from the preview cache after replacement and deletion', async ({ request }) => {
+    test.skip(process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES === '1' || process.env.SAGE_PREVIEW_FULL_TEXTURES === '0',
+      'Placeholder mode disables embedding cached GLB textures')
+    await withClientCache(async (root, url) => {
+      const texture = path.join(root, 'eqsage', 'textures', 'wall.png')
+      const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
+      await fs.promises.mkdir(path.dirname(texture), { recursive: true })
+      await fs.promises.writeFile(texture, 'disk pixels')
+      const json = JSON.stringify({ asset: { version: '2.0' }, images: [{ name: 'Wall' }] })
+      const size = Math.ceil(json.length / 4) * 4
+      const glb = Buffer.alloc(20 + size, 32)
+      for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
+      glb.write(json, 20)
+      expect((await request.post(url('write-file', zone), { data: glb })).ok()).toBe(true)
+      const embedded = async () => {
+        const bytes = await (await request.get(url('read-file', zone))).body()
+        const end = 20 + bytes.readUInt32LE(12)
+        const doc = JSON.parse(bytes.toString('utf8', 20, end))
+        if (doc.images[0].bufferView === undefined) return null
+        const view = doc.bufferViews[doc.images[0].bufferView]
+        const start = end + 8 + view.byteOffset
+        return bytes.toString('utf8', start, start + view.byteLength)
       }
-    } finally {
-      await preview.close()
-      await fs.promises.rm(root, { force: true, recursive: true })
-    }
+      expect(await embedded()).toBe('disk pixels')
+      expect((await request.post(url('write-file', texture), { data: 'new pixels' })).ok()).toBe(true)
+      expect(await embedded()).toBe('new pixels')
+      expect((await request.delete(url('delete-file', texture))).ok()).toBe(true)
+      expect(await embedded()).toBeNull()
+      expect(await fs.promises.readFile(texture, 'utf8')).toBe('disk pixels')
+    })
   })
 })

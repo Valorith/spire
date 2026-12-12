@@ -37,12 +37,12 @@ const samePath = (points, expected, editing) => points.length === expected.lengt
 
 const currentRevision = (state, zoneid, gridid) =>
   state.pathRevisions?.get(`${zoneid}/${gridid}`) ?? `initial-0-${zoneid}-${gridid}`;
-function advancePath(state, zoneid, gridid) {
-  const revision = randomUUID();
+function rememberPath(state, zoneid, gridid, revision) {
   state.pathRevisions ??= new Map();
   state.pathRevisions.set(`${zoneid}/${gridid}`, revision);
   return revision;
 }
+const advancePath = (state, zoneid, gridid) => rememberPath(state, zoneid, gridid, randomUUID());
 
 function editRow(state, resource, id, { expected, changes, expected_path, revision }, remove) {
   const collections = {
@@ -88,7 +88,7 @@ function editRow(state, resource, id, { expected, changes, expected_path, revisi
   }
   if (resource === 'zone_point' && ['zone', 'version', 'number'].some((key) => Object.hasOwn(changes, key))) {
     const next = { ...row, ...changes };
-    if (![row.zone, next.zone].every((name) => state.zoneData.some((zone) => zone.short_name === name))) {
+    if (!state.zoneData.some((zone) => zone.short_name === next.zone)) {
       return conflict('Zone no longer exists');
     }
     if (hasPointNumber(rows, next)) return conflict('Zone point number is already in use');
@@ -167,7 +167,10 @@ function editPreview(state, method, resource, id, body) {
     if (!(id > 0) || !Number.isSafeInteger(zoneid) || zoneid <= 0) return invalid();
     const grid = state.grids.find((row) => row.zoneid === zoneid && row.id === id);
     if (!grid) return [404, { error: 'Grid no longer exists' }];
-    return ok({ grid, points: pathPoints(state, zoneid, id), revision: currentRevision(state, zoneid, id) });
+    // A successful fixture fallback also initializes the path. A later
+    // database recovery must not overwrite edits to that snapshot.
+    const revision = rememberPath(state, zoneid, id, currentRevision(state, zoneid, id));
+    return ok({ grid, points: pathPoints(state, zoneid, id), revision });
   }
   if ((method === 'PATCH' || method === 'DELETE') && id > 0) {
     return editRow(state, resource, id, body, method === 'DELETE');

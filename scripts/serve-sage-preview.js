@@ -1827,18 +1827,13 @@ const buildSpawnPayload = (state, spawn) => {
 const findIndexById = (collection, id) =>
   collection.findIndex((entry) => Number(entry.id) === Number(id));
 
+const sameWaypoint = (a, b) => ['gridid', 'zoneid', 'number'].every((key) => Number(a[key]) === Number(b[key]));
+
 const findGridEntryIndex = (collection, id, searchParams) => {
-  const filtered = applyQuery(collection, searchParams);
-  const match = filtered.find((entry) => Number(entry.gridid) === Number(id));
-  if (!match) {
-    return -1;
-  }
-  return collection.findIndex(
-    (entry) =>
-      Number(entry.gridid) === Number(match.gridid) &&
-      Number(entry.zoneid) === Number(match.zoneid) &&
-      Number(entry.number) === Number(match.number)
-  );
+  const candidates = collection.filter((row) => Number(row.gridid) === id &&
+    ['zoneid', 'number'].every((key) => !searchParams.get(key) || Number(row[key]) === Number(searchParams.get(key))));
+  const [match] = applyQuery(candidates, searchParams);
+  return match ? collection.findIndex((row) => sameWaypoint(row, match)) : -1;
 };
 
 const createApiHandler = (state, databaseBridge = null, fixture = null) => {
@@ -2458,6 +2453,9 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
 
   if (req.method === 'PUT' && reqPath === '/api/v1/grid_entry') {
     const body = normalizeGridEntry(await readJsonBody(req));
+    if (state.gridEntries.some((row) => sameWaypoint(row, body))) {
+      return json(res, 409, { error: 'Waypoint number is already in use' });
+    }
     state.gridEntries.push(body);
     advancePath(state, body.zoneid, body.gridid);
     json(res, 200, clone(body));
@@ -2467,6 +2465,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   const gridEntryMatch = reqPath.match(/^\/api\/v1\/grid_entry\/(\d+)$/);
   if (gridEntryMatch) {
     const id = Number(gridEntryMatch[1]);
+    const body = req.method === 'PATCH' ? await readJsonBody(req) : null;
     const gridEntryIndex = findGridEntryIndex(
       state.gridEntries,
       id,
@@ -2484,13 +2483,17 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
 
     if (req.method === 'PATCH') {
-      const body = await readJsonBody(req);
-      state.gridEntries[gridEntryIndex] = {
-        ...state.gridEntries[gridEntryIndex],
-        ...body,
-        gridid: id,
-      };
-      json(res, 200, clone(state.gridEntries[gridEntryIndex]));
+      const before = state.gridEntries[gridEntryIndex];
+      const after = { ...before, ...body };
+      if (!sameWaypoint(before, after)) {
+        if (state.gridEntries.some((row) => sameWaypoint(row, after))) {
+          return json(res, 409, { error: 'Waypoint number is already in use' });
+        }
+        advancePath(state, before.zoneid, id);
+        if (after.zoneid !== before.zoneid || after.gridid !== id) advancePath(state, after.zoneid, after.gridid);
+      }
+      state.gridEntries[gridEntryIndex] = after;
+      json(res, 200, clone(after));
       return;
     }
 
