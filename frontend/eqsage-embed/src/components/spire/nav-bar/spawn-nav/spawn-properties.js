@@ -1,4 +1,4 @@
-import { spawnPayload } from './spawn-edits.js';
+import { mergeRecord, patchRecord, RecordConflict } from '../../record-edit.js';
 
 const number = (key, label, min = 0, max = 2147483647, step = 1) =>
   ({ key, label, min, max, step, type: 'number' });
@@ -56,6 +56,11 @@ export const properties = {
   },
 };
 
+const pairs = [
+  ['min_x', 'max_x'], ['min_y', 'max_y'], ['mindelay', 'delay'], ['mindmg', 'maxdmg'],
+  ['min_expansion', 'max_expansion'],
+];
+
 export function propertyChanges(kind, original, draft) {
   const values = {};
   const invalid = new Set();
@@ -83,10 +88,7 @@ export function propertyChanges(kind, original, draft) {
     }
   }
   const next = { ...original, ...values };
-  for (const [lower, upper] of [
-    ['min_x', 'max_x'], ['min_y', 'max_y'], ['mindelay', 'delay'], ['mindmg', 'maxdmg'],
-    ['min_expansion', 'max_expansion'],
-  ]) {
+  for (const [lower, upper] of pairs) {
     if (!(lower in values || upper in values)) {
       continue;
     }
@@ -103,19 +105,17 @@ export function propertyChanges(kind, original, draft) {
 
 export function propertyApi(Spire, kind, id) {
   const cfg = Spire.SpireApi.cfg();
-  let read, write;
+  const resource = { npc: 'npc_type', group: 'spawngroup', spawn: 'spawn_2' }[kind];
+  let read;
   if (kind === 'npc') {
     const api = new Spire.SpireApiTypes.NpcTypeApi(...cfg);
     read = () => api.getNpcType({ id });
-    write = (npcType) => api.updateNpcType({ id, npcType });
   } else if (kind === 'group') {
     const api = new Spire.SpireApiTypes.SpawngroupApi(...cfg);
     read = () => api.getSpawngroup({ id });
-    write = (spawngroup) => api.updateSpawngroup({ id, spawngroup });
   } else {
     const api = new Spire.SpireApiTypes.Spawn2Api(...cfg);
     read = () => api.getSpawn2({ id });
-    write = (row) => api.updateSpawn2({ id, spawn2: spawnPayload(row) });
   }
   const load = async () => {
     const { data } = await read();
@@ -127,21 +127,14 @@ export function propertyApi(Spire, kind, id) {
   return {
     load,
     async save(original, changes) {
-      // Generated PATCH endpoints diff all columns. Rebase editable fields on a
-      // fresh, unjoined row and refuse to overwrite an overlapping edit.
       const latest = await load();
-      if (Object.keys(changes).some((key) =>
-        original[key] !== latest[key] && latest[key] !== changes[key])) {
-        return null;
-      }
+      const identity = kind === 'spawn' ? ['id', 'zone', 'version', 'spawngroup_id'] : ['id'];
+      mergeRecord(original, latest, changes, identity);
       if (propertyChanges(kind, latest, changes).invalid.size) {
-        return null;
+        throw new RecordConflict(latest);
       }
-      const { data } = await write({ ...latest, ...changes });
-      if (data?.id !== id) {
-        throw new Error('Unexpected update response');
-      }
-      return data;
+      const guard = pairs.filter((pair) => pair.some((key) => key in changes)).flat();
+      return patchRecord(Spire, resource, id, latest, changes, [...identity, ...guard]);
     },
   };
 }

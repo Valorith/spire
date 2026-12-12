@@ -13,35 +13,24 @@ import { gameController } from '../../../viewer/controllers/GameController';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
+import { postEdit } from '../record-edit';
 import { EntitySearch } from '../entity-search';
 import { makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 
 const pageSize = 50;
 
 async function createSpawn(Spire, zone, npc, point) {
-  const groups = new Spire.SpireApiTypes.SpawngroupApi(...Spire.SpireApi.cfg());
-  const spawns = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
-  const entries = new Spire.SpireApiTypes.SpawnentryApi(...Spire.SpireApi.cfg());
-  const { data: group } = await groups.createSpawngroup({ spawngroup: { name: v4() } });
-  const entry = makeSpawnEntry(group.id, npc);
-  let created;
-  try {
-    created = (await spawns.createSpawn2({
-      spawn2: {
-        _condition   : 0, cond_value   : 1, heading      : 0, max_expansion: -1, min_expansion: -1,
-        pathgrid     : 0, respawntime  : 1200, spawngroup_id: group.id, variance     : 0,
-        version      : Number(zone.version ?? 0), zone         : zone.short_name,
-        x            : point.z, y            : point.x, z            : point.y,
-      },
-    })).data;
-    await entries.createSpawnentry({ spawnentry: entry });
-  } catch (error) {
-    if (created) {
-      await spawns.deleteSpawn2({ id: created.id });
-    }
-    await groups.deleteSpawngroup({ id: group.id });
-    throw error;
-  }
+  const created = await postEdit(Spire, 'spawn_2', {
+    name  : v4(),
+    npc_id: npc.id,
+    spawn : {
+      _condition   : 0, cond_value   : 1, heading      : 0, max_expansion: -1, min_expansion: -1,
+      pathgrid     : 0, respawntime  : 1200, variance     : 0,
+      version      : Number(zone.version ?? 0), zone         : zone.short_name,
+      x            : point.z, y            : point.x, z            : point.y,
+    },
+  });
+  const entry = makeSpawnEntry(created.spawngroup_id, npc);
   return { ...created, spawnentries: [{ ...entry, npc_type: npc }] };
 }
 
@@ -82,24 +71,20 @@ export const NpcDialog = ({ onClose }) => {
       }
       setCreating(true);
       return trackEdit((async () => {
-        let spawn;
+        const spawn = await createSpawn(Spire, selectedZone, npc, location);
         try {
-          spawn = await createSpawn(Spire, selectedZone, npc, location);
           await loadCallback({ type: 'create', spawn });
           gameController.SpawnController.editSpawn(spawn);
           openAlert(`Created spawn #${spawn.id}`);
-          onClose();
         } catch {
-          if (spawn) {
-            openAlert(`Spawn #${spawn.id} saved. Reload the zone to refresh its model.`, 'warning');
-            onClose();
-          } else {
-            openAlert('Could not create spawn', 'warning');
-          }
-        } finally {
-          setCreating(false);
+          openAlert(`Spawn #${spawn.id} saved. Reload the zone to refresh its model.`, 'warning');
         }
-      })());
+        onClose();
+      })()).catch((error) => {
+        const message = error.response?.status < 500 ? 'Could not create spawn'
+          : 'Could not confirm spawn creation. Reload the zone before retrying.';
+        openAlert(message, 'warning');
+      }).finally(() => setCreating(false));
     });
     cancel.current = zone.activeRaycastCleanup;
   };

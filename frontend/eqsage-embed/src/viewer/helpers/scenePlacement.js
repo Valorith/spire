@@ -8,11 +8,20 @@ export function placementControls(canvas, commands, finish) {
   tooltip.textContent = commands;
   document.body.appendChild(tooltip);
   const previousCursor = canvas.style.cursor;
+  const initiator = document.activeElement;
   canvas.style.cursor = 'crosshair';
   canvas.focus({ preventScroll: true });
   signal.addEventListener('abort', () => {
     tooltip.remove();
     canvas.style.cursor = previousCursor;
+    // The triggering button may be disabled until the picker callback
+    // finishes. Never steal focus from a newer control or placement.
+    requestAnimationFrame(() => {
+      if (document.activeElement === canvas && initiator?.isConnected &&
+          canvas.style.cursor !== 'crosshair') {
+        initiator.focus?.({ preventScroll: true });
+      }
+    });
   });
   window.addEventListener('keydown', (event) => {
     const key = event.key?.toLowerCase();

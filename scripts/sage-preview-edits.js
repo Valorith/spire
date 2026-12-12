@@ -1,0 +1,165 @@
+// Keep the preview's editor writes synchronous after reading the body. No
+// other request can observe or modify a partially validated transaction.
+const copyTables = new Set([
+  'adventure_template', 'doors', 'global_loot', 'spawn_conditions', 'spawn_condition_values',
+  'spawn_events', 'grid', 'grid_entries', 'spawn2', 'spawngroup', 'spawnentry', 'traps',
+  'zone_points', 'blocked_spells', 'char_create_combinations', 'character_exp_modifiers',
+  'fishing', 'forage', 'graveyard', 'ground_spawns', 'object', 'quest_globals', 'zone_flags',
+]);
+
+function validCopyTables(tables) {
+  const selected = new Set(tables);
+  const requires = [
+    ['spawngroup', 'spawn2'], ['spawnentry', 'spawngroup'], ['grid_entries', 'grid'],
+    ['spawn_condition_values', 'spawn_conditions'], ['spawn_events', 'spawn_conditions'],
+  ];
+  return selected.size === tables.length && tables.every((key) => copyTables.has(key)) &&
+    requires.every(([child, parent]) => !selected.has(child) || selected.has(parent));
+}
+
+const conflict = (error = 'Record changed on the server') => [409, { error }];
+const invalid = (error = 'Invalid zone edit') => [400, { error }];
+const ok = (value) => [200, value];
+const same = (row, expected, fields) => fields.every((key) => (row[key] ?? null) === (expected[key] ?? null));
+const hasPointNumber = (rows, point) => rows.some((row) =>
+  row.id !== point.id && row.zone === point.zone && row.number === point.number &&
+  (row.version === point.version || row.version === -1 || point.version === -1));
+
+function editRow(state, resource, id, { expected, changes }, remove) {
+  const collections = {
+    spawn_2: state.spawns, spawngroup: state.spawngroups, npc_type: state.npcTypes,
+    object: state.objects, trap: state.traps, ground_spawn: state.groundSpawns, zone_point: state.zonePoints,
+    door: state.doors, zone: state.zoneData, grid: state.grids, grid_entry: state.gridEntries,
+  };
+  const rows = collections[resource];
+  if (!Array.isArray(rows) || !expected) return invalid();
+  if (remove) {
+    if (!['door', 'object', 'trap', 'ground_spawn', 'zone_point', 'spawn_2'].includes(resource) ||
+        expected.id !== id || Object.keys(changes ?? {}).length) return invalid();
+    const index = rows.findIndex((row) => row.id === id);
+    if (index < 0) return conflict();
+    const row = rows[index];
+    const fields = Object.keys(row).filter((key) =>
+      !['spawnentries', 'spawngroup', 'item', 'condition_value_filter'].includes(key));
+    if (!fields.every((key) => Object.hasOwn(expected, key))) return invalid();
+    if (!same(row, expected, Object.keys(expected))) return conflict();
+    rows.splice(index, 1);
+    return ok({ id });
+  }
+  if (!changes || !Object.keys(changes).length) return invalid();
+  const keys = resource === 'grid_entry' ? ['zoneid', 'number', 'gridid'] : resource === 'grid' ? ['zoneid', 'id'] : ['id'];
+  if (!Object.keys(changes).every((key) => !keys.includes(key) && Object.hasOwn(expected, key) &&
+      /^[a-z_][a-z0-9_]*$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key))) return invalid();
+  const row = rows.find((row) => (resource === 'grid_entry' ? row.gridid : row.id) === id &&
+    same(row, expected, keys.slice(0, -1)));
+  if (!row || !same(row, expected, Object.keys(expected))) return conflict();
+  if (resource === 'spawn_2' && Object.hasOwn(changes, 'pathgrid')) {
+    if (!Number.isInteger(changes.pathgrid) || changes.pathgrid < 0 || Object.hasOwn(changes, 'zone')) return invalid();
+    if (changes.pathgrid && !state.grids.some((grid) => grid.id === changes.pathgrid &&
+        state.zoneData.some((zone) => zone.short_name === row.zone && grid.zoneid === zone.zoneidnumber))) {
+      return conflict('Grid no longer exists in this zone');
+    }
+  }
+  if (resource === 'zone_point' && hasPointNumber(rows, { ...row, ...changes })) {
+    return conflict('Zone point number is already in use');
+  }
+  return ok(Object.assign(row, changes));
+}
+
+const entryFields = ['npc_id', 'spawngroup_id', 'chance', 'condition_value_filter', 'min_time', 'max_time',
+  'min_expansion', 'max_expansion', 'content_flags', 'content_flags_disabled'];
+
+function editEntries(state, { group_id, expected, entries }) {
+  if (!Array.isArray(expected) || !Array.isArray(entries) || !entries.some((row) => row.chance > 0) ||
+      entries.some((row) => row.spawngroup_id !== group_id || !Number.isInteger(row.chance) ||
+        row.chance < 0 || row.chance > 32767) ||
+      new Set(entries.map((row) => row.npc_id)).size !== entries.length) return invalid();
+  const saved = state.spawnentries.filter((row) => row.spawngroup_id === group_id);
+  if (!state.spawngroups.some((group) => group.id === group_id) ||
+      saved.length !== expected.length || saved.some((row) => !expected.some((old) => same(row, old, entryFields))) ||
+      entries.some((entry) => !saved.some((row) => row.npc_id === entry.npc_id) &&
+        !state.npcTypes.some((npc) => npc.id === entry.npc_id))) return conflict();
+  state.spawnentries = state.spawnentries.filter((row) => row.spawngroup_id !== group_id).concat(entries);
+  return ok({ group_id });
+}
+
+function nextGridId(grids, zoneid) {
+  const used = new Set(grids.filter((g) => g.zoneid === zoneid).map((g) => g.id));
+  let last = 0;
+  for (const id of used) last = Math.max(last, id);
+  if (last < 2147483647) return last + 1;
+  let free = 1;
+  while (used.has(free)) free++;
+  return free;
+}
+
+function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, number }) {
+  if (!Array.isArray(expected) || !['delete', 'add'].includes(action) || !(zoneid > 0) ||
+      !Number.isInteger(gridid) || gridid < 0 || (action === 'add' && !point)) return invalid();
+  const creating = gridid === 0;
+  if (creating && (action !== 'add' || expected.length)) return invalid();
+  if (creating) gridid = nextGridId(state.grids, zoneid);
+  else if (!state.grids.some((grid) => grid.zoneid === zoneid && grid.id === gridid)) return conflict();
+  const matches = (row) => row.zoneid === zoneid && row.gridid === gridid;
+  const points = state.gridEntries.filter(matches).sort((a, b) => a.number - b.number);
+  const fields = ['gridid', 'zoneid', 'number', 'x', 'y', 'z', 'pause', 'heading', 'centerpoint'];
+  if (points.length !== expected.length || points.some((row, i) => !same(row, expected[i], fields))) return conflict();
+  if (action === 'delete') {
+    const index = points.findIndex((p) => p.number === number);
+    if (index < 0) return conflict();
+    const [removed] = points.splice(index, 1);
+    state.gridEntries.splice(state.gridEntries.indexOf(removed), 1);
+    for (const row of points.slice(index)) row.number--;
+    return ok({ points });
+  }
+  const spawn = state.spawns.find((row) => row.id === spawn_id);
+  if (!spawn || spawn.pathgrid !== (creating ? 0 : gridid) ||
+      !state.zoneData.some((row) => row.zoneidnumber === zoneid && row.short_name === spawn.zone)) return conflict();
+  const grid = creating ? { id: gridid, zoneid, type: 0, type_2: 1 } : undefined;
+  const added = { ...point, zoneid, gridid, number: (points.at(-1)?.number ?? 0) + 1 };
+  if (grid) {
+    state.grids.push(grid);
+    state.nextGridId = Math.max(state.nextGridId, gridid + 1);
+    spawn.pathgrid = gridid;
+  }
+  state.gridEntries.push(added);
+  return ok({ grid, point: added, points: [...points, added] });
+}
+
+function editPreview(state, method, resource, id, body) {
+  if (!body || typeof body !== 'object') return invalid();
+  if ((method === 'PATCH' || method === 'DELETE') && id > 0) {
+    return editRow(state, resource, id, body, method === 'DELETE');
+  }
+  if (method !== 'POST' || id != null) return invalid();
+  if (resource === 'spawnentry') return editEntries(state, body);
+  if (resource === 'grid_entry') return editPath(state, body);
+  if (resource === 'zone_point') {
+    if (!body.zone || !body.target_zone_id || body.id) return invalid();
+    if (!state.zoneData.some((row) => row.short_name === body.zone) || hasPointNumber(state.zonePoints, body)) {
+      return conflict('Missing zone or duplicate zone point number');
+    }
+    const row = { ...body, id: state.nextZonePointId++ };
+    state.zonePoints.push(row);
+    return ok(row);
+  }
+  if (resource === 'spawn_2') {
+    const { name, npc_id, spawn } = body;
+    if (!name || !spawn?.zone || spawn.id || spawn.pathgrid) return invalid();
+    if (!state.npcTypes.some((row) => row.id === npc_id) || state.spawngroups.some((row) => row.name === name)) {
+      return conflict();
+    }
+    const spawngroup_id = state.nextSpawngroupId++;
+    const created = { ...spawn, spawngroup_id, id: state.nextSpawnId++, pathgrid: 0 };
+    state.spawngroups.push({ id: spawngroup_id, name });
+    state.spawns.push(created);
+    state.spawnentries.push({
+      spawngroup_id, npc_id, chance: 100, condition_value_filter: 1, min_time: 0, max_time: 0,
+      min_expansion: -1, max_expansion: -1, content_flags: null, content_flags_disabled: null,
+    });
+    return ok(created);
+  }
+  return invalid();
+}
+
+module.exports = { editPreview, validCopyTables, hasPointNumber };

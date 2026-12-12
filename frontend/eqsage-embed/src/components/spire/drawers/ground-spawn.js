@@ -8,8 +8,11 @@ export function newGroundSpawn(zone) {
   };
 }
 
+const validFloat = (value) => Number.isFinite(value) && Number.isFinite(Math.fround(value));
+const halfSpan = (min, max) => validFloat(min) && validFloat(max) ? Math.max(0, max - min) / 2 : 0;
+
 export function groundCenter(row) {
-  if (!row || ![row.min_x, row.max_x, row.min_y, row.max_y, row.max_z].every(Number.isFinite)) {
+  if (!row || ![row.min_x, row.max_x, row.min_y, row.max_y, row.max_z].every(validFloat)) {
     return null;
   }
   return { x: (row.min_y + row.max_y) / 2, y: row.max_z, z: (row.min_x + row.max_x) / 2 };
@@ -17,8 +20,8 @@ export function groundCenter(row) {
 
 export function moveGroundSpawn(row, point) {
   // EQ horizontal X/Y map onto Babylon Z/X. Preserve the rectangle on moves.
-  const dx = Math.max(0, row.max_x - row.min_x) / 2;
-  const dy = Math.max(0, row.max_y - row.min_y) / 2;
+  const dx = halfSpan(row.min_x, row.max_x);
+  const dy = halfSpan(row.min_y, row.max_y);
   return {
     min_x: point.z - dx, max_x: point.z + dx,
     min_y: point.x - dy, max_y: point.x + dy, max_z: point.y,
@@ -26,6 +29,10 @@ export function moveGroundSpawn(row, point) {
 }
 
 export function groundSpawnError(row) {
+  if (![row.min_x, row.max_x, row.min_y, row.max_y, row.max_z, row.heading]
+    .every((value) => value === null || value === undefined || validFloat(value))) {
+    return 'Coordinate or heading out of range';
+  }
   if (!row.item || !row.name.trim() || !groundCenter(row)) {
     return true;
   }

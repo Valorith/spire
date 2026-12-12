@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, Checkbox, FormControlLabel, Slider, Stack, TextField, Typography } from '@mui/material';
+import { useOverlayContext } from '../provider';
 import { CommonDialog } from './common';
 import { useSettingsContext } from '../../../context/settings';
 import { useMainContext } from '../../main/context';
@@ -15,25 +16,33 @@ export function SettingsDialog({ onClose }) {
   const { setOption } = settings;
   const { embeddedMode } = useMainContext();
   const { flushEdits } = useZoneContext();
+  const { registerCloseGuard } = useOverlayContext();
+  const applying = useRef(false);
+  useEffect(() => registerCloseGuard(() => !applying.current), [registerCloseGuard]);
   const [pending, setPending] = useState({});
   const [busy, setBusy] = useState(false);
   const reload = rebuild.some((key) => key in pending && pending[key] !== settings[key]);
   const values = { ...settings, ...pending };
   const finish = async (apply) => {
-    if (busy) {
+    if (applying.current) {
       return;
     }
     if (apply && reload) {
+      applying.current = true;
       setBusy(true);
-      if (!await flushEdits()) {
+      try {
+        if (!await flushEdits()) {
+          return;
+        }
+        for (const [key, value] of Object.entries(pending)) {
+          setOption(key, value);
+        }
+        if (!values.loadStaticObjects) {
+          setOption('exportObjects', false);
+        }
+      } finally {
+        applying.current = false;
         setBusy(false);
-        return;
-      }
-      for (const [key, value] of Object.entries(pending)) {
-        setOption(key, value);
-      }
-      if (!values.loadStaticObjects) {
-        setOption('exportObjects', false);
       }
     }
     onClose();

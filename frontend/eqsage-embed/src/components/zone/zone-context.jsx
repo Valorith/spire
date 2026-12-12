@@ -1094,7 +1094,15 @@ function linkSpawnGrids(spawnPoints, gridPoints) {
 
 export const ZoneProvider = ({ children }) => {
   const { selectedZone, Spire, gameController } = useMainContext();
-  const [spawns, setSpawns] = useState([]);
+  const [spawns, setSpawnRows] = useState([]);
+  // A retry may resume in the same tick as a settled write, before React
+  // renders the acknowledged values. Keep the ref and the state in lockstep.
+  const spawnRows = useRef(spawns);
+  const setSpawns = useCallback((next) => {
+    const rows = typeof next === 'function' ? next(spawnRows.current) : next;
+    spawnRows.current = rows;
+    setSpawnRows(rows);
+  }, []);
   const [doors, setDoors] = useState([]);
   const refreshRunRef = useRef(0);
   const invalidateRefresh = useCallback(() => ++refreshRunRef.current, []);
@@ -1129,12 +1137,12 @@ export const ZoneProvider = ({ children }) => {
         const scene = zoneController.scene;
         const isCurrent = () => refreshRun === refreshRunRef.current &&
           zoneController.scene === scene && zoneController.zoneLoaded;
-        setRecordLoad(null);
+        setRecordLoad(reuseSpawns ? { ...reuseSpawns, failures: [], loadingDoors: true } : null);
         delete window.__spireSageLastZoneValidation;
         const zoneVersion = normalizeZoneVersion(selectedZone);
         const zoneId = Number(selectedZone.zoneidnumber ?? selectedZone.id ?? 0);
         const [spawnResult, gridResult, doorResult] = await Promise.allSettled([
-          reuseSpawns ? reuseSpawns.rows : loadZoneSpawns(Spire, selectedZone),
+          reuseSpawns ? spawnRows.current : loadZoneSpawns(Spire, selectedZone),
           !reuseSpawns && zoneId > 0 ? loadZoneWaypoints(Spire, zoneId) : [],
           loadDoorsForZone({
             Spire,
@@ -1206,7 +1214,7 @@ export const ZoneProvider = ({ children }) => {
         await emitZoneValidation({
           isCurrent,
           selectedZone,
-          spawnPoints,
+          spawnPoints : reuseSpawns ? spawnRows.current : spawnPoints,
           gridPathPoints,
           loadFailures: failures,
           doorPoints,
@@ -1215,7 +1223,7 @@ export const ZoneProvider = ({ children }) => {
         });
       }
     },
-    [gameController, selectedZone, Spire, invalidateRefresh]
+    [gameController, selectedZone, Spire, invalidateRefresh, setSpawns]
   );
 
   useEffect(() => {
@@ -1243,7 +1251,7 @@ export const ZoneProvider = ({ children }) => {
     const onlyDoors = recordLoad?.failures.length === 1 && recordLoad.failures[0] === 'doors';
     return loadCallback({
       type       : 'refresh',
-      reuseSpawns: onlyDoors ? { rows: spawns, gridPathPoints: recordLoad.gridPathPoints } : null,
+      reuseSpawns: onlyDoors ? recordLoad : null,
     });
   };
 

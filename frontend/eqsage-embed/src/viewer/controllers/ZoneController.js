@@ -123,21 +123,23 @@ const isPassThroughMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasPassThroughMaterial) === true;
 };
 
-const reframePreviewCamera = (camera, zoneMesh) => {
-  if (!window.__spireSagePreview || !camera || !zoneMesh) {
+const reframePreviewCamera = (camera, terrain) => {
+  if (!window.__spireSagePreview || !camera || !terrain?.size) {
     return;
   }
 
   try {
-    zoneMesh.computeWorldMatrix?.(true);
-    const boundingBox = zoneMesh.getBoundingInfo?.()?.boundingBox;
-    const center = boundingBox?.centerWorld;
-    const minimum = boundingBox?.minimumWorld;
-    const maximum = boundingBox?.maximumWorld;
-    if (!center || !minimum || !maximum) {
-      return;
+    const minimum = new Vector3(Infinity, Infinity, Infinity);
+    const maximum = new Vector3(-Infinity, -Infinity, -Infinity);
+    const corners = [];
+    for (const mesh of terrain) {
+      mesh.computeWorldMatrix(true);
+      const bounds = mesh.getBoundingInfo().boundingBox;
+      minimum.minimizeInPlace(bounds.minimumWorld);
+      maximum.maximizeInPlace(bounds.maximumWorld);
+      corners.push(...bounds.vectorsWorld);
     }
-
+    const center = minimum.add(maximum).scale(0.5);
     const span = maximum.subtract(minimum);
     const maxDimension = Math.max(span.x, span.y, span.z, 1);
     const diagonal = Math.max(span.length(), maxDimension);
@@ -155,7 +157,7 @@ const reframePreviewCamera = (camera, zoneMesh) => {
     const slope = Math.tan(camera.fov / 2);
     const horizontal = slope * engine.getAspectRatio(camera) * inset(canvas.clientWidth);
     const vertical = slope * inset(canvas.clientHeight);
-    for (const corner of boundingBox.vectorsWorld) {
+    for (const corner of corners) {
       const offset = corner.subtract(center);
       // The closest corners need more room than a flat projection of the center.
       range = Math.max(range, Vector3.Dot(offset, eye) + Math.max(
@@ -221,6 +223,8 @@ class ZoneController extends GameControllerChild {
   activeMeshEditCleanup = null;
   activeRaycastCleanup = null;
   pickingRaycast = false;
+  terrainMeshes = new Set();
+  exportJob = null;
 
   loadCallbacks = [];
   clickCallbacks = [];
@@ -253,6 +257,8 @@ class ZoneController extends GameControllerChild {
     this.zoneLoaded = false;
   };
   dispose() {
+    this.exportJob = null;
+    this.terrainMeshes.clear();
     this.activeMeshEditCleanup?.(false);
     this.activeMeshEditCleanup = null;
     this.activeRaycastCleanup?.(null);
@@ -295,14 +301,22 @@ class ZoneController extends GameControllerChild {
 
   async exportZone(name, format = 'glb') {
     const scene = this.scene;
-    const zone = scene?.getMeshByName('zone');
-    if (!zone || !this.zoneLoaded || this.exporting) {
+    if (!this.zoneLoaded || !scene || !this.terrainMeshes.size) {
+      this.gc.openAlert?.('No terrain available for export', 'warning');
       return;
     }
-    this.exporting = true;
+    if (this.exportJob?.scene === scene) {
+      this.gc.openAlert?.('A zone export is already running', 'warning');
+      return;
+    }
+    // Loading a replacement zone invalidates the old job. Its completion
+    // must not suppress a download or clear the replacement's progress.
+    const job = { scene };
+    this.exportJob = job;
+    const current = () => this.exportJob === job && this.scene === scene && !isSceneDisposed(scene);
     const objects = this.gc.settings.exportObjects
       ? this.objectContainer?.getChildMeshes() ?? [] : [];
-    const meshes = [zone, ...objects].filter((mesh) => mesh.getTotalVertices() > 0);
+    const meshes = [...this.terrainMeshes, ...objects].filter((mesh) => !mesh.isDisposed() && mesh.getTotalVertices() > 0);
     GlobalStore.actions.setLoading(true);
     GlobalStore.actions.setLoadingTitle(`Exporting ${name}.${format}`);
     GlobalStore.actions.setLoadingText('Preparing geometry');
@@ -310,12 +324,18 @@ class ZoneController extends GameControllerChild {
       let blob;
       if (format === 'stl') {
         const { STLExport } = await import('@babylonjs/serializers/stl/stlSerializer');
+        if (!current()) {
+          return;
+        }
         // The default serializer bakes transforms into the live scene. Use the
         // instance-aware path, which transforms copies of the vertex buffers.
         const data = STLExport.CreateSTL(meshes, false, name, true, true, true, true);
         blob = new Blob([data], { type: 'model/stl' });
       } else {
         const { GLTF2Export } = await import('@babylonjs/serializers/glTF');
+        if (!current()) {
+          return;
+        }
         const nodes = new Set();
         for (const mesh of meshes) {
           for (let node = mesh; node; node = node.parent) {
@@ -326,6 +346,9 @@ class ZoneController extends GameControllerChild {
           shouldExportNode     : (node) => nodes.has(node),
           shouldExportAnimation: () => false,
         });
+        if (!current()) {
+          return;
+        }
         blob = Object.values(glb.glTFFiles)[0];
         try {
           GlobalStore.actions.setLoadingText('Optimizing textures');
@@ -338,7 +361,7 @@ class ZoneController extends GameControllerChild {
           console.warn('Exporting original GLB without optimization', error);
         }
       }
-      if (scene !== this.scene || isSceneDisposed(scene)) {
+      if (!current()) {
         return;
       }
       const link = document.createElement('a');
@@ -351,11 +374,13 @@ class ZoneController extends GameControllerChild {
         setTimeout(() => URL.revokeObjectURL(url), 0);
       }
     } catch (error) {
-      console.warn('Zone export failed', error);
-      this.gc.openAlert?.(`Could not export ${name}.${format}`, 'warning');
+      if (current()) {
+        console.warn('Zone export failed', error);
+        this.gc.openAlert?.(`Could not export ${name}.${format}`, 'warning');
+      }
     } finally {
-      this.exporting = false;
-      if (scene === this.scene) {
+      if (this.exportJob === job) {
+        this.exportJob = null;
         GlobalStore.actions.setLoading(false);
       }
     }
@@ -470,8 +495,7 @@ class ZoneController extends GameControllerChild {
   }
 
   pickZonePoint(event, { objects = false, actors = false } = {}) {
-    const zone = this.scene?.getMeshByName('zone');
-    if (!zone || !this.canvas) {
+    if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       return null;
     }
     const rect = this.canvas.getBoundingClientRect();
@@ -480,7 +504,7 @@ class ZoneController extends GameControllerChild {
     if (x < 0 || x >= rect.width || y < 0 || y >= rect.height) {
       return null;
     }
-    const result = this.scene.pick(x, y, (candidate) => candidate === zone ||
+    const result = this.scene.pick(x, y, (candidate) => this.terrainMeshes.has(candidate) ||
       (candidate.isPickable && candidate.isVisible && candidate.isEnabled() &&
         (actors || (objects && this.objectContainer && candidate.parent === this.objectContainer))),
     false, this.CameraController.camera,
@@ -491,7 +515,7 @@ class ZoneController extends GameControllerChild {
     return result?.hit ? result.pickedPoint : null;
   }
 
-  editMesh(mesh, callback, action = 'save') {
+  editMesh(mesh, callback, { action = 'save', move = true } = {}) {
     if (!mesh || !this.scene || !this.canvas || mesh.isDisposed()) {
       callback?.(false);
       return;
@@ -558,7 +582,7 @@ class ZoneController extends GameControllerChild {
         }
         drag = { x: event.clientX, y: event.clientY };
         event.preventDefault();
-      } else if (!event.buttons) {
+      } else if (move && !event.buttons) {
         const point = this.pickZonePoint(event, { objects: true });
         if (point) {
           mesh.position.copyFrom(point);
@@ -569,7 +593,7 @@ class ZoneController extends GameControllerChild {
   }
 
   pickRaycastForLoc(callback, action = 'place') {
-    if (!this.scene?.getMeshByName('zone') || !this.canvas) {
+    if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       callback(null);
       return;
     }
@@ -629,8 +653,8 @@ class ZoneController extends GameControllerChild {
   }
 
   showOverview() {
-    const terrain = this.scene?.getMeshByName('zone');
-    if (!terrain || !this.CameraController.camera) {
+    const terrain = this.terrainMeshes;
+    if (!terrain.size || !this.CameraController.camera) {
       return;
     }
     this.CameraController.rememberView();
@@ -646,7 +670,7 @@ class ZoneController extends GameControllerChild {
     if (!camera.position.equalsWithEpsilon(position) || !camera.rotation.equalsWithEpsilon(rotation)) {
       return;
     }
-    this.overviewPose = reframePreviewCamera(camera, this.scene.getMeshByName('zone'));
+    this.overviewPose = reframePreviewCamera(camera, this.terrainMeshes);
   }
 
   setFlySpeed(value) {
@@ -903,28 +927,21 @@ class ZoneController extends GameControllerChild {
       });
     }
 
-    // const zoneMesh = this.mergeMeshesWithMaterials(zone.meshes.filter((m) => m.getTotalVertices() > 0), this.currentScene);
-    if (import.meta.env.VITE_LOCAL_DEV !== 'true') {
-      const renderMeshes = zone.meshes.filter(
-        (m) =>
-          !skipMesh(m) &&
-          !m.isDisposed?.() &&
-          !m._isDisposed &&
-          m.getTotalVertices() > 0
-      );
-      const zoneMesh = Mesh.MergeMeshes(
-        renderMeshes,
-        true,
-        true,
-        undefined,
-        false,
-        true
-      );
-      zoneMesh.name = 'zone';
-      zoneMesh.isPickable = false;
-      if (window.__spireSagePreview) {
-        this.overviewPose = reframePreviewCamera(this.CameraController?.camera, zoneMesh);
-      }
+    // Keep the imported terrain separate from markers, models and helpers
+    // even when local development disables the mesh merge.
+    const renderMeshes = zone.meshes.filter((mesh) =>
+      !skipMesh(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
+    const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
+      : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
+    if (merged) {
+      merged.name = 'zone';
+    }
+    this.terrainMeshes = new Set(merged ? [merged] : renderMeshes);
+    for (const mesh of this.terrainMeshes) {
+      mesh.isPickable = false;
+    }
+    if (window.__spireSagePreview) {
+      this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
     }
 
     await yieldToBrowser();

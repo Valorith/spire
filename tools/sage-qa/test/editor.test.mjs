@@ -90,6 +90,11 @@ test('ground item placement swaps horizontal axes and translates full areas with
   const moved = moveGroundSpawn({ ...placed, max_x: 5, max_y: 10 }, target);
   assert.deepEqual(moved, { min_x: -20, max_x: -10, min_y: 4, max_y: 6, max_z: -30 });
   assert.deepEqual(groundCenter(moved), target);
+  assert.deepEqual(moveGroundSpawn({ ...item, max_x: 100, min_y: 7, max_y: 17 }, target), {
+    min_x: -15, max_x: -15, min_y: 0, max_y: 10, max_z: -30,
+  });
+  assert.equal(groundCenter({ ...placed, max_z: 1e39 }), null);
+  assert.match(groundSpawnError({ ...placed, heading: -1e39 }), /out of range/);
   assert.ok(groundSpawnError({ ...placed, min_x: 4 }));
   assert.ok(groundSpawnError({ ...placed, min_expansion: 4, max_expansion: 1 }));
 });
@@ -132,6 +137,9 @@ test('a spawn weight is a percentage only for comparable entries totaling 100', 
   assert.equal(spawnWeightLabel(entry, [entry, { chance: 70, min_time: 2 }]), '30%');
   assert.equal(spawnWeightLabel(entry, [entry, { chance: 70, min_time: 8 }]), 'Weight 30');
   assert.equal(spawnWeightLabel(entry, [entry]), 'Weight 30');
+  const weights = [{ chance: -5 }, { chance: 105 }];
+  assert.equal(spawnWeightLabel(weights[0], weights), 'Weight -5');
+  assert.equal(spawnWeightLabel(weights[1], weights), 'Weight 105');
 });
 
 test('spawn rotation is finite with missing headings and uses EQ turns', () => {
@@ -223,7 +231,7 @@ const bridge = (api) => {
   class Endpoint { constructor() { return api; } }
   return {
     SpireApi: {
-      cfg: () => [],
+      cfg: () => [], v1: () => api,
     },
     SpireQueryBuilder: Query,
     SpireApiTypes: {
@@ -250,107 +258,110 @@ test('spawn property writes preserve unrelated concurrent changes and reject ove
   const writes = [];
   const client = propertyApi(bridge({
     getSpawn2: async () => ({ data: latest }),
-    updateSpawn2: async ({ spawn2 }) => { writes.push(spawn2); return { data: spawn2 }; },
+    async patch(url, request) {
+      assert.equal(url, 'sage-edit/spawn_2/9');
+      writes.push(request);
+      return { data: { ...spawnPayload(latest), ...request.changes } };
+    },
   }), 'spawn', 9);
   const saved = await client.save(initial, { _condition: 0, content_flags: null });
   assert.deepEqual(saved, { id: 9, _condition: 0, content_flags: null, x: -5 });
   latest._condition = 7;
-  assert.equal(await client.save(initial, { _condition: 2 }), null);
+  assert.deepEqual(writes[0], {
+    expected: { id: 9, _condition: 1, content_flags: 'season' }, changes: { _condition: 0, content_flags: null },
+  });
+  await assert.rejects(client.save(initial, { _condition: 2 }), /changed/);
   assert.equal(writes.length, 1);
 });
 
-test('spawn group failures restore prior chances and delete only newly created associations', async () => {
+test('spawn entries use one guarded batch and never compensate an unacknowledged write', async () => {
   const rows = [1, 2].map((npc_id) => ({ spawngroup_id: 4, npc_id, chance: 50 }));
   const calls = [];
   const api = bridge({
-    listSpawnentries: () => ({ data: rows }),
-    createSpawnentry({ spawnentry }) { calls.push(['add', spawnentry.npc_id]); },
-    updateSpawnentry({ spawnentry }, { query }) { calls.push(['change', query.npcID, spawnentry.chance]); },
-    deleteSpawnentry({ id }, { query }) {
-      assert.equal(id, 4);
-      calls.push(['delete', query.npcID]);
-      if (query.npcID === 2) throw new Error('rejected');
+    async post(url, body) {
+      calls.push([url, JSON.parse(JSON.stringify(body))]);
+      if (calls.length > 1) throw { response: { status: 409 } };
+      throw new Error('lost response');
     },
   });
   await assert.rejects(saveSpawnEntries(api, 4, rows, [
     { ...rows[0], chance: 75 }, { npc_id: 3, npc_type: { id: 3 }, chance: 25 },
-  ]), /Try again/);
-  assert.deepEqual(calls, [['add', 3], ['change', 1, 75], ['delete', 2], ['change', 1, 50], ['delete', 3]]);
-  calls.length = 0;
+  ]), /Reload the zone/);
+  assert.deepEqual(calls, [['sage-edit/spawnentry', {
+    group_id: 4, expected: rows, entries: [
+      { ...rows[0], chance: 75 }, { spawngroup_id: 4, npc_id: 3, chance: 25 },
+    ],
+  }]]);
   await assert.rejects(saveSpawnEntries(api, 4, [], rows), /changed/);
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 2);
 });
 
 test('deleting a spawn checks pending writes and the latest server row', async () => {
   const removed = [];
   const saved = { ...spawn, x: 20 };
   const api = {
-    getSpawn2: () => ({ data: saved }),
-    deleteSpawn2: ({ id }) => removed.push(id),
+    SpireApi: { v1: () => ({
+      async delete(url, { data: { expected } }) {
+        assert.equal(url, 'sage-edit/spawn_2/' + spawn.id);
+        if (expected.x !== saved.x) throw { response: { status: 409 } };
+        assert.deepEqual(expected, spawnPayload(saved));
+        removed.push(expected.id);
+        return { data: { id: expected.id } };
+      },
+    }) },
   };
-  await assert.rejects(deleteSpawn(api, spawn, async () => null), /changed/);
+  await assert.rejects(deleteSpawn(api, spawn, async () => null), /save the spawn position/);
   await assert.rejects(deleteSpawn(api, spawn, async () => undefined), /changed/);
   assert.deepEqual(removed, []);
   await deleteSpawn(api, spawn, async () => saved);
   assert.deepEqual(removed, [spawn.id]);
 });
 
-test('grid changes preserve unrelated edits and reject stale points or renumbering', async () => {
-  const original = { gridid: 2, zoneid: 36, number: 1, x: 0, pause: 5 };
-  const latest = { ...original, pause: 20 };
-  const grid = { id: 2, zoneid: 36, type: 0, type_2: 1 };
-  const calls = [];
+test('waypoint writes guard the composite key and only send edited fields', async () => {
+  const point = { gridid: 2, zoneid: 36, number: 1, x: 0, pause: 5 };
+  const latest = { ...point, pause: 20 };
   const editor = gridEditor(bridge({
-    getGridEntry: () => ({ data: latest }),
-    listGridEntries: () => ({ data: [latest] }),
-    getGrid: () => ({ data: { ...grid, type_2: 2 } }),
-    updateGridEntry({ gridEntry }) { calls.push(gridEntry); return { data: gridEntry }; },
-    updateGrid({ grid }) { calls.push(grid); return { data: grid }; },
-    deleteGridEntry() { calls.push('delete'); },
+    async patch(url, { changes, expected }) {
+      assert.equal(url, 'sage-edit/grid_entry/2');
+      assert.deepEqual(expected, { zoneid: 36, number: 1, x: 0 });
+      if (latest.x !== expected.x) throw { response: { status: 409 } };
+      Object.assign(latest, changes);
+      return { data: latest };
+    },
   }), 36);
-  await assert.rejects(editor.update(original, { pause: 0 }), /changed/);
-  await assert.rejects(editor.saveGrid(grid, { type_2: 0 }), /changed/);
-  await assert.rejects(editor.deletePoint([original], 0), /changed/);
-  await assert.rejects(editor.add({ ...spawn, pathgrid: 2 }, []), /changed/);
-  assert.deepEqual(calls, []);
-  assert.deepEqual(await editor.update(original, { x: 3 }), { ...latest, x: 3 });
-  assert.deepEqual(await editor.saveGrid(grid, { type: 4 }), { ...grid, type: 4, type_2: 2 });
+  assert.deepEqual(await editor.update(point, { x: 5 }), { ...point, pause: 20, x: 5 });
+  await assert.rejects(editor.update(point, { x: 7 }), /changed/);
 });
 
-test('a failed first grid link removes the new waypoint and grid in reverse order', async () => {
+test('lost first grid response never triggers destructive cleanup and the link can be re-read', async () => {
   const calls = [];
   const editor = gridEditor(bridge({
-    listGrids(query) {
-      assert.equal(query.direction, 'desc');
-      return { data: [{ id: 53 }] };
+    async post(url, body) {
+      calls.push([url, body]);
+      throw new Error('response lost');
     },
-    getSpawn2() { return { data: spawn }; },
-    createGrid({ grid }) { calls.push(['grid', grid.id, grid.zoneid]); return { data: grid }; },
-    createGridEntry({ gridEntry }) { calls.push(['point', gridEntry.x]); return { data: gridEntry }; },
-    updateSpawn2({ spawn2 }) { calls.push(['link', spawn2.pathgrid]); throw new Error('rejected'); },
-    deleteGridEntry({ id }, { query }) { calls.push(['remove', id, query.zoneid, query.number]); },
-    deleteGrid({ id }, { query }) { calls.push(['unlink', id, query.zoneid]); },
-  }), 36);
-  await assert.rejects(editor.add(spawn, []), /rejected/);
-  assert.deepEqual(calls, [['grid', 54, 36], ['point', 0], ['link', 54], ['remove', 54, 36, 1], ['unlink', 54, 36]]);
-});
-
-test('an interrupted waypoint delete restores shifted IDs and the removed point', async () => {
-  const original = [1, 2, 3, 4].map((number) => ({ number, x: number * 10, gridid: 2, zoneid: 45 }));
-  const rows = new Map(original.map((row) => [row.number, row]));
-  const editor = gridEditor(bridge({
-    listGridEntries: () => ({ data: [...rows.values()] }),
-    deleteGridEntry(_, { query }) { rows.delete(query.number); },
-    updateGridEntry({ gridEntry }, { query }) {
-      if (query.number === 4) throw new Error('interrupted');
-      assert.ok(!rows.has(gridEntry.number));
-      rows.delete(query.number);
-      rows.set(gridEntry.number, gridEntry);
-    },
-    createGridEntry({ gridEntry }) { rows.set(gridEntry.number, gridEntry); },
+    getSpawn2: () => ({ data: { ...spawn, pathgrid: 6 } }),
   }), 45);
-  await assert.rejects(editor.deletePoint(original, 0), /interrupted/);
-  assert.deepEqual([...rows.values()].sort((a, b) => a.number - b.number), original);
+  await assert.rejects(editor.add({ ...spawn, x: 15, pathgrid: 0 }, []), /response lost/);
+  assert.equal(await editor.currentPath(spawn), 6);
+  assert.deepEqual(calls, [['sage-edit/grid_entry', {
+    action: 'add', zoneid: 45, gridid: 0, spawn_id: spawn.id, expected: [],
+    point: { x: 15, y: spawn.y, z: spawn.z, heading: -1, pause: 0, centerpoint: 0 },
+  }]]);
+});
+
+test('an interrupted waypoint delete sends no follow-up writes and leaves the snapshot intact', async () => {
+  const rows = [1, 2, 3].map((number) => ({ number, gridid: 3, zoneid: 45 }));
+  const calls = [];
+  const editor = gridEditor(bridge({
+    async post(url, body) {
+      calls.push([url, body]);
+      throw new Error('interrupted');
+    },
+  }), 45);
+  await assert.rejects(editor.deletePoint(rows, 0), /interrupted/);
+  assert.deepEqual(calls, [['sage-edit/grid_entry', { action: 'delete', zoneid: 45, gridid: 3, number: 1, expected: rows }]]);
+  assert.deepEqual(rows.map((p) => p.number), [1, 2, 3]);
 });
 
 test('grid reads and waypoint renumbering target a single zone and old point number', async () => {
@@ -365,14 +376,14 @@ test('grid reads and waypoint renumbering target a single zone and old point num
       { gridid: 9, zoneid: 37, number: 1 },
       ...[3, 1, 2].map((number) => ({ gridid: 9, zoneid: 36, number })),
     ] }),
-    deleteGridEntry({ id }, { query }) { calls.push([id, query.zoneid, query.number]); },
-    updateGridEntry({ gridEntry }, { query }) {
-      calls.push([gridEntry.gridid, query.zoneid, query.number, gridEntry.number]);
+    async post(url, { gridid, zoneid, number, expected }) {
+      calls.push([url, gridid, zoneid, number]);
+      return { data: { points: expected.slice(1).map((point) => ({ ...point, number: point.number - 1 })) } };
     },
   }), 36);
   const { points } = await editor.read(9);
   assert.deepEqual(points.map((p) => p.number), [1, 2, 3]);
   assert.deepEqual((await editor.deletePoint(points, 0)).map((p) => p.number), [1, 2]);
-  assert.deepEqual(calls, [[9, 36, 1], [9, 36, 2, 1], [9, 36, 3, 2]]);
+  assert.deepEqual(calls, [['sage-edit/grid_entry', 9, 36, 1]]);
   assert.deepEqual(points.map((p) => p.number), [1, 2, 3]);
 });

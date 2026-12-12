@@ -242,7 +242,7 @@ function LocationPanel({ kind, setKind }) {
         </>
       )}
       {draft && (
-        <Stack spacing={1.5} key={draft.id ?? 'new'}>
+        <Stack spacing={1.5} key={`${draft.id ?? 'new'}-${editor.revision}`}>
           <Stack {...rowStyle}>
             <Button fullWidth disabled={locked} variant="outlined" onClick={move}>
               {position ? 'Move' : 'Place'}

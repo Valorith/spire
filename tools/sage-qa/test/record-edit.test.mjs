@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeRecord, RecordConflict, requireUnchanged } from '../../../frontend/eqsage-embed/src/components/spire/record-edit.js';
+import { mergeRecord, RecordConflict } from '../../../frontend/eqsage-embed/src/components/spire/record-edit.js';
 import { createSpawnWriter, saveSpawnPosition } from '../../../frontend/eqsage-embed/src/components/spire/nav-bar/spawn-nav/spawn-edits.js';
 import {
   newLocation, locationError, placeAt, positionOf, objectPlacement, locationApi,
@@ -55,7 +55,6 @@ test('approving a full-row patch preserves remote edits and blocks conflicts or 
   assert.throws(() => mergeRecord(original, remote, { trigger: 9 }), RecordConflict);
   assert.throws(() => mergeRecord(original, { ...remote, version: -1 }, { x: 8 }), RecordConflict);
   assert.throws(() => mergeRecord(original, null, { x: 8 }), RecordConflict);
-  assert.throws(() => requireUnchanged(original, remote), RecordConflict);
 });
 
 test('location saves guard zone membership, ignore relationships and recheck destructive operations', async () => {
@@ -64,10 +63,21 @@ test('location saves guard zone membership, ignore relationships and recheck des
   let stored = { ...original, unknown_76: 89, item: { id: 1 }, zone: { id: 33 } };
   let writes = 0;
   const api = locationApi({
-    SpireApi: { cfg: () => [] }, SpireApiTypes: { ObjectApi: class {
+    SpireApi: { cfg: () => [], v1: () => ({
+      async delete(url, { data: { expected } }) {
+        assert.equal(url, 'sage-edit/object/123');
+        assert.deepEqual(expected, original);
+        throw { response: { status: 409 } };
+      },
+      async patch(url, { changes, expected }) {
+        assert.equal(url, 'sage-edit/object/123');
+        assert.deepEqual(expected, { id: 123, xpos: 14, zoneid: 71, version: 3 });
+        assert.deepEqual(changes, { xpos: 0 });
+        writes++;
+        return { data: { ...stored, ...changes } };
+      },
+    }) }, SpireApiTypes: { ObjectApi: class {
       async getObject() { return { data: stored }; }
-      async updateObject({ object }) { writes++; return { data: object }; }
-      async deleteObject() { writes++; }
     } },
   }, 'object', zone);
   assert.deepEqual(await api.save(original, { ...original, xpos: 0 }), { ...original, xpos: 0, unknown_76: 89 });
@@ -79,22 +89,24 @@ test('location saves guard zone membership, ignore relationships and recheck des
 
 test('a server-rounded spawn and newer unrelated values survive a queued edit', async () => {
   const original = { id: 8, zone: 'airplane', version: 3, spawngroup_id: 14, x: 1, y: 2, variance: 5 };
-  let remote = { ...original, variance: 11, spawnentries: [{ npc_id: 7 }] };
+  let remote = { ...original, variance: 11 };
   let release;
   const waiting = new Promise((resolve) => { release = resolve; });
   const calls = [];
   const api = {
-    async getSpawn2() { return { data: remote }; },
-    async updateSpawn2({ spawn2 }) {
-      calls.push(spawn2);
+    async patch(url, { changes, expected }) {
+      assert.equal(url, 'sage-edit/spawn_2/8');
+      if (Object.keys(expected).some((key) => remote[key] !== expected[key])) throw { response: { status: 409 } };
+      calls.push(changes);
       await waiting;
-      remote = { ...spawn2, x: Math.fround(spawn2.x) };
+      remote = { ...remote, ...changes, x: Math.fround(changes.x ?? remote.x) };
       return { data: remote };
     },
   };
   const results = [];
   const writer = createSpawnWriter({
-    save: (row, saved) => saveSpawnPosition(api, row, saved),
+    save: (row, saved) => saveSpawnPosition({ SpireApi: { v1: () => api } }, row, saved),
+    read: async () => remote,
     settled: (row, failed, conflict) => results.push({ row, failed, conflict }),
   });
   writer.change(original, { x: 1.1 });
@@ -102,7 +114,7 @@ test('a server-rounded spawn and newer unrelated values survive a queued edit', 
   writer.change(original, { y: 12 });
   release();
   await first;
-  assert.deepEqual(calls, [{ ...original, x: 1.1, variance: 11 }, { ...original, variance: 11, x: Math.fround(1.1), y: 12 }]);
+  assert.deepEqual(calls, [{ x: 1.1 }, { y: 12 }]);
   assert.deepEqual(results[0], { row: remote, failed: false, conflict: false });
   const saved = remote;
   remote = { ...remote, x: 250 };
@@ -110,4 +122,62 @@ test('a server-rounded spawn and newer unrelated values survive a queued edit', 
   await writer.flushAll();
   assert.deepEqual(results[1], { row: remote, failed: true, conflict: true });
   assert.equal(calls.length, 2);
+});
+
+test('a queued edit cannot silently replace a concurrent change returned by the prior write', async () => {
+  for (const lost of [false, true]) {
+    const start = { id: 8, x: 10, y: 15 };
+    const remote = { ...start, x: 20, y: 99 };
+    const attempted = [];
+    const writer = createSpawnWriter({
+      async save(row) {
+        attempted.push([row.x, row.y]);
+        if (lost) throw new Error('lost acknowledgement');
+        return remote;
+      },
+      read: () => remote,
+      settled(row, failed, conflict) {
+        assert.equal(failed, true);
+        assert.equal(conflict, true);
+        assert.deepEqual(row, remote);
+      },
+    });
+    writer.change(start, { x: 20 });
+    const pending = writer.flush(8);
+    writer.change(start, { y: 25 });
+    assert.equal(await pending, null);
+    assert.deepEqual(attempted, [[20, 15]]);
+  }
+});
+
+test('an undo entered while the acknowledgement was lost is written against the actual saved position', async () => {
+  for (const readFails of [false, true]) {
+    const start = { id: 8, zone: 'airplane', x: 10 };
+    let remote = start;
+    const attempted = [];
+    const writer = createSpawnWriter({
+      async save(row, saved) {
+        attempted.push([saved.x, row.x]);
+        remote = row;
+        if (attempted.length === 1) throw new Error('lost response');
+        return row;
+      },
+      async read() {
+        if (readFails) throw new Error('offline');
+        return remote;
+      },
+      settled(row, failed, conflict, unknown) {
+        assert.equal(unknown, readFails);
+        assert.equal(failed, readFails);
+        assert.equal(row.x, 10);
+      },
+    });
+    writer.change(start, { x: 20 });
+    const pending = writer.flush(8);
+    writer.change(start, { x: 10 });
+    const result = await pending;
+    assert.deepEqual(attempted, readFails ? [[10, 20]] : [[10, 20], [20, 10]]);
+    assert.equal(result?.x ?? null, readFails ? null : 10);
+    assert.equal(remote.x, readFails ? 20 : 10);
+  }
 });

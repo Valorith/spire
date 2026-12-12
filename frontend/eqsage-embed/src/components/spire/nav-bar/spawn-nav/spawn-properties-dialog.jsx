@@ -4,6 +4,8 @@ import { CommonDialog } from '../../dialogs/common';
 import { useMainContext } from '../../../main/context';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useAlertContext } from '../../../../context/alerts';
+import { RecordConflict } from '../../record-edit';
+import { committedSpawn } from './spawn-edits';
 import { properties, propertyApi, propertyChanges } from './spawn-properties';
 import { spawnPreviewEntry } from '../../../../viewer/helpers/spawnPlacement';
 
@@ -28,7 +30,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
     setProblem('');
     setOriginal(null);
     setDraft({});
-    flushSpawn(spawn.id).then(() => api.load()).then((row) => {
+    committedSpawn({ id: spawn.id }, flushSpawn).then(() => api.load()).then((row) => {
       if (active) {
         setOriginal(row);
       }
@@ -88,17 +90,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
   };
 
   const save = async () => {
-    let saved;
-    try {
-      saved = await api.save(original, values);
-    } catch {
-      openAlert(`Could not save ${title} #${id}`, 'warning');
-      return;
-    }
-    if (!saved) {
-      setProblem('This record changed. Reload it before saving.');
-      return;
-    }
+    const saved = await api.save(original, values);
     try {
       await publish(saved);
       openAlert(`Saved ${title} #${id}`);
@@ -120,6 +112,12 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
     setSaving(true);
     try {
       await trackEdit(save());
+    } catch (error) {
+      if (error instanceof RecordConflict) {
+        setProblem('This record changed. Reload it before saving.');
+      } else {
+        openAlert(`Could not save ${title} #${id}`, 'warning');
+      }
     } finally {
       setSaving(false);
     }

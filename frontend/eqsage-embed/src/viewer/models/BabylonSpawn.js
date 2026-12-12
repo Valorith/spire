@@ -2464,7 +2464,7 @@ export class BabylonSpawn {
   /**
    * @returns {boolean}
    */
-  async initializeSpawn() {
+  async loadSpawnModel(zoneCrowd) {
     const modelVariation = getCharacterBodyModelVariation(
       this.modelName,
       this.spawnEntry.texture
@@ -2507,7 +2507,7 @@ export class BabylonSpawn {
       animationSafetyByAsset.set(assetContainer, new Map());
     }
     this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
-    const cloneOptions = window.__spireSageBulkSpawnLoading
+    const cloneOptions = zoneCrowd
       ? zoneSpawnCloneOptions(assetContainer) : undefined;
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
@@ -2563,6 +2563,13 @@ export class BabylonSpawn {
           )
         )
       );
+    return true;
+  }
+
+  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate } = {}) {
+    if (!await this.loadSpawnModel(zoneCrowd)) {
+      return false;
+    }
     const spawnId = this.spawnEntry.__spireSpawnId ?? this.spawn.id;
     this.rootNode.id = `spawn_${spawnId}`;
     this.rootNode.name = this.spawn.name;
@@ -2750,13 +2757,13 @@ export class BabylonSpawn {
     this.normalizeToSpawnGround(this.spawn.z);
     if (!this.isNameplateEligible()) {
       this.previewNameplateDeferred = false;
-    } else if (!window.__spireSageSkipBulkNameplates) {
+    } else if (!deferNameplate) {
       this.createNameplate();
     } else {
       this.previewNameplateDeferred = true;
     }
 
-    if (window.__spireSagePreview && window.__spireSageBulkSpawnLoading) {
+    if (deferAnimation) {
       this.previewAnimationDeferred = true;
     } else {
       this.startInitialAnimation();

@@ -20,6 +20,7 @@ export function spawnWeightLabel(entry, entries, full = false) {
   const filters = ['condition_value_filter', 'min_time', 'max_time', 'min_expansion', 'max_expansion',
     'content_flags', 'content_flags_disabled'];
   const percent = entries.reduce((sum, row) => sum + (row?.chance ?? 0), 0) === 100 &&
-    entries.every((row) => filters.every((key) => entry[key] === row?.[key]));
+    entries.every((row) => Number.isInteger(row?.chance) && row.chance >= 0 &&
+      filters.every((key) => entry[key] === row[key]));
   return percent ? entry.chance + (full ? '% Chance' : '%') : `Weight ${ entry.chance}`;
 }

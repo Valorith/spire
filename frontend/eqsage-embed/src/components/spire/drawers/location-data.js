@@ -1,4 +1,4 @@
-import { mergeRecord, requireUnchanged } from '../record-edit.js';
+import { deleteRecord, mergeRecord, patchRecord, postEdit, RecordConflict } from '../record-edit.js';
 import { toDoorPlacement } from '../door-placement.js';
 import { groundCenter, groundSpawnError, moveGroundSpawn } from './ground-spawn.js';
 
@@ -124,10 +124,9 @@ export function locationError(kind, row, rows) {
   return !positionOf(kind, row);
 }
 
-// The generated CRUD endpoints replace entire rows. Merge unrelated changes
-// from a fresh read and fail closed when the edited values no longer match.
 export function locationApi(Spire, kind, zone) {
   const { model, field } = locations[kind];
+  const resource = { object: 'object', trap: 'trap', zonePoint: 'zone_point', groundSpawn: 'ground_spawn' }[kind];
   const api = new Spire.SpireApiTypes[`${model }Api`](...Spire.SpireApi.cfg());
   const key = field === 'zone' ? zone.short_name : Number(zone.zoneidnumber);
   const version = Number(zone.version ?? 0);
@@ -158,25 +157,32 @@ export function locationApi(Spire, kind, zone) {
       return results.flat();
     },
     async save(saved, draft) {
-      let result;
+      let data;
       if (!saved) {
-        result = await api[`create${ model}`]({ [kind]: clean(draft) });
+        data = kind === 'zonePoint'
+          ? await postEdit(Spire, resource, clean(draft))
+          : (await api[`create${ model}`]({ [kind]: clean(draft) })).data;
       } else {
         const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => saved[key] !== value));
-        const merged = mergeRecord(saved, await latest(saved), changes, ['id', field, 'version']);
+        const current = await latest(saved);
+        const identity = ['id', field, 'version'];
+        const merged = mergeRecord(saved, current, changes, identity);
         if (locationError(kind, merged, [])) {
-          throw new Error('Invalid merged record');
+          throw new RecordConflict(current);
         }
-        result = await api[`update${ model}`]({ id: saved.id, [kind]: merged });
+        const guard = [
+          ['min_expansion', 'max_expansion'], ['min_x', 'max_x'], ['min_y', 'max_y'],
+          ['effect', 'effectvalue', 'effectvalue_2'], ['is_virtual', 'height', 'width'],
+        ].filter((group) => group.some((key) => key in changes)).flat();
+        data = await patchRecord(Spire, resource, saved.id, current, changes, [...identity, ...guard]);
       }
-      if (!result.data?.id || !inScope(result.data)) {
+      if (!data?.id || !inScope(data)) {
         throw new Error('Missing saved record');
       }
-      return clean(result.data);
+      return clean(data);
     },
-    async remove(saved) {
-      requireUnchanged(saved, await latest(saved));
-      await api[`delete${ model}`]({ id: saved.id });
+    remove(saved) {
+      return deleteRecord(Spire, resource, clean(saved));
     },
   };
 }

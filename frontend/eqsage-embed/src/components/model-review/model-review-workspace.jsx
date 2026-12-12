@@ -660,18 +660,12 @@ export const ModelReviewWorkspace = () => {
         controller.SpawnController.sphereMat
       );
 
-      const previousBulkLoading = window.__spireSageBulkSpawnLoading;
-      const previousSkipNameplates = window.__spireSageSkipBulkNameplates;
-      window.__spireSageBulkSpawnLoading = true;
-      window.__spireSageSkipBulkNameplates = true;
-      try {
-        const initialized = await createdPreview.initializeSpawn();
-        if (!initialized) {
-          throw new Error('No renderable model asset was found');
-        }
-      } finally {
-        window.__spireSageBulkSpawnLoading = previousBulkLoading;
-        window.__spireSageSkipBulkNameplates = previousSkipNameplates;
+      const initialized = await createdPreview.initializeSpawn({
+        deferAnimation: true,
+        deferNameplate: true,
+      });
+      if (!initialized) {
+        throw new Error('No renderable model asset was found');
       }
 
       if (loadToken !== loadTokenRef.current) {

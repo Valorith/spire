@@ -12,6 +12,7 @@ import { gameController } from '../../../../viewer/controllers/GameController';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { NumericField } from '../../numeric-field';
+import { committedSpawn, PositionSaveFailed } from './spawn-edits';
 import { gridEditor } from './grid-edits';
 import { RecordConflict } from '../../record-edit';
 
@@ -38,7 +39,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   const { id, pathgrid } = spawn;
   const points = spawn.grid ?? noPoints;
   const point = points[index];
-  const locked = busy || Boolean(pathgrid && grid?.id !== pathgrid);
+  const locked = busy || loadError || Boolean(pathgrid && grid?.id !== pathgrid);
   const controller = gameController.SpawnController;
   const shared = pathgrid && spawns.filter((row) => row.pathgrid === pathgrid).length > 1;
 
@@ -102,38 +103,74 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
     };
   }, [editor, pathgrid, publish, setIndex, openAlert, reload]);
 
+  // The first waypoint can commit a new link even if its response is lost.
+  // Retry the link lookup as well as the grid read before allowing more edits.
+  const refreshPath = async () => {
+    setGrid(null);
+    try {
+      const latest = await editor.currentPath(spawn);
+      if (latest !== pathgrid) {
+        publish(latest, []);
+        setIndex(0);
+      }
+      setReload((count) => count + 1);
+    } catch {
+      setLoadError(true);
+      openAlert('Could not confirm the path. Retry before editing it.', 'warning');
+    }
+  };
+  const retryGrid = async () => {
+    setBusy(true);
+    try {
+      await refreshPath();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const savingPoint = useRef(false);
+  const moveAfterSave = useRef(false);
   const run = (action, operation) => {
     if (busy) {
       return;
     }
     setBusy(true);
-    trackEdit((async () => {
-      try {
-        await operation();
-      } catch (error) {
-        openAlert(error instanceof RecordConflict
-          ? 'Path changed on the server. Check the latest values before retrying.'
-          : `Could not ${action}`, 'warning');
-        // A delete followed by renumbering can fail part way through.
-        // Re-read the actual rows before allowing another edit.
-        setGrid(null);
-        setReload((count) => count + 1);
-      } finally {
-        setBusy(false);
+    trackEdit(operation()).catch(async (error) => {
+      moveAfterSave.current = false;
+      if (error instanceof PositionSaveFailed) {
+        openAlert(error.message, 'warning');
+        return;
       }
-    })());
+      openAlert(error instanceof RecordConflict
+        ? 'Path changed on the server. Check the latest values before retrying.'
+        : `Could not ${action}`, 'warning');
+      await refreshPath();
+    }).finally(() => {
+      savingPoint.current = false;
+      setBusy(false);
+    });
   };
 
   const savePoint = (entry, changes) => {
     if (locked || !entry) {
       return false;
     }
+    savingPoint.current = true;
     run('save waypoint', async () => {
       const saved = await editor.update(entry, changes);
       publish(pathgrid, points.map((p) => p === entry ? saved : p));
     });
     return true;
   };
+
+  // Pointer-down precedes blur. When blur commits a numeric edit the button
+  // becomes disabled before click. Resume the pick with the saved point.
+  useEffect(() => {
+    if (moveAfterSave.current && !locked && point && grid) {
+      moveAfterSave.current = false;
+      pickLocation((position) => savePoint(point, position));
+    }
+  });
 
   const drag = useRef(null);
   drag.current = (entry, position) => {
@@ -155,17 +192,16 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   };
 
   const add = (location) => run('add waypoint', async () => {
-    await flushSpawn(id);
-    const current = controller.spawns[id]?.spawnEntry ?? spawn;
+    const current = await committedSpawn(spawn, flushSpawn);
     const result = await editor.add(current, points, location);
-    publish(result.point.gridid, [...points, result.point]);
+    publish(result.point.gridid, result.points);
     setIndex(points.length);
   });
 
   const attach = (row) => run('attach grid', async () => {
     const { grid, points } = await editor.read(row.id);
-    await flushSpawn(id);
-    await editor.link(spawn, grid.id);
+    const current = await committedSpawn(spawn, flushSpawn);
+    await editor.link(current, grid.id);
     publish(grid.id, points);
     setGrid(grid);
     setIndex(0);
@@ -201,8 +237,8 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
       return;
     }
     run('detach grid', async () => {
-      await flushSpawn(id);
-      await editor.link(controller.spawns[id]?.spawnEntry ?? spawn, 0);
+      const current = await committedSpawn(spawn, flushSpawn);
+      await editor.link(current, 0);
       publish(0, []);
       setIndex(0);
     });
@@ -213,7 +249,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
       <Stack direction="row" alignItems="center">
         {!pathgrid ? (
           <Autocomplete
-            fullWidth size="small" disabled={busy} value={null} options={available ?? []}
+            fullWidth size="small" disabled={locked} value={null} options={available ?? []}
             loading={choosing && !available} noOptionsText="No zone grids"
             onOpen={() => setChoosing(true)} onClose={() => setChoosing(false)}
             getOptionLabel={(row) => `Grid #${row.id}`}
@@ -253,13 +289,19 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
           </IconButton>
         )}
       </Stack>
-      {loadError && <Button disabled={busy} onClick={() => setReload((n) => n + 1)}>Retry grid</Button>}
+      {loadError && <Button disabled={busy} onClick={retryGrid}>Retry grid</Button>}
       <Stack direction="row" spacing={0.75}>
         <Button fullWidth size="small" variant="outlined" disabled={locked} onClick={() => pickLocation(add)}>
           Place waypoint
         </Button>
         {point && grid && <>
           <Button fullWidth size="small" variant="outlined" disabled={locked}
+            onMouseDown={(event) => {
+              if (event.button === 0 && document.activeElement?.type === 'number') {
+                document.activeElement.blur();
+                moveAfterSave.current = savingPoint.current;
+              }
+            }}
             onClick={() => pickLocation((position) => savePoint(point, position))}>
             Move waypoint
           </Button>
@@ -304,7 +346,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
           {options.map((name, value) => <MenuItem key={value} value={value}>{name}</MenuItem>)}
         </TextField>
       ))}
-      {Boolean(pathgrid) && <Button disabled={busy} onClick={unlink}>Detach grid</Button>}
+      {Boolean(pathgrid) && <Button disabled={busy || loadError} onClick={unlink}>Detach grid</Button>}
     </Stack>
   );
 }

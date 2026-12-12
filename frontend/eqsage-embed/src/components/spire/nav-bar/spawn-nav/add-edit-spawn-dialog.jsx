@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, IconButton, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import TuneIcon from '@mui/icons-material/Tune';
@@ -8,6 +8,7 @@ import { EntitySearch } from '../../entity-search';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { useAlertContext } from '../../../../context/alerts';
+import { committedSpawn } from './spawn-edits';
 import { makeSpawnEntry, saveSpawnEntries, validChances, validEntry } from './spawn-entries';
 
 function EntryRules({ entry, setField, saving }) {
@@ -42,6 +43,8 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn }) => {
   const { Spire } = useMainContext();
   const { openAlert } = useAlertContext();
   const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
+  const latest = useRef(spawns);
+  latest.current = spawns;
   const [draft, setDraft] = useState(entries);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(null);
@@ -61,16 +64,21 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn }) => {
   const valid = validChances(draft);
 
   const save = async () => {
-    await flushSpawn(spawn.id);
+    const committed = await committedSpawn(spawn, flushSpawn);
     await saveSpawnEntries(Spire, groupId, entries, draft);
     const sameGroup = (row) => row.spawngroup_id === groupId;
     const updated = (row) => ({ ...row, spawnentries: draft });
     setSpawns((rows) => rows.map((row) => sameGroup(row) ? updated(row) : row));
     const controller = window.gameController.SpawnController;
-    for (const row of spawns.filter(sameGroup)) {
+    for (const member of latest.current.filter(sameGroup)) {
+      const row = member.id === spawn.id ? committed : latest.current.find((s) => s.id === member.id);
+      if (!row || !sameGroup(row)) {
+        continue;
+      }
       try {
         const previewId = controller.spawns[row.id]?.spawnEntry?.npcTypeId;
-        await controller.updateSpawn(updated(row), previewId);
+        const keep = draft.some((entry) => entry.npc_id === previewId && entry.npc_type);
+        await controller.updateSpawn(updated(row), keep ? previewId : undefined);
       } catch {
         openAlert('Entries saved. Reload the zone to refresh the model.', 'warning');
         return;

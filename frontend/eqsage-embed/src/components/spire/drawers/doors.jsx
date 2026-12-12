@@ -13,7 +13,7 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { useOverlayContext } from '../provider';
 import { NumericField } from '../numeric-field';
-import { mergeRecord, RecordConflict, requireUnchanged } from '../record-edit';
+import { deleteRecord, mergeRecord, patchRecord, RecordConflict } from '../record-edit';
 import { useLocationMarkers } from './location-markers';
 import { doorEdits, newDoor, nextDoorNumber } from '../door-edits';
 import {
@@ -114,8 +114,9 @@ export function DoorsDrawer({ initialId }) {
   const persist = (fields) => {
     const result = edits.save(door, fields, async () => {
       const { data } = await api.getDoor({ id: door.id });
-      const payload = mergeRecord(door, data, fields, ['id', 'zone', 'version', 'doorid', 'name', 'opentype']);
-      return api.updateDoor({ id: door.id, door: stripDoorEditorFields(payload) });
+      const identity = ['id', 'zone', 'version', 'doorid', 'name', 'opentype'];
+      mergeRecord(door, data, fields, identity);
+      return { data: await patchRecord(Spire, 'door', door.id, data, fields, identity) };
     }, (current) => {
       if (controller.doorNode !== node || node.isDisposed()) {
         return;
@@ -147,26 +148,22 @@ export function DoorsDrawer({ initialId }) {
   const mutate = (action, operation) => {
     setBusy(true);
     return trackEdit((async () => {
+      await edits.flush();
+      const nextId = await operation();
+      setSelectedId(nextId);
       try {
-        await edits.flush();
-        const nextId = await operation();
-        setSelectedId(nextId);
-        try {
-          await load(true);
-        } catch {
-          setStatus('error');
-          openAlert('Door saved. Could not refresh the scene', 'warning');
-        }
-      } catch (error) {
-        if (error instanceof RecordConflict) {
-          setStatus('stale');
-        } else {
-          openAlert(`Could not ${action} door`, 'warning');
-        }
-      } finally {
-        setBusy(false);
+        await load(true);
+      } catch {
+        setStatus('error');
+        openAlert('Door saved. Could not refresh the scene', 'warning');
       }
-    })());
+    })()).catch((error) => {
+      if (error instanceof RecordConflict) {
+        setStatus('stale');
+      } else {
+        openAlert(`Could not ${action} door`, 'warning');
+      }
+    }).finally(() => setBusy(false));
   };
 
   const saveField = (field, value) => {
@@ -234,9 +231,7 @@ export function DoorsDrawer({ initialId }) {
       return;
     }
     mutate('delete', async () => {
-      const { data } = await api.getDoor({ id: door.id });
-      requireUnchanged(stripDoorEditorFields(door), data);
-      await api.deleteDoor({ id: door.id });
+      await deleteRecord(Spire, 'door', stripDoorEditorFields(door));
       openAlert(`Deleted ${door.name}`);
       return null;
     });

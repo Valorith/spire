@@ -11,14 +11,16 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
   const getLabel = kind === 'NPC' ? npcLabel : itemLabel;
   const { Spire } = useMainContext();
   const { openAlert } = useAlertContext();
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(null);
+  const excluded = new Set(exclude);
+  const limit = 50 + excluded.size;
   const [options, setOptions] = useState([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     setOptions([]);
-    const query = input.trim();
-    if (!query || selected) {
+    const query = input?.trim();
+    if (!query) {
       setLoading(false);
       return;
     }
@@ -37,7 +39,7 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
             builder.whereOr('lastname', 'like', term);
           }
         }
-        const params = builder.orderBy(['name']).limit(50).get();
+        const params = builder.orderBy(['name', 'id']).limit(limit).get();
         const { ItemApi, NpcTypeApi, SpellsNewApi } = Spire.SpireApiTypes;
         const config = Spire.SpireApi.cfg();
         const { data } = await (kind === 'Item' ? new ItemApi(...config).listItems(params)
@@ -60,7 +62,7 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
       current = false;
       clearTimeout(timer);
     };
-  }, [Spire, openAlert, input, selected, kind]);
+  }, [Spire, openAlert, input, limit, kind]);
 
   return (
     <Autocomplete
@@ -68,22 +70,30 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
       size="small"
       disablePortal
       value={selected}
-      inputValue={selected ? getLabel(selected) : input}
-      options={options.filter((row) => !exclude.includes(row.id))}
+      inputValue={input ?? (selected ? getLabel(selected) : '')}
+      options={options.filter((row) => !excluded.has(row.id)).slice(0, 50)}
       getOptionLabel={getLabel}
       isOptionEqualToValue={(a, b) => a.id === b.id}
       filterOptions={(list) => list}
       loading={loading}
       onInputChange={(_, value, reason) => {
-        if (reason === 'input' || reason === 'clear') {
+        if (reason === 'input') {
           setInput(value);
-          if (selected) {
-            onSelect(null);
-          }
         }
       }}
-      onChange={(_, value) => {
-        setInput('');
+      onClose={(_, reason) => {
+        if (reason === 'escape' || reason === 'blur') {
+          setInput(null);
+        }
+      }}
+      onBlur={() => setInput(null)}
+      onChange={(event, value, reason) => {
+        // MUI also emits "clear" when typing erases the last character.
+        // Only the explicit Clear control should remove a saved association.
+        if (reason === 'clear' && event?.target?.tagName === 'INPUT') {
+          return;
+        }
+        setInput(null);
         onSelect(value);
       }}
       renderInput={(params) => <TextField {...params} label={label} />}

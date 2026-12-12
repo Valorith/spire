@@ -318,6 +318,83 @@ test.describe('Sage preview API', () => {
     }
   })
 
+  test('guards partial writes and rejects deleted records and conflicting point numbers', async () => {
+    const endpoint = '/api/v1/sage-edit/'
+    const object = await (await api.put('/api/v1/object', {
+      data: { zoneid: 36, version: 0, objectname: 'OLD', heading: 4 },
+    })).json()
+    const patch = (expected: object, changes: object) =>
+      api.patch(endpoint + 'object/' + object.id, { data: { expected, changes } })
+    const old = { zoneid: 36, version: 0, heading: 4 }
+    expect((await patch({ objectname: 'OLD' }, { objectname: 'NEW' })).ok()).toBeTruthy()
+    expect(await (await patch(old, { heading: 0 })).json()).toMatchObject({ objectname: 'NEW', heading: 0 })
+    expect((await patch(old, { heading: 16 })).status()).toBe(409)
+    expect((await patch({ id: object.id }, { id: 7 })).status()).toBe(400)
+    const remove = (expected: object) => api.delete(endpoint + 'object/' + object.id, { data: { expected } })
+    expect((await remove({ id: object.id })).status()).toBe(400)
+    expect((await remove(object)).status()).toBe(409)
+    const latest = { ...object, objectname: 'NEW', heading: 0 }
+    expect((await remove(latest)).ok()).toBeTruthy()
+    expect((await remove(latest)).status()).toBe(409)
+    expect((await patch({ heading: 0 }, { heading: 16 })).status()).toBe(409)
+
+    const create = (version: number) => api.post(endpoint + 'zone_point', {
+      data: { zone: 'tutorial', version, target_zone_id: 36, number: 311, target_instance: 4 },
+    })
+    const competing = await Promise.all([create(0), create(0)])
+    expect(competing.map((result) => result.status()).sort()).toEqual([200, 409])
+    const first = await competing.find((result) => result.ok())!.json()
+    const second = await (await create(2)).json()
+    expect(second.id).toBeGreaterThan(first.id)
+    expect((await create(-1)).status()).toBe(409)
+    expect((await api.patch(endpoint + 'zone_point/' + first.id, {
+      data: { expected: { version: 0 }, changes: { version: -1 } },
+    })).status()).toBe(409)
+    for (const { id } of [first, second]) expect((await api.delete('/api/v1/zone_point/' + id)).ok()).toBeTruthy()
+  })
+
+  test('validates the complete copy plan before allocating IDs or creating any preview rows', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/zone-editor/duplicate'
+      const state = preview.state
+      const source = state.tutorialZone
+      const target = { source_id: source.id, zoneidnumber: 62001, short_name: 'copy_fixture', long_name: 'Copy' }
+      const copy = (tables: string[]) => request.post(url, { data: { ...target, tables } })
+      const before = JSON.stringify(state)
+      for (const tables of [['unknown'], ['doors', 'doors'], ['grid_entries'], ['zone'], ['spawn_condition_values'],
+        ['spawn_events'], ['spawngroup'], ['spawn2', 'spawnentry']]) {
+        expect((await copy(tables)).status()).toBe(400)
+        expect(JSON.stringify(state) === before).toBe(true)
+      }
+      const original = state.spawns.find((spawn: any) => spawn.zone === source.short_name)
+      const another = { ...original, id: 910000, spawngroup_id: 810000 }
+      state.spawns.push(another)
+      const withMissingGroup = JSON.stringify(state)
+      const tables = ['doors', 'grid', 'grid_entries', 'zone_points', 'spawn2', 'spawngroup']
+      expect((await copy(tables)).status()).toBe(409)
+      expect(JSON.stringify(state) === withMissingGroup).toBe(true)
+      another.spawngroup_id = original.spawngroup_id
+      const point = { zone: source.short_name, target_zone_id: source.zoneidnumber, version: -1, target_instance: 17 }
+      state.zonePoints.push(point, { ...point, target_zone_id: 36, target_instance: 18 })
+      const result = await copy(tables)
+      expect(result.ok()).toBe(true)
+      const { counts } = await result.json()
+      expect(counts.grid).toBeGreaterThan(0)
+      expect(counts.grid_entries).toBeGreaterThan(0)
+      const copied = state.spawns.filter((row: any) => row.zone === target.short_name)
+      expect(copied.at(-1).spawngroup_id).toBe(copied[0].spawngroup_id)
+      expect(copied[0].spawngroup_id).not.toBe(original.spawngroup_id)
+      expect(state.zonePoints.filter((row: any) => row.zone === target.short_name)).toMatchObject([
+        { target_zone_id: target.zoneidnumber, target_instance: 0 },
+        { target_zone_id: 36, target_instance: 18 },
+      ])
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('isolates local client cache updates per preview without touching the underlying files', async ({ request }) => {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
     const cache = path.join(root, 'eqsage', 'data')
@@ -350,6 +427,11 @@ test.describe('Sage preview API', () => {
       expect(await contents(original)).toBeNull()
       expect(await contents(other)).toBe('temporary')
       expect(await names()).toEqual(['nested'])
+      expect((await request.post(url('mkdir', original))).ok()).toBe(true)
+      const replaced = await request.get(url('readdir', original))
+      expect(replaced.ok()).toBe(true)
+      expect(await replaced.json()).toEqual([])
+      expect(await names()).toEqual(['nested', 'version.json'])
       expect((await request.delete(url('delete-folder', cache, '/__sage-preview-fs/'))).ok()).toBe(true)
       expect(await contents(original)).toBeNull()
       expect(await contents(other)).toBeNull()

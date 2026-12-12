@@ -10,7 +10,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useConfirm } from 'material-ui-confirm';
 import { AddEditSpawnDialog } from './add-edit-spawn-dialog';
 import { SpawnGrid } from './spawn-grid';
-import { deleteSpawn } from './spawn-edits';
+import { deleteSpawn, PositionSaveFailed } from './spawn-edits';
 import { RecordConflict } from '../../record-edit';
 import { SpawnPropertiesDialog } from './spawn-properties-dialog';
 import { NumericField } from '../../numeric-field';
@@ -32,6 +32,7 @@ export default function SpawnNavBar({ loadingRecords }) {
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
   const cancelPick = useRef(null);
+  const preview = useRef(null);
   const { openAlert } = useAlertContext();
   const { selectedZone, Spire, setRightDrawerOpen } = useMainContext();
   const { dialogState, closeDialogs } = useOverlayContext();
@@ -44,6 +45,7 @@ export default function SpawnNavBar({ loadingRecords }) {
 
   const close = useCallback(() => {
     cancelPick.current?.(null);
+    preview.current = null;
     setSelectedId(null);
     setEditor(null);
     controller.clearSpawnSelection();
@@ -88,6 +90,7 @@ export default function SpawnNavBar({ loadingRecords }) {
       if (!await closeDialogs()) {
         return false;
       }
+      preview.current = null;
       setSelectedId(row.id);
       setEditor(null);
       setNpcId(controller.spawns[row.id]?.spawnEntry?.npcTypeId ?? null);
@@ -147,12 +150,18 @@ export default function SpawnNavBar({ loadingRecords }) {
   }
   const locked = busy || picking || Boolean(editor);
   const previewNpc = async (nextId) => {
+    const request = Symbol();
+    preview.current = request;
     setBusy(true);
     try {
       await controller.updateSpawn(spawn, nextId);
-      setNpcId(nextId);
+      if (preview.current === request) {
+        setNpcId(nextId);
+      }
     } catch {
-      openAlert(`Could not preview NPC #${nextId}`, 'warning');
+      if (preview.current === request) {
+        openAlert(`Could not preview NPC #${nextId}`, 'warning');
+      }
     } finally {
       setBusy(false);
     }
@@ -165,12 +174,15 @@ export default function SpawnNavBar({ loadingRecords }) {
     }
     setBusy(true);
     try {
-      const api = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
-      await trackEdit(deleteSpawn(api, spawn, flushSpawn));
+      await trackEdit(deleteSpawn(Spire, spawn, flushSpawn));
       await loadCallback({ type: 'deleteSpawn', spawn });
       close();
       openAlert(`Deleted spawn #${spawn.id}`);
     } catch (error) {
+      if (error instanceof PositionSaveFailed) {
+        openAlert('Could not save the position. The spawn was not deleted.', 'warning');
+        return;
+      }
       openAlert(error instanceof RecordConflict
         ? `Spawn #${spawn.id} changed. Reload the zone before deleting.`
         : `Could not delete spawn #${spawn.id}`, 'warning');

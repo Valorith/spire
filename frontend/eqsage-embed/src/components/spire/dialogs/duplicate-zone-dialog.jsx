@@ -32,8 +32,15 @@ export default function DuplicateZoneDialog({ zone, onClose, onCreated }) {
   const invalidName = !/^[a-z0-9_]{1,32}$/.test(name) || zones.some((row) => row.short_name?.toLowerCase() === name);
   const invalidId = !Number.isInteger(+id) || +id < 1 || +id > 65535 || zones.some((row) => row.zoneidnumber === +id);
   const valid = !invalidId && !invalidName && longName.trim() !== '';
-  const toggle = (key, checked) => setChosen((prev) => checked
-    ? [...prev, key, ...(key === 'spawn2' ? ['spawngroup'] : [])] : prev.filter((item) => item !== key && needs[item] !== key));
+  const change = (setter) => (event) => {
+    setError('');
+    setter(event.target.value);
+  };
+  const toggle = (key, checked) => {
+    setError('');
+    setChosen((prev) => checked
+      ? [...prev, key, ...(key === 'spawn2' ? ['spawngroup'] : [])] : prev.filter((item) => item !== key && needs[item] !== key));
+  };
 
   const copy = async () => {
     if (!valid || locked) {
@@ -72,11 +79,11 @@ export default function DuplicateZoneDialog({ zone, onClose, onCreated }) {
         {result && <Alert severity="success">Created {result.zone.short_name} (#{result.zone.zoneidnumber})</Alert>}
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
           <TextField size="small" label="Zone ID" type="number" disabled={locked} value={id}
-            inputProps={{ min: 1, max: 65535 }} error={!result && !!id && invalidId} onChange={(e) => setId(e.target.value)} />
+            inputProps={{ min: 1, max: 65535 }} error={!result && !!id && invalidId} onChange={change(setId)} />
           <TextField size="small" label="Short Name" disabled={locked} value={shortName}
-            inputProps={{ maxLength: 32 }} error={!result && !!shortName && invalidName} onChange={(e) => setShortName(e.target.value)} />
+            inputProps={{ maxLength: 32 }} error={!result && !!shortName && invalidName} onChange={change(setShortName)} />
           <TextField size="small" label="Long Name" disabled={locked} value={longName}
-            inputProps={{ maxLength: 255 }} onChange={(e) => setLongName(e.target.value)} />
+            inputProps={{ maxLength: 255 }} onChange={change(setLongName)} />
         </Stack>
         <Box sx={{ display            : 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(235px, 100%), 1fr))',
           overflowY          : 'auto', maxHeight          : '44vh', pl                 : 1 }}>

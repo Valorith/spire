@@ -4,7 +4,7 @@ import { CommonDialog } from './common';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
-import { mergeRecord, RecordConflict } from '../record-edit';
+import { mergeRecord, patchRecord, RecordConflict } from '../record-edit';
 import { useDiscardGuard } from '../provider';
 
 const DuplicateZoneDialog = lazy(() => import('./duplicate-zone-dialog'));
@@ -126,14 +126,11 @@ export function ZoneDialog({ onClose }) {
     }
     setBusy(true);
     try {
-      const { data } = await trackEdit((async () => {
+      const data = await trackEdit((async () => {
         const { data: latest } = await api.getZone({ id: saved.id });
-        const zone = mergeRecord(saved, latest, fields, identity);
-        return api.updateZone({ id: zone.id, zone });
+        mergeRecord(saved, latest, fields, identity);
+        return patchRecord(Spire, 'zone', saved.id, latest, fields, identity);
       })());
-      if (data?.id !== saved.id) {
-        throw new Error('Unexpected zone response');
-      }
       remember(data);
       setSaved(data);
       setChanges({});

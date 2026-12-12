@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { editPreview, validCopyTables, hasPointNumber } = require('./sage-preview-edits');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 
@@ -1071,6 +1072,9 @@ const createFixtureCache = (root) => {
     return false;
   };
   const set = (target, data) => {
+    // Replacing a deleted disk file with an overlay directory must not
+    // re-read the old file as a directory (or expose its old contents).
+    if (data === null) removedDirs.add(key(target));
     files.set(key(target), { name: path.basename(target), data });
     // A write also creates its enclosing directories.
     if (data !== null) {
@@ -1089,6 +1093,7 @@ const createFixtureCache = (root) => {
       if (files.has(name)) return files.get(name).data;
       return hidden(name) ? null : undefined;
     },
+    hidesDisk: (target) => hidden(key(target)),
     list(target, entries) {
       const dir = key(target);
       const result = new Map(hidden(dir) ? [] : entries.map((entry) => [key(entry.name), entry]));
@@ -1127,7 +1132,7 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
   try {
     if (operation === 'readdir' && req.method === 'GET') {
       const target = resolvePreviewFsPath(root, requestedPath);
-      const entries = await fs.promises
+      const entries = cache?.hidesDisk(target) ? [] : await fs.promises
         .readdir(target, { withFileTypes: true })
         .catch((error) => {
           if (error.code === 'ENOENT') {
@@ -1904,12 +1909,26 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     return json(res, 200, clone(state.zoneData[index]));
   }
 
+  const edit = reqPath.match(/^\/api\/v1\/sage-edit\/([a-z_0-9]+)(?:\/(\d+))?$/);
+  if (edit) {
+    const [status, result] = editPreview(state, req.method, edit[1], edit[2] ? Number(edit[2]) : null, await readJsonBody(req));
+    return json(res, status, result);
+  }
+
   if (req.method === 'POST' && reqPath === '/api/v1/zone-editor/duplicate') {
     const { source_id, short_name, long_name, zoneidnumber, tables } = await readJsonBody(req);
     const source = state.zoneData.find((row) => row.id === source_id);
-    if (!source || !Array.isArray(tables) || !Number.isInteger(zoneidnumber) || zoneidnumber < 1 ||
+    if (!source || !Array.isArray(tables) || !validCopyTables(tables) || !Number.isInteger(zoneidnumber) || zoneidnumber < 1 ||
         zoneidnumber > 65535 || !long_name?.trim() || !/^[a-z0-9_]{1,32}$/.test(short_name)) {
       return json(res, 400, { error: 'Invalid zone copy request' });
+    }
+    if (tables.includes('spawngroup')) {
+      const groups = new Set(state.spawngroups.map((group) => group.id));
+      if (state.spawns.some((row) => row.zone === source.short_name &&
+          (row.version == null || row.version === source.version || row.version === -1) &&
+          row.spawngroup_id > 0 && !groups.has(row.spawngroup_id))) {
+        return json(res, 409, { error: 'A source spawn group is missing' });
+      }
     }
     if (state.zoneData.some((row) => row.short_name === short_name || row.zoneidnumber === zoneidnumber)) {
       return json(res, 409, { error: 'Zone ID or short name is already in use' });
@@ -1932,7 +1951,10 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
         if (table === 'spawn2' && !tables.includes('grid')) created.pathgrid = 0;
         if (table === 'spawn2' && !tables.includes('spawn_conditions')) created._condition = 0;
         if (table === 'doors' && row.dest_zone === source.short_name) created.dest_zone = zone.short_name;
-        if (table === 'zone_points' && row.target_zone_id === source.zoneidnumber) created.target_zone_id = zone.zoneidnumber;
+        if (table === 'zone_points' && row.target_zone_id === source.zoneidnumber) {
+          created.target_zone_id = zone.zoneidnumber;
+          created.target_instance = 0;
+        }
         collection.push(created);
       }
       counts[table] = rows.length;
@@ -1994,7 +2016,11 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
       return json(res, 200, clone(applyQuery(rows, reqUrl.searchParams)));
     }
     if (req.method === 'PUT' && !placed[2]) {
-      const row = { ...await readJsonBody(req), id: state[nextId]++ };
+      const body = await readJsonBody(req);
+      if (placed[1] === 'zone_point' && hasPointNumber(rows, body)) {
+        return json(res, 409, { error: 'Zone point number is already in use' });
+      }
+      const row = { ...body, id: state[nextId]++ };
       rows.push(row);
       return json(res, 200, clone(row));
     }

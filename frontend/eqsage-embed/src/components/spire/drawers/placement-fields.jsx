@@ -2,9 +2,9 @@ import React from 'react';
 import { Alert, Button, Checkbox, FormControlLabel, Stack, TextField } from '@mui/material';
 import { NumericField } from '../numeric-field';
 
-export function placementFields({ draft, locked, change }) {
+export function placementFields({ draft, locked, change, reportInvalid }) {
   const number = (key, label, props = {}) => (
-    <NumericField fullWidth disabled={locked} label={label} value={draft[key]} {...props}
+    <NumericField fullWidth field={key} reportInvalid={reportInvalid} disabled={locked} label={label} value={draft[key]} {...props}
       onValue={(value) => change({ [key]: value })} />
   );
   const integer = (key, label, min = 0, max = 2147483647) =>

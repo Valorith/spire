@@ -272,7 +272,7 @@ export const SpireOverlay = ({ inZone }) => {
           <DrawerButton
             drawerState={dialogState}
             drawer="doors"
-            disabled={!inZone || loadingRecords || loadFailures.includes('doors')}
+            disabled={!inZone || loadingRecords || recordLoad?.loadingDoors || loadFailures.includes('doors')}
             text={'Doors'}
             Icon={DoorIcon}
             toggleDrawer={toggleDialog}

@@ -199,10 +199,6 @@ class SpawnController extends GameControllerChild {
   dispose() {
     this.spawnLoadToken++;
     this.spawnUpdates.clear();
-    if (window.__spireSagePreview) {
-      window.__spireSageBulkSpawnLoading = false;
-      window.__spireSageSkipBulkNameplates = false;
-    }
     this.clearAssetContainer();
     this.modelAvailabilityPromises = {};
     this.clearPostLoadGroundSnapTimers();
@@ -1983,7 +1979,7 @@ class SpawnController extends GameControllerChild {
     return this.modelExport;
   }
 
-  async addSpawn(modelName, models, loadToken = this.spawnLoadToken, isCurrent = () => true) {
+  async addSpawn(modelName, models, loadToken = this.spawnLoadToken, isCurrent = null, options = {}) {
     let loaded = 0;
     const spawnEntries = Object.values(models);
     const initializeEntry = async (spawnEntry) => {
@@ -1998,17 +1994,30 @@ class SpawnController extends GameControllerChild {
           this.zoneSpawnsNode,
           this.sphereMat
         );
-        if (!(await babylonSpawn.initializeSpawn())) {
+        if (!(await babylonSpawn.initializeSpawn(options))) {
           babylonSpawn.dispose();
           return;
         }
-        if (loadToken !== this.spawnLoadToken || !isCurrent()) {
+        if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent())) {
           babylonSpawn.dispose();
           return;
         }
         const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
+        // A pending position write can settle or roll back during model
+        // initialization. Install the replacement at the live placement.
+        const previous = isCurrent && this.spawns[id]?.spawnEntry;
+        if (previous) {
+          for (const key of ['x', 'y', 'z', 'heading', 'respawntime', 'variance', 'pathgrid', 'grid']) {
+            if (Object.hasOwn(previous, key)) {
+              spawnEntry[key] = previous[key];
+            }
+          }
+        }
         this.spawns[id]?.dispose();
         this.spawns[id] = babylonSpawn;
+        if (previous) {
+          this.moveSpawn(spawnEntry);
+        }
         loaded++;
       } catch (error) {
         babylonSpawn?.dispose?.();
@@ -2133,7 +2142,11 @@ class SpawnController extends GameControllerChild {
   }
 
   async updateSpawn(spawn, npcId = null) {
-    const firstSpawn = spawnPreviewEntry(spawn.spawnentries, npcId)?.npc_type;
+    const firstSpawn = npcId === null ? spawnPreviewEntry(spawn.spawnentries)?.npc_type
+      : spawn.spawnentries?.find((entry) => entry?.npc_id === npcId)?.npc_type;
+    if (npcId !== null && !firstSpawn) {
+      throw new Error('Selected NPC is unavailable');
+    }
     if (!firstSpawn) {
       console.warn('Cannot update spawn without an associated NPC type', spawn);
       return;
@@ -3103,12 +3116,12 @@ class SpawnController extends GameControllerChild {
       );
     }
 
-    if (typeof window !== 'undefined' && window.__spireSagePreview) {
-      window.__spireSageBulkSpawnLoading = true;
-      window.__spireSageSkipBulkNameplates = new URLSearchParams(
-        window.location.search
-      ).has('sageValidateZones');
-    }
+    const preview = Boolean(window.__spireSagePreview);
+    const options = {
+      zoneCrowd     : preview && !skipDispose,
+      deferAnimation: preview,
+      deferNameplate: preview && new URLSearchParams(window.location.search).has('sageValidateZones'),
+    };
     try {
       for (const [modelName, models] of Object.entries(spawnList)) {
         if (loadToken !== this.spawnLoadToken) {
@@ -3117,7 +3130,7 @@ class SpawnController extends GameControllerChild {
         this.actions.setLoadingText(
           `Loaded ${loadedCount} of ${count} spawns`
         );
-        const loadedForModel = await this.addSpawn(modelName, models, loadToken);
+        const loadedForModel = await this.addSpawn(modelName, models, loadToken, null, options);
         if (loadToken !== this.spawnLoadToken) {
           return;
         }
@@ -3128,7 +3141,6 @@ class SpawnController extends GameControllerChild {
         await yieldToBrowser();
       }
       if (typeof window !== 'undefined' && window.__spireSagePreview) {
-        window.__spireSageBulkSpawnLoading = false;
         const loadedSpawns = Object.values(this.spawns);
         const scene = this.currentScene;
         const animationsWereEnabled = scene?.animationsEnabled !== false;
@@ -3164,8 +3176,6 @@ class SpawnController extends GameControllerChild {
       }
     } finally {
       if (loadToken === this.spawnLoadToken && window.__spireSagePreview) {
-        window.__spireSageBulkSpawnLoading = false;
-        window.__spireSageSkipBulkNameplates = false;
         const sceneChildren = this.zoneSpawnsNode?.getChildren?.() ?? [];
         const loadedSpawns = Object.values(this.spawns);
         const currentSpawnCount = skipDispose

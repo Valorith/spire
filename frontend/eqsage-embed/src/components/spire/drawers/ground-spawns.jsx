@@ -47,7 +47,7 @@ export function GroundSpawnsDrawer() {
   }, [rows, Spire, openAlert, items]);
 
   const numeric = (key, label, props = {}) => (
-    <NumericField fullWidth disabled={locked} label={label} value={draft[key]} {...props}
+    <NumericField fullWidth field={key} reportInvalid={editor.reportInvalid} disabled={locked} label={label} value={draft[key]} {...props}
       onValue={(value) => change({ [key]: value, ...(!area && ['max_x', 'max_y'].includes(key)
         ? { [key.replace('max', 'min')]: value } : {}) })} />
   );
@@ -72,7 +72,7 @@ export function GroundSpawnsDrawer() {
       <Button variant="outlined" disabled={locked || status !== 'ready'}
         onClick={() => select(newGroundSpawn(selectedZone))}>New Ground Item</Button>
       {draft && (
-        <Stack spacing={1.5} key={draft.id ?? 'new'}>
+        <Stack spacing={1.5} key={`${draft.id ?? 'new'}-${editor.revision}`}>
           <EntitySearch kind="Item" label="Item" selected={activeItem} disabled={locked}
             onSelect={(item) => {
               if (item) {
