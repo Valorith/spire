@@ -307,6 +307,9 @@ func TestZoneEditorPathCRUDSelectedFields(t *testing.T) {
 	const entry = "/crud/grid_entry/1?zoneid=36&number=1&select="
 	before := getSnapshot(t, e, path)
 	change := before.Points[0]
+	// A full request body can disagree with every key in the URL. Only
+	// explicitly selected columns may change, even on a structural write.
+	change.Gridid, change.Zoneid, change.Number = 2, 37, 4
 	change.X, change.Y = 9, 99
 	pathRequest(t, e, http.MethodPatch, entry+"x", change, 200)
 	want := before.Points[0]
@@ -315,7 +318,7 @@ func TestZoneEditorPathCRUDSelectedFields(t *testing.T) {
 	if !reflect.DeepEqual(first.Points, []models.GridEntry{want}) || first.Revision != before.Revision || db.Migrator().HasTable(&database.SagePathRevision{}) {
 		t.Fatalf("select=x changed other fields or provisioned revision storage: %+v", first)
 	}
-	change.Number, change.X = 4, 33
+	change.X = 33
 	pathRequest(t, e, http.MethodPatch, entry+"number.x", change, 200)
 	want.Number, want.X = 4, 33
 	after := getSnapshot(t, e, path)
