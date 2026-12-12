@@ -178,6 +178,7 @@ func newAchievementEditorTestDatabase(t *testing.T) *gorm.DB {
 	if err != nil || cfg.DBName != "" {
 		t.Fatal("expected a test DSN without a database name")
 	}
+	cfg.ParseTime = true
 	open := func() *gorm.DB {
 		t.Helper()
 		db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{})

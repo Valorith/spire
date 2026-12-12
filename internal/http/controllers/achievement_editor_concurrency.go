@@ -157,11 +157,12 @@ func achievementEditorRuntimePolicyRevision(graph achievementEditorGraph) (strin
 		Criteria      []runtimeCriterion `json:"criteria"`
 	}
 	type runtimeReward struct {
-		RewardID     string `json:"reward_id"`
-		Sequence     uint32 `json:"sequence"`
-		RewardType   uint8  `json:"reward_type"`
-		RewardDataID uint32 `json:"reward_data_id"`
-		Amount       string `json:"amount"`
+		AlsoAutomatic bool   `json:"also_automatic"`
+		RewardID      string `json:"reward_id"`
+		Sequence      uint32 `json:"sequence"`
+		RewardType    uint8  `json:"reward_type"`
+		RewardDataID  uint32 `json:"reward_data_id"`
+		Amount        string `json:"amount"`
 	}
 	type runtimeRewardOption struct {
 		OptionID    uint32 `json:"option_id"`
@@ -202,24 +203,26 @@ func achievementEditorRuntimePolicyRevision(graph achievementEditorGraph) (strin
 		if !reward.Enabled {
 			continue
 		}
-		canonicalRewardID := strings.TrimSpace(reward.RewardID)
+		canonicalRewardID := canonicalAchievementDecimal(reward.RewardID)
+		amount := canonicalAchievementDecimal(reward.Amount)
 		if canonicalRewardID == "" {
-			canonicalRewardID = fmt.Sprintf("@new:%d:%d:%s", reward.RewardType, reward.RewardDataID, reward.Amount)
+			canonicalRewardID = fmt.Sprintf("@new:%d:%d:%s", reward.RewardType, reward.RewardDataID, amount)
 		} else {
-			enabledRewardIDs[reward.RewardID] = canonicalRewardID
+			enabledRewardIDs[canonicalRewardID] = canonicalRewardID
 		}
 		enabledRewardIDs[fmt.Sprintf("@%d", index)] = canonicalRewardID
 		policy.Rewards = append(policy.Rewards, runtimeReward{
-			RewardID:     canonicalRewardID,
-			Sequence:     reward.Sequence,
-			RewardType:   reward.RewardType,
-			RewardDataID: reward.RewardDataID,
-			Amount:       reward.Amount,
+			RewardID:      canonicalRewardID,
+			Sequence:      reward.Sequence,
+			RewardType:    reward.RewardType,
+			RewardDataID:  reward.RewardDataID,
+			Amount:        amount,
+			AlsoAutomatic: reward.AlsoAutomatic,
 		})
 	}
 	if graph.RewardSet != nil {
 		for _, mapping := range graph.RewardSet.Mappings {
-			canonicalRewardID, enabled := enabledRewardIDs[mapping.RewardID]
+			canonicalRewardID, enabled := enabledRewardIDs[canonicalAchievementDecimal(mapping.RewardID)]
 			if !enabled {
 				continue
 			}
@@ -250,7 +253,7 @@ func achievementEditorRuntimePolicyRevision(graph achievementEditorGraph) (strin
 			})
 		}
 		for _, mapping := range graph.RewardSet.Mappings {
-			canonicalRewardID, rewardEnabled := enabledRewardIDs[mapping.RewardID]
+			canonicalRewardID, rewardEnabled := enabledRewardIDs[canonicalAchievementDecimal(mapping.RewardID)]
 			if !enabledOptionIDs[mapping.OptionID] || !rewardEnabled {
 				continue
 			}
@@ -289,7 +292,7 @@ func achievementEditorRuntimePolicyRevision(graph achievementEditorGraph) (strin
 				Behavior:      criterion.Behavior,
 				TargetID:      criterion.TargetID,
 				TargetID2:     criterion.TargetID2,
-				TargetValue:   criterion.TargetValue,
+				TargetValue:   canonicalAchievementDecimal(criterion.TargetValue),
 				RequiredCount: criterion.RequiredCount,
 			})
 		}

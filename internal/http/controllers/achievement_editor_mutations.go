@@ -11,10 +11,36 @@ import (
 )
 
 func achievementEditorRequestGraph(request achievementEditorGraphUpdateRequest) achievementEditorGraph {
+	graph := request.Graph
 	if request.Definition != nil {
-		return *request.Definition
+		graph = *request.Definition
 	}
-	return request.Graph
+	for i := range graph.Components {
+		for j := range graph.Components[i].Criteria {
+			criterion := &graph.Components[i].Criteria[j]
+			criterion.TargetValue = canonicalAchievementDecimal(criterion.TargetValue)
+		}
+	}
+	for i := range graph.Rewards {
+		r := &graph.Rewards[i]
+		r.RewardID = canonicalAchievementDecimal(r.RewardID)
+		r.Amount = canonicalAchievementDecimal(r.Amount)
+	}
+	if graph.RewardSet != nil {
+		for i := range graph.RewardSet.Mappings {
+			m := &graph.RewardSet.Mappings[i]
+			m.RewardID = canonicalAchievementDecimal(m.RewardID)
+		}
+	}
+	return graph
+}
+
+// Preserve invalid input for field validation and transient @index tokens.
+func canonicalAchievementDecimal(raw string) string {
+	if number, ok := parseUnsignedDecimal(raw, 64, true); ok {
+		return number
+	}
+	return raw
 }
 
 func achievementEditorDefinitionMutationUsesCharacterSchema(operation string) bool {

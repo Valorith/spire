@@ -351,6 +351,9 @@ func (r *achievementEditorRepository) loadDefinition(id uint32) (achievementEdit
 				selectableIDs = append(selectableIDs, mapping.RewardID)
 			}
 		}
+		for i := range graph.Rewards {
+			_, graph.Rewards[i].AlsoAutomatic = selectableSequence[graph.Rewards[i].RewardID]
+		}
 		if len(selectableIDs) > 0 {
 			selectableRewards := make([]rewardRow, 0, len(selectableIDs))
 			if err := r.db.Table("rewards").Where("reward_id IN ?", selectableIDs).
@@ -436,6 +439,27 @@ func saveAchievementEditorSnapshot[T any](db *gorm.DB, id uint32, update func(*g
 	return saved, nil
 }
 
+// The editor can preserve a dual grant from an imported catalog, but must
+// never silently turn it into a different grant or create duplicate delivery.
+func validateAchievementGrantMembership(graph, stored achievementEditorGraph) error {
+	dual := make(map[string]bool)
+	for _, reward := range stored.Rewards {
+		dual[reward.RewardID] = reward.AlsoAutomatic
+	}
+	mapped := make(map[string]bool)
+	if graph.RewardSet != nil {
+		for _, mapping := range graph.RewardSet.Mappings {
+			mapped[mapping.RewardID] = true
+		}
+	}
+	for i, reward := range graph.Rewards {
+		if reward.AlsoAutomatic != (mapped[reward.RewardID] && dual[reward.RewardID]) {
+			return achievementEditorFieldError(422, fmt.Sprintf("rewards.%d.also_automatic", i), "Preserve the imported automatic and selectable grant links.", nil)
+		}
+	}
+	return nil
+}
+
 type achievementEditorIdentityGuard func(*gorm.DB, uint32) error
 
 func (r *achievementEditorRepository) createDefinition(graph achievementEditorGraph, checkIdentity achievementEditorIdentityGuard) (achievementEditorSaved[achievementEditorGraph], error) {
@@ -451,6 +475,9 @@ func (r *achievementEditorRepository) createDefinition(graph achievementEditorGr
 		// Check the split character database while the content authoring lock is
 		// held so another editor cannot recreate this stable identity between the
 		// guard and the content commit.
+		if err := validateAchievementGrantMembership(graph, achievementEditorGraph{}); err != nil {
+			return err
+		}
 		if err := checkIdentity(tx, graph.ID); err != nil {
 			return err
 		}
@@ -500,6 +527,9 @@ func (r *achievementEditorRepository) updateDefinition(graph achievementEditorGr
 		// disabled. Therefore unpublished edits to an existing identity still
 		// require a version bump whenever its enabled runtime policy changes;
 		// otherwise disable-edit-enable could silently reinterpret deployed state.
+		if err := validateAchievementGrantMembership(graph, persisted); err != nil {
+			return err
+		}
 		storedPolicy, err := achievementEditorRuntimePolicyRevision(persisted)
 		if err != nil {
 			return err
@@ -916,7 +946,7 @@ func syncAchievementEditorRewards(tx *gorm.DB, graph achievementEditorGraph, req
 		if reward.RewardID == "" {
 			resolvedID = resolvedRewardIDs[fmt.Sprintf("@%d", index)]
 		}
-		if _, selectable := mappedRewardIDs[resolvedID]; selectable {
+		if _, selectable := mappedRewardIDs[resolvedID]; selectable && !reward.AlsoAutomatic {
 			continue
 		}
 		if err := tx.Table("reward_source_entries").Create(map[string]interface{}{

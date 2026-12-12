@@ -1,6 +1,9 @@
 package controllers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"sort"
@@ -484,11 +487,62 @@ func (s *characterAchievementEditorService) loadDetail(characterID uint32, filte
 	if err := s.loadCharacterPageState(&detail, characterID, pageStateIDs); err != nil {
 		return result, err
 	}
+	if err := achievementEditorSetStateRevisions(&detail, characterID); err != nil {
+		return result, err
+	}
 	if err := s.hydrateDefinitionRelations(&detail, pageIDs); err != nil {
 		return result, err
 	}
 	result.Detail = detail
 	return result, nil
+}
+
+// Hash precisely the ordered durable rows shown for each definition. Include
+// the character and orphan flag so a reset cannot follow a deleted or replaced
+// definition, even at version zero. Global page and filter state are irrelevant.
+func achievementEditorSetStateRevisions(detail *achievementEditorCharacterDetail, characterID uint32) error {
+	type state struct {
+		CharacterID, AchievementID uint32
+		Orphan                     bool
+		Completions                []achievementEditorCharacterCompletion
+		Progress                   []achievementEditorCharacterProgress
+		Rewards                    []achievementEditorCharacterRewardLedger
+		Selections                 []achievementEditorCharacterRewardSelection
+		Updates                    []achievementEditorCharacterPendingUpdate
+	}
+	rows := make(map[uint32]*state, len(detail.Definitions))
+	for _, def := range detail.Definitions {
+		rows[def.ID] = &state{CharacterID: characterID, AchievementID: def.ID, Orphan: def.Orphaned}
+	}
+	for _, row := range detail.Completions {
+		s := rows[row.AchievementID]
+		s.Completions = append(s.Completions, row)
+	}
+	for _, row := range detail.Progress {
+		s := rows[row.AchievementID]
+		s.Progress = append(s.Progress, row)
+	}
+	for _, row := range detail.RewardLedgers {
+		s := rows[row.AchievementID]
+		s.Rewards = append(s.Rewards, row)
+	}
+	for _, row := range detail.RewardSelections {
+		s := rows[row.AchievementID]
+		s.Selections = append(s.Selections, row)
+	}
+	for _, row := range detail.PendingUpdates {
+		s := rows[row.AchievementID]
+		s.Updates = append(s.Updates, row)
+	}
+	for i, def := range detail.Definitions {
+		data, err := json.Marshal(rows[def.ID])
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(data)
+		detail.Definitions[i].StateRevision = hex.EncodeToString(digest[:])
+	}
+	return nil
 }
 
 func (s *characterAchievementEditorService) loadCharacterPageState(

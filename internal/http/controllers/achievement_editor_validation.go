@@ -224,7 +224,9 @@ func validateAchievementEditorComponents(graph achievementEditorGraph, context a
 			resolvedOrphanGroups,
 			result,
 		); skip {
-			totalCriteria += len(component.Criteria)
+			if _, verified := context.ExistingOrphanCriterionIDs[identity]; !verified || component.RecoveryAction != achievementEditorRecoveryActionDelete {
+				totalCriteria += len(component.Criteria)
+			}
 			continue
 		}
 		sequenceKey := fmt.Sprintf("%d:%d", component.ComponentType, component.Sequence)
@@ -864,6 +866,14 @@ func validateAchievementEditorRewardSet(graph achievementEditorGraph, context ac
 		}
 	}
 
+	alsoAutomatic := make(map[string]bool)
+	for i, reward := range graph.Rewards {
+		id := canonicalAchievementDecimal(reward.RewardID)
+		if id == "" {
+			id = fmt.Sprintf("@%d", i)
+		}
+		alsoAutomatic[id] = reward.AlsoAutomatic
+	}
 	mappedRewards := make(map[string]uint32)
 	enabledGrants := make(map[uint32]int)
 	mappingSequences := make(map[uint32]map[uint32]struct{})
@@ -908,25 +918,25 @@ func validateAchievementEditorRewardSet(graph achievementEditorGraph, context ac
 		// must remain enabled for the other sources. Only trust database facts.
 		if rewardEnabled[rewardID] && !(context.ExistingRewardSetShared && !set.SourceEnabled) {
 			enabledGrants[mapping.OptionID]++
-			if enabled, found := optionEnabled[mapping.OptionID]; found && !enabled {
+			if enabled, found := optionEnabled[mapping.OptionID]; found && !enabled && !alsoAutomatic[rewardID] {
 				if graph.Enabled {
 					result.add(path+".option_id", "This enabled reward is excluded from automatic delivery by its mapping, but the owning option is disabled. Enable the option, disable the reward, or remove the mapping.")
 				} else {
 					result.warn(path+".option_id", "This enabled reward is mapped to a disabled option and will not fall back to automatic delivery.")
 				}
 			}
-			if graph.Enabled && (!set.SourceEnabled || !set.Enabled) {
+			if graph.Enabled && !alsoAutomatic[rewardID] && (!set.SourceEnabled || !set.Enabled) {
 				result.add(path+".reward_id", "This enabled reward is excluded from automatic delivery by its mapping, but the achievement source link or selectable set is disabled. Enable both, disable the reward, or remove the mapping.")
 			}
 		}
 	}
 	automaticSequences := make(map[uint32]string)
 	for index, reward := range graph.Rewards {
-		id := reward.RewardID
+		id := canonicalAchievementDecimal(reward.RewardID)
 		if id == "" {
 			id = fmt.Sprintf("@%d", index)
 		}
-		if _, mapped := mappedRewards[id]; mapped {
+		if _, mapped := mappedRewards[id]; mapped && !reward.AlsoAutomatic {
 			continue
 		}
 		if prior, duplicate := automaticSequences[reward.Sequence]; duplicate {

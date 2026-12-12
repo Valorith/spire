@@ -1093,3 +1093,21 @@ func hasAchievementFinding(result achievementEditorValidationResult, message str
 	}
 	return false
 }
+
+func TestAchievementCriteriaLimitCountsOnlyRetainedRows(t *testing.T) {
+	graph, context := achievementEditorGraphWithOrphanRecovery(t)
+	group := &graph.Components[1]
+	group.RecoveryAction = achievementEditorRecoveryActionDelete
+	for i := 0; i < achievementEditorMaxCriteria; i++ {
+		criterion := group.Criteria[0]
+		criterion.ID = strconv.Itoa(1000 + i)
+		context.ExistingOrphanCriterionIDs["0:200"][criterion.ID] = struct{}{}
+		group.Criteria = append(group.Criteria, criterion)
+	}
+	group.RecoveryCriteriaCount = len(group.Criteria)
+	if result := validateAchievementEditorGraph(graph, context); !result.Valid() {
+		t.Fatalf("whole-group deletion should be possible: %+v", result.Findings)
+	}
+	group.RecoveryAction = achievementEditorRecoveryActionRestore
+	assertAchievementFinding(t, validateAchievementEditorGraph(graph, context), "components", "criteria across all components")
+}

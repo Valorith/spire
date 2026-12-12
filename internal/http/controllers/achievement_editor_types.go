@@ -87,14 +87,16 @@ type achievementEditorCriterion struct {
 // API boundary so it can also be compared directly with durable BIGINT ledger
 // values, even though the canonical rewards.reward_id is unsigned INT.
 type achievementEditorReward struct {
-	RewardID     string `json:"reward_id,omitempty"`
-	SourceID     uint32 `json:"source_id,omitempty" gorm:"column:source_id"`
-	Sequence     uint32 `json:"sequence"`
-	RewardType   uint8  `json:"reward_type"`
-	RewardDataID uint32 `json:"reward_data_id"`
-	Amount       string `json:"amount"`
-	Description  string `json:"description"`
-	Enabled      bool   `json:"enabled"`
+	// Some imported grants have independent automatic and option entries.
+	AlsoAutomatic bool   `json:"also_automatic,omitempty" gorm:"-"`
+	RewardID      string `json:"reward_id,omitempty"`
+	SourceID      uint32 `json:"source_id,omitempty" gorm:"column:source_id"`
+	Sequence      uint32 `json:"sequence"`
+	RewardType    uint8  `json:"reward_type"`
+	RewardDataID  uint32 `json:"reward_data_id"`
+	Amount        string `json:"amount"`
+	Description   string `json:"description"`
+	Enabled       bool   `json:"enabled"`
 }
 
 type achievementEditorRewardSet struct {
@@ -145,6 +147,7 @@ type achievementEditorCategory struct {
 }
 
 type achievementEditorDefinitionSummary struct {
+	StateRevision    string `json:"state_revision,omitempty" gorm:"-"`
 	ID               uint32 `json:"id"`
 	Name             string `json:"name"`
 	Description      string `json:"description"`
@@ -371,7 +374,7 @@ type achievementEditorProgressRequest struct {
 	AchievementID        uint32  `json:"achievement_id"`
 	ComponentType        uint8   `json:"component_type"`
 	ComponentID          uint32  `json:"component_id"`
-	CurrentCount         uint32  `json:"current_count"`
+	CurrentCount         *uint32 `json:"current_count"`
 	ExpectedCurrentCount *string `json:"expected_current_count,omitempty"`
 }
 
@@ -381,6 +384,8 @@ type achievementEditorForceCompleteRequest struct {
 }
 
 type achievementEditorResetRequest struct {
+	ExpectedStateRevision string   `json:"expected_state_revision"`
+	ReviewedProcessingIDs []string `json:"reviewed_processing_ids"`
 	achievementEditorCharacterUpdateBase
 	AchievementID                   uint32 `json:"achievement_id"`
 	ClearRewardHistory              bool   `json:"clear_reward_history"`
@@ -392,7 +397,7 @@ type achievementEditorRewardRetryRequest struct {
 	achievementEditorCharacterUpdateBase
 	AchievementID            uint32 `json:"achievement_id"`
 	RewardID                 string `json:"reward_id"`
-	ExpectedStatus           uint8  `json:"expected_status"`
+	ExpectedStatus           *uint8 `json:"expected_status"`
 	AcknowledgeDuplicateRisk bool   `json:"acknowledge_duplicate_risk"`
 }
 
@@ -400,19 +405,19 @@ type achievementEditorSelectionRetryRequest struct {
 	achievementEditorCharacterUpdateBase
 	AchievementID            uint32 `json:"achievement_id"`
 	RewardSetID              uint32 `json:"reward_set_id"`
-	ExpectedStatus           uint8  `json:"expected_status"`
+	ExpectedStatus           *uint8 `json:"expected_status"`
 	AcknowledgeDuplicateRisk bool   `json:"acknowledge_duplicate_risk"`
 }
 
 type achievementEditorPendingUpdateRequest struct {
-	Reason                          string `json:"reason"`
-	Confirmation                    string `json:"confirmation"`
-	CharacterConfirmation           string `json:"character_confirmation"`
-	UpdateID                        string `json:"update_id"`
-	Action                          string `json:"action"`
-	ExpectedStatus                  uint8  `json:"expected_status"`
-	ExpectedAttemptCount            uint32 `json:"expected_attempt_count"`
-	AcknowledgeStaleProcessingLease bool   `json:"acknowledge_stale_processing_lease"`
+	Reason                          string  `json:"reason"`
+	Confirmation                    string  `json:"confirmation"`
+	CharacterConfirmation           string  `json:"character_confirmation"`
+	UpdateID                        string  `json:"update_id"`
+	Action                          string  `json:"action"`
+	ExpectedStatus                  *uint8  `json:"expected_status"`
+	ExpectedAttemptCount            *uint32 `json:"expected_attempt_count"`
+	AcknowledgeStaleProcessingLease bool    `json:"acknowledge_stale_processing_lease"`
 }
 
 type achievementEditorCharacterUpdateResponse struct {

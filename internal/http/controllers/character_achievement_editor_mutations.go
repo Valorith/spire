@@ -463,6 +463,9 @@ func (a *AchievementEditorController) setCharacterProgress(c echo.Context) error
 	if err := c.Bind(&request); err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "The exact-progress request is not valid JSON"})
 	}
+	if request.CurrentCount == nil {
+		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"field": "current_count", "error": "An explicit current count is required."})
+	}
 	character, err := newCharacterAchievementEditorService(a.characterDB(c), a.contentDB(c)).loadCharacter(characterID)
 	if err != nil {
 		return achievementEditorRespondError(c, "Character", err)
@@ -502,7 +505,7 @@ func (a *AchievementEditorController) setCharacterProgress(c echo.Context) error
 			failureLabel = "Achievement component"
 			return lockErr
 		}
-		if request.CurrentCount > requiredCount {
+		if *request.CurrentCount > requiredCount {
 			return achievementEditorFieldError(
 				http.StatusUnprocessableEntity,
 				"current_count",
@@ -513,7 +516,7 @@ func (a *AchievementEditorController) setCharacterProgress(c echo.Context) error
 		payload := characterAchievementEditorAuditPayload(character, request.AchievementID, request.Reason)
 		payload["component_type"] = request.ComponentType
 		payload["component_id"] = request.ComponentID
-		payload["current_count"] = request.CurrentCount
+		payload["current_count"] = *request.CurrentCount
 		if expectedCurrentCount != nil {
 			payload["expected_current_count"] = strconv.FormatUint(*expectedCurrentCount, 10)
 		}
@@ -549,14 +552,14 @@ func (a *AchievementEditorController) setCharacterProgress(c echo.Context) error
 			if err := validateAchievementEditorExpectedCurrentCount(expectedCurrentCount, current.CurrentCount); err != nil {
 				return err
 			}
-			completed := request.CurrentCount >= requiredCount
+			completed := *request.CurrentCount >= requiredCount
 			return tx.Exec(`INSERT INTO character_achievement_progress
 			(character_id, achievement_id, component_type, component_sequence, component_id, current_count, completed, version, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON DUPLICATE KEY UPDATE component_sequence = VALUES(component_sequence), current_count = VALUES(current_count),
 			completed = VALUES(completed), version = VALUES(version), updated_at = VALUES(updated_at)`,
 				characterID, request.AchievementID, request.ComponentType, componentSequence, request.ComponentID,
-				request.CurrentCount, boolToTinyInt(completed), policy.Version, uint64(time.Now().Unix()),
+				*request.CurrentCount, boolToTinyInt(completed), policy.Version, uint64(time.Now().Unix()),
 			).Error
 		})
 		return lockErr
@@ -634,6 +637,47 @@ func (a *AchievementEditorController) completeCharacterAchievement(c echo.Contex
 	return characterAchievementEditorUpdateResponse(c, auditID, characterID)
 }
 
+func verifyAchievementReset(tx *gorm.DB, characterID uint32, orphan bool, request achievementEditorResetRequest) error {
+	detail := achievementEditorCharacterDetail{Definitions: []achievementEditorDefinitionSummary{{ID: request.AchievementID, Orphaned: orphan}}}
+	locked := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Session(&gorm.Session{})
+	if err := newCharacterAchievementEditorService(locked, nil).loadCharacterPageState(&detail, characterID, []uint32{request.AchievementID}); err != nil {
+		return err
+	}
+	if err := achievementEditorSetStateRevisions(&detail, characterID); err != nil {
+		return err
+	}
+	if detail.Definitions[0].StateRevision != request.ExpectedStateRevision {
+		return operationalEditorConflict("Character achievement state changed. Reload and review the current rows before resetting.")
+	}
+	return validateAchievementResetLeases(detail.PendingUpdates, request, uint64(time.Now().Unix()))
+}
+
+func validateAchievementResetLeases(updates []achievementEditorCharacterPendingUpdate, request achievementEditorResetRequest, now uint64) error {
+	reviewed := make(map[string]bool, len(request.ReviewedProcessingIDs))
+	for _, id := range request.ReviewedProcessingIDs {
+		if reviewed[id] {
+			return operationalEditorConflict("Duplicate processing update ID. Review each lease once.")
+		}
+		reviewed[id] = true
+	}
+	for _, update := range updates {
+		if update.Status != 2 {
+			continue
+		}
+		if !reviewed[update.UpdateID] {
+			return operationalEditorConflict("A processing update has not been reviewed. Reload before resetting.")
+		}
+		if err := achievementEditorAuthorizeStaleProcessingLeaseRecovery(update.LastAttemptAt, now, request.AcknowledgeStaleProcessingLease); err != nil {
+			return err
+		}
+		delete(reviewed, update.UpdateID)
+	}
+	if len(reviewed) != 0 {
+		return operationalEditorConflict("Reviewed processing updates changed. Reload before resetting.")
+	}
+	return nil
+}
+
 func (a *AchievementEditorController) resetCharacterAchievement(c echo.Context) error {
 	if err := a.requireCharacterSchema(c); err != nil {
 		return achievementEditorRespondError(c, "Character achievement reset", err)
@@ -645,6 +689,9 @@ func (a *AchievementEditorController) resetCharacterAchievement(c echo.Context) 
 	request := achievementEditorResetRequest{}
 	if err := c.Bind(&request); err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "The reset request is not valid JSON"})
+	}
+	if request.ExpectedStateRevision == "" {
+		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"field": "expected_state_revision", "error": "An explicit expected state revision is required."})
 	}
 	character, err := newCharacterAchievementEditorService(a.characterDB(c), a.contentDB(c)).loadCharacter(characterID)
 	if err != nil {
@@ -678,21 +725,12 @@ func (a *AchievementEditorController) resetCharacterAchievement(c echo.Context) 
 		payload["clear_reward_history"] = request.ClearRewardHistory
 		payload["definition_present"] = policyErr == nil
 		payload["stale_processing_lease_recovery_acknowledged"] = request.AcknowledgeStaleProcessingLease
+		payload["reviewed_processing_ids"] = request.ReviewedProcessingIDs
+		payload["expected_state_revision"] = request.ExpectedStateRevision
+		orphan := policyErr != nil
 		auditID, policyErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventReset, payload, func(tx, contentDB *gorm.DB) error {
-			processing := make([]achievementEditorCharacterPendingUpdate, 0)
-			if err := tx.Table("character_achievement_pending_updates").Clauses(clause.Locking{Strength: "UPDATE"}).
-				Select("update_id, last_attempt_at").
-				Where("character_id = ? AND achievement_id = ? AND status = 2", characterID, request.AchievementID).
-				Find(&processing).Error; err != nil {
+			if err := verifyAchievementReset(tx, characterID, orphan, request); err != nil {
 				return err
-			}
-			now := uint64(time.Now().Unix())
-			for _, update := range processing {
-				if err := achievementEditorAuthorizeStaleProcessingLeaseRecovery(
-					update.LastAttemptAt, now, request.AcknowledgeStaleProcessingLease,
-				); err != nil {
-					return err
-				}
 			}
 			for _, table := range []string{"character_achievement_progress", "character_achievement_pending_updates", "character_achievements"} {
 				if err := tx.Table(table).Where("character_id = ? AND achievement_id = ?", characterID, request.AchievementID).Delete(nil).Error; err != nil {
@@ -727,6 +765,9 @@ func (a *AchievementEditorController) retryCharacterReward(c echo.Context) error
 	request := achievementEditorRewardRetryRequest{}
 	if err := c.Bind(&request); err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "The reward retry request is not valid JSON"})
+	}
+	if request.ExpectedStatus == nil {
+		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"field": "expected_status", "error": "An explicit expected status is required."})
 	}
 	character, err := newCharacterAchievementEditorService(a.characterDB(c), a.contentDB(c)).loadCharacter(characterID)
 	if err != nil {
@@ -785,7 +826,7 @@ func (a *AchievementEditorController) retryCharacterReward(c echo.Context) error
 		}
 		payload := characterAchievementEditorAuditPayload(character, request.AchievementID, request.Reason)
 		payload["reward_id"] = request.RewardID
-		payload["expected_status"] = request.ExpectedStatus
+		payload["expected_status"] = *request.ExpectedStatus
 		payload["duplicate_delivery_risk_acknowledged"] = true
 		auditID, lockErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventRewardRetry, payload, func(tx, contentDB *gorm.DB) error {
 			var ledger achievementEditorCharacterRewardLedger
@@ -794,7 +835,7 @@ func (a *AchievementEditorController) retryCharacterReward(c echo.Context) error
 			).Take(&ledger).Error; err != nil {
 				return err
 			}
-			if err := validateAchievementEditorRewardRetryLedger(ledger, request.ExpectedStatus); err != nil {
+			if err := validateAchievementEditorRewardRetryLedger(ledger, *request.ExpectedStatus); err != nil {
 				return err
 			}
 			return tx.Table("character_achievement_rewards").Where(
@@ -821,6 +862,9 @@ func (a *AchievementEditorController) retryCharacterSelection(c echo.Context) er
 	if err := c.Bind(&request); err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "The selection retry request is not valid JSON"})
 	}
+	if request.ExpectedStatus == nil {
+		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"field": "expected_status", "error": "An explicit expected status is required."})
+	}
 	character, err := newCharacterAchievementEditorService(a.characterDB(c), a.contentDB(c)).loadCharacter(characterID)
 	if err != nil {
 		return achievementEditorRespondError(c, "Character", err)
@@ -844,7 +888,7 @@ func (a *AchievementEditorController) retryCharacterSelection(c echo.Context) er
 		}
 		payload := characterAchievementEditorAuditPayload(character, request.AchievementID, request.Reason)
 		payload["reward_set_id"] = request.RewardSetID
-		payload["expected_status"] = request.ExpectedStatus
+		payload["expected_status"] = *request.ExpectedStatus
 		payload["duplicate_delivery_risk_acknowledged"] = true
 		auditID, lockErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventSelectionRetry, payload, func(tx, contentDB *gorm.DB) error {
 			var ledger achievementEditorCharacterRewardSelection
@@ -853,7 +897,7 @@ func (a *AchievementEditorController) retryCharacterSelection(c echo.Context) er
 			).Take(&ledger).Error; err != nil {
 				return err
 			}
-			if err := validateAchievementEditorSelectionRetryLedger(ledger, request.ExpectedStatus); err != nil {
+			if err := validateAchievementEditorSelectionRetryLedger(ledger, *request.ExpectedStatus); err != nil {
 				return err
 			}
 			retryRewardIDs, err := loadAchievementEditorSelectionRetryRewardIDs(
@@ -908,6 +952,12 @@ func (a *AchievementEditorController) changeCharacterPendingUpdate(c echo.Contex
 	if err := c.Bind(&request); err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": "The update request is not valid JSON"})
 	}
+	if request.ExpectedStatus == nil {
+		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"field": "expected_status", "error": "An explicit expected status is required."})
+	}
+	if request.ExpectedAttemptCount == nil {
+		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"field": "expected_attempt_count", "error": "The reviewed attempt count is required."})
+	}
 	character, err := newCharacterAchievementEditorService(a.characterDB(c), a.contentDB(c)).loadCharacter(characterID)
 	if err != nil {
 		return achievementEditorRespondError(c, "Character", err)
@@ -932,8 +982,8 @@ func (a *AchievementEditorController) changeCharacterPendingUpdate(c echo.Contex
 	}
 	payload := map[string]interface{}{
 		"action": action, "character_id": characterID, "character_name": character.Name,
-		"update_id": request.UpdateID, "expected_status": request.ExpectedStatus,
-		"expected_attempt_count": request.ExpectedAttemptCount, "reason": strings.TrimSpace(request.Reason),
+		"update_id": request.UpdateID, "expected_status": *request.ExpectedStatus,
+		"expected_attempt_count": *request.ExpectedAttemptCount, "reason": strings.TrimSpace(request.Reason),
 		"stale_processing_lease_recovery_acknowledged": request.AcknowledgeStaleProcessingLease,
 	}
 	var auditID uint
@@ -946,7 +996,7 @@ func (a *AchievementEditorController) changeCharacterPendingUpdate(c echo.Contex
 			).Take(&update).Error; err != nil {
 				return err
 			}
-			if update.Status != request.ExpectedStatus || update.AttemptCount != request.ExpectedAttemptCount {
+			if update.Status != *request.ExpectedStatus || update.AttemptCount != *request.ExpectedAttemptCount {
 				return operationalEditorConflict("Queued update state changed; reload before continuing")
 			}
 			if discard {
