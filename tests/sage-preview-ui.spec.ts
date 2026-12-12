@@ -235,6 +235,19 @@ async function waitForRealZoneReadiness(page: Page) {
   )
 }
 
+async function holdSpawnRecovery(page: Page, url: string) {
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  await page.route(url, async route => {
+    expect(route.request().method()).toBe('GET')
+    if (++reads === 1) return route.fulfill({ status: 503, json: { error: 'offline' } })
+    await blocked
+    await route.continue()
+  }, { times: 2 })
+  return { waitForRetry: () => expect.poll(() => reads).toBe(2), release }
+}
+
 async function selectSpawnFromScene(page: Page, spawnId: number) {
   await page.evaluate((id) => {
     const spawnController = (window as any).gameController?.SpawnController
@@ -4157,23 +4170,16 @@ test.describe('Sage preview UI', () => {
       await saved.dispose()
       await route.abort('failed')
     }, { times: 1 })
-    let release!: () => void
-    const blocked = new Promise<void>(resolve => { release = resolve })
-    let reads = 0
-    await page.route(url, async route => {
-      if (++reads === 1) return route.fulfill({ status: 503, json: { error: 'offline' } })
-      await blocked
-      await route.continue()
-    }, { times: 2 })
+    const recovery = await holdSpawnRecovery(page, url)
     try {
       await x.fill(String(originalX + 17))
       await expect(page.getByText(/Could not confirm the save for spawn/)).toBeVisible()
       await expect(x).toHaveValue(String(originalX))
       await x.fill(String(originalX + 2))
-      await expect.poll(() => reads).toBe(2)
+      await recovery.waitForRetry()
       await x.fill(String(originalX))
     } finally {
-      release()
+      recovery.release()
     }
     await expect(page.getByText(/changed on the server/)).toBeVisible()
     await expect(x).toHaveValue(String(originalX + 17))
@@ -4208,12 +4214,17 @@ test.describe('Sage preview UI', () => {
       await response.dispose()
       await route.abort('failed')
     })
-    await page.route(url, route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 })
-    await x.fill(String(target))
-    await expect(page.getByText(/Could not confirm the save for spawn/)).toBeVisible()
-    await expect(x).toHaveValue(String(original))
-    await x.fill(String(target))
-    await page.getByLabel('Respawn (s)').fill(String(timer))
+    const recovery = await holdSpawnRecovery(page, url)
+    try {
+      await x.fill(String(target))
+      await expect(page.getByText(/Could not confirm the save for spawn/)).toBeVisible()
+      await expect(x).toHaveValue(String(original))
+      await x.fill(String(target))
+      await recovery.waitForRetry()
+      await page.getByLabel('Respawn (s)').fill(String(timer))
+    } finally {
+      recovery.release()
+    }
     await page.getByRole('button', { name: 'Close spawn editor' }).click()
     await expect.poll(async () => (await page.request.get(url)).json()).toMatchObject({ x: stored, respawntime: timer })
     expect(writes).toEqual([{ x: target }, { respawntime: timer }])

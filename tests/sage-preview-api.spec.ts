@@ -80,8 +80,13 @@ test.describe('Sage preview API', () => {
         expected_path: before.points, revision, expected: { zoneid, number: 1, x: 18 }, changes: { x: 9 },
       } })
       expect((await api.delete(key(gridid, 1))).ok()).toBe(true)
+      const deleted = await read(gridid)
+      expect(deleted.points).toEqual([])
+      expect(deleted.revision).toEqual(expect.any(String))
+      expect(deleted.revision).not.toBe(before.revision)
       expect((await api.put(entry, { data: original })).ok()).toBe(true)
       const replacement = await read(gridid)
+      expect(replacement.revision).not.toBe(deleted.revision)
       expect(replacement.points).toEqual(before.points)
       expect((await move(before.revision)).status()).toBe(409)
       expect((await api.patch(key(gridid, 1), { data: { pause: 22 } })).ok()).toBe(true)
@@ -413,6 +418,164 @@ test.describe('Sage preview API', () => {
     for (const { id } of [first, second]) expect((await api.delete('/api/v1/zone_point/' + id)).ok()).toBeTruthy()
   })
 
+  test('rejects a new spawn when the selected zone version has disappeared', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/spawn_2'
+      const state = preview.state
+      const sizes = () => [state.spawns.length, state.spawngroups.length, state.spawnentries.length]
+      const before = sizes()
+      const create = (version: number) => request.post(url, { data: {
+        name: 'placement', npc_id: state.npcTypes[0].id, spawn: { zone: 'tutorial', version },
+      } })
+      const selected = state.zoneData.find((row: any) => row.short_name === 'tutorial')
+      state.zoneData = state.zoneData.filter((row: any) => row.short_name !== 'tutorial')
+      expect((await create(0)).status()).toBe(409)
+      state.zoneData.push({ ...selected, version: 2 })
+      expect((await create(0)).status()).toBe(409)
+      expect(sizes()).toEqual(before)
+      expect((await create(-1)).ok()).toBe(true)
+      expect(sizes()).toEqual(before.map(n => n + 1))
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('keeps preview paths available for reattachment alongside database grids', async ({ request }) => {
+    const zoneid = 183
+    const source = { id: 3002, zoneid, type: 1, type_2: 1 }
+    const point = { gridid: source.id, zoneid, number: 1, x: 4 }
+    const untouched = { ...source, id: 51 }
+    const grids = [untouched, source]
+    const entries = [point, { ...point, gridid: 3003 }]
+    const preview = createPreviewServer({ databaseBridge: {
+      async loadGrids() { return grids },
+      async loadGrid(id: number) { return grids.find(row => row.id === id) },
+      async loadGridEntries() { return entries },
+    } })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const api = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/'
+      const list = async (resource: string, order = 'id') =>
+        (await request.get(api + resource + '?where=zoneid__183&orderBy=' + order)).json()
+      const read = (id: number) => request.get(api + 'sage-edit/grid_entry/' + id + '?zoneid=183')
+      const placement = await request.post(api + 'sage-edit/spawn_2', { data: {
+        name: 'preview-spawn', npc_id: preview.state.npcTypes[0].id, spawn: { zone: 'tutorial', version: 0 },
+      } })
+      expect(placement.ok()).toBe(true)
+      const spawn = await placement.json()
+      const link = (from: number, to: number) => request.patch(api + 'sage-edit/spawn_2/' + spawn.id, {
+        data: { expected: { pathgrid: from }, changes: { pathgrid: to } },
+      })
+      const created = await request.post(api + 'sage-edit/grid_entry', { data: {
+        action: 'add', zoneid, gridid: 0, spawn_id: spawn.id, expected: [], point: { x: 9, y: 8, z: 7 },
+      } })
+      expect(created.ok()).toBe(true)
+      const saved = await created.json()
+      expect(saved.grid.id).toBe(3004)
+      expect((await link(saved.grid.id, 0)).ok()).toBe(true)
+      expect(await list('grids')).toEqual([untouched, source, saved.grid])
+      expect(await list('grids/count')).toBe(3)
+      expect(await list('grid_entries', 'gridid.number')).toEqual([...entries, saved.point])
+      expect(await list('grid_entries/count')).toBe(3)
+      expect((await link(0, saved.grid.id)).ok()).toBe(true)
+      expect(await (await read(saved.grid.id)).json()).toEqual({
+        grid: saved.grid, points: [saved.point], revision: saved.revision,
+      })
+      expect((await read(source.id)).ok()).toBe(true)
+      expect((await request.patch(api + 'sage-edit/grid/' + source.id, { data: {
+        expected: { zoneid, type: 1 }, changes: { type: 3 },
+      } })).ok()).toBe(true)
+      expect(await list('grids')).toEqual([untouched, { ...source, type: 3 }, saved.grid])
+      const regular = api + 'grid/' + source.id + '?zoneid=183'
+      expect((await request.delete(regular)).ok()).toBe(true)
+      expect((await request.get(regular)).status()).toBe(404)
+      expect((await read(source.id)).status()).toBe(404)
+      expect(await list('grids')).toEqual([untouched, saved.grid])
+      expect(await list('grid_entries', 'gridid.number')).toEqual([entries[1], saved.point])
+      expect(source.type).toBe(1)
+      grids.length = 0
+      expect(await list('grids')).toEqual([saved.grid])
+      expect(await list('grids/count')).toBe(1)
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('initializes a complete database path on the first regular grid or waypoint write', async ({ request }) => {
+    const grids = [61, 62].map(id => ({ id, zoneid: 987, type: 1, type_2: 0 }))
+    const points = grids.map(grid => ({ gridid: grid.id, zoneid: grid.zoneid, number: 1, x: 4 }))
+    let entryReads = 0
+    const preview = createPreviewServer({ databaseBridge: {
+      async loadGrids() { return grids },
+      async loadGrid(id: number) { return grids.find(row => row.id === id) },
+      async loadGridEntries() { entryReads++; return points },
+    } })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const api = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/'
+      const read = async (id: number) => {
+        const result = await request.get(api + 'sage-edit/grid_entry/' + id + '?zoneid=987')
+        expect(result.ok()).toBe(true)
+        return result.json()
+      }
+      const edited = { ...grids[0], type: 3 }
+      expect(await (await request.get(api + 'grid/61?zoneid=987')).json()).toEqual(grids[0])
+      expect(entryReads).toBe(0)
+      expect((await request.patch(api + 'grid/61?zoneid=987', { data: { type: 3 } })).ok()).toBe(true)
+      const append = await request.put(api + 'grid_entry', { data: { ...points[1], number: 2 } })
+      expect(append.ok()).toBe(true)
+      const added = await append.json()
+      const list = await request.get(api + 'grids?where=zoneid__987&orderBy=id')
+      expect(await list.json()).toEqual([edited, grids[1]])
+      expect(await read(61)).toMatchObject({ grid: edited, points: [points[0]] })
+      expect(await read(62)).toMatchObject({ grid: grids[1], points: [points[1], added] })
+      expect(entryReads).toBe(2)
+      expect(grids[0].type).toBe(1)
+      expect(points).toHaveLength(2)
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('reserves different grids when two preview allocations finish their database reads together', async ({ request }) => {
+    let reads = 0
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const preview = createPreviewServer({ databaseBridge: {
+      async loadGrids() { reads++; await blocked; return [] },
+      async loadGridEntries() { reads++; await blocked; return [] },
+    } })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const api = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/'
+      const spawns = await Promise.all([1, 2].map(async id =>
+        (await request.put(api + 'spawn_2', { data: { zone: 'tutorial', x: id } })).json()))
+      const pending = Promise.allSettled(spawns.map(spawn => request.post(api + 'sage-edit/grid_entry', { data: {
+        action: 'add', zoneid: 183, gridid: 0, spawn_id: spawn.id, expected: [], point: { x: spawn.x },
+      } })))
+      try {
+        await expect.poll(() => reads).toBe(4)
+      } finally {
+        release()
+        await pending
+      }
+      const results = await Promise.all((await pending).map(response => {
+        if (response.status === 'rejected') throw response.reason
+        expect(response.value.ok()).toBe(true)
+        return response.value.json()
+      }))
+      expect(results.map(row => row.grid.id).sort((a, b) => a - b)).toEqual([3002, 3003])
+      for (const [index, { grid }] of results.entries()) {
+        const saved = await request.get(api + 'sage-edit/grid_entry/' + grid.id + '?zoneid=183')
+        expect(await saved.json()).toMatchObject({ grid, points: [{ x: spawns[index].x }] })
+      }
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('reads one scoped database path and keeps preview changes isolated across rereads', async ({ request }) => {
     const grid = { id: 64, zoneid: 987, type: 0, type_2: 1 }
     const row = { gridid: grid.id, zoneid: grid.zoneid, number: 1, x: 8, y: 5, z: 6 }
@@ -546,9 +709,16 @@ test.describe('Sage preview API', () => {
         const added = await request.post(url, { data: {
           action: 'add', zoneid, gridid: 0, spawn_id: spawn.id, expected: [], point: { x: 12, y: 13, z: 14 },
         } })
-        expect(await added.json()).toMatchObject({ point: { gridid: expected, zoneid, x: 12 } })
+        expect(added.ok()).toBe(true)
+        const saved = await added.json()
+        expect(saved.point).toMatchObject({ gridid: expected, zoneid, x: 12 })
         expect(spawn.pathgrid).toBe(expected)
         expect(state.gridEntries).toHaveLength(4)
+        const reopened = await request.get(url + '/' + expected + '?zoneid=' + zoneid)
+        expect(reopened.ok()).toBe(true)
+        expect(await reopened.json()).toEqual({
+          grid: saved.grid, points: [saved.point], revision: saved.revision,
+        })
       }
     } finally {
       await preview.close()
@@ -629,9 +799,20 @@ test.describe('Sage preview API', () => {
       await fs.promises.mkdir(cache, { recursive: true })
       await fs.promises.writeFile(original, 'original')
       expect(await contents(original)).toBe('original')
-      expect((await request.post(url('write-file', original), { data: 'changed' })).ok()).toBe(true)
-      expect((await request.post(url('write-file', other), { data: 'temporary' })).ok()).toBe(true)
-      expect(await contents(original)).toBe('changed')
+      const second = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: root })
+      try {
+        await new Promise<void>(resolve => second.server.listen(0, '127.0.0.1', resolve))
+        const independent = new URL(url('read-file', original, '/__sage-preview-fs/'))
+        independent.port = String(second.server.address().port)
+        expect((await request.post(url('write-file', original), { data: 'changed' })).ok()).toBe(true)
+        expect((await request.post(url('write-file', other), { data: 'temporary' })).ok()).toBe(true)
+        expect(await contents(original)).toBe('changed')
+        const response = await request.get(independent.href)
+        expect(response.ok()).toBe(true)
+        expect(await response.text()).toBe('original')
+      } finally {
+        await second.close()
+      }
       expect(await names()).toEqual(['nested', 'version.json'])
       expect((await request.delete(url('delete-file', original))).ok()).toBe(true)
       expect(await contents(original)).toBeNull()

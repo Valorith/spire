@@ -1828,6 +1828,8 @@ const findIndexById = (collection, id) =>
   collection.findIndex((entry) => Number(entry.id) === Number(id));
 
 const sameWaypoint = (a, b) => ['gridid', 'zoneid', 'number'].every((key) => Number(a[key]) === Number(b[key]));
+const gridZone = (params) => params.has('zoneid')
+  ? Number(params.get('zoneid')) : getWhereNumber(params, 'zoneid', 'zone_id');
 
 const findGridEntryIndex = (collection, id, searchParams) => {
   const candidates = collection.filter((row) => Number(row.gridid) === id &&
@@ -1853,6 +1855,31 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
       }
       return null;
     }
+  };
+
+  // Once opened or edited, a preview path owns its grid and waypoints.
+  // An initialized key with no grid left is a deletion, even if the
+  // database still returns the original row.
+  const initialized = (zoneid, gridid) => state.pathRevisions?.has(`${zoneid}/${gridid}`);
+  const loadGrids = (zoneid) => tryDatabase((db) => db.loadGrids(zoneid));
+  const loadEntries = (zoneid) => tryDatabase((db) => db.loadGridEntries(zoneid));
+  // Both APIs must initialize the entire path before changing any part
+  // of it. Otherwise adding one point can hide the other database rows.
+  const seedPath = async (id, zoneid) => {
+    if (!databaseBridge || !(id > 0) || !Number.isSafeInteger(zoneid) || zoneid <= 0 || initialized(zoneid, id)) return;
+    const [grid, points] = await tryDatabase((db) => Promise.all([db.loadGrid(id, zoneid), db.loadGridEntries(zoneid)])) ?? [];
+    if (grid?.id !== id || grid.zoneid !== zoneid || !Array.isArray(points) || initialized(zoneid, id)) return;
+    const onPath = (p) => p.zoneid === zoneid && p.gridid === id;
+    state.grids = state.grids.filter((g) => g.zoneid !== zoneid || g.id !== id).concat(clone(grid));
+    state.gridEntries = state.gridEntries.filter((p) => !onPath(p)).concat(clone(points.filter(onPath)));
+    advancePath(state, zoneid, id);
+  };
+  const pathRows = (zoneid, stored, field, reserveFixtures = false) => {
+    const local = field === 'gridid' ? state.gridEntries : state.grids;
+    if (!Array.isArray(stored)) return local;
+    const known = (row) => initialized(row.zoneid, row[field]);
+    return stored.filter((row) => row.zoneid === zoneid && !known(row)).concat(local.filter((row) =>
+      row.zoneid === zoneid && (reserveFixtures || known(row))));
   };
 
   return async (req, res, reqPath, reqUrl) => {
@@ -1913,21 +1940,23 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   if (edit) {
     const id = edit[2] ? Number(edit[2]) : null;
     const body = req.method === 'GET' ? { zoneid: Number(reqUrl.searchParams.get('zoneid')) } : await readJsonBody(req);
-    if (req.method === 'GET' && edit[1] === 'grid_entry') {
-      const { zoneid } = body;
-      // Seed a database-backed path once. All preview changes stay in memory.
-      const key = `${zoneid}/${id}`;
-      if (databaseBridge && id > 0 && Number.isSafeInteger(zoneid) && zoneid > 0 && !state.pathRevisions?.has(key)) {
-        const [grid, points] = await tryDatabase((db) => Promise.all([db.loadGrid(id, zoneid), db.loadGridEntries(zoneid)])) ?? [];
-        if (grid?.id === id && grid.zoneid === zoneid && Array.isArray(points) && !state.pathRevisions?.has(key)) {
-          const onPath = (p) => p.zoneid === zoneid && p.gridid === id;
-          state.grids = state.grids.filter((g) => g.zoneid !== zoneid || g.id !== id).concat(clone(grid));
-          state.gridEntries = state.gridEntries.filter((p) => !onPath(p)).concat(clone(points.filter(onPath)));
-          advancePath(state, zoneid, id);
-        }
-      }
+    if (edit[1] === 'grid_entry' && req.method === 'GET') {
+      await seedPath(id, body.zoneid);
+    } else if (edit[1] === 'grid' && req.method === 'PATCH') {
+      await seedPath(id, body?.expected?.zoneid);
     }
-    const [status, result] = editPreview(state, req.method, edit[1], id, body);
+    let allocation;
+    if (databaseBridge && req.method === 'POST' && edit[1] === 'grid_entry' && body?.action === 'add' && body.gridid === 0) {
+      // Merge only after both reads finish. Another request may have
+      // allocated a path while we waited. Reserve fallback fixtures too.
+      const { zoneid } = body;
+      const [grids, entries] = await Promise.all([loadGrids(zoneid), loadEntries(zoneid)]);
+      allocation = {
+        grids: pathRows(zoneid, grids, 'id', true),
+        gridEntries: pathRows(zoneid, entries, 'gridid', true),
+      };
+    }
+    const [status, result] = editPreview(state, req.method, edit[1], id, body, allocation);
     return json(res, status, result);
   }
 
@@ -1965,6 +1994,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
         const created = { ...row, [key]: to };
         if (nextId) created.id = state[nextId]++;
         if (table === 'spawn2' && !tables.includes('grid')) created.pathgrid = 0;
+        if (table === 'grid') advancePath(state, created.zoneid, created.id);
         if (table === 'spawn2' && !tables.includes('spawn_conditions')) created._condition = 0;
         if (table === 'doors' && row.dest_zone === source.short_name) created.dest_zone = zone.short_name;
         if (table === 'zone_points' && row.target_zone_id === source.zoneidnumber) {
@@ -2347,30 +2377,19 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
   }
 
-  if (req.method === 'GET' && reqPath === '/api/v1/grids') {
+  const pathList = reqPath.match(/^\/api\/v1\/(grids|grid_entries)(\/count)?$/);
+  if (req.method === 'GET' && pathList) {
     const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGrids = await tryDatabase((db) => db.loadGrids(zoneId));
-    if (databaseGrids) {
-      json(res, 200, clone(databaseGrids));
-      return;
-    }
-    json(res, 200, clone(applyQuery(state.grids, reqUrl.searchParams)));
-    return;
-  }
-
-  if (req.method === 'GET' && reqPath === '/api/v1/grids/count') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGrids = await tryDatabase((db) => db.loadGrids(zoneId));
-    if (databaseGrids) {
-      json(res, 200, databaseGrids.length);
-      return;
-    }
-    json(res, 200, applyQuery(state.grids, reqUrl.searchParams).length);
-    return;
+    const rows = pathList[1] === 'grid_entries'
+      ? pathRows(zoneId, await loadEntries(zoneId), 'gridid')
+      : pathRows(zoneId, await loadGrids(zoneId), 'id');
+    const matches = applyQuery(rows, reqUrl.searchParams);
+    return json(res, 200, pathList[2] ? matches.length : matches);
   }
 
   if (req.method === 'PUT' && reqPath === '/api/v1/grid') {
     const body = normalizeGrid(state, await readJsonBody(req));
+    await seedPath(body.id, body.zoneid);
     if (state.grids.some((row) => row.id === body.id && row.zoneid === body.zoneid)) {
       return json(res, 409, { error: 'Duplicate grid' });
     }
@@ -2384,18 +2403,23 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   const gridMatch = reqPath.match(/^\/api\/v1\/grid\/(\d+)$/);
   if (gridMatch) {
     const id = Number(gridMatch[1]);
-    const zoneId = reqUrl.searchParams.has('zoneid')
-      ? Number(reqUrl.searchParams.get('zoneid')) : getWhereNumber(reqUrl.searchParams, 'zoneid');
-    let gridIndex = state.grids.findIndex((row) =>
+    const zoneId = gridZone(reqUrl.searchParams);
+    const body = req.method === 'PATCH' ? await readJsonBody(req) : null;
+    if (req.method === 'GET' && databaseBridge && !initialized(zoneId, id)) {
+      // Metadata-only reads still work when waypoint data is unavailable.
+      const grid = await tryDatabase((db) => db.loadGrid(id, zoneId));
+      if (grid?.id === id && (zoneId === null || grid.zoneid === zoneId) && !initialized(grid.zoneid, id)) {
+        return json(res, 200, grid);
+      }
+    } else if (zoneId !== null) {
+      await seedPath(id, zoneId);
+    } else if (databaseBridge && !state.grids.some((row) => Number(row.id) === id)) {
+      const grid = await tryDatabase((db) => db.loadGrid(id, null));
+      if (grid) await seedPath(id, grid.zoneid);
+    }
+    const gridIndex = state.grids.findIndex((row) =>
       Number(row.id) === id && (zoneId === null || Number(row.zoneid) === zoneId)
     );
-    if (gridIndex === -1) {
-      const databaseGrid = await tryDatabase((db) => db.loadGrid(id, zoneId));
-      if (databaseGrid) {
-        state.grids.push(clone(databaseGrid));
-        gridIndex = state.grids.length - 1;
-      }
-    }
 
     if (gridIndex === -1) {
       notFound(res, reqPath);
@@ -2408,12 +2432,13 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
 
     if (req.method === 'PATCH') {
-      const body = await readJsonBody(req);
       state.grids[gridIndex] = {
         ...state.grids[gridIndex],
         ...body,
         id,
       };
+      const { zoneid } = state.grids[gridIndex];
+      if (!initialized(zoneid, id)) advancePath(state, zoneid, id);
       json(res, 200, clone(state.grids[gridIndex]));
       return;
     }
@@ -2429,30 +2454,9 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
   }
 
-  if (req.method === 'GET' && reqPath === '/api/v1/grid_entries') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGridEntries = await tryDatabase((db) => db.loadGridEntries(zoneId));
-    if (databaseGridEntries) {
-      json(res, 200, clone(databaseGridEntries));
-      return;
-    }
-    json(res, 200, clone(applyQuery(state.gridEntries, reqUrl.searchParams)));
-    return;
-  }
-
-  if (req.method === 'GET' && reqPath === '/api/v1/grid_entries/count') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGridEntries = await tryDatabase((db) => db.loadGridEntries(zoneId));
-    if (databaseGridEntries) {
-      json(res, 200, databaseGridEntries.length);
-      return;
-    }
-    json(res, 200, applyQuery(state.gridEntries, reqUrl.searchParams).length);
-    return;
-  }
-
   if (req.method === 'PUT' && reqPath === '/api/v1/grid_entry') {
     const body = normalizeGridEntry(await readJsonBody(req));
+    await seedPath(body.gridid, body.zoneid);
     if (state.gridEntries.some((row) => sameWaypoint(row, body))) {
       return json(res, 409, { error: 'Waypoint number is already in use' });
     }
@@ -2466,6 +2470,11 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   if (gridEntryMatch) {
     const id = Number(gridEntryMatch[1]);
     const body = req.method === 'PATCH' ? await readJsonBody(req) : null;
+    const zoneId = gridZone(reqUrl.searchParams);
+    await seedPath(id, zoneId);
+    if (body && (body.gridid !== undefined || body.zoneid !== undefined)) {
+      await seedPath(body.gridid ?? id, body.zoneid ?? zoneId);
+    }
     const gridEntryIndex = findGridEntryIndex(
       state.gridEntries,
       id,

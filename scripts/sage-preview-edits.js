@@ -127,13 +127,13 @@ function nextGridId(state, zoneid) {
   return free;
 }
 
-function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, number, revision }) {
+function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, number, revision }, allocation) {
   if (!Array.isArray(expected) || !['delete', 'add'].includes(action) || !(zoneid > 0) ||
       !Number.isInteger(gridid) || gridid < 0 || (action === 'add' && !point)) return invalid();
   const creating = gridid === 0;
   if (creating && (action !== 'add' || expected.length)) return invalid();
   if (!creating && (typeof revision !== 'string' || !revision)) return invalid();
-  if (creating) gridid = nextGridId(state, zoneid);
+  if (creating) gridid = nextGridId(allocation, zoneid);
   else if (!state.grids.some((grid) => grid.zoneid === zoneid && grid.id === gridid) ||
     revision !== currentRevision(state, zoneid, gridid)) return conflict();
   const points = pathPoints(state, zoneid, gridid);
@@ -160,7 +160,7 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
   return ok({ grid, point: added, points: [...points, added], revision: advancePath(state, zoneid, gridid) });
 }
 
-function editPreview(state, method, resource, id, body) {
+function editPreview(state, method, resource, id, body, allocation = state) {
   if (!body || typeof body !== 'object') return invalid();
   if (method === 'GET' && resource === 'grid_entry') {
     const { zoneid } = body;
@@ -177,7 +177,7 @@ function editPreview(state, method, resource, id, body) {
   }
   if (method !== 'POST' || id != null) return invalid();
   if (resource === 'spawnentry') return editEntries(state, body);
-  if (resource === 'grid_entry') return editPath(state, body);
+  if (resource === 'grid_entry') return editPath(state, body, allocation);
   if (resource === 'zone_point') {
     if (!body.zone || !body.target_zone_id || body.id) return invalid();
     if (!state.zoneData.some((row) => row.short_name === body.zone) || hasPointNumber(state.zonePoints, body)) {
@@ -190,6 +190,10 @@ function editPreview(state, method, resource, id, body) {
   if (resource === 'spawn_2') {
     const { name, npc_id, spawn } = body;
     if (!name || !spawn?.zone || spawn.id || spawn.pathgrid) return invalid();
+    if (!state.zoneData.some((row) => row.short_name === spawn.zone &&
+        (spawn.version === -1 || (row.version ?? 0) === (spawn.version ?? 0)))) {
+      return conflict('Zone no longer exists. Reload the zone.');
+    }
     if (!state.npcTypes.some((row) => row.id === npc_id) || state.spawngroups.some((row) => row.name === name)) {
       return conflict();
     }
