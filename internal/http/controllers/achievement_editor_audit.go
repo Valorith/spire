@@ -1,14 +1,10 @@
 package controllers
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"time"
 
-	driver "github.com/go-sql-driver/mysql"
 	"github.com/labstack/echo/v4"
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -62,46 +58,4 @@ func (a *AchievementEditorController) auditedAchievementUpdate(c echo.Context, e
 		db.Logger.Error(c.Request().Context(), "Could not confirm outcome %s for achievement audit %d: %v", payload["outcome"], id, auditErr)
 	}
 	return id, err
-}
-
-// Include a non-secret fingerprint so two Spire connections pointing to the
-// same content database also honor each other's retired IDs.
-func achievementContentKey(db *gorm.DB) string {
-	dialect, ok := db.Dialector.(*mysql.Dialector)
-	if !ok || dialect.DSN == "" {
-		return ""
-	}
-	cfg, err := driver.ParseDSN(dialect.DSN)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(cfg.Net + "\x00" + cfg.Addr + "\x00" + cfg.DBName))
-	return hex.EncodeToString(sum[:])
-}
-
-func (a *AchievementEditorController) identityGuard(c echo.Context) achievementEditorIdentityGuard {
-	state, audit := a.characterDB(c), a.db.GetSpireDb()
-	connectionID := a.auditLog.ActiveConnectionID(c)
-	return func(tx *gorm.DB, id uint32) error {
-		// Old zone snapshots may still write the previous definition even if
-		// its first durable state row has not appeared yet. A deletion recorded
-		// by Spire permanently reserves the ID, including an uncertain commit.
-		deleted := achievementEditorEventDefinitionDelete
-		query := achievementEditorDatabaseForRole(tx, audit).Table("spire_user_event_log").
-			Where("event_name IN ?", []string{deleted, deleted + "_PENDING", deleted + "_UNCONFIRMED"}).
-			Where("JSON_VALID(data) AND CAST(JSON_UNQUOTE(JSON_EXTRACT(data, '$.achievement_id')) AS UNSIGNED) = ?", id)
-		if key := achievementContentKey(tx); key != "" {
-			query = query.Where("(server_database_connection_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.content_key')) = ?)", connectionID, key)
-		} else {
-			query = query.Where("server_database_connection_id = ?", connectionID)
-		}
-		var count int64
-		if err := query.Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return operationalEditorConflict("Achievement ID %d is retired. Choose a never-used ID.", id)
-		}
-		return achievementEditorRejectDurableIdentityReuse(achievementEditorDatabaseForRole(tx, state), id)
-	}
 }

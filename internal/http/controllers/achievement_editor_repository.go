@@ -1279,7 +1279,7 @@ func achievementEditorRejectDurableIdentityReuse(characterDB *gorm.DB, id uint32
 	})
 }
 
-func (r *achievementEditorRepository) deleteDefinition(id uint32, expectedRevision string) error {
+func (r *achievementEditorRepository) deleteDefinition(id uint32, expectedRevision string, retire achievementEditorIdentityGuard) error {
 	return achievementEditorWithAdvisoryTransaction(r.db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
 		var existing struct{ ID uint32 }
 		if err := tx.Table("achievements").Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -1334,7 +1334,12 @@ func (r *achievementEditorRepository) deleteDefinition(id uint32, expectedRevisi
 		}
 		// achievement_associations is deliberately preserved: component IDs
 		// are global presentation identities and orphan history must remain legible.
-		return tx.Table("achievements").Where("id = ?", id).Delete(nil).Error
+		if err := tx.Table("achievements").Where("id = ?", id).Delete(nil).Error; err != nil {
+			return err
+		}
+		// Reserve before committing the delete. A lost connection can leave
+		// an extra reservation, never a deleted ID free to take on new meaning.
+		return retire(tx, id)
 	})
 }
 

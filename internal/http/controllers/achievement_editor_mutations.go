@@ -203,9 +203,8 @@ func (a *AchievementEditorController) deleteDefinition(c echo.Context) error {
 		return achievementEditorRespondError(c, "Achievement definition", err)
 	}
 	payload := achievementEditorAuditPayload("delete", graph, request.Reason)
-	payload["content_key"] = achievementContentKey(a.contentDB(c))
 	auditID, err := a.auditedAchievementUpdate(c, achievementEditorEventDefinitionDelete, payload, func() error {
-		return newAchievementEditorRepository(a.contentDB(c)).deleteDefinition(id, request.ExpectedRevision)
+		return newAchievementEditorRepository(a.contentDB(c)).deleteDefinition(id, request.ExpectedRevision, a.retireIdentity(c))
 	})
 	if err != nil {
 		return achievementEditorRespondError(c, "Achievement definition", err)

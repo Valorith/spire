@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -159,6 +160,9 @@ func withCharacterAchievementEditorLock(
 	// Local installations may expose just one slot. Reuse it for the second
 	// lock and all transaction reads. Split servers retain independent sessions.
 	work := func(connection *gorm.DB) error {
+		// Under READ COMMITTED, an empty SELECT FOR UPDATE does not
+		// protect the gap. A new queue or ledger row could otherwise
+		// appear between reviewing it and a reset's DELETE.
 		return connection.Transaction(func(tx *gorm.DB) error {
 			var character achievementEditorCharacter
 			if err := tx.Table("character_data").Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -173,7 +177,7 @@ func withCharacterAchievementEditorLock(
 				return operationalEditorConflict("Character %s is online. Achievement changes require an offline character.", character.Name)
 			}
 			return mutate(tx, achievementEditorDatabaseForRole(tx, lockedContent))
-		})
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	}
 	lock := achievementEditorCharacterLockName(characterID)
 	if achievementEditorSamePool(db, lockedContent) {

@@ -126,7 +126,10 @@ func TestAchievementEditorAuditAndRetirementIntegration(t *testing.T) {
 			t.Fatalf("audit %d: %+v, %v", id, row, err)
 		}
 	}
-	payload := map[string]interface{}{"achievement_id": 42, "content_key": achievementContentKey(f.content)}
+	if err := f.spire.Migrator().CreateTable(&database.AchievementRetirement{}); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]interface{}{"achievement_id": 42}
 	rejected := errors.New("stale revision")
 	id, err := controller.auditedAchievementUpdate(c, event, payload, func() error { return rejected })
 	if !errors.Is(err, rejected) {
@@ -144,9 +147,18 @@ func TestAchievementEditorAuditAndRetirementIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(id, event, "committed")
+	if err := controller.retireIdentity(c)(f.content, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.spire.Exec("DELETE FROM spire_user_event_log WHERE server_database_connection_id = 0").Error; err != nil {
+		t.Fatal(err)
+	}
+	// Reconnecting to the same content under a new ID must not undo retirement.
+	request.BindConnection(c, models.UserServerDatabaseConnection{ServerDatabaseConnectionId: 17})
 	if err := controller.identityGuard(c)(f.content, 42); err == nil || !strings.Contains(err.Error(), "retired") {
 		t.Fatalf("accepted a retired ID: %v", err)
 	}
+	request.BindConnection(c, models.UserServerDatabaseConnection{})
 	// A failure after commit cannot advertise a failed write or a successful one.
 	id, err = controller.auditedAchievementUpdate(c, event, payload, func() error {
 		return f.spire.Exec("CREATE TRIGGER reject_audit BEFORE UPDATE ON spire_user_event_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'unavailable'").Error

@@ -161,7 +161,8 @@ func achievementEditorRespondError(c echo.Context, label string, err error) erro
 	if strings.Contains(strings.ToLower(err.Error()), "duplicate entry") {
 		return c.JSON(http.StatusConflict, echo.Map{"error": label + " already exists with the same identity"})
 	}
-	return operationalEditorDatabaseError(c, label, err)
+	c.Logger().Errorf("%s database error: %v", label, err)
+	return c.JSON(http.StatusInternalServerError, echo.Map{"error": label + " could not be completed. Check the Spire server log."})
 }
 
 func achievementEditorIntQuery(c echo.Context, name string, minimum int, maximum int) (int, bool) {

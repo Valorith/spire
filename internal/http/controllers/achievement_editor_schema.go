@@ -249,7 +249,7 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 	if err := db.Raw(`SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, ENGINE AS engine
 		FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ?`, tableNames).Scan(&tables).Error; err != nil {
 		result.Ready = false
-		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: err.Error()})
+		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: "Could not inspect the achievement schema. Check database access and retry."})
 		return result
 	}
 	tableEngines := make(map[string]string)
@@ -283,7 +283,7 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 		IS_NULLABLE AS is_nullable, EXTRA AS extra FROM information_schema.columns
 		WHERE table_schema = DATABASE() AND table_name IN ?`, tableNames).Scan(&columns).Error; err != nil {
 		result.Ready = false
-		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: err.Error()})
+		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: "Could not inspect the achievement schema. Check database access and retry."})
 		return result
 	}
 	columnsByTable := make(map[string]map[string]columnRow)
@@ -307,7 +307,7 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 		WHERE table_schema = DATABASE() AND table_name IN ?
 		ORDER BY table_name, index_name, seq_in_index`, tableNames).Scan(&indexes).Error; err != nil {
 		result.Ready = false
-		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: err.Error()})
+		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: "Could not inspect the achievement schema. Check database access and retry."})
 		return result
 	}
 	type observedIndex struct {

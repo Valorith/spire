@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -13,39 +14,51 @@ import (
 
 	"github.com/EQEmuTools/spire/internal/auditlog"
 	"github.com/EQEmuTools/spire/internal/database"
+	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
+	driver "github.com/go-sql-driver/mysql"
 	"github.com/labstack/echo/v4"
 	"github.com/patrickmn/go-cache"
 	"gorm.io/gorm"
 )
 
-func newAchievementEditorTestAPI(t *testing.T) (*gorm.DB, *echo.Echo) {
+func installAchievementTestTables(t *testing.T, content, state *gorm.DB) {
 	t.Helper()
-	db, audit := newAchievementEditorTestDatabase(t), newAchievementEditorTestDatabase(t)
-	t.Setenv("APP_ENV", "testing")
-	t.Setenv("DISCORD_MONITOR_URL", "")
 	ddl, err := os.ReadFile("testdata/achievement_editor.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range strings.Split(string(ddl), ";") {
 		if strings.TrimSpace(query) != "" {
+			db := content
+			if strings.Contains(query, "CREATE TABLE character_") {
+				db = state
+			}
 			if err := db.Exec(query).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
+
+	if err := state.Exec("INSERT INTO character_data VALUES (19, 1, 'Offline', 50, 1, 0, 0, NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := content.Exec("INSERT INTO achievement_categories (id, name, description) VALUES (10, 'Levels', '')").Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newAchievementEditorTestAPI(t *testing.T) (*gorm.DB, *echo.Echo) {
+	t.Helper()
+	db, audit := newAchievementEditorTestDatabase(t), newAchievementEditorTestDatabase(t)
+	t.Setenv("APP_ENV", "testing")
+	t.Setenv("DISCORD_MONITOR_URL", "")
+	installAchievementTestTables(t, db, db)
 	audit.Config.DisableForeignKeyConstraintWhenMigrating = true
-	if err := audit.Migrator().CreateTable(&models.UserEventLog{}); err != nil {
+	if err := audit.Migrator().CreateTable(&models.UserEventLog{}, &database.AchievementRetirement{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := audit.Exec("CREATE TABLE spire_users (id INT PRIMARY KEY, user_name VARCHAR(64), full_name VARCHAR(64))").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec("INSERT INTO character_data VALUES (19, 1, 'Offline', 50, 1, 0, 0, NULL)").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec("INSERT INTO achievement_categories (id, name, description) VALUES (10, 'Levels', '')").Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,13 +84,18 @@ func newAchievementEditorTestAPI(t *testing.T) (*gorm.DB, *echo.Echo) {
 
 func achievementAPICall(t *testing.T, e *echo.Echo, method, path string, body any, want int, out any) {
 	t.Helper()
+	achievementAPICallForConnection(t, e, "0", method, path, body, want, out)
+}
+
+func achievementAPICallForConnection(t *testing.T, e *echo.Echo, id, method, path string, body any, want int, out any) {
+	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(method, path, bytes.NewReader(data))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(achievementConnectionHeader, "0")
+	req.Header.Set(achievementConnectionHeader, id)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != want {
@@ -298,4 +316,193 @@ func TestAchievementEditorOrphanEdgesAndStatePrivacyIntegration(t *testing.T) {
 	if result.Ready || len(result.Character.Issues) == 0 {
 		t.Fatal("missing administrative diagnostics")
 	}
+}
+
+// Exercise the remote resolver with independent content and character schemas,
+// including a production request made with a draft opened on a different server.
+func newSplitAchievementTestAPI(t *testing.T, f editorConnections, state *gorm.DB) *echo.Echo {
+	t.Helper()
+	if err := f.spire.Migrator().CreateTable(&database.AchievementRetirement{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("MYSQL_MAX_OPEN_CONNECTIONS", "1")
+	conn := f.activate(17, state.Migrator().CurrentDatabase())
+	remote := &conn.ServerDatabaseConnection
+	remote.ContentDbName = f.content.Migrator().CurrentDatabase()
+	remote.ContentDbHost, remote.ContentDbPort = remote.DbHost, remote.DbPort
+	remote.ContentDbUsername, remote.ContentDbPassword = remote.DbUsername, remote.DbPassword
+	f.cache.Set(fmt.Sprintf("active-user-db-connection-%d", f.user.ID), conn, cache.NoExpiration)
+	for _, model := range []models.Modelable{achievementEditorContentModel{}, models.CharacterDatum{}} {
+		db := f.resolver.BoundDatabase(model, f.user, conn)
+		if db == nil {
+			t.Fatal("could not open split test database")
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pool.Close() })
+	}
+	controller := NewAchievementEditorController(f.resolver, auditlog.NewUserEvent(f.resolver, f.cache))
+	e := echo.New()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			c.Set("user", f.user)
+			request.SetAuthorizedConnectionID(c, f.resolver.GetUserConnection(f.user).ServerDatabaseConnectionId)
+			return next(c)
+		}
+	})
+	for _, route := range controller.Routes() {
+		e.Add(route.Method(), "/"+route.Route(), route.Handler(), route.Middlewares()...)
+	}
+	return e
+}
+
+func TestAchievementEditorSplitDatabaseIntegration(t *testing.T) {
+	state := newAchievementEditorTestDatabase(t)
+	t.Setenv("SPIRE_ZONE_COPY_TEST_DSN", os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL"))
+	f := newEditorConnections(t)
+	e := newSplitAchievementTestAPI(t, f, state)
+	call := func(method, path string, data any, want int, out any) {
+		t.Helper()
+		achievementAPICallForConnection(t, e, "17", method, path, data, want, out)
+	}
+	const discovery = "/character-achievement-editor/schema"
+	const definition = "/achievement-editor/definition"
+	const character = "/character-achievement-editor/character/19"
+	var schema achievementEditorSchemaDiagnostics
+	call("GET", discovery, nil, 200, &schema)
+	if schema.Ready || schema.ConnectionID != 17 {
+		t.Fatal("legacy server reported support or wrong connection")
+	}
+	installAchievementTestTables(t, f.content, state)
+	call("GET", discovery+"?refresh=1", nil, 200, &schema)
+	if !schema.Ready || !schema.Content.Ready || !schema.Character.Ready || schema.ConnectionID != 17 {
+		t.Fatalf("split schema rejected: %+v", schema)
+	}
+	graph := validAchievementEditorGraph()
+	graph.Enabled = false
+	var snapshot achievementTestSnapshot
+	call("PUT", definition, echo.Map{"definition": graph, "reason": "Create on content database"}, 201, &snapshot)
+	if snapshot.Revision == "" || snapshot.Definition.ID != 1 {
+		t.Fatal("missing content snapshot")
+	}
+	graph = snapshot.Definition
+	graph.Enabled = true
+	call("PATCH", definition+"/1", echo.Map{"definition": graph, "reason": "Publish approved definition", "expected_version": graph.Version, "expected_revision": snapshot.Revision}, 200, &snapshot)
+	call("PATCH", character+"/progress", echo.Map{
+		"achievement_id": 1, "component_type": 0, "component_id": 100, "expected_version": graph.Version,
+		"expected_current_count": "0", "current_count": 1, "character_confirmation": "Offline", "confirmation": "PROGRESS 1", "reason": "Repair missing progress",
+	}, 200, nil)
+	var page achievementEditorCharacterDetailPage
+	call("GET", character, nil, 200, &page)
+	if len(page.Detail.Progress) != 1 || len(page.Detail.Definitions) != 1 || page.Detail.Definitions[0].StateRevision == "" {
+		t.Fatalf("incorrect split state: %+v", page.Detail)
+	}
+	reset := echo.Map{"achievement_id": 1, "expected_version": graph.Version, "expected_state_revision": page.Detail.Definitions[0].StateRevision,
+		"character_confirmation": "Offline", "confirmation": "RESET 1", "reason": "Reset reviewed progress"}
+	f.activate(18, f.spire.Migrator().CurrentDatabase())
+	call("PATCH", character+"/reset", reset, 409, nil)
+	call("GET", discovery, nil, 409, nil)
+	call("PUT", definition, echo.Map{"definition": graph, "reason": "Wrong server"}, 409, nil)
+	var count int64
+	if err := state.Table("character_achievement_progress").Where("character_id=19 AND achievement_id=1 AND current_count=1").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("stale draft changed character state: count=%d, %v", count, err)
+	}
+	if err := f.spire.Table("spire_user_event_log").Where("server_database_connection_id=17").Count(&count).Error; err != nil || count != 3 {
+		t.Fatalf("expected three bound audits: count=%d, %v", count, err)
+	}
+	if err := f.spire.Table("spire_user_event_log").Where("server_database_connection_id<>17").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("audit went to a different server: count=%d, %v", count, err)
+	}
+}
+
+func TestAchievementResetBlocksLateQueueInsertIntegration(t *testing.T) {
+	db, e := newAchievementEditorTestAPI(t)
+	// Test an initially empty queue, where locking existing records alone
+	// would still permit a new update to be deleted without review.
+	if err := db.Exec("INSERT INTO achievements(id,name,description,enabled) VALUES (1,'Guarded','',1)").Error; err != nil {
+		t.Fatal(err)
+	}
+	var page achievementEditorCharacterDetailPage
+	achievementAPICall(t, e, "GET", "/character-achievement-editor/character/19", nil, 200, &page)
+	if len(page.Detail.Definitions) != 1 {
+		t.Fatal("missing achievement")
+	}
+	req := achievementEditorResetRequest{ExpectedStateRevision: page.Detail.Definitions[0].StateRevision}
+	req.AchievementID = 1
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(2)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	writer, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.ExecContext(ctx, "SET SESSION innodb_lock_wait_timeout=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED").Error; err != nil {
+		t.Fatal(err)
+	}
+	const insert = "INSERT INTO character_achievement_pending_updates (update_id,character_id,source_target_type,source_target_id,operation,achievement_id,status,created_at) VALUES (123,19,1,1,1,1,0,1)"
+	err = achievementEditorWithAdvisoryLock(db, achievementEditorAuthoringLock, 1, func(content *gorm.DB) error {
+		return withCharacterAchievementEditorLock(db, content, 19, "Offline", func(tx, _ *gorm.DB) error {
+			if err := verifyAchievementReset(tx, 19, false, req); err != nil {
+				return err
+			}
+			_, err := writer.ExecContext(ctx, insert)
+			var sqlErr *driver.MySQLError
+			if !errors.As(err, &sqlErr) || sqlErr.Number != 1205 {
+				return fmt.Errorf("late insert should wait on reset, got %v", err)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.ExecContext(ctx, insert); err != nil {
+		t.Fatalf("writer could not proceed after reset: %v", err)
+	}
+}
+
+func TestAchievementRetirementFailureRollsBackDeleteIntegration(t *testing.T) {
+	state := newAchievementEditorTestDatabase(t)
+	t.Setenv("SPIRE_ZONE_COPY_TEST_DSN", os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL"))
+	f := newEditorConnections(t)
+	e := newSplitAchievementTestAPI(t, f, state)
+	installAchievementTestTables(t, f.content, state)
+	graph := validAchievementEditorGraph()
+	graph.Enabled = false
+	var created, retained achievementTestSnapshot
+	const path = "/achievement-editor/definition"
+	const reason = "Retire an obsolete achievement"
+	achievementAPICallForConnection(t, e, "17", "PUT", path, echo.Map{"definition": graph, "reason": reason}, 201, &created)
+	if err := f.spire.Exec("CREATE TRIGGER block_retirement BEFORE INSERT ON spire_achievement_retirements FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='private database diagnostic'").Error; err != nil {
+		t.Fatal(err)
+	}
+	body := echo.Map{"confirmation": "DELETE 1", "expected_revision": created.Revision, "reason": reason}
+	var problem struct{ Error string }
+	achievementAPICallForConnection(t, e, "17", "DELETE", path+"/1", body, 500, &problem)
+	if problem.Error == "" || strings.Contains(problem.Error, "private database diagnostic") {
+		t.Fatalf("leaked storage details: %s", problem.Error)
+	}
+	achievementAPICallForConnection(t, e, "17", "GET", path+"/1", nil, 200, &retained)
+	if created.Revision != retained.Revision {
+		t.Fatal("partial delete after retirement failure")
+	}
+	if err := f.spire.Exec("DROP TRIGGER block_retirement").Error; err != nil {
+		t.Fatal(err)
+	}
+	achievementAPICallForConnection(t, e, "17", "DELETE", path+"/1", body, 200, nil)
+	if err := f.spire.Exec("DELETE FROM spire_user_event_log WHERE server_database_connection_id=17").Error; err != nil {
+		t.Fatal(err)
+	}
+	achievementAPICallForConnection(t, e, "17", "PUT", path, echo.Map{"definition": graph, "reason": reason}, 409, nil)
 }
