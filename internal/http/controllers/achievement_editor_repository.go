@@ -594,6 +594,7 @@ func syncAchievementEditorComponents(tx *gorm.DB, graph achievementEditorGraph, 
 		}
 	}
 
+	sharedComponents := make(map[uint32]bool)
 	for index, component := range componentsToPersist {
 		var sharedCount int64
 		if err := tx.Table("achievement_components").Where("component_id = ? AND achievement_id <> ?", component.ComponentID, graph.ID).
@@ -606,9 +607,14 @@ func syncAchievementEditorComponents(tx *gorm.DB, graph achievementEditorGraph, 
 		var stored struct {
 			RequiredCount uint32 `gorm:"column:required_count"`
 		}
+		sharedComponents[component.ComponentID] = true
 		if err := tx.Table("achievement_associations").Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("component_id = ?", component.ComponentID).Take(&stored).Error; err != nil {
+			Where("component_id = ?", component.ComponentID).Limit(1).Find(&stored).Error; err != nil {
 			return err
+		}
+		// The optional global count has the same default as loadDefinition.
+		if stored.RequiredCount == 0 {
+			stored.RequiredCount = 1
 		}
 		if stored.RequiredCount != component.PresentationCount {
 			return achievementEditorFieldError(
@@ -632,12 +638,14 @@ func syncAchievementEditorComponents(tx *gorm.DB, graph achievementEditorGraph, 
 		if err := tx.Table("achievement_components").Create(componentRow).Error; err != nil {
 			return err
 		}
-		countRow := map[string]interface{}{"component_id": component.ComponentID, "required_count": component.PresentationCount}
-		if err := tx.Table("achievement_associations").Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "component_id"}},
-			DoUpdates: clause.AssignmentColumns([]string{"required_count"}),
-		}).Create(countRow).Error; err != nil {
-			return err
+		if !sharedComponents[component.ComponentID] {
+			countRow := map[string]interface{}{"component_id": component.ComponentID, "required_count": component.PresentationCount}
+			if err := tx.Table("achievement_associations").Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "component_id"}},
+				DoUpdates: clause.AssignmentColumns([]string{"required_count"}),
+			}).Create(countRow).Error; err != nil {
+				return err
+			}
 		}
 		for _, criterion := range component.Criteria {
 			criterionRow := map[string]interface{}{
@@ -758,9 +766,11 @@ func syncAchievementEditorRewards(tx *gorm.DB, graph achievementEditorGraph, req
 			return achievementEditorFieldError(422, fmt.Sprintf("rewards.%d.amount", index), "Reward amount must be a positive unsigned 64-bit integer", nil)
 		}
 		var rewardID string
-		_, persistedReward := existingRewards[reward.RewardID]
+		persisted, persistedReward := existingRewards[reward.RewardID]
 		if reward.RewardID == "" || !persistedReward {
 			rewardID, err = achievementEditorInsertReward(tx, reward)
+		} else if achievementEditorRewardCatalogEqual(persisted, reward) {
+			rewardID = reward.RewardID
 		} else {
 			rewardID = reward.RewardID
 			err = tx.Table("rewards").Where("reward_id = ?", rewardID).Updates(map[string]interface{}{

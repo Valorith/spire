@@ -601,6 +601,44 @@ test.describe('Achievement Editor', () => {
     await expect(page.getByTestId('achievement-tab-validation')).toContainText('No client-side blockers');
   });
 
+  test('preserves option order independently and flags order-only policy changes', async ({ page }) => {
+    const mapped = clone(definition);
+    mapped.reward_set = {
+      reward_set_id: 700, title: 'Choices', enabled: true, source_enabled: true,
+      options: [{ option_id: 1, sequence: 1, label: 'Choice', common_to_all: false, flags: 0, enabled: true }],
+      mappings: [{ option_id: 1, sequence: 42, reward_id: '5000' }],
+    };
+    const state: AchievementMockState = { definitionOverride: mapped };
+    await gotoAchievementEditor(page, state);
+    await openDefinition(page);
+    await page.locator('#achievement-name').fill('Revised display name');
+    await page.locator('#achievement-audit-reason').fill('Correct the achievement display name.');
+    await page.getByTestId('achievement-save').click();
+    await expect.poll(() => state.savePayload?.definition?.reward_set?.mappings[0].sequence).toBe(42);
+    expect(state.savePayload.definition.rewards[0].sequence).toBe(1);
+
+    await selectGraphTab(page, 'Rewards');
+    await expect(page.locator('#achievement-reward-sequence-0')).toHaveValue('42');
+    await page.locator('#achievement-reward-sequence-0').fill('7');
+    await selectGraphTab(page, 'Validation');
+    await expect(page.getByTestId('achievement-tab-validation')).toContainText('Increment the definition version');
+    await selectGraphTab(page, 'General');
+    await page.locator('#achievement-version').fill('3');
+    await page.locator('#achievement-audit-reason').fill('Deliver the option grants in the reviewed order.');
+    await page.getByTestId('achievement-save').click();
+    await expect.poll(() => state.savePayload.definition.reward_set.mappings[0].sequence).toBe(7);
+    expect(state.savePayload.definition.rewards[0].sequence).toBe(1);
+  });
+
+  test('changing only automatic reward order requires a version bump', async ({ page }) => {
+    await gotoAchievementEditor(page);
+    await openDefinition(page);
+    await selectGraphTab(page, 'Rewards');
+    await page.locator('#achievement-reward-sequence-0').fill('2');
+    await selectGraphTab(page, 'Validation');
+    await expect(page.getByTestId('achievement-tab-validation')).toContainText('Increment the definition version');
+  });
+
   test('protects shared reward catalog fields while leaving this source link editable', async ({ page }) => {
     const shared = clone(definition);
     shared.reward_set = {
@@ -613,7 +651,8 @@ test.describe('Achievement Editor', () => {
       options: [{ option_id: 1, sequence: 1, label: 'Choice', common_to_all: false, flags: 0, enabled: true }],
       mappings: [{ option_id: 1, sequence: 1, reward_id: '5000' }],
     };
-    await gotoAchievementEditor(page, { definitionOverride: shared });
+    const state: AchievementMockState = { definitionOverride: shared };
+    await gotoAchievementEditor(page, state);
     await openDefinition(page);
     await selectGraphTab(page, 'Rewards');
 
@@ -629,6 +668,15 @@ test.describe('Achievement Editor', () => {
     const setToggle = rewards.locator('.achievement-checkbox-field').filter({ hasText: 'Set enabled' }).locator('input[type="checkbox"]');
     await expect(sourceToggle).toBeEnabled();
     await expect(setToggle).toBeDisabled();
+    await sourceToggle.locator('..').locator('label.eq-checkbox-label').click();
+    await expect(sourceToggle).not.toBeChecked();
+    await selectGraphTab(page, 'General');
+    await page.locator('#achievement-version').fill('3');
+    await page.locator('#achievement-audit-reason').fill('Retire this source while keeping the shared catalog.');
+    await page.getByTestId('achievement-save').click();
+    await expect.poll(() => state.savePayload?.definition?.reward_set?.source_enabled).toBe(false);
+    expect(state.savePayload.definition.reward_set.enabled).toBe(true);
+    expect(state.savePayload.definition.rewards[0].enabled).toBe(true);
   });
 
   test('sends the selected reward-content catalog filter to the bounded directory query', async ({ page }) => {

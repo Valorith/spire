@@ -57,6 +57,7 @@ type achievementEditorValidationContext struct {
 	ExistingOrphanCriterionIDs      map[string]map[string]struct{}
 	ExistingRewardIDs               map[string]struct{}
 	ExistingRewardSetID             *uint32
+	ExistingRewardSetShared         bool
 	ExistingRewardOptionIDs         map[uint32]struct{}
 	KnownNPCTypeIDs                 map[uint32]struct{}
 	KnownNPCRaceIDs                 map[uint32]struct{}
@@ -903,7 +904,9 @@ func validateAchievementEditorRewardSet(graph achievementEditorGraph, context ac
 			result.warn(path+".sequence", "Another reward in this option uses the same grant order; reward ID breaks the tie.")
 		}
 		mappingSequences[mapping.OptionID][mapping.Sequence] = struct{}{}
-		if rewardEnabled[rewardID] {
+		// A shared set can be retired for just this achievement. Its grants
+		// must remain enabled for the other sources. Only trust database facts.
+		if rewardEnabled[rewardID] && !(context.ExistingRewardSetShared && !set.SourceEnabled) {
 			enabledGrants[mapping.OptionID]++
 			if enabled, found := optionEnabled[mapping.OptionID]; found && !enabled {
 				if graph.Enabled {

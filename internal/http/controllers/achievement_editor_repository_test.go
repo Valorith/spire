@@ -46,6 +46,10 @@ func TestAchievementEditorRepositoryDTOsIgnoreManuallyHydratedRelations(t *testi
 		if relations := statement.Schema.Relationships.Relations; len(relations) != 0 {
 			t.Fatalf("reward-set DTO unexpectedly discovered GORM relationships: %+v", relations)
 		}
+		field := statement.Schema.LookUpField("source_count")
+		if field == nil || !field.Readable || field.Creatable || field.Updatable {
+			t.Fatalf("source_count must be a read-only projection: %+v", field)
+		}
 	})
 }
 

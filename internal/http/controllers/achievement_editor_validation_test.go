@@ -772,6 +772,32 @@ func TestValidateAchievementEditorGraphBlocksSuppressedRewardWithoutDeliveryPath
 	}
 }
 
+func TestAchievementEditorCanRetireOnlyItsOwnSharedSourceLink(t *testing.T) {
+	graph := validAchievementEditorGraph()
+	graph.Rewards = []achievementEditorReward{{RewardID: "600", Sequence: 1, RewardType: 2, Amount: "1", Enabled: true}}
+	graph.RewardSet = &achievementEditorRewardSet{
+		RewardSetID: 50, Enabled: true, Shared: true, SourceCount: 2,
+		Options:  []achievementEditorRewardOption{{OptionID: 1, Sequence: 1, Enabled: true}},
+		Mappings: []achievementEditorRewardMapping{{OptionID: 1, RewardID: "600", Sequence: 2}},
+	}
+	context := validAchievementEditorContext()
+	context.ExistingAchievementID = &graph.ID
+	context.ExistingRewardSetID = &graph.RewardSet.RewardSetID
+	context.ExistingRewardIDs["600"] = struct{}{}
+	context.ExistingRewardOptionIDs[1] = struct{}{}
+	// The browser's shared flag alone must never waive delivery validation.
+	result := validateAchievementEditorGraph(graph, context)
+	assertAchievementFinding(t, result, "reward_id", "excluded from automatic delivery")
+	context.ExistingRewardSetShared = true
+	if result := validateAchievementEditorGraph(graph, context); !result.Valid() {
+		t.Fatalf("could not retire the achievement's link: %+v", result.Findings)
+	}
+	graph.RewardSet.SourceEnabled = true
+	graph.RewardSet.Enabled = false
+	result = validateAchievementEditorGraph(graph, context)
+	assertAchievementFinding(t, result, "reward_id", "excluded from automatic delivery")
+}
+
 func TestValidateAchievementEditorRewardsAcceptTransactionalLocalReferences(t *testing.T) {
 	graph := validAchievementEditorGraph()
 	graph.Rewards = []achievementEditorReward{{Sequence: 1, RewardType: 2, Amount: "1", Enabled: true}}

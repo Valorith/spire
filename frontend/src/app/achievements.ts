@@ -443,13 +443,7 @@ export function normalizeDefinition (raw: any): any {
     })),
     mappings: (source.reward_set.mappings || []).map((mapping: any) => ({
       option_id: numberValue(mapping.option_id),
-      sequence: (() => {
-        const token = stringValue(mapping.reward_id)
-        const reward = token.charAt(0) === '@'
-          ? (source.rewards || [])[Number(token.slice(1))]
-          : (source.rewards || []).find((row: any) => stringValue(row.reward_id) === token)
-        return numberValue(reward && reward.sequence, numberValue(mapping.sequence))
-      })(),
+      sequence: numberValue(mapping.sequence),
       reward_id: stringValue(mapping.reward_id)
     }))
     }
@@ -595,7 +589,7 @@ export function validateDefinition (raw: any, metadata: any = FALLBACK_METADATA)
   graph.rewards.forEach((reward: any, index: number) => {
     const path = 'rewards.' + index
     if (String(reward.reward_id).trim() !== '' && (!validUnsignedDecimal(reward.reward_id) || !decimalFitsUint32(reward.reward_id))) addIssue(issues, path + '.reward_id', 'Persisted reward ID must be a positive unsigned 32-bit decimal string.')
-    if (!Number.isInteger(reward.sequence) || reward.sequence < 0) addIssue(issues, path + '.sequence', 'Reward sequence must be a non-negative integer.')
+    if (!Number.isInteger(reward.sequence) || reward.sequence < 0 || reward.sequence > 4294967295) addIssue(issues, path + '.sequence', 'Reward sequence must fit an unsigned 32-bit integer.')
     if (reward.reward_type < 0 || reward.reward_type > 5) addIssue(issues, path + '.reward_type', 'Reward type must be supported.')
     const amountValid = validUnsignedDecimal(reward.amount)
     if (!amountValid) addIssue(issues, path + '.amount', 'Reward amount must be a positive unsigned BIGINT value.')
@@ -623,6 +617,7 @@ export function validateDefinition (raw: any, metadata: any = FALLBACK_METADATA)
     duplicateValues(set.mappings, row => String(row.reward_id)).forEach(id => addIssue(issues, 'reward_set.mappings', 'Reward ' + id + ' is mapped to more than one option.'))
     duplicateValues(set.mappings, row => String(row.option_id) + ':' + String(row.sequence)).forEach(key => addIssue(issues, 'reward_set.mappings', 'Multiple grants use option/order ' + key + '; reward ID breaks the tie.', 'warning'))
     set.mappings.forEach((mapping: any, mappingIndex: number) => {
+      if (!Number.isInteger(mapping.sequence) || mapping.sequence < 0 || mapping.sequence > 4294967295) addIssue(issues, 'reward_set.mappings.' + mappingIndex, 'Option grant order must fit an unsigned 32-bit integer.')
       if (!optionIDs.includes(String(mapping.option_id))) addIssue(issues, 'reward_set.mappings', 'A mapping references missing option ' + mapping.option_id + '.')
       if (!rewardIDs.includes(String(mapping.reward_id))) addIssue(issues, 'reward_set.mappings', 'A mapping references missing reward ' + mapping.reward_id + '.')
       const option = set.options.find((row: any) => String(row.option_id) === String(mapping.option_id))
@@ -630,7 +625,8 @@ export function validateDefinition (raw: any, metadata: any = FALLBACK_METADATA)
       const reward = token.charAt(0) === '@'
         ? graph.rewards[Number(token.slice(1))]
         : graph.rewards.find((row: any) => String(row.reward_id) === token)
-      if (graph.enabled && reward && reward.enabled && (!set.source_enabled || !set.enabled || !option || !option.enabled)) {
+      const retiredSharedLink = set.shared && !set.source_enabled
+      if (graph.enabled && reward && reward.enabled && !retiredSharedLink && (!set.source_enabled || !set.enabled || !option || !option.enabled)) {
         addIssue(issues, 'reward_set.mappings.' + mappingIndex, 'This enabled reward is excluded from automatic delivery by its mapping, but its source link, selectable set, or option is disabled. Enable the reachable path, disable the reward, or remove the mapping.')
       }
     })
@@ -711,6 +707,7 @@ export function runtimePolicySnapshot (raw: any): string {
   })).sort(runtimeSort)
   const rewards = graph.rewards.filter((reward: any) => reward.enabled).map((reward: any) => ({
     reward_id: rewardIdentity(reward),
+    sequence: reward.sequence,
     reward_type: reward.reward_type,
     reward_data_id: reward.reward_data_id,
     amount: reward.amount
@@ -718,6 +715,7 @@ export function runtimePolicySnapshot (raw: any): string {
   const mappedRewards = graph.reward_set
     ? graph.reward_set.mappings.filter((mapping: any) => enabledRewardTokens.has(String(mapping.reward_id))).map((mapping: any) => ({
       option_id: mapping.option_id,
+      sequence: mapping.sequence,
       reward_id: canonicalRewardIDs.get(String(mapping.reward_id))
     })).sort(runtimeSort)
     : []
@@ -735,10 +733,7 @@ export function runtimePolicySnapshot (raw: any): string {
           common_to_all: option.common_to_all,
           flags: option.flags
         })).sort(runtimeSort),
-        mappings: graph.reward_set.mappings.filter((mapping: any) => enabledOptionIDs.has(Number(mapping.option_id)) && enabledRewardTokens.has(String(mapping.reward_id))).map((mapping: any) => ({
-          option_id: mapping.option_id,
-          reward_id: canonicalRewardIDs.get(String(mapping.reward_id))
-        })).sort(runtimeSort)
+        mappings: mappedRewards.filter((mapping: any) => enabledOptionIDs.has(Number(mapping.option_id)))
       }
       : null
   })

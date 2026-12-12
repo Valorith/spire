@@ -449,6 +449,9 @@ func buildAchievementEditorValidationContext(db *gorm.DB, graph achievementEdito
 		}
 	}
 	for _, row := range countRows {
+		if row.RequiredCount == 0 {
+			row.RequiredCount = 1
+		}
 		context.GlobalComponentCounts[row.ComponentID] = row.RequiredCount
 	}
 	componentRows := make([]struct {
@@ -517,13 +520,14 @@ func buildAchievementEditorValidationContext(db *gorm.DB, graph achievementEdito
 				}
 			}
 		}
-		var set struct {
-			RewardSetID uint32 `gorm:"column:reward_set_id"`
-		}
-		result := db.Table("reward_sources").Select("reward_set_id").
-			Where("source_type = ? AND source_id = ?", achievementEditorRewardSourceType, graph.ID).Take(&set)
+		var set achievementEditorRewardSet
+		result := db.Table("reward_sources source").
+			Select(`source.reward_set_id,
+				(SELECT COUNT(*) FROM reward_sources usage_source WHERE usage_source.reward_set_id = source.reward_set_id) AS source_count`).
+			Where("source.source_type = ? AND source.source_id = ?", achievementEditorRewardSourceType, graph.ID).Take(&set)
 		if result.Error == nil {
 			context.ExistingRewardSetID = &set.RewardSetID
+			context.ExistingRewardSetShared = set.SourceCount > 1
 			var selectableIDs []string
 			if err := db.Table("reward_option_entries").Where("reward_set_id = ?", set.RewardSetID).
 				Pluck("reward_id", &selectableIDs).Error; err != nil {

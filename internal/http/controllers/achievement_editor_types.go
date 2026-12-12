@@ -104,7 +104,7 @@ type achievementEditorRewardSet struct {
 	Enabled       bool                             `json:"enabled"`
 	SourceEnabled bool                             `json:"source_enabled"`
 	Shared        bool                             `json:"shared,omitempty" gorm:"-"`
-	SourceCount   int64                            `json:"source_count,omitempty" gorm:"-"`
+	SourceCount   int64                            `json:"source_count,omitempty" gorm:"->;column:source_count"`
 	Options       []achievementEditorRewardOption  `json:"options" gorm:"-"`
 	Mappings      []achievementEditorRewardMapping `json:"mappings" gorm:"-"`
 }
