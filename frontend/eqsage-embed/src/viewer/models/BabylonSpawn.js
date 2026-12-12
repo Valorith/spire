@@ -1420,7 +1420,7 @@ export class BabylonSpawn {
     const entries = Array.isArray(this.spawnEntry.spawnentries)
       ? this.spawnEntry.spawnentries
       : [];
-    const entry = entries[0];
+    const entry = entries.find((candidate) => candidate?.npc_type);
     if (!entry?.npc_type) {
       return ['No Associated Spawns'];
     }

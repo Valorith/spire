@@ -1335,7 +1335,46 @@ test.describe('Sage preview UI', () => {
     await expect(doorY).toHaveValue('11')
     await expect(doorZ).toHaveValue('12')
 
-    await updateDoorField(doorX, '-25.375', createdDoor.id)
+    // Reopen the drawer while the previous edit is still in flight.
+    const doorUrl = `**/api/v1/door/${createdDoor.id}`
+    let releaseFirst!: () => void
+    const holdFirst = new Promise<void>(resolve => { releaseFirst = resolve })
+    await page.route(doorUrl, async route => {
+      await holdFirst
+      await route.continue()
+    }, { times: 1 })
+    const firstRequest = page.waitForRequest(doorUrl)
+    await doorX.fill('10')
+    await doorX.press('Tab')
+    await firstRequest
+    const savedXs: number[] = []
+    const recordSave = (response: import('@playwright/test').Response) => {
+      if (response.url().endsWith(`/api/v1/door/${createdDoor.id}`) &&
+          response.request().method() === 'PATCH') {
+        savedXs.push(response.request().postDataJSON().pos_x)
+      }
+    }
+    page.on('response', recordSave)
+    try {
+      const doorsButton = page.getByText('Doors', { exact: true })
+      await doorsButton.click()
+      await expect(doorX).toHaveCount(0)
+      await doorsButton.click()
+      await expect(doorX).toBeVisible()
+      await selectDoorFromScene(createdDoor.id)
+      await expect(doorX).toHaveValue('10')
+      await doorX.fill('-25.375')
+      await doorX.press('Tab')
+      await expect.poll(() => readDoorSceneState(page, createdDoor.id)).toMatchObject({
+        reference: { pos_x: -25.375 },
+      })
+    } finally {
+      releaseFirst()
+    }
+    await expect.poll(() => savedXs.length).toBe(2)
+    page.off('response', recordSave)
+    expect(savedXs).toEqual([10, -25.375])
+    await expect(doorX).toHaveValue('-25.375')
     await updateDoorField(doorY, '35', createdDoor.id)
     await updateDoorField(doorZ, '45.125', createdDoor.id)
     await updateDoorField(doorHeading, '128', createdDoor.id)
@@ -1369,6 +1408,9 @@ test.describe('Sage preview UI', () => {
     )
     await page.getByRole('button', { name: /Move\/Rotate\/Scale/ }).click()
     await expect(page.locator('.raycast-tooltip')).toBeVisible()
+    await expect(doorX).toBeDisabled()
+    await expect(doorHeading).toBeDisabled()
+    await expect(doorSize).toBeDisabled()
     await page.evaluate((id) => {
       const controller = (window as any).gameController.ZoneController
       const mesh = controller.doorNode.getChildren().find(
@@ -1403,6 +1445,7 @@ test.describe('Sage preview UI', () => {
       mesh.scaling.setAll(3)
     }, createdDoor.id)
     await page.keyboard.press('Escape')
+    await expect(doorX).toBeEnabled()
     await expect.poll(() => readDoorSceneState(page, createdDoor.id)).toMatchObject({
       position        : { x: 40, y: 50, z: 30 },
       worldPosition   : { x: 40, y: 50, z: 30 },
@@ -1609,6 +1652,10 @@ test.describe('Sage preview UI', () => {
       // Exercise the loaded spawn implementation without mutating a live NPC.
       const visual = Object.values((window as any).gameController.SpawnController.spawns)[0]
       const spawn = Object.create(Object.getPrototypeOf(visual))
+      spawn.spawnEntry = { spawnentries: [
+        { chance: 75, npc_type: null },
+        { chance: 25, npc_type: { name: 'Guard_Test', level: 12 } },
+      ] }
       const head = { name: 'head', rotationQuaternion: { x: 0, y: 0, z: 0, w: 1 } }
       spawn.rootNode = { metadata: {} }
       spawn.animationGroups = [{
@@ -1624,6 +1671,7 @@ test.describe('Sage preview UI', () => {
       }
       spawn.applyAnimationBoundsFallback()
       return {
+        nameplate: spawn.getNameplateLines(),
         rotation: head.rotationQuaternion,
         safe: spawn.animationBoundsFallbackSafe,
         reportedSafe: spawn.rootNode.metadata.animationBoundsFallbackSafe,
@@ -1634,6 +1682,7 @@ test.describe('Sage preview UI', () => {
       }
     })
     expect(rejectedPose).toEqual({
+      nameplate: ['Guard Test - Level 12 - 25% Chance'],
       rotation: { x: 0, y: 0, z: 0, w: 1 },
       safe: false, reportedSafe: false, neutral: false, applied: false, targets: 0, delta: 0,
     })

@@ -47,6 +47,13 @@ function getRandomNumber(min, max) {
 const getDoorController = () =>
   window.gameController?.ZoneController ?? gameController.ZoneController;
 
+// The scene outlives the drawer. Keep writes ordered across drawer remounts
+// and only let the newest edit for each mesh change its live transform.
+const savesByDoorNode = new WeakMap();
+const latestSaveByMesh = new WeakMap();
+const waitForDoorSaves = (node) =>
+  (savesByDoorNode.get(node) ?? Promise.resolve()).catch(() => undefined);
+
 const DoorField = ({ mesh, field, label, disabled, onSave, ...props }) => {
   const [draft, setDraft] = useState(null);
   const current = mesh?.dataReference?.[field] ??
@@ -98,8 +105,6 @@ export const DoorsDrawer = ({ selectedObject }) => {
   const editing = useRef(false);
   const doorsRef = useRef([]);
   const missingModelsRef = useRef([]);
-  const persistQueueRef = useRef(Promise.resolve());
-  const latestSave = useRef(new WeakMap());
   const canTransformDoors = typeof getDoorController()?.editMesh === 'function';
   const availableModelSet = useMemo(
     () => new Set(availableModels.map((model) => model.toLowerCase())),
@@ -175,16 +180,17 @@ export const DoorsDrawer = ({ selectedObject }) => {
 
   const persistDoor = useCallback(
     (mesh = selectedMesh) => {
-      if (!mesh?.dataReference?.id || !selectedZone) {
+      const doorNode = getDoorController()?.doorNode;
+      if (!mesh?.dataReference?.id || !selectedZone || !doorNode ||
+          mesh.isDisposed() || mesh.parent !== doorNode) {
         return Promise.resolve(null);
       }
 
       const payload = stripDoorEditorFields(
         toDoorPayload(mesh.dataReference, selectedZone, mesh)
       );
-      latestSave.current.set(mesh, payload);
-      const queued = persistQueueRef.current
-        .catch(() => undefined)
+      latestSaveByMesh.set(mesh, payload);
+      const queued = waitForDoorSaves(doorNode)
         .then(async () => {
           const doorsApi = createDoorApi();
           let response;
@@ -192,8 +198,10 @@ export const DoorsDrawer = ({ selectedObject }) => {
             response = await doorsApi.updateDoor({ id: payload.id, door: payload });
           } catch (error) {
             const saved = doorsRef.current.find((door) => door.id === payload.id);
-            if (saved && latestSave.current.get(mesh) === payload && !mesh.isDisposed()) {
+            if (saved && latestSaveByMesh.get(mesh) === payload && !mesh.isDisposed() &&
+                mesh.parent === getDoorController()?.doorNode) {
               applyDoorPlacement(mesh, saved);
+              setDoors([...doorsRef.current]);
               forceRender({});
             }
             throw error;
@@ -203,7 +211,7 @@ export const DoorsDrawer = ({ selectedObject }) => {
           if (mesh.isDisposed() || mesh.parent !== getDoorController()?.doorNode) {
             return updatedDoor;
           }
-          if (latestSave.current.get(mesh) === payload) {
+          if (latestSaveByMesh.get(mesh) === payload) {
             applyDoorPlacement(mesh, updatedDoor);
             forceRender({});
           }
@@ -211,12 +219,12 @@ export const DoorsDrawer = ({ selectedObject }) => {
           const saved = doorsRef.current.find((door) => door.id === payload.id);
           if (saved) Object.assign(saved, updatedDoor);
           setDoors([...doorsRef.current]);
-          if (latestSave.current.get(mesh) === payload) {
+          if (latestSaveByMesh.get(mesh) === payload) {
             refreshDoorStats(doorsRef.current);
           }
           return updatedDoor;
         });
-      persistQueueRef.current = queued;
+      savesByDoorNode.set(doorNode, queued);
       return queued;
     },
     [
@@ -235,19 +243,22 @@ export const DoorsDrawer = ({ selectedObject }) => {
       return;
     }
     editing.current = true;
+    setMutationPending(true);
     // Clicking Move blurs a numeric field first. Finish that save (or its
     // rollback) before the gizmo captures the transform for Escape.
-    await persistQueueRef.current.catch(() => undefined);
-    if (!editing.current || selectedMesh.isDisposed() || selectedMesh.parent !== controller.doorNode) {
+    await waitForDoorSaves(controller.doorNode);
+    if (!editing.current || !controller.scene || !controller.canvas ||
+        selectedMesh.isDisposed() || selectedMesh.parent !== controller.doorNode) {
       editing.current = false;
+      setMutationPending(false);
       return;
     }
     controller.editMesh(selectedMesh, (commit) => {
       editing.current = false;
       if (!commit) {
+        setMutationPending(false);
         return;
       }
-      setMutationPending(true);
       persistDoor(selectedMesh)
         .then(() => openAlert(`Updated ${selectedMesh.name}`))
         .catch((e) => {
@@ -284,7 +295,7 @@ export const DoorsDrawer = ({ selectedObject }) => {
 
     setMutationPending(true);
     try {
-      await persistQueueRef.current.catch(() => undefined);
+      await waitForDoorSaves(mesh.parent);
       await createDoorApi().deleteDoor({ id: mesh.dataReference.id });
       await loadDoors(true);
       setSelectedMesh(null);
@@ -460,6 +471,7 @@ export const DoorsDrawer = ({ selectedObject }) => {
 
       setMutationPending(true);
       try {
+        await waitForDoorSaves(controller.doorNode);
         const response = await createDoorApi().createDoor({ door: payload });
         const createdDoor = Array.isArray(response?.data)
           ? response.data[0]
@@ -511,6 +523,7 @@ export const DoorsDrawer = ({ selectedObject }) => {
   const optionIdx = modelOptions.findIndex((option) => option.model === selectedModel);
 
   const saveFieldEdit = useCallback((field, value) => {
+    if (editing.current || mutationPending) return;
     const door = { ...selectedMesh.dataReference, [field]: value };
     if (field === 'size') door.size = Math.max(1, Math.min(65535, Math.round(value)));
     if (field === 'incline') door.incline = Math.round(value);
@@ -520,7 +533,7 @@ export const DoorsDrawer = ({ selectedObject }) => {
       console.warn('Error saving door edits', e);
       openAlert('Error saving door edits', 'warning');
     });
-  }, [persistDoor, openAlert, selectedMesh]);
+  }, [persistDoor, openAlert, selectedMesh, mutationPending]);
 
   return (
     <Stack direction="column" sx={{ height: '90%' }}>
