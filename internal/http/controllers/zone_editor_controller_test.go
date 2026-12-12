@@ -324,6 +324,9 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sql := range []string{
+		// The content pool is pinned to one session. Omitting the zero
+		// connection_id on insert must fail even on permissive servers.
+		"SET SESSION sql_mode='STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION'",
 		"CREATE TABLE grid (id INT, zoneid INT, PRIMARY KEY(id,zoneid)) ENGINE=InnoDB",
 		"CREATE TABLE grid_entries (gridid INT, zoneid INT, number INT, PRIMARY KEY(gridid,zoneid,number)) ENGINE=InnoDB",
 		"INSERT INTO grid VALUES (1,36),(1,37)",
@@ -561,9 +564,19 @@ func TestZoneEditorIntegration(t *testing.T) {
 	patch("/zone_point/51", echo.Map{"zone": "gone"}, echo.Map{"zone": "other"}, 409, nil)
 	check("SELECT COUNT(*) FROM zone_points WHERE id=51 AND zone='befallen' AND number=77", 1)
 
-	// A failure in the last statement must undo even the generated IDs' rows.
 	spawn := echo.Map{"zone": "befallen", "x": 17, "y": 8, "z": -2, "respawntime": 1200}
 	create := echo.Map{"spawn": spawn, "npc_id": 47, "name": "group-a"}
+	// A zone may disappear between opening the editor and placing an NPC.
+	exec("DELETE FROM zone WHERE id=1")
+	post("/spawn_2", create, 409, nil)
+	exec("INSERT INTO zone(id,zoneidnumber,short_name,version) VALUES (3,36,'befallen',2)")
+	post("/spawn_2", create, 409, nil)
+	check("SELECT COUNT(*) FROM spawngroup", 0)
+	check("SELECT COUNT(*) FROM spawn2", 0)
+	check("SELECT COUNT(*) FROM spawnentry", 0)
+	exec("DELETE FROM zone WHERE id=3")
+	exec("INSERT INTO zone(id,zoneidnumber,short_name) VALUES (1,36,'befallen')")
+	// A failure in the last statement must undo even the generated IDs' rows.
 	exec("CREATE TRIGGER fail_entry BEFORE INSERT ON spawnentry FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cannot insert entry'")
 	post("/spawn_2", create, 500, nil)
 	check("SELECT COUNT(*) FROM spawn2", 0)

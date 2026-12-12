@@ -23,9 +23,19 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 		return zoneEdit{}, errors.New("Invalid spawn")
 	}
 	return zoneEdit{
-		resources: []string{"spawngroup", "spawn_2", "spawnentry"}, readOnly: []string{"npc_type"},
+		resources: []string{"spawngroup", "spawn_2", "spawnentry"}, readOnly: []string{"zone", "npc_type"},
 		description: fmt.Sprintf("Created spawn for NPC %d in %s, group %s", in.NPCID, in.Spawn.Zone.String, in.Name),
 		apply: func(tx *gorm.DB) (any, error) {
+			// A shared spawn (-1) needs any version. Otherwise protect the
+			// selected version against a rename or delete until commit.
+			var zoneID int
+			if err := tx.Raw("SELECT id FROM zone WHERE short_name=? AND (version=? OR ?=-1) ORDER BY id LIMIT 1 LOCK IN SHARE MODE",
+				in.Spawn.Zone.String, in.Spawn.Version, in.Spawn.Version).Scan(&zoneID).Error; err != nil {
+				return nil, err
+			}
+			if zoneID == 0 {
+				return nil, operationalEditorConflict("Zone no longer exists. Reload the zone.")
+			}
 			if err := requireNPC(tx, in.NPCID); err != nil {
 				return nil, err
 			}

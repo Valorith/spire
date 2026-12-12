@@ -299,6 +299,105 @@ func TestZoneEditorPathCRUDReplacement(t *testing.T) {
 	}
 }
 
+func TestZoneEditorPathCRUDSelectedFields(t *testing.T) {
+	db, spire := zoneTestDatabase(t), zoneTestDatabase(t)
+	seedEditorPath(t, db, spire)
+	e := gridCRUDServer(db, spire)
+	const path = "/grid_entry/1?zoneid=36"
+	const entry = "/crud/grid_entry/1?zoneid=36&number=1&select="
+	before := getSnapshot(t, e, path)
+	change := before.Points[0]
+	change.X, change.Y = 9, 99
+	pathRequest(t, e, http.MethodPatch, entry+"x", change, 200)
+	want := before.Points[0]
+	want.X = 9
+	first := getSnapshot(t, e, path)
+	if !reflect.DeepEqual(first.Points, []models.GridEntry{want}) || first.Revision != before.Revision || db.Migrator().HasTable(&database.SagePathRevision{}) {
+		t.Fatalf("select=x changed other fields or provisioned revision storage: %+v", first)
+	}
+	change.Number, change.X = 4, 33
+	pathRequest(t, e, http.MethodPatch, entry+"number.x", change, 200)
+	want.Number, want.X = 4, 33
+	after := getSnapshot(t, e, path)
+	if !reflect.DeepEqual(after.Points, []models.GridEntry{want}) || after.Revision == before.Revision {
+		t.Fatalf("selected renumber changed other fields or kept the old revision: %+v", after)
+	}
+}
+
+func TestZoneEditorPathCRUDMixedRenumber(t *testing.T) {
+	db := zoneTestDatabase(t)
+	seedEditorPath(t, db, db)
+	if err := db.Exec("UPDATE grid_entries SET number=2 WHERE gridid=1 AND zoneid=37").Error; err != nil {
+		t.Fatal(err)
+	}
+	e := gridCRUDServer(db, db)
+	const path = "/grid_entry/1?zoneid=36"
+	const other = "/grid_entry/1?zoneid=37"
+	before, unchanged := getSnapshot(t, e, path), getSnapshot(t, e, other)
+	resolver := database.NewResolver(database.NewConnections(db, db, nil), nil, nil, nil)
+	query := db.Model(&models.GridEntry{}).Select("*").Where("gridid=?", 1).Order("number")
+	if err := resolver.UpdateGridEntries(query, map[string]any{"number": 2}); err != nil {
+		t.Fatal(err)
+	}
+	after := getSnapshot(t, e, path)
+	if len(after.Points) != 1 || after.Points[0].Number != 2 || after.Revision == before.Revision || !reflect.DeepEqual(getSnapshot(t, e, other), unchanged) {
+		t.Fatalf("mixed renumber did not update just the changed path: %+v", after)
+	}
+}
+
+func TestZoneEditorPathCRUDLargeMove(t *testing.T) {
+	db := zoneTestDatabase(t)
+	seedEditorPath(t, db, db)
+	// Three placeholders per composite key would exceed the prepared
+	// statement limit. Keep one more matching row outside the requested page.
+	const size = 22000
+	for offset := 1; offset <= size; offset *= 2 {
+		if err := db.Exec("INSERT INTO grid_entries(gridid,zoneid,number) SELECT gridid,zoneid,number+? FROM grid_entries WHERE gridid=1 AND zoneid=36 AND number<=?", offset, size+1-offset).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolver := database.NewResolver(database.NewConnections(db, db, nil), nil, nil, nil)
+	move := func() error {
+		query := db.Model(&models.GridEntry{}).Where("gridid=? AND zoneid=?", 1, 36).Order("number").Limit(size)
+		return resolver.UpdateGridEntries(query, map[string]any{"gridid": 2})
+	}
+	count := func(id int, want int64) {
+		t.Helper()
+		var n int64
+		if err := db.Model(&models.GridEntry{}).Where("gridid=? AND zoneid=36", id).Count(&n).Error; err != nil || n != want {
+			t.Fatalf("grid %d has %d rows, want %d: %v", id, n, want, err)
+		}
+	}
+	// A duplicate at the end must roll back every preceding batch.
+	if err := db.Exec("UPDATE grid_entries SET number=? WHERE zoneid=36 AND gridid=2", size).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := move(); err == nil {
+		t.Fatal("accepted a duplicate destination key")
+	}
+	count(1, size+1)
+	count(2, 1)
+	var revisions []database.SagePathRevision
+	if err := db.Find(&revisions).Error; err != nil || len(revisions) != 0 {
+		t.Fatalf("revisions advanced on rollback: %+v %v", revisions, err)
+	}
+	if err := db.Exec("DELETE FROM grid_entries WHERE zoneid=36 AND gridid=2").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := move(); err != nil {
+		t.Fatal(err)
+	}
+	count(1, 1)
+	count(2, size)
+	var remaining int
+	if err := db.Raw("SELECT number FROM grid_entries WHERE gridid=1 AND zoneid=36").Row().Scan(&remaining); err != nil || remaining != size+1 {
+		t.Fatalf("wrong waypoint left behind: %d, %v", remaining, err)
+	}
+	if err := db.Order("grid_id").Find(&revisions).Error; err != nil || len(revisions) != 2 || revisions[0].GridID != 1 || revisions[1].GridID != 2 {
+		t.Fatalf("missing path revisions: %+v %v", revisions, err)
+	}
+}
+
 func TestZoneEditorPathCRUDMovesAndFilteredDelete(t *testing.T) {
 	db, spire := zoneTestDatabase(t), zoneTestDatabase(t)
 	seedEditorPath(t, db, spire)
@@ -343,6 +442,15 @@ func TestZoneEditorPathCRUDMovesAndFilteredDelete(t *testing.T) {
 }
 
 func TestZoneEditorPathCRUDRechecksFilteredDelete(t *testing.T) {
+	checkFilteredWaypointEdit(t, http.MethodDelete)
+}
+
+func TestZoneEditorPathCRUDRechecksFilteredUpdate(t *testing.T) {
+	checkFilteredWaypointEdit(t, http.MethodPatch)
+}
+
+func checkFilteredWaypointEdit(t *testing.T, method string) {
+	t.Helper()
 	db := zoneTestDatabase(t)
 	seedEditorPath(t, db, db)
 	e := gridCRUDServer(db, db)
@@ -369,13 +477,19 @@ func TestZoneEditorPathCRUDRechecksFilteredDelete(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pathRequest(t, e, http.MethodDelete, "/crud/grid_entry/1?where=pause__3", nil, 500)
+	if method == http.MethodPatch {
+		move := concurrent.Points[0]
+		move.Number = 3
+		pathRequest(t, e, method, "/crud/grid_entry/1?zoneid=37&where=pause__3", move, 500)
+	} else {
+		pathRequest(t, e, method, "/crud/grid_entry/1?where=pause__3", nil, 500)
+	}
 	added := before.Points[0]
 	added.Number = 2
 	before.Points = append(before.Points, added)
 	concurrent.Points[0].Pause = 22
 	if !changed || !reflect.DeepEqual(getSnapshot(t, e, first), before) || !reflect.DeepEqual(getSnapshot(t, e, other), concurrent) {
-		t.Fatal("filtered delete failed to preserve the other connection's changes or rolled back only part of the delete")
+		t.Fatalf("filtered %s failed to preserve the other connection's changes or rolled back only part of the edit", method)
 	}
 }
 
