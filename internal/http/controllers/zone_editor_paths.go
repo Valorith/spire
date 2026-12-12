@@ -33,7 +33,8 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 		return zoneEdit{}, errors.New("Missing path revision")
 	}
 	edit := zoneEdit{
-		resources: []string{"grid_entry"}, readOnly: []string{"grid"},
+		structuralPath: true,
+		resources:      []string{"grid_entry"}, readOnly: []string{"grid"},
 		description: fmt.Sprintf("Waypoint %s in zone %d, grid %d, spawn %d", in.Action, in.ZoneID, in.GridID, in.SpawnID),
 		apply:       in.apply,
 	}
@@ -63,7 +64,7 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 
 // The zone row serializes first-waypoint creation even when there are no
 // grids yet. An existing grid is always scoped by both parts of its key.
-func (in pathEdit) apply(tx *gorm.DB, revisions *database.PathRevisions) (any, error) {
+func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 	var grid models.Grid
 	if in.Action == "add" {
 		var spawn models.Spawn2
@@ -94,7 +95,7 @@ func (in pathEdit) apply(tx *gorm.DB, revisions *database.PathRevisions) (any, e
 		}
 	} else if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", in.GridID, in.ZoneID).Take(&grid).Error; err != nil {
 		return nil, err
-	} else if err := checkPathRevision(revisions, in.ZoneID, in.GridID, in.Revision); err != nil {
+	} else if err := checkPathRevision(tx, in.ZoneID, in.GridID, in.Revision); err != nil {
 		return nil, err
 	}
 
@@ -144,7 +145,7 @@ func (in pathEdit) apply(tx *gorm.DB, revisions *database.PathRevisions) (any, e
 		return nil, err
 	}
 	result["points"] = updated
-	revision, err := revisions.Advance(in.ZoneID, in.GridID)
+	revision, err := database.AdvancePathRevision(tx, in.ZoneID, in.GridID)
 	if err != nil {
 		return nil, err
 	}

@@ -309,8 +309,8 @@ func TestZoneEditorPointLocksAcrossCaseVariants(t *testing.T) {
 	}
 }
 
-// Hosted installations keep Spire metadata in a separate database. Both
-// handlers must agree on the revision, even when they have no shared cache.
+// Hosted installations can use a separate Spire database. Revisions still
+// belong to the selected content database and survive handler changes.
 func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 	content, spire := zoneTestDatabase(t), zoneTestDatabase(t)
 	for _, db := range []*gorm.DB{content, spire} {
@@ -350,6 +350,9 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 		return pathEdit{Action: "delete", ZoneID: 36, GridID: 1, Number: 1, Expected: path.Points, Revision: path.Revision}
 	}
 	before := read()
+	if content.Migrator().HasTable(&database.SagePathRevision{}) {
+		t.Fatal("a grid read created a table in the content database")
+	}
 	data, err := json.Marshal(before)
 	if err != nil {
 		t.Fatal(err)
@@ -360,15 +363,25 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("delete got %d, wanted %d: %s", rec.Code, want, rec.Body.String())
 		}
+		if want == 500 {
+			var problem struct{ Code, Error string }
+			if json.Unmarshal(rec.Body.Bytes(), &problem) != nil || problem.Code != "path_revision_unavailable" ||
+				!strings.Contains(problem.Error, "spire_sage_path_revisions") || strings.Contains(problem.Error, "1644") {
+				t.Fatalf("unexpected storage error: %s", rec.Body)
+			}
+		}
 	}
-	if err := spire.Exec("CREATE TRIGGER fail_revision BEFORE INSERT ON spire_sage_path_revisions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='revision unavailable'").Error; err != nil {
+	if err := database.PreparePathRevisions(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := content.Exec("CREATE TRIGGER fail_revision BEFORE INSERT ON spire_sage_path_revisions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='revision unavailable'").Error; err != nil {
 		t.Fatal(err)
 	}
 	remove(500)
 	if current := read(); current.Revision != before.Revision || len(current.Expected) != 2 {
 		t.Fatal("failed revision write did not abort renumbering")
 	}
-	if err := spire.Exec("DROP TRIGGER fail_revision").Error; err != nil {
+	if err := content.Exec("DROP TRIGGER fail_revision").Error; err != nil {
 		t.Fatal(err)
 	}
 	remove(200)
@@ -377,7 +390,10 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 		t.Fatal("new handler did not load the committed path and revision")
 	}
 	remove(409)
-	resolver := database.NewResolver(database.NewConnections(spire, content, nil), nil, nil, nil)
+	var stored int64
+	if err := spire.Model(&database.SagePathRevision{}).Count(&stored).Error; err != nil || stored != 0 {
+		t.Fatalf("content revisions were written to a separate Spire database: %d, %v", stored, err)
+	}
 	for _, scope := range []struct {
 		db         *gorm.DB
 		zone, grid int
@@ -385,7 +401,7 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 		var revision string
 		err := scope.db.Transaction(func(tx *gorm.DB) error {
 			var err error
-			revision, err = resolver.PathRevisions(scope.db, tx).Current(scope.zone, scope.grid)
+			revision, err = database.CurrentPathRevision(tx, scope.zone, scope.grid)
 			return err
 		})
 		if err != nil {

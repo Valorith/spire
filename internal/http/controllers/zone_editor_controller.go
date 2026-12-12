@@ -78,10 +78,11 @@ func (z *ZoneEditorController) authorizedDatabase(c echo.Context, duplicate bool
 }
 
 type zoneEdit struct {
-	resources   []string
-	readOnly    []string
-	apply       func(*gorm.DB, *database.PathRevisions) (any, error)
-	description string
+	resources      []string
+	readOnly       []string
+	apply          func(*gorm.DB) (any, error)
+	structuralPath bool
+	description    string
 }
 
 var lockRow = clause.Locking{Strength: "UPDATE"}
@@ -125,6 +126,11 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 	if problem != nil {
 		return c.JSON(problem.Code, echo.Map{"error": problem.Message})
 	}
+	if edit.structuralPath {
+		if err := database.PreparePathRevisions(db); err != nil {
+			return pathStorageError(c, err)
+		}
+	}
 	var result any
 	apply := func(tx *gorm.DB) error {
 		tables := make([]string, 0, len(edit.resources)+len(edit.readOnly))
@@ -134,6 +140,9 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 				return operationalEditorConflict("Unsupported editor table %s", resource)
 			}
 			tables = append(tables, model.TableName())
+		}
+		if edit.structuralPath {
+			tables = append(tables, (database.SagePathRevision{}).TableName())
 		}
 		// Older installations can have MyISAM tables. Fail before writing to
 		// one, since a row lock or a rollback would not protect the edit.
@@ -147,7 +156,7 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 			return operationalEditorConflict("Editing requires transactional tables: %s", strings.Join(tables, ", "))
 		}
 		var editErr error
-		result, editErr = edit.apply(tx, z.db.PathRevisions(db, tx))
+		result, editErr = edit.apply(tx)
 		return editErr
 	}
 	// Two different empty groups may occupy the same InnoDB index gap.
@@ -167,6 +176,8 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 		var conflict operationalEditorConflictError
 		var mysqlErr *mysql.MySQLError
 		switch {
+		case errors.Is(err, database.ErrPathRevisionStorage):
+			return pathStorageError(c, err)
 		case errors.As(err, &conflict):
 			return c.JSON(http.StatusConflict, echo.Map{"error": conflict.Error()})
 		case errors.Is(err, gorm.ErrRecordNotFound):

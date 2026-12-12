@@ -14,8 +14,16 @@ import (
 
 var shareGrid = clause.Locking{Strength: "SHARE"}
 
-func checkPathRevision(r *database.PathRevisions, zoneID, gridID int, expected string) error {
-	revision, err := r.Current(zoneID, gridID)
+func pathStorageError(c echo.Context, err error) error {
+	c.Logger().Errorf("Sage waypoint revision storage failed: %v", err)
+	return c.JSON(http.StatusInternalServerError, echo.Map{
+		"code":  "path_revision_unavailable",
+		"error": "Check access to spire_sage_path_revisions in the content database.",
+	})
+}
+
+func checkPathRevision(tx *gorm.DB, zoneID, gridID int, expected string) error {
+	revision, err := database.CurrentPathRevision(tx, zoneID, gridID)
 	if err != nil {
 		return err
 	}
@@ -49,11 +57,14 @@ func (z *ZoneEditorController) readPath(c echo.Context) error {
 			return err
 		}
 		var err error
-		revision, err = z.db.PathRevisions(db, tx).Current(zoneID, id)
+		revision, err = database.CurrentPathRevision(tx, zoneID, id)
 		return err
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return c.JSON(http.StatusNotFound, echo.Map{"error": "Grid no longer exists"})
+	}
+	if errors.Is(err, database.ErrPathRevisionStorage) {
+		return pathStorageError(c, err)
 	}
 	if err != nil {
 		c.Logger().Errorf("Sage grid read failed: %v", err)

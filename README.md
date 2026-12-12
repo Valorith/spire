@@ -36,6 +36,7 @@
   - [Updating a local Spire install](#updating-a-local-spire-install)
 - [Using Spire - Hosted](#using-spire---hosted)
 - [Using Spire - Locally, but Remote](#using-spire---locally-but-remote)
+- [Sage waypoint storage](#sage-waypoint-storage)
 - [Feature Requests](#feature-requests)
 - [Reporting Bugs](#reporting-bugs)
 - [Contributing](#contributing)
@@ -215,6 +216,24 @@ Once you've signed in with your Github account, you can manage your server conne
 If you want to run Spire without an EQEmu server installation, place it in an empty folder alongside a `eqemu_config.json` with database information to connect to your MySQL server and it will connect remotely to the server specified in the configuration.
 
 **Spire is currently only to be used as a local development tool, it is not safe to host publicly without protected access until authentication and roles are implemented. (On the roadmap)**
+
+## Sage waypoint storage
+
+Sage saves a path revision alongside `grid` and `grid_entries`. Back up and restore `spire_sage_path_revisions` with those tables. Both Sage and the regular waypoint API update the revision when adding, deleting, moving between grids or renumbering waypoints. Direct SQL edits bypass this check.
+
+Local installations use the normal Spire migration. In a separate content database, the first structural edit creates the metadata table if the database account has `CREATE` permission. Viewing a path never creates a table. If the editor account cannot create tables, a database administrator can run the following once in each content database.
+
+```sql
+CREATE TABLE IF NOT EXISTS spire_sage_path_revisions (
+    connection_id BIGINT UNSIGNED NOT NULL,
+    zone_id BIGINT NOT NULL,
+    grid_id BIGINT NOT NULL,
+    revision CHAR(36) NOT NULL,
+    PRIMARY KEY (connection_id, zone_id, grid_id)
+) ENGINE=InnoDB;
+```
+
+The content account needs `SELECT` on the metadata table to view paths and `INSERT` and `UPDATE` to change their structure. If revision storage fails, the waypoint edit rolls back.
 
 ## Feature Requests
 

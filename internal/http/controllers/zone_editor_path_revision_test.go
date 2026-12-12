@@ -151,6 +151,122 @@ func gridCRUDServer(db, spire *gorm.DB) *echo.Echo {
 	return e
 }
 
+// Moving the content tables to another schema and back simulates the same
+// path being edited through a new database endpoint, then reopened on the
+// original one. Rebuilding the path byte for byte must not restore its token.
+func TestZoneEditorPathRevisionsFollowContent(t *testing.T) {
+	original, moved, spire := zoneTestDatabase(t), zoneTestDatabase(t), zoneTestDatabase(t)
+	seedEditorPath(t, original, spire)
+	if err := database.PreparePathRevisions(original); err != nil {
+		t.Fatal(err)
+	}
+	transfer := func(from, to *gorm.DB) {
+		t.Helper()
+		// zoneTestDatabase creates these scratch schema names itself.
+		schema := to.Migrator().CurrentDatabase()
+		if err := from.Exec("RENAME TABLE grid TO `" + schema + "`.grid," +
+			" grid_entries TO `" + schema + "`.grid_entries," +
+			" spire_sage_path_revisions TO `" + schema + "`.spire_sage_path_revisions").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const path = "/grid_entry/1?zoneid=36"
+	before := getSnapshot(t, gridCRUDServer(original, spire), path)
+	transfer(original, moved)
+	e := gridCRUDServer(moved, spire)
+	pathRequest(t, e, http.MethodDelete, "/crud/grid_entry/1?zoneid=36&number=1", nil, 200)
+	pathRequest(t, e, http.MethodPut, "/crud/grid_entry", before.Points[0], 200)
+	after := getSnapshot(t, e, path)
+	if !reflect.DeepEqual(before.Points, after.Points) || before.Revision == after.Revision {
+		t.Fatal("replacement did not produce a distinct revision for the same values")
+	}
+	transfer(moved, original)
+	e = gridCRUDServer(original, spire)
+	if reopened := getSnapshot(t, e, path); !reflect.DeepEqual(reopened, after) {
+		t.Fatalf("moved content lost its revision: got %+v, want %+v", reopened, after)
+	}
+	pathRequest(t, e, http.MethodPatch, "/grid_entry/1", before.move(), 409)
+	pathRequest(t, e, http.MethodPatch, "/grid_entry/1", after.move(), 200)
+}
+
+func TestZoneEditorConcurrentPathInitialization(t *testing.T) {
+	content, spire := zoneTestDatabase(t), zoneTestDatabase(t)
+	seedEditorPath(t, content, spire)
+	// Simulate two Spire installations that use different metadata stores
+	// and open the same untouched path before either has initialized it.
+	a := editorServer(database.NewResolver(database.NewConnections(spire, content, nil), nil, nil, nil))
+	b := editorServer(database.NewResolver(database.NewConnections(nil, content, nil), nil, nil, nil))
+	const path = "/grid_entry/1?zoneid=36"
+	before := getSnapshot(t, a, path)
+	if !reflect.DeepEqual(before, getSnapshot(t, b, path)) || content.Migrator().HasTable(&database.SagePathRevision{}) {
+		t.Fatal("readers disagreed or created metadata before the first structural write")
+	}
+	body, err := json.Marshal(pathEdit{
+		Action: "delete", ZoneID: 36, GridID: 1, Number: 1, Expected: before.Points, Revision: before.Revision,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	result := make(chan int, 2)
+	for _, server := range []*echo.Echo{a, b} {
+		go func() {
+			<-start
+			result <- sendEditorRequest(server, http.MethodPost, "/grid_entry", body).Code
+		}()
+	}
+	close(start)
+	first, second := <-result, <-result
+	if (first != 200 || second != 409) && (first != 409 || second != 200) {
+		t.Fatalf("expected one committed edit and one conflict, got %d and %d", first, second)
+	}
+	after := getSnapshot(t, b, path)
+	if after.Revision == before.Revision || len(after.Points) != 0 || !reflect.DeepEqual(after, getSnapshot(t, a, path)) {
+		t.Fatal("the two installations did not observe the same committed revision")
+	}
+}
+
+func TestZoneEditorPathRevisionSetup(t *testing.T) {
+	db, spire := zoneTestDatabase(t), zoneTestDatabase(t)
+	seedEditorPath(t, db, spire)
+	e := gridCRUDServer(db, spire)
+	const path = "/grid_entry/1?zoneid=36"
+	before := getSnapshot(t, e, path)
+	pathRequest(t, e, http.MethodPatch, "/grid_entry/1", before.move(), 200)
+	if db.Migrator().HasTable(&database.SagePathRevision{}) {
+		t.Fatal("opening or moving a waypoint should not provision metadata")
+	}
+
+	// Even a caller that mistakenly attempts setup inside a transaction
+	// must not implicitly commit its changes by running DDL.
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	if err := tx.Exec("UPDATE grid_entries SET x=55 WHERE gridid=1 AND zoneid=36").Error; err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	err := database.PreparePathRevisions(tx)
+	if rollback := tx.Rollback().Error; rollback != nil {
+		t.Fatal(rollback)
+	}
+	if err == nil || db.Migrator().HasTable(&database.SagePathRevision{}) || getSnapshot(t, e, path).Points[0].X != 9 {
+		t.Fatal("path revision setup committed the caller's transaction")
+	}
+	if err := db.Set("gorm:table_options", "ENGINE=MyISAM").Migrator().CreateTable(&database.SagePathRevision{}); err != nil {
+		t.Fatal(err)
+	}
+	current := getSnapshot(t, e, path)
+	pathRequest(t, e, http.MethodPost, "/grid_entry", pathEdit{
+		Action: "delete", ZoneID: 36, GridID: 1, Number: 1, Expected: current.Points, Revision: current.Revision,
+	}, 409)
+	pathRequest(t, e, http.MethodDelete, "/crud/grid_entry/1?zoneid=36&number=1", nil, 500)
+	if !reflect.DeepEqual(getSnapshot(t, e, path), current) {
+		t.Fatal("a nontransactional metadata table allowed a structural edit")
+	}
+}
+
 func TestZoneEditorPathCRUDReplacement(t *testing.T) {
 	db := zoneTestDatabase(t)
 	seedEditorPath(t, db, db)
@@ -270,7 +386,10 @@ func TestZoneEditorPathCRUDFailedRevisionRollsBack(t *testing.T) {
 	const path = "/grid_entry/1?zoneid=36"
 	const entry = "/crud/grid_entry/1?zoneid=36&number=1"
 	before := getSnapshot(t, e, path)
-	if err := spire.Exec("CREATE TRIGGER fail_path BEFORE INSERT ON spire_sage_path_revisions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='unavailable'").Error; err != nil {
+	if err := database.PreparePathRevisions(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER fail_path BEFORE INSERT ON spire_sage_path_revisions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='unavailable'").Error; err != nil {
 		t.Fatal(err)
 	}
 	added := before.Points[0]

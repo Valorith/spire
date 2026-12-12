@@ -14,16 +14,17 @@ type gridKey struct{ zone, grid int }
 // The generated endpoints can target several zones with one grid ID.
 // Take the same grid locks as Sage, in a deterministic order, before
 // modifying any waypoints. Missing grids can still have orphaned entries.
-func (d *Resolver) editGridStructure(db, tx *gorm.DB, paths map[gridKey]bool, write func() error) error {
+func editGridStructure(tx *gorm.DB, paths map[gridKey]bool, write func() error) error {
 	clean := tx.Session(&gorm.Session{NewDB: true})
 	var transactional int
 	if err := clean.Raw(`SELECT COUNT(*) FROM information_schema.tables t
 		JOIN information_schema.engines e ON e.engine=t.engine
-		WHERE t.table_schema=DATABASE() AND t.table_name IN ('grid','grid_entries') AND e.transactions='YES'`).Scan(&transactional).Error; err != nil {
+		WHERE t.table_schema=DATABASE() AND t.table_name IN ('grid','grid_entries',?) AND e.transactions='YES'`,
+		(SagePathRevision{}).TableName()).Scan(&transactional).Error; err != nil {
 		return err
 	}
-	if transactional != 2 {
-		return errors.New("structural waypoint edits require transactional grid tables")
+	if transactional != 3 {
+		return errors.New("structural waypoint edits require transactional grid and revision tables")
 	}
 	keys := make([]gridKey, 0, len(paths))
 	for key := range paths {
@@ -45,9 +46,8 @@ func (d *Resolver) editGridStructure(db, tx *gorm.DB, paths map[gridKey]bool, wr
 	if err := write(); err != nil {
 		return err
 	}
-	revisions := d.PathRevisions(db, clean)
 	for _, key := range keys {
-		if _, err := revisions.Advance(key.zone, key.grid); err != nil {
+		if _, err := AdvancePathRevision(clean, key.zone, key.grid); err != nil {
 			return err
 		}
 	}
@@ -55,8 +55,11 @@ func (d *Resolver) editGridStructure(db, tx *gorm.DB, paths map[gridKey]bool, wr
 }
 
 func (d *Resolver) CreateGridEntry(db *gorm.DB, row *models.GridEntry) error {
+	if err := PreparePathRevisions(db); err != nil {
+		return err
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		return d.editGridStructure(db, tx, map[gridKey]bool{{row.Zoneid, row.Gridid}: true}, func() error {
+		return editGridStructure(tx, map[gridKey]bool{{row.Zoneid, row.Gridid}: true}, func() error {
 			return tx.Create(row).Error
 		})
 	})
@@ -80,6 +83,9 @@ func (d *Resolver) UpdateGridEntries(query *gorm.DB, changes map[string]any) err
 // statement to the exact keys discovered before locking so concurrent
 // inserts cannot extend the operation to a path we did not lock.
 func (d *Resolver) changeGridEntries(query *gorm.DB, changes map[string]any) error {
+	if err := PreparePathRevisions(query); err != nil {
+		return err
+	}
 	return query.Transaction(func(tx *gorm.DB) error {
 		var rows []models.GridEntry
 		if err := tx.Session(&gorm.Session{}).Select("gridid", "zoneid", "number").Find(&rows).Error; err != nil {
@@ -102,7 +108,7 @@ func (d *Resolver) changeGridEntries(query *gorm.DB, changes map[string]any) err
 			}
 			paths[path] = true
 		}
-		return d.editGridStructure(query, tx, paths, func() error {
+		return editGridStructure(tx, paths, func() error {
 			target := tx.Session(&gorm.Session{NewDB: true}).Model(&models.GridEntry{}).
 				Where(query).Where("(gridid,zoneid,number) IN ?", keys)
 			var result *gorm.DB

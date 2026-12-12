@@ -23,6 +23,11 @@ const wanderTypes = [
 ];
 const pauseTypes = ['Random half', 'Full', 'Random'];
 const noPoints = [];
+const pathError = (error, fallback) => {
+  const data = error?.response?.data;
+  return data?.code === 'path_revision_unavailable' && typeof data.error === 'string'
+    ? data.error : fallback;
+};
 
 export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation }) {
   const { selectedZone, Spire } = useMainContext();
@@ -91,13 +96,13 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
       }
       publish(snapshot);
       setIndex((old) => Math.max(0, Math.min(old, snapshot.points.length - 1)));
-    }).catch(() => {
+    }).catch((error) => {
       if (!current) {
         return;
       }
       setPath(null);
       setLoadError(true);
-      openAlert(`Cannot load grid #${pathgrid}`, 'warning');
+      openAlert(pathError(error, `Cannot load grid #${pathgrid}`), 'warning');
     });
     return () => {
       current = false;
@@ -146,7 +151,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
       }
       openAlert(error instanceof RecordConflict
         ? 'Path changed on the server. Check the latest values before retrying.'
-        : `Could not ${action}`, 'warning');
+        : pathError(error, `Could not ${action}`), 'warning');
       await refreshPath();
     }).finally(() => {
       savingPoint.current = false;

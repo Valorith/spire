@@ -3269,6 +3269,37 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('reports unavailable path revision storage and recovers without losing waypoints', async ({ page }) => {
+    const first = preview.state.spawns.find((s: any) => s.zone === 'befallen' && s.pathgrid)
+    const base = previewBaseUrl + '/api/v1/sage-edit/grid_entry'
+    const path = base + '/' + first.pathgrid + '?zoneid=36'
+    const read = async () => (await page.request.get(path)).json()
+    const original = await read()
+    const errors = await openBefallen(page)
+    const failure = { code: 'path_revision_unavailable', error: 'Check access to spire_sage_path_revisions in the content database.' }
+    const warning = page.getByText(failure.error, { exact: true })
+    const add = page.getByRole('button', { name: 'Add grid waypoint' })
+    await page.route(path, route => route.fulfill({ status: 500, json: failure }), { times: 1 })
+    await selectSpawnFromScene(page, first.id)
+    await expect(warning).toBeVisible()
+    await expect(add).toBeDisabled()
+    await page.getByRole('alert').getByRole('button', { name: 'Close' }).click()
+    await page.getByRole('button', { name: 'Retry grid' }).click()
+    await expect(add).toBeEnabled()
+    await expect(warning).toHaveCount(0)
+    await page.route(base, route => route.fulfill({ status: 500, json: failure }), { times: 1 })
+    await add.click()
+    await expect(warning).toBeVisible()
+    await expect(add).toBeEnabled()
+    expect(await read()).toEqual(original)
+    await add.click()
+    await expect.poll(async () => (await read()).points.length).toBe(original.points.length + 1)
+    const saved = await read()
+    expect(saved.points.slice(0, -1)).toEqual(original.points)
+    expect(saved.revision).not.toBe(original.revision)
+    expect(errors).toEqual([])
+  })
+
   test('attaches zone grids, places points on terrain and restores a failed shared path deletion', async ({ page }) => {
     const errors = await openBefallen(page)
     const base = previewBaseUrl + '/api/v1/'

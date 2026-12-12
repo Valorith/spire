@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"github.com/volatiletech/null/v8"
@@ -152,7 +151,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 	}
 	return zoneEdit{
 		resources: []string{resource}, readOnly: readOnly, description: description,
-		apply: func(tx *gorm.DB, revisions *database.PathRevisions) (any, error) {
+		apply: func(tx *gorm.DB) (any, error) {
 			model := editorTable(resource)
 			query := func() *gorm.DB { return tx.Table(model.TableName()).Where(keyFields) }
 			if resource == "grid_entry" {
@@ -160,7 +159,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 				if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", id, zoneID).Take(&models.Grid{}).Error; err != nil {
 					return nil, err
 				}
-				if err := checkPathRevision(revisions, zoneID, id, in.Revision); err != nil {
+				if err := checkPathRevision(tx, zoneID, id, in.Revision); err != nil {
 					return nil, err
 				}
 				if _, err := lockPath(tx, id, zoneID, in.ExpectedPath, &number); err != nil {
@@ -306,7 +305,7 @@ func parseZonePointCreation(c echo.Context) (zoneEdit, error) {
 		return zoneEdit{}, errors.New("Invalid zone point")
 	}
 	return zoneEdit{resources: []string{"zone_point"}, readOnly: []string{"zone"}, description: fmt.Sprintf("Created zone point %s #%d", draft.Zone.String, draft.Number),
-		apply: func(tx *gorm.DB, _ *database.PathRevisions) (any, error) {
+		apply: func(tx *gorm.DB) (any, error) {
 			point := draft
 			if err := lockPointZones(tx, "", point.Zone.String); err != nil {
 				return nil, err
