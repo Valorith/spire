@@ -465,7 +465,8 @@ test('grid reads and waypoint renumbering target a single zone and old point num
   assert.deepEqual(deleted.points.map((p) => p.number), [1, 2]);
   const added = await editor.add({ ...spawn, pathgrid: 9 }, deleted, { x: 8, y: 4, z: 0 });
   assert.equal(added.revision, 'v3');
-  assert.equal(added.points[2].x, 8);
+  const { x, y, z } = added.points[2];
+  assert.deepEqual({ x, y, z }, { x: 8, y: 4, z: 0 });
   assert.deepEqual(calls, [
     ['sage-edit/grid_entry', 9, 36, 1, 'v1'],
     ['sage-edit/grid_entry', 9, 36, undefined, 'v2'],

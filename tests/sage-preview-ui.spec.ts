@@ -2277,7 +2277,7 @@ test.describe('Sage preview UI', () => {
     await page.getByLabel('Respawn (s)').fill('720')
     await page.getByLabel('Variance (s)').fill('15')
     await page.getByRole('button', { name: 'Close spawn editor' }).click()
-    await expect.poll(getSpawn).toMatchObject({ heading: 128, respawntime: 720, variance: 15 })
+    await expect.poll(getSpawn).toMatchObject({ x: -33.75, heading: 128, respawntime: 720, variance: 15 })
     expect(await page.evaluate(id =>
       (window as any).gameController.SpawnController.spawns[id].rootNode.rotation.y, first.id)
     ).toBeCloseTo(-Math.PI / 2)
@@ -4107,6 +4107,53 @@ test.describe('Sage preview UI', () => {
     await expect(warning).toHaveCount(0)
     expect(errors).toEqual([])
   })
+  test('warns when an explicit undo conflicts with an unconfirmed move during recovery', async ({ page }) => {
+    const base = previewBaseUrl + '/api/v1'
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const originalX = row.x
+    const url = base + '/spawn_2/' + row.id
+    const write = base + '/sage-edit/spawn_2/' + row.id
+    const errors = await openBefallen(page)
+    await selectSpawnFromScene(page, row.id)
+    const x = page.getByLabel('Spawn X', { exact: true })
+    const writes: number[] = []
+    page.on('request', req => {
+      if (req.url() === write && req.method() === 'PATCH') writes.push(req.postDataJSON().changes.x)
+    })
+    await page.route(write, async route => {
+      const saved = await route.fetch()
+      expect(saved.ok()).toBe(true)
+      await saved.dispose()
+      await route.abort('failed')
+    }, { times: 1 })
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let reads = 0
+    await page.route(url, async route => {
+      if (++reads === 1) return route.fulfill({ status: 503, json: { error: 'offline' } })
+      await blocked
+      await route.continue()
+    }, { times: 2 })
+    try {
+      await x.fill(String(originalX + 17))
+      await expect(page.getByText(/Could not confirm the save for spawn/)).toBeVisible()
+      await expect(x).toHaveValue(String(originalX))
+      await x.fill(String(originalX + 2))
+      await expect.poll(() => reads).toBe(2)
+      await x.fill(String(originalX))
+    } finally {
+      release()
+    }
+    await expect(page.getByText(/changed on the server/)).toBeVisible()
+    await expect(x).toHaveValue(String(originalX + 17))
+    expect(writes).toEqual([originalX + 17])
+    expect(await (await page.request.get(url)).json()).toMatchObject({ x: originalX + 17 })
+    await x.fill(String(originalX))
+    await expect.poll(async () => (await page.request.get(url)).json()).toMatchObject({ x: originalX })
+    expect(writes).toEqual([originalX + 17, originalX])
+    expect(errors).toEqual([])
+  })
+
   test('rereads an unconfirmed spawn move before creating the first waypoint', async ({ page }) => {
     const base = previewBaseUrl + '/api/v1'
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')

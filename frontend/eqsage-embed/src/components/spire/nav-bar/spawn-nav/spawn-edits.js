@@ -61,12 +61,13 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
   // An unknown outcome is not a pending write. Keep it out of the exit
   // drain so a broken connection cannot trap the user in a reload loop.
   const unconfirmed = new Map();
+  const newEdit = (saved) => ({ saved, next: saved, touched: new Set() });
 
   const flush = async (id) => {
     let edit = edits.get(id);
     if (!edit && unconfirmed.has(id)) {
       const saved = unconfirmed.get(id);
-      edit = { saved, next: saved };
+      edit = newEdit(saved);
       edits.set(id, edit);
     }
     if (!edit) {
@@ -89,7 +90,9 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
             failed = conflict = true;
           } else {
             unconfirmed.delete(id);
-            const changed = spawnFields.filter((key) => edit.next[key] !== before[key]);
+            // Returning to the displayed value while this read is in flight
+            // is explicit input too. Never discard it as an untouched field.
+            const changed = spawnFields.filter((key) => edit.touched.has(key));
             if (changed.some((key) => current[key] !== before[key] && current[key] !== edit.next[key])) {
               failed = conflict = true;
             }
@@ -169,8 +172,11 @@ export function createSpawnWriter({ save, read, settled, delay = 350 }) {
       let edit = edits.get(spawn.id);
       if (!edit) {
         const saved = unconfirmed.get(spawn.id) ?? spawnPayload(spawn);
-        edit = { saved, next: saved };
+        edit = newEdit(saved);
         edits.set(spawn.id, edit);
+      }
+      for (const key of Object.keys(values)) {
+        edit.touched.add(key);
       }
       edit.next = { ...edit.next, ...values };
       clearTimeout(edit.timer);

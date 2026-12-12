@@ -207,6 +207,42 @@ test('dependent edits recheck an unconfirmed position and share one recovery rea
   assert.equal(await writer.flush(8), undefined);
 });
 
+test('returning to the original value during a recovery read is still explicit input', async () => {
+  const start = { id: 8, zone: 'airplane', x: 10, y: 5 };
+  const remote = { ...start, x: 20 };
+  const outcomes = [];
+  const writes = [];
+  let resume;
+  const pending = new Promise((resolve) => { resume = resolve; });
+  let offline = true;
+  const writer = createSpawnWriter({
+    async save(row) {
+      writes.push(row.x);
+      if (offline) throw new Error('lost response');
+      return row;
+    },
+    async read() {
+      if (offline) throw new Error('offline');
+      return pending;
+    },
+    settled: (...args) => outcomes.push(args),
+  });
+  writer.change(start, { x: 20 });
+  assert.equal(await writer.flush(8), null);
+  offline = false;
+  writer.change(start, { x: 12 });
+  const recovery = writer.flush(8);
+  writer.change(start, { x: 10 });
+  resume(remote);
+  assert.equal(await recovery, null);
+  assert.deepEqual(writes, [20]);
+  assert.deepEqual(outcomes, [[start, true, false, true], [remote, true, true, false]]);
+  assert.equal(writer.hasChanges(), false);
+  writer.change(remote, { x: 10 });
+  assert.deepEqual(await writer.flush(8), start);
+  assert.deepEqual(writes, [20, 10]);
+});
+
 test('new input after an unknown save is compared to the recovered row before writing', async () => {
   for (const concurrent of [false, true]) {
     const start = { id: 8, zone: 'airplane', x: 10, y: 11 };
