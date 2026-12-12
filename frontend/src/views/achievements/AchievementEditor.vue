@@ -2,11 +2,9 @@
   <content-area class="spire-editor-page achievement-editor" data-testid="achievement-editor">
     <div class="spire-editor-toolbar achievement-editor__toolbar">
       <div>
-        <div class="spire-editor-kicker">World data · durable progression</div>
         <h1 class="spire-editor-title"><i class="fa fa-trophy mr-1"></i> Achievement Editor</h1>
-        <p class="spire-editor-subtitle">Author complete, validated definition graphs without manipulating dependent SQL rows by hand.</p>
       </div>
-      <div class="achievement-editor__mode" role="navigation" aria-label="Achievement workspaces">
+      <div v-if="contentReady" class="achievement-editor__mode" role="navigation" aria-label="Achievement workspaces">
         <button type="button" :class="{ active: workspaceMode === 'definitions' }" data-testid="achievement-mode-definitions" @click="switchWorkspace('definitions')">Definitions</button>
         <button type="button" :class="{ active: workspaceMode === 'categories' }" data-testid="achievement-mode-categories" @click="switchWorkspace('categories')">Categories</button>
         <button type="button" :class="{ active: workspaceMode === 'guide' }" data-testid="achievement-mode-guide" @click="switchWorkspace('guide')">Authoring guide</button>
@@ -19,16 +17,16 @@
     <div v-else-if="!contentReady" class="achievement-schema-banner achievement-schema-banner--danger" role="alert" data-testid="achievement-schema-blocked">
       <i class="fa fa-lock"></i>
       <div>
-        <strong>Content writes are disabled because the achievement schema is incomplete.</strong>
+        <strong>Achievements are unavailable on this connection.</strong>
         <p>{{ schemaGuidance }}</p>
         <ul v-if="schemaIssues.length">
-          <li v-for="(issue, index) in schemaIssues" :key="index">{{ issue.message || issue.code || issue }}</li>
+          <li v-for="(issue, index) in schemaIssues" :key="index">{{ issue.table }} {{ issue.column }} {{ issue.message || issue.code || issue }}</li>
         </ul>
       </div>
       <b-button size="sm" variant="outline-light" @click="bootstrap(true)">Recheck</b-button>
     </div>
 
-    <div v-if="workspaceMode === 'definitions'" class="spire-editor-workspace achievement-editor__workspace">
+    <div v-else-if="workspaceMode === 'definitions'" class="spire-editor-workspace achievement-editor__workspace">
       <aside class="spire-editor-directory">
         <eq-window title="Definition Directory">
           <div class="spire-editor-directory-controls">
@@ -43,7 +41,7 @@
                 @input="queueDirectory"
               >
             </div>
-            <b-button size="sm" variant="outline-warning" :disabled="!contentReady" data-testid="achievement-new-definition" @click="createDefinition">
+            <b-button size="sm" variant="outline-warning" :disabled="!canAllocateID" data-testid="achievement-new-definition" @click="createDefinition">
               <i class="fa fa-plus mr-1"></i>New
             </b-button>
           </div>
@@ -140,7 +138,7 @@
             </div>
             <div class="achievement-editor__actions">
               <b-button size="sm" variant="outline-secondary" :disabled="saving" @click="reloadDefinition"><i class="fa fa-undo mr-1"></i>Reset</b-button>
-              <b-button v-if="!creating" size="sm" variant="outline-info" :disabled="saving || !contentReady" data-testid="achievement-clone" @click="openClone"><i class="fa fa-copy mr-1"></i>Clone</b-button>
+              <b-button v-if="!creating" size="sm" variant="outline-info" :disabled="saving || !canAllocateID" data-testid="achievement-clone" @click="openClone"><i class="fa fa-copy mr-1"></i>Clone</b-button>
               <b-button v-if="!creating" size="sm" variant="outline-danger" :disabled="saving || !contentReady" data-testid="achievement-delete" @click="openDelete"><i class="fa fa-trash mr-1"></i>Delete</b-button>
               <b-button size="sm" variant="warning" :disabled="saving || !dirty || !contentReady" data-testid="achievement-save" @click="saveDefinition"><i class="fa mr-1" :class="saving ? 'fa-spinner fa-spin' : 'fa-save'"></i>Save graph</b-button>
             </div>
@@ -373,6 +371,7 @@
   import EqTab from '@/components/eq-ui/EQTab.vue'
   import EqCheckbox from '@/components/eq-ui/EQCheckbox.vue'
   import { SpireApi } from '@/app/api/spire-api'
+  import { loadAchievementSchema } from '@/app/achievement-schema'
   import {
     CANONICAL_CLASSES,
     CANONICAL_SKILLS,
@@ -449,12 +448,14 @@
     },
     computed: {
       contentReady (): boolean {
-        if (!this.schema) return false
-        return this.schema.ready !== false && (!this.schema.content || this.schema.content.ready !== false)
+        return Boolean(this.schema && this.schema.ready === true && this.schema.content && this.schema.content.ready === true)
+      },
+      canAllocateID (): boolean {
+        return Boolean(this.contentReady && this.schema.character && this.schema.character.ready === true)
       },
       schemaIssues (): any[] { return (this.schema && this.schema.content && this.schema.content.issues) || (this.schema && this.schema.issues) || [] },
       schemaGuidance (): string {
-        return (this.schema && this.schema.guidance) || 'Install EQEmu database update 9329 for the final achievement content schema. Rewritten CREATE migrations do not alter tables created by an older draft.'
+        return (this.schema && this.schema.guidance) || 'Achievements are optional. On a compatible EQEmu server, check 2026_07_28_achievement_content.sql. Reapplying CREATE statements will not upgrade an older draft.'
       },
       totalPages (): number { return Math.max(1, Math.ceil(this.totalDefinitions / Number(this.filters.limit || 25))) },
       dirty (): boolean { return !!this.draft && definitionSnapshot(this.draft) !== this.baseline },
@@ -510,14 +511,14 @@
         this.schemaLoading = true
         this.directoryError = ''
         try {
+          this.schema = await loadAchievementSchema('content', refreshSchema)
+          if (!this.contentReady) return
           const responses = await Promise.all([
             SpireApi.v1().get('/achievement-editor/metadata'),
-            SpireApi.v1().get('/achievement-editor/schema', { params: refreshSchema ? { refresh: 1 } : {} }),
             SpireApi.v1().get('/achievement-editor/categories', { params: { page: 1, limit: 500, sort: 'sequence', direction: 'asc' } })
           ])
           this.metadata = mergeMetadata(responses[0].data)
-          this.schema = responses[1].data || {}
-          const categoryPayload = responses[2].data || {}
+          const categoryPayload = responses[1].data || {}
           this.categories = Array.isArray(categoryPayload) ? categoryPayload : (categoryPayload.data || [])
           await this.loadDirectory()
         } catch (error) {
@@ -567,6 +568,7 @@
       applyFilters () { this.filters.page = 1; this.loadDirectory() },
       changePage (page: number) { this.filters.page = Math.min(Math.max(page, 1), this.totalPages); this.loadDirectory() },
       async loadDirectory () {
+        if (!this.contentReady) return
         this.directoryLoading = true
         this.directoryError = ''
         try {
@@ -612,7 +614,7 @@
         }
       },
       createDefinition () {
-        if (!this.contentReady) return
+        if (!this.canAllocateID) return
         if (this.dirty && !window.confirm('Discard unsaved changes and start a new definition?')) return
         this.draft = emptyDefinition(0)
         this.creating = true
@@ -760,6 +762,7 @@
       applyNpcHash (criterion: any, componentIndex: number, criterionIndex: number) { criterion.target_id = this.npcHash(componentIndex, criterionIndex) },
       openClone () { this.cloneForm = { new_id: 0, name: this.draft.name + ' (Copy)', reason: '', confirmation: '' }; this.cloneModal = true },
       async cloneDefinition () {
+        if (!this.canAllocateID) return
         if (this.cloneForm.confirmation !== this.clonePhrase || !this.cloneForm.reason || this.cloneWorking) return
         this.cloneWorking = true
         try {

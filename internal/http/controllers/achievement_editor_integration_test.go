@@ -1,0 +1,98 @@
+package controllers
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/EQEmuTools/spire/internal/database"
+	driver "github.com/go-sql-driver/mysql"
+	"github.com/labstack/echo/v4"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+// Use an isolated database, never the server's configured EQEmu database.
+func TestAchievementEditorLegacyServerIntegration(t *testing.T) {
+	dsn := os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL")
+	if dsn == "" {
+		t.Skip("set SPIRE_ACHIEVEMENT_IT_MYSQL to a test DSN without a database name")
+	}
+	cfg, err := driver.ParseDSN(dsn)
+	if err != nil || cfg.DBName != "" {
+		t.Fatal("expected a test DSN without a database name")
+	}
+	open := func() *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pool.Close() })
+		return db
+	}
+	root := open()
+	cfg.DBName = fmt.Sprintf("spire_achievements_it_%d", time.Now().UnixNano())
+	if err := root.Exec("CREATE DATABASE " + cfg.DBName).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Exec("DROP DATABASE " + cfg.DBName).Error; err != nil {
+			t.Error(err)
+		}
+	})
+	db := open()
+	if err := db.Exec("CREATE TABLE character_data (id INT PRIMARY KEY, name VARCHAR(64))").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO character_data VALUES (1, 'Unchanged')").Error; err != nil {
+		t.Fatal(err)
+	}
+	resolver := database.NewResolver(database.NewConnections(nil, db, nil), nil, nil, nil)
+	controller := NewAchievementEditorController(resolver, nil)
+	e := echo.New()
+	for _, route := range controller.Routes() {
+		e.Add(route.Method(), "/"+route.Route(), route.Handler(), route.Middlewares()...)
+	}
+	for _, partial := range []bool{false, true} {
+		if partial {
+			if err := db.Exec("CREATE TABLE achievements (id INT PRIMARY KEY)").Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, route := range controller.Routes() {
+			path := "/" + strings.NewReplacer(":id", "1", ":kind", "items").Replace(route.Route())
+			if strings.HasSuffix(path, "/metadata") || strings.HasSuffix(path, "/audit") {
+				continue // These endpoints do not require achievement tables.
+			}
+			resp := httptest.NewRecorder()
+			e.ServeHTTP(resp, httptest.NewRequest(route.Method(), path+"?refresh=1", nil))
+			if strings.HasSuffix(path, "/schema") {
+				var result achievementEditorSchemaDiagnostics
+				if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &result) != nil ||
+					result.Ready || len(result.Content.Issues) == 0 || result.Content.Tables["achievements"].Present != partial {
+					t.Fatalf("incorrect schema for partial=%t on %s: %d %s", partial, path, resp.Code, resp.Body)
+				}
+			} else if resp.Code != http.StatusServiceUnavailable || !strings.Contains(resp.Body.String(), `"field":"schema"`) {
+				t.Errorf("%s %s accessed unavailable data: %d %s", route.Method(), path, resp.Code, resp.Body)
+			}
+		}
+	}
+	var tables int
+	if err := db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()").Scan(&tables).Error; err != nil || tables != 2 {
+		t.Fatalf("unexpected schema changes: %d tables, %v", tables, err)
+	}
+	var name string
+	if err := db.Raw("SELECT name FROM character_data WHERE id = 1").Scan(&name).Error; err != nil || name != "Unchanged" {
+		t.Fatalf("existing character not preserved: %q, %v", name, err)
+	}
+}

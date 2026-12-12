@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	achievementEditorContentSchemaGuidance   = "Install EQEmu database update 9329 for the final achievement content schema. Rewritten CREATE migrations do not alter tables created by an older draft."
-	achievementEditorCharacterSchemaGuidance = "Install EQEmu database updates 9329 (achievement content) and 9330 (character achievement state). Rewritten CREATE migrations do not alter tables created by an older draft."
+	achievementEditorContentSchemaGuidance   = "Achievements are optional. On a compatible EQEmu server, check 2026_07_28_achievement_content.sql. Reapplying CREATE statements will not upgrade an older draft."
+	achievementEditorCharacterSchemaGuidance = "Achievements are optional. On a compatible EQEmu server, check 2026_07_28_achievement_content.sql and 2026_07_28_achievement_state.sql. Reapplying CREATE statements will not upgrade an older draft."
 
 	achievementEditorEventDefinitionCreate = "ACHIEVEMENT_DEFINITION_CREATE"
 	achievementEditorEventDefinitionUpdate = "ACHIEVEMENT_DEFINITION_UPDATE"
@@ -35,12 +35,16 @@ func (a *AchievementEditorController) metadata(c echo.Context) error {
 }
 
 func (a *AchievementEditorController) definitionSchema(c echo.Context) error {
-	content := a.inspectAchievementSchema(a.contentDB(c), "content", achievementEditorContentSchemaSpec(), achievementEditorRefreshSchema(c))
+	refresh := achievementEditorRefreshSchema(c)
+	content := a.inspectAchievementSchema(a.contentDB(c), "content", achievementEditorContentSchemaSpec(), refresh)
+	// Creating and cloning must check for existing character history. Expose
+	// only that capability to authors, not character database details.
+	stateReady := content.Ready && a.inspectAchievementSchema(a.characterDB(c), "character", achievementEditorCharacterSchemaSpec(), refresh).Ready
 	diagnostics := achievementEditorSchemaDiagnostics{
 		Ready:     content.Ready,
 		Guidance:  achievementEditorContentSchemaGuidance,
 		Content:   content,
-		Character: achievementEditorSchemaArea{Ready: false, Tables: make(map[string]achievementEditorSchemaTable), Issues: make([]achievementEditorSchemaIssue, 0)},
+		Character: achievementEditorSchemaArea{Ready: stateReady, Tables: make(map[string]achievementEditorSchemaTable), Issues: make([]achievementEditorSchemaIssue, 0)},
 	}
 	return c.JSON(http.StatusOK, diagnostics)
 }

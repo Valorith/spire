@@ -1,5 +1,6 @@
 import Vue from 'vue'
 import { SpireApi } from '@/app/api/spire-api'
+import { achievementAccess, setAchievementConnection } from '@/app/achievement-schema'
 import { AppEnv } from '@/app/env/app-env'
 import UserContext from '@/app/user/UserContext'
 import { ROUTE } from '@/routes'
@@ -33,7 +34,12 @@ export async function refreshServerAdminAccess (): Promise<void> {
   const version = ++refreshVersion
   const publish = (grants: PermissionSnapshot | null) => {
     // A slower response from a previous navigation must not replace newer grants.
-    if (version === refreshVersion) serverAdminAccess.grants = grants
+    if (version !== refreshVersion) return
+    serverAdminAccess.grants = grants
+    const ready = Boolean(grants && AppEnv.isSpireInitialized())
+    setAchievementConnection(grants ? grants.connection_id : null,
+      ready && canReadAdminApi('achievement-editor'),
+      ready && canReadAdminApi('character-achievement-editor'))
   }
   try {
     if (typeof AppEnv.getEnv() === 'undefined') await AppEnv.init()
@@ -130,7 +136,8 @@ export function canAccessAdminRoute (url: string): boolean {
 
 export function serverAdminLandingRoute (): string | null {
   if (canAccessAdminRoute(ROUTE.ADMIN_ROOT)) return ROUTE.ADMIN_ROOT
-  const tool = serverAdminTools.find(tool => canAccessAdminRoute(tool.path))
+  const tool = serverAdminTools.find(tool => canAccessAdminRoute(tool.path) &&
+    (tool.path !== ROUTE.ADMIN_CHARACTER_ACHIEVEMENTS || achievementAccess.character))
   return tool ? tool.path : null
 }
 

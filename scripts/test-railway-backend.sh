@@ -71,6 +71,7 @@ MYSQL_QUERY_LOGGING=false
 EOF
 export APP_ENV=testing
 export SPIRE_MIGRATE_IT_MYSQL="root:spire-ci-only@tcp($QA_DATABASE_HOST:3306)/"
+export SPIRE_ACHIEVEMENT_IT_MYSQL="$SPIRE_MIGRATE_IT_MYSQL"
 export SPIRE_SUPPORT_IT_MYSQL="$SPIRE_MIGRATE_IT_MYSQL"
 export SPIRE_SUPPORT_IT_EQEMU=eqemu_goqa
 # Includes schema migration recovery, petition alert idempotency (mocked delivery),

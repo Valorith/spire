@@ -10,6 +10,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/http/routes"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"gorm.io/gorm"
 )
 
 const (
@@ -29,7 +30,7 @@ type AchievementEditorController struct {
 	db          *database.Resolver
 	auditLog    *auditlog.UserEvent
 	schemaMu    sync.Mutex
-	schemaCache map[string]achievementEditorSchemaCacheEntry
+	schemaCache map[achievementEditorSchemaKey]achievementEditorSchemaCacheEntry
 }
 
 func NewAchievementEditorController(
@@ -38,8 +39,13 @@ func NewAchievementEditorController(
 ) *AchievementEditorController {
 	return &AchievementEditorController{
 		db: db, auditLog: auditLog,
-		schemaCache: make(map[string]achievementEditorSchemaCacheEntry),
+		schemaCache: make(map[achievementEditorSchemaKey]achievementEditorSchemaCacheEntry),
 	}
+}
+
+type achievementEditorSchemaKey struct {
+	db   *gorm.DB
+	area string
 }
 
 type achievementEditorSchemaCacheEntry struct {

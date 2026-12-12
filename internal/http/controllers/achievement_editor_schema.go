@@ -37,7 +37,11 @@ func (a *AchievementEditorController) inspectAchievementSchema(
 	spec map[string]achievementEditorSchemaTableSpec,
 	refresh bool,
 ) achievementEditorSchemaArea {
-	key := fmt.Sprintf("%s:%p", area, db.ConnPool)
+	if db == nil {
+		return inspectAchievementEditorSchema(nil, area, spec)
+	}
+	// A reconnect may replace a pool, even for the same connection ID.
+	key := achievementEditorSchemaKey{db: db, area: area}
 	now := time.Now()
 	if !refresh {
 		a.schemaMu.Lock()
@@ -51,7 +55,12 @@ func (a *AchievementEditorController) inspectAchievementSchema(
 	diagnostics := inspectAchievementEditorSchema(db, area, spec)
 	a.schemaMu.Lock()
 	if a.schemaCache == nil {
-		a.schemaCache = make(map[string]achievementEditorSchemaCacheEntry)
+		a.schemaCache = make(map[achievementEditorSchemaKey]achievementEditorSchemaCacheEntry)
+	}
+	for cached, entry := range a.schemaCache {
+		if !now.Before(entry.expiresAt) {
+			delete(a.schemaCache, cached)
+		}
 	}
 	a.schemaCache[key] = achievementEditorSchemaCacheEntry{
 		diagnostics: diagnostics,
@@ -225,22 +234,41 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "connection_unavailable", Severity: "error", Message: "Database connection is unavailable"})
 		return result
 	}
-	_ = db.Raw("SELECT DATABASE()").Scan(&result.Database).Error
+	tableNames := make([]string, 0, len(spec))
+	for table := range spec {
+		tableNames = append(tableNames, table)
+	}
+	sort.Strings(tableNames)
 
 	type tableRow struct {
+		Database  string `gorm:"column:table_schema"`
 		TableName string `gorm:"column:table_name"`
 		Engine    string `gorm:"column:engine"`
 	}
 	tables := make([]tableRow, 0)
-	if err := db.Raw(`SELECT table_name, engine FROM information_schema.tables
-		WHERE table_schema = DATABASE()`).Scan(&tables).Error; err != nil {
+	if err := db.Raw(`SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, ENGINE AS engine
+		FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ?`, tableNames).Scan(&tables).Error; err != nil {
 		result.Ready = false
 		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: err.Error()})
 		return result
 	}
 	tableEngines := make(map[string]string)
 	for _, row := range tables {
+		result.Database = row.Database
 		tableEngines[row.TableName] = row.Engine
+	}
+	for _, table := range tableNames {
+		engine, present := tableEngines[table]
+		result.Tables[table] = achievementEditorSchemaTable{Present: present, Required: true, Engine: engine}
+		if !present {
+			result.Ready = false
+			result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Table: table, Code: "missing_table", Severity: "error", Message: "Required table is missing"})
+		}
+	}
+	// Unpatched servers commonly have only character_data. Stop at the
+	// table list without touching any achievement tables or scanning indexes.
+	if !result.Ready {
+		return result
 	}
 
 	type columnRow struct {
@@ -251,8 +279,9 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 		Extra      string `gorm:"column:extra"`
 	}
 	columns := make([]columnRow, 0)
-	if err := db.Raw(`SELECT table_name, column_name, column_type, is_nullable, extra
-		FROM information_schema.columns WHERE table_schema = DATABASE()`).Scan(&columns).Error; err != nil {
+	if err := db.Raw(`SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type,
+		IS_NULLABLE AS is_nullable, EXTRA AS extra FROM information_schema.columns
+		WHERE table_schema = DATABASE() AND table_name IN ?`, tableNames).Scan(&columns).Error; err != nil {
 		result.Ready = false
 		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: err.Error()})
 		return result
@@ -273,9 +302,10 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 		ColumnName string `gorm:"column:column_name"`
 	}
 	indexes := make([]indexRow, 0)
-	if err := db.Raw(`SELECT table_name, index_name, non_unique, seq_in_index, column_name
-		FROM information_schema.statistics WHERE table_schema = DATABASE()
-		ORDER BY table_name, index_name, seq_in_index`).Scan(&indexes).Error; err != nil {
+	if err := db.Raw(`SELECT TABLE_NAME AS table_name, INDEX_NAME AS index_name, NON_UNIQUE AS non_unique,
+		SEQ_IN_INDEX AS seq_in_index, COLUMN_NAME AS column_name FROM information_schema.statistics
+		WHERE table_schema = DATABASE() AND table_name IN ?
+		ORDER BY table_name, index_name, seq_in_index`, tableNames).Scan(&indexes).Error; err != nil {
 		result.Ready = false
 		result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Code: "inspection_failed", Severity: "error", Message: err.Error()})
 		return result
@@ -295,26 +325,17 @@ func inspectAchievementEditorSchema(db *gorm.DB, area string, spec map[string]ac
 		indexesByTable[row.TableName][row.IndexName] = observed
 	}
 
-	tableNames := make([]string, 0, len(spec))
-	for table := range spec {
-		tableNames = append(tableNames, table)
-	}
-	sort.Strings(tableNames)
 	for _, table := range tableNames {
 		tableSpec := spec[table]
-		engine, present := tableEngines[table]
+		observedTable := result.Tables[table]
 		observedColumns := make([]string, 0)
 		for column := range columnsByTable[table] {
 			observedColumns = append(observedColumns, column)
 		}
 		sort.Strings(observedColumns)
-		result.Tables[table] = achievementEditorSchemaTable{Present: present, Required: true, Engine: engine, Columns: observedColumns}
-		if !present {
-			result.Ready = false
-			result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Table: table, Code: "missing_table", Severity: "error", Message: "Required table is missing"})
-			continue
-		}
-		if tableSpec.Engine && !strings.EqualFold(engine, "InnoDB") {
+		observedTable.Columns = observedColumns
+		result.Tables[table] = observedTable
+		if tableSpec.Engine && !strings.EqualFold(observedTable.Engine, "InnoDB") {
 			result.Ready = false
 			result.Issues = append(result.Issues, achievementEditorSchemaIssue{Area: area, Table: table, Code: "unsafe_engine", Severity: "error", Message: "Table must use InnoDB for atomic writes and row locks"})
 		}

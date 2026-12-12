@@ -996,9 +996,9 @@ test.describe('Character Achievement Editor', () => {
 
     const failure = page.getByTestId('character-achievement-schema-failure');
     await expect(failure).toBeVisible();
-    await expect(failure).toContainText('No achievement state was changed');
-    await expect(failure).toContainText('9329 (achievement content)');
-    await expect(failure).toContainText('9330 (character achievement state)');
+    await expect(failure).toContainText('Character achievements are unavailable on this connection.');
+    await expect(failure).toContainText('2026_07_28_achievement_content.sql');
+    await expect(failure).toContainText('2026_07_28_achievement_state.sql');
     await expect(failure).toContainText('older draft');
     await expect(failure).toContainText('character_achievement_progress.version');
     await expect(failure).toContainText('Required version column is missing.');

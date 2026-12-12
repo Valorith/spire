@@ -2,6 +2,7 @@ import { expect, Page, test } from '@playwright/test';
 
 type AchievementMockState = {
   schemaReady?: boolean;
+  stateReady?: boolean;
   definitionValidation?: any;
   definitionOverride?: any;
   savePayload?: any;
@@ -171,7 +172,7 @@ async function installAchievementMocks(page: Page, state: AchievementMockState) 
         : [],
       tables: {},
     },
-    character: { ready: true, issues: [], tables: {} },
+    character: { ready: state.stateReady !== false, issues: [], tables: {} },
   }));
 
   await page.route('**/api/v1/achievement-editor/definitions**', route => json(route, {
@@ -264,7 +265,7 @@ async function gotoAchievementEditor(page: Page, state: AchievementMockState = {
   await installAchievementMocks(page, state);
   await page.goto('/achievements');
   await expect(page.getByTestId('achievement-editor')).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('achievement-directory')).toBeVisible({ timeout: 20000 });
+  if (state.schemaReady !== false) await expect(page.getByTestId('achievement-directory')).toBeVisible({ timeout: 20000 });
 }
 
 async function openDefinition(page: Page) {
@@ -279,15 +280,32 @@ async function selectGraphTab(page: Page, name: string) {
 test.describe('Achievement Editor', () => {
   test('fails closed when the content achievement schema is incomplete', async ({ page }) => {
     const state: AchievementMockState = { schemaReady: false };
+    const dataRequests: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.includes('/achievement-editor/') && !path.endsWith('/schema')) dataRequests.push(path);
+    });
     await gotoAchievementEditor(page, state);
 
     const blocked = page.getByTestId('achievement-schema-blocked');
     await expect(blocked).toBeVisible();
-    await expect(blocked).toContainText('Content writes are disabled');
-    await expect(blocked).toContainText('database update 9329');
+    await expect(blocked).toContainText('Achievements are unavailable on this connection.');
+    await expect(blocked).toContainText('2026_07_28_achievement_content.sql');
     await expect(blocked).toContainText('older draft');
     await expect(blocked).toContainText('The achievements table is missing.');
+    await expect(page.getByTestId('achievement-directory')).toHaveCount(0);
+    expect(dataRequests).toEqual([]);
+    state.schemaReady = true;
+    await blocked.getByRole('button', { name: 'Recheck' }).click();
+    await expect(page.getByTestId('achievement-directory')).toBeVisible();
+    await expect(page.getByTestId('achievement-new-definition')).toBeEnabled();
+  });
+
+  test('content-only servers can browse but cannot allocate IDs without checking character history', async ({ page }) => {
+    await gotoAchievementEditor(page, { stateReady: false });
     await expect(page.getByTestId('achievement-new-definition')).toBeDisabled();
+    await openDefinition(page);
+    await expect(page.getByTestId('achievement-clone')).toBeDisabled();
   });
 
   test('loads a definition, exposes field education, and surfaces client validation', async ({ page }) => {

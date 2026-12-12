@@ -2,44 +2,31 @@
   <content-area class="spire-editor-page achievement-editor character-achievement-editor-page">
     <div class="spire-editor-toolbar character-achievement-toolbar">
       <div>
-        <div class="spire-editor-kicker">Admin &middot; player services</div>
         <h1 class="spire-editor-title">
           <i class="ra ra-trophy mr-1" aria-hidden="true"></i> Character Achievements
         </h1>
-        <p class="spire-editor-subtitle">
-          Inspect durable completion, component progress, reward delivery, and queued world updates with offline-only,
-          concurrency-checked repair controls.
-        </p>
       </div>
-      <div class="spire-editor-summary" aria-label="Character achievement editor status">
+      <div v-if="schemaReady" class="spire-editor-summary" aria-label="Character achievement editor status">
         <span><strong>{{ number(characterTotal) }}</strong> characters</span>
         <span class="spire-editor-summary__divider"></span>
         <span><strong>{{ selectedCharacter ? number(selectedCompletionTotal) : '—' }}</strong> completed</span>
-        <span class="spire-editor-summary__divider"></span>
-        <span :class="schemaReady ? 'ca-ready-text' : 'ca-danger-text'">
-          <strong>{{ schemaReady ? 'Ready' : 'Blocked' }}</strong> schema
-        </span>
       </div>
     </div>
 
-    <eq-window v-if="initialLoading" title="Achievement State Safety Check">
+    <eq-window v-if="initialLoading" title="Character Achievements">
       <div class="spire-editor-empty" data-testid="character-achievement-initial-loading">
         <div class="spire-editor-empty__sigil"><i class="fa fa-spinner fa-spin" aria-hidden="true"></i></div>
-        <h3>Validating both achievement databases…</h3>
-        <p>Character administration stays closed until the content and durable-state schemas are proven compatible.</p>
+        <h3>Checking achievement support…</h3>
       </div>
     </eq-window>
 
-    <eq-window v-else-if="!schemaReady" title="Achievement Administration Is Fail-Closed">
+    <eq-window v-else-if="!schemaReady" title="Character Achievements">
       <div class="ca-schema-failure" role="alert" data-testid="character-achievement-schema-failure">
         <div class="ca-schema-failure__heading">
           <span><i class="fa fa-lock" aria-hidden="true"></i></span>
           <div>
-            <h2>No achievement state was changed</h2>
-            <p>
-              {{ schemaGuidance }} This editor never creates or alters EQEmu schema; install the matching source migrations,
-              then run the check again.
-            </p>
+            <h2>Character achievements are unavailable on this connection.</h2>
+            <p>{{ schemaGuidance }}</p>
           </div>
           <b-button size="sm" variant="outline-warning" :disabled="schemaLoading" @click="retryInitialization">
             <i :class="schemaLoading ? 'fa fa-spinner fa-spin' : 'fa fa-refresh'" class="mr-1"></i>Recheck
@@ -751,6 +738,7 @@
   import EqTab from '@/components/eq-ui/EQTab.vue'
   import CharacterAchievementActionModal from './CharacterAchievementActionModal.vue'
   import { SpireApi } from '@/app/api/spire-api'
+  import { loadAchievementSchema } from '@/app/achievement-schema'
   import { DB_PLAYER_CLASSES } from '@/app/constants/eq-classes-constants'
 
   const UINT32_MAX = 4294967295
@@ -844,7 +832,7 @@
   function blankSchema () {
     return {
       ready: false,
-      guidance: 'Install EQEmu database updates 9329 (achievement content) and 9330 (character achievement state). Rewritten CREATE migrations do not alter tables created by an older draft.',
+      guidance: 'Achievements are optional. On a compatible EQEmu server, check 2026_07_28_achievement_content.sql and 2026_07_28_achievement_state.sql. Reapplying CREATE statements will not upgrade an older draft.',
       content: { ready: false, database: '', tables: {}, issues: [] },
       character: { ready: false, database: '', tables: {}, issues: [] }
     }
@@ -1123,10 +1111,10 @@
       },
       async initialize (refreshSchema = false) {
         this.initialized = false
-        await Promise.all([this.loadMetadata(), this.loadSchema(refreshSchema)])
+        await this.loadSchema(refreshSchema)
         this.initialized = true
         if (!this.schemaReady) return
-        await this.loadCharacters()
+        await Promise.all([this.loadMetadata(), this.loadCharacters()])
         if (this.selectedCharacterID) await this.selectCharacter(this.selectedCharacterID, false)
       },
       async retryInitialization () {
@@ -1148,11 +1136,7 @@
       async loadSchema (refreshSchema = false) {
         this.schemaLoading = true
         try {
-          const response = await SpireApi.v1().get('/character-achievement-editor/schema', { params: refreshSchema ? { refresh: 1 } : {} })
-          const payload = response.data && response.data.data ? response.data.data : response.data
-          const schema = payload || blankSchema()
-          if (typeof schema.ready === 'undefined') schema.ready = Boolean(schema.content && schema.content.ready && schema.character && schema.character.ready)
-          this.schema = schema
+          this.schema = (await loadAchievementSchema('character', refreshSchema)) || blankSchema()
         } catch (error) {
           const schema = blankSchema()
           schema.character.issues = [{ code: 'schema_probe_failed', message: this.errorMessage(error, 'The schema diagnostic request failed.') }]

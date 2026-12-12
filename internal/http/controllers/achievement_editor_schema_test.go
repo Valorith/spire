@@ -10,8 +10,8 @@ func TestAchievementEditorSchemaGuidanceNamesFinalUpdatesAndOldDraftLimitation(t
 		guidance string
 		updates  []string
 	}{
-		"content":   {achievementEditorContentSchemaGuidance, []string{"9329"}},
-		"character": {achievementEditorCharacterSchemaGuidance, []string{"9329", "9330"}},
+		"content":   {achievementEditorContentSchemaGuidance, []string{"2026_07_28_achievement_content.sql"}},
+		"character": {achievementEditorCharacterSchemaGuidance, []string{"2026_07_28_achievement_content.sql", "2026_07_28_achievement_state.sql"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, update := range test.updates {
@@ -23,6 +23,14 @@ func TestAchievementEditorSchemaGuidanceNamesFinalUpdatesAndOldDraftLimitation(t
 				t.Fatalf("guidance %q does not explain that rewritten CREATE migrations cannot update draft tables", test.guidance)
 			}
 		})
+	}
+}
+
+func TestAchievementSchemaWithoutConnectionIsUnavailable(t *testing.T) {
+	controller := NewAchievementEditorController(nil, nil)
+	result := controller.inspectAchievementSchema(nil, "content", achievementEditorContentSchemaSpec(), false)
+	if result.Ready || len(result.Issues) != 1 || result.Issues[0].Code != "connection_unavailable" {
+		t.Fatalf("missing database should disable only achievements: %+v", result)
 	}
 }
 
