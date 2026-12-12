@@ -10,6 +10,7 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { influencingBoneNames } from '../helpers/headSkinning';
+import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
 import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
@@ -38,10 +39,7 @@ const {
   Texture,
   TransformNode,
   Mesh,
-  PBRMaterial,
   StandardMaterial,
-  PointLight,
-  PointerDragBehavior,
   PointerEventTypes,
   SceneLoader,
   VertexBuffer,
@@ -174,6 +172,8 @@ class SpawnController extends GameControllerChild {
   tubePath = [];
   pathPoints = [];
   spawnLoadToken = 0;
+  spawnUpdates = new Map();
+  lastDistanceCheck = 0;
   selectedSpawnId = null;
   targetRing = null;
   targetRingMaterial = null;
@@ -190,7 +190,6 @@ class SpawnController extends GameControllerChild {
 
   constructor() {
     super();
-    this.onDragBehavior = this.onDragBehavior.bind(this);
     this.sceneMouseDown = this.sceneMouseDown.bind(this);
     this.renderCallback = this.renderCallback.bind(this);
   }
@@ -199,6 +198,7 @@ class SpawnController extends GameControllerChild {
 
   dispose() {
     this.spawnLoadToken++;
+    this.spawnUpdates.clear();
     this.clearAssetContainer();
     this.modelAvailabilityPromises = {};
     this.clearPostLoadGroundSnapTimers();
@@ -400,7 +400,7 @@ class SpawnController extends GameControllerChild {
         'spawn-target-ring-material',
         this.currentScene
       );
-      this.targetRingMaterial.diffuseColor = new Color3(1, 0.82, 0.15);
+      this.targetRingMaterial.disableLighting = true;
       this.targetRingMaterial.emissiveColor = new Color3(1, 0.68, 0.05);
     }
     return this.targetRingMaterial;
@@ -409,18 +409,21 @@ class SpawnController extends GameControllerChild {
   showTargetRing(spawn) {
     const babylonSpawn = this.getSpawnVisual(spawn);
     const root = babylonSpawn?.rootNode;
-    if (!this.currentScene || !root) {
-      return;
-    }
     if (this.targetRing) {
       this.ZoneController?.glowLayer?.removeIncludedOnlyMesh?.(this.targetRing);
       this.targetRing.dispose();
       this.targetRing = null;
     }
 
+    // Empty groups and missing client models are still editable spawn points.
+    // Show their actual coordinates without inventing a replacement character.
+    if (!this.currentScene || (!root && ![spawn.x, spawn.y, spawn.z].every(Number.isFinite))) {
+      return;
+    }
+    const center = root?.position ?? new Vector3(spawn.y, spawn.z, spawn.x);
     const radius = this.getSpawnSelectionRadius(babylonSpawn);
-    const groundY = this.getSpawnGroundY(babylonSpawn);
-    const path = this.getTargetRingPath(root.position, radius, groundY + 0.08);
+    const groundY = root ? this.getSpawnGroundY(babylonSpawn) : center.y;
+    const path = this.getTargetRingPath(center, radius, groundY + 0.08);
     const ring = MeshBuilder.CreateTube(
       'spawn-target-ring',
       {
@@ -484,99 +487,102 @@ class SpawnController extends GameControllerChild {
     this.currentScene.registerBeforeRender(this.renderCallback);
   }
 
-  onDragBehavior() {
-    const scene = this.currentScene;
-    if (!scene) {
+  beginWaypointDrag(event, index) {
+    const node = this.dynamicPlanes[index]?.parent;
+    if (!node || !event || this.planeDragTarget || !this.updateWaypoint) {
       return;
     }
-    const zoneMesh = scene.getMeshByName('zone');
-    if (!zoneMesh) {
-      return;
+    const start = node.position.clone();
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    this.planeDragTarget = node;
+    if (this.canvas.hasPointerCapture?.(event.pointerId) === false && event.isTrusted) {
+      this.canvas.setPointerCapture(event.pointerId);
     }
+    this.CameraController.mouseLookActive = false;
 
+    const finish = (commit) => {
+      if (signal.aborted) {
+        return;
+      }
+      listeners.abort();
+      if (this.canvas?.hasPointerCapture?.(event.pointerId)) {
+        this.canvas.releasePointerCapture(event.pointerId);
+      }
+      this.planeDragTarget = null;
+      this.cancelWaypointDrag = null;
+      if (!commit || (!node.position.equals(start) &&
+          this.updateWaypoint(this.pathPoints[index], node.position) === false)) {
+        node.position.copyFrom(start);
+        // A second click can arrive before the next frame. Restore picking
+        // bounds synchronously along with the visible path.
+        node.computeWorldMatrix(true);
+        this.dynamicPlanes[index]?.computeWorldMatrix(true);
+        this.updateTube();
+        return;
+      }
+      this.editSpawn({ gridIdx: index });
+    };
+    this.cancelWaypointDrag = () => finish(false);
+    this.canvas.addEventListener('pointermove', (move) => {
+      if (move.pointerId === event.pointerId && move.buttons === 1) {
+        this.dragWaypoint(move);
+      }
+    }, { signal });
+    window.addEventListener('pointerup', (up) => {
+      if (up.pointerId === event.pointerId) {
+        finish(true);
+      }
+    }, { signal });
+    window.addEventListener('pointercancel', this.cancelWaypointDrag, { signal });
+    window.addEventListener('blur', this.cancelWaypointDrag, { signal });
+    window.addEventListener('keydown', (key) => {
+      if (key.key === 'Escape') {
+        key.stopImmediatePropagation();
+        finish(false);
+      }
+    }, { signal, capture: true });
+  }
+
+  dragWaypoint(event) {
     const node = this.planeDragTarget;
-
-    if (!node) {
+    const point = this.ZoneController.pickZonePoint(event);
+    if (!node || !point) {
       return;
     }
-    const pickResult = scene.pick(
-      scene.pointerX,
-      scene.pointerY,
-      (m) => m === zoneMesh,
-      false,
-      this.CameraController.camera,
-      (p0, p1, p2, ray) => {
-        const p0p1 = p0.subtract(p1);
-        const p2p1 = p2.subtract(p1);
-        const normal = Vector3.Cross(p0p1, p2p1);
-        return Vector3.Dot(ray.direction, normal) > 0;
-      }
+    node.position.copyFrom(point);
+    this.tubePath[node.metadata.idx] = node.position;
+    this.updateTube();
+  }
+
+  focusSpawn(spawn, panelOpen = true) {
+    const bounds = this.spawns[spawn.id]?.getVisualBounds?.();
+    const height = Math.max(3, bounds?.height ?? 6);
+    const extent = Math.max(height, bounds?.width ?? 0, bounds?.depth ?? 0);
+    const camera = this.CameraController?.camera;
+    if (!camera || !Number.isFinite(extent)) {
+      return;
+    }
+    const distance = Math.max(13, extent * 0.82 / Math.tan(camera.fov / 2));
+    const heading = spawnYaw(spawn.heading) - Math.PI / 2;
+    const target = new Vector3(spawn.y, (bounds?.minimum.y ?? spawn.z) + height * 0.56, spawn.x);
+    this.CameraController.goTo(
+      target.add(new Vector3(Math.sin(heading) * distance, height * 0.35, Math.cos(heading) * distance)),
+      target, panelOpen ? 340 : 0
     );
-
-    // Check if the ray intersects with the specific mesh
-    if (pickResult.hit && pickResult.pickedMesh === zoneMesh) {
-      const hitPoint = pickResult.pickedPoint;
-      node.position.set(hitPoint.x, hitPoint.y + 5, hitPoint.z);
-      node.resetPlane();
-      this.tubePath[node.metadata.idx] = new Vector3(
-        hitPoint.x,
-        hitPoint.y + 5,
-        hitPoint.z
-      );
-      this.updateTube();
-    }
   }
 
-  npcLight(spawn) {
-    let light = this.currentScene?.getLightById('spawn-light');
-
-    if (!light) {
-      // Create the light if it doesn't exist
-      light = new PointLight(
-        'spawn-light',
-        new Vector3(0, 0, 0),
-        this.currentScene
-      );
-    }
-
-    // Set light properties
-    light.intensity = 500.0;
-    light.diffuse = new Color3(1, 0.84, 0); // Gold color
-    light.range = 300;
-    light.radius = 50;
-
-    if (!spawn) {
-      // If there's no spawn, dispose of the light
-      if (light) {
-        light.dispose();
-      }
-      return;
-    }
-
-    const spawnMesh = this.spawns[spawn.id]?.rootNode;
-    if (spawnMesh) {
-      // Attach the light to the spawn mesh's position
-      light.position = spawnMesh.position;
-    } else {
-      // If spawnMesh doesn't exist, dispose of the light
-      if (light) {
-        light.dispose();
-      }
-    }
-  }
   dynamicPlanes = [];
 
   renderCallback() {
+    const distance = this.gc.settings?.spawnLOD;
+    if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
+        performance.now() - this.lastDistanceCheck > 150) {
+      this.setSpawnLOD(distance);
+    }
     for (const plane of this.dynamicPlanes) {
-      const distance = this.currentScene.activeCamera.position
-        .subtract(plane.position)
-        .length();
-
-      // Scale factor based on distance (adjust multiplier as needed)
-      const scaleFactor = Math.max(distance / 160, 0.5); // Minimum scale factor to avoid too small billboards
-
-      // Apply the scaling
-      plane.scaling = new Vector3(scaleFactor, scaleFactor, scaleFactor);
+      const distance = Vector3.Distance(this.currentScene.activeCamera.position, plane.getAbsolutePosition());
+      plane.scaling.setAll(Math.max(distance / 160, 0.5));
     }
   }
 
@@ -584,12 +590,12 @@ class SpawnController extends GameControllerChild {
     const scene = this.currentScene;
     const tube = scene.getMeshById('spawn-path');
 
-    if (tube) {
+    if (tube && this.tubePath.length > 1) {
       MeshBuilder.CreateTube(
         'tube',
         {
           path    : this.tubePath,
-          radius  : 0.5,
+          radius  : 0.09,
           instance: tube,
         },
         scene
@@ -597,7 +603,7 @@ class SpawnController extends GameControllerChild {
     }
   }
 
-  createGridNode(tube, point, tubeMaterial, idx, selectedIdx, updateCallback) {
+  createGridNode(tube, point, tubeMaterial, idx, selectedIdx) {
     const scene = this.currentScene;
     if (!scene) {
       return;
@@ -605,7 +611,7 @@ class SpawnController extends GameControllerChild {
     const name = `box${idx}`;
     // Create box with initial size, will scale later
     const selected = idx === selectedIdx;
-    const size = selected ? 4 : 3;
+    const size = selected ? 0.72 : 0.55;
     const box = MeshBuilder.CreateBox(
       name,
       { height: size, width: size, depth: size },
@@ -613,10 +619,15 @@ class SpawnController extends GameControllerChild {
     );
     box.parent = tube;
     box.position = point;
-    box.material = tubeMaterial;
+    box.isPickable = true;
+    box.material = selected ? tubeMaterial.clone('tubeMaterialSelected') : tubeMaterial;
+    if (selected) {
+      box.material.emissiveColor = new Color3(1, 0.58, 0.08);
+    }
     box.metadata = {
       emissiveColor: selected ? new Color3(1, 0.5, 0) : new Color3(0, 0.5, 1),
       idx,
+      spawn        : { gridIdx: idx },
     };
     this.ZoneController.glowLayer.addIncludedOnlyMesh(box);
 
@@ -630,57 +641,23 @@ class SpawnController extends GameControllerChild {
     dynamicTexture.hasAlpha = true;
 
     // Define the text, font, and colors
-    const text = (idx + 1).toString();
-    const font = 'bold 150px Arial';
-    const textColor = 'white';
-    const outlineColor = '#000';
-
-    // Manual outline by drawing black text at slightly offset positions
-    const offset = 4;
-    dynamicTexture.drawText(
-      text,
-      50 - offset,
-      140 - offset,
-      font,
-      outlineColor,
-      null,
-      true
-    );
-    dynamicTexture.drawText(
-      text,
-      50 + offset,
-      140 - offset,
-      font,
-      outlineColor,
-      null,
-      true
-    );
-    dynamicTexture.drawText(
-      text,
-      50 - offset,
-      140 + offset,
-      font,
-      outlineColor,
-      null,
-      true
-    );
-    dynamicTexture.drawText(
-      text,
-      50 + offset,
-      140 + offset,
-      font,
-      outlineColor,
-      null,
-      true
-    );
-
-    // Draw the white text on top
-    dynamicTexture.drawText(text, 50, 135, font, textColor, null, true);
+    const text = String(this.pathPoints[idx].number ?? idx + 1);
+    const font = `bold ${Math.min(150, 320 / text.length)}px Arial`;
+    const context = dynamicTexture.getContext();
+    context.font = font;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.strokeStyle = 'black';
+    context.lineWidth = 12;
+    context.strokeText(text, 128, 128);
+    context.fillStyle = selected ? '#ffca50' : 'white';
+    context.fillText(text, 128, 128);
+    dynamicTexture.update();
 
     // Create a plane for the billboard
     const plane = MeshBuilder.CreatePlane(
       `labelPlane${idx}`,
-      { width: 6, height: 6 },
+      { width: 2.3, height: 2.3 },
       scene
     );
     plane.material = new StandardMaterial(`labelMat${idx}`, scene);
@@ -695,102 +672,90 @@ class SpawnController extends GameControllerChild {
         gridIdx: idx,
       },
     };
-    const db = new PointerDragBehavior();
-    plane.onDragStart = () => {
-      this.planeDragTarget = box;
-    };
-    plane.onDragEnd = () => {
-      updateCallback(this.pathPoints[idx], box.position);
-    };
-    db.onDragStartObservable.add(plane.onDragStart);
-    db.onDragEndObservable.add(plane.onDragEnd);
-    db.onDragObservable.add(this.onDragBehavior);
-
-    db.attach(plane);
-    plane.db = db;
 
     // Position the plane above the box
     plane.position = new Vector3(0, 1 + size, 0);
     plane.parent = box;
     plane.billboardMode = Mesh.BILLBOARDMODE_ALL;
-    plane.forceRenderingWhenOccluded = true;
-    plane.occlusionType = AbstractMesh.OCCLUSION_TYPE_OPTIMISTIC;
     plane.isPickable = true;
-    box.resetPlane = () => {
-      plane.position = new Vector3(0, 1 + size, 0);
-    };
     this.dynamicPlanes.push(plane);
   }
 
-  showSpawnPath(coords, selectedIdx, updateCallback = () => {}) {
-    if (!this.currentScene) {
-      return;
-    }
-    for (const plane of this.dynamicPlanes) {
-      plane.db?.detach();
-      plane.db?.onDragStartObservable.removeCallback(plane.onDragStart);
-      plane.db?.onDragEndObservable.removeCallback(plane.onDragEnd);
-      plane.db?.onDragObservable.removeCallback(this.onDragBehavior);
-    }
+  showSpawnPath(coords, selectedIdx, updateCallback) {
+    this.cancelWaypointDrag?.();
+    this.updateWaypoint = updateCallback;
     this.dynamicPlanes = [];
-
-    if (this.currentScene.getMeshById('spawn-path')) {
-      this.currentScene.getMeshById('spawn-path').dispose();
+    const previous = this.spawnPath;
+    this.spawnPath = null;
+    if (previous && !previous.isDisposed()) {
+      for (const mesh of [previous, ...previous.getChildMeshes()]) {
+        this.ZoneController.glowLayer?.removeIncludedOnlyMesh(mesh);
+      }
+      previous.dispose(false, true);
     }
     this.pathPoints = [];
     this.tubePath = [];
-    if (!coords || coords.length === 0) {
+    if (!this.currentScene || this.currentScene.isDisposed || !coords?.length) {
       return;
     }
+
     const path = coords.map((a) => new Vector3(a.y, a.z, a.x));
     this.pathPoints = coords;
     this.tubePath = path;
-    if (path.length <= 1) {
-      return;
-    }
-    const tube = MeshBuilder.CreateTube(
-      'tube',
-      {
+    const tube = path.length === 1
+      ? new Mesh('spawn-path', this.currentScene)
+      : MeshBuilder.CreateTube('spawn-path', {
         path,
-        radius         : 0.5,
+        radius         : 0.09,
         sideOrientation: Mesh.DOUBLESIDE,
         updatable      : true,
-      },
-      this.currentScene
-    );
-
-    tube.id = 'spawn-path';
+      }, this.currentScene);
+    tube.isPickable = false;
+    this.spawnPath = tube;
     const tubeMaterial = new StandardMaterial(
       'tubeMaterial',
       this.currentScene
     );
-    tubeMaterial.emissiveColor = new Color3(0, 0.5, 1); // A bright color for glowing effect
+    tubeMaterial.disableLighting = true;
+    tubeMaterial.emissiveColor = new Color3(0.06, 0.55, 0.92);
     tube.material = tubeMaterial;
     this.ZoneController.glowLayer.addIncludedOnlyMesh(tube);
     tube.metadata = {
       emissiveColor: new Color3(0, 0.5, 1),
     };
 
-    if (!window.__spireSagePreview) {
-      // Place editable grid nodes only in standalone Sage. In Spire preview,
-      // path markers can look like duplicate spawn stand-ins.
+    if (updateCallback) {
       for (let i = 0; i < path.length; i++) {
         this.createGridNode(
           tube,
           path[i],
           tubeMaterial,
           i,
-          selectedIdx,
-          updateCallback
+          selectedIdx
         );
       }
     }
   }
 
-  /**
-   * @param {PointerInfo} e
-   */
+  async editSpawn(spawn) {
+    const token = this.spawnLoadToken;
+    // A drawer with unsaved changes can veto switching selection.
+    for (const callback of this.clickCallbacks) {
+      if (await callback(spawn) === false || token !== this.spawnLoadToken) {
+        return;
+      }
+    }
+    if (spawn.gridIdx === undefined) {
+      this.selectSpawn(spawn, { showPath: false });
+    }
+  }
+
   sceneMouseDown(pointerInfo) {
+    if (this.ZoneController.pickingRaycast || pointerInfo.event?.button > 0 ||
+        !pointerInfo.pickInfo || pointerInfo.type !== PointerEventTypes.POINTERDOWN ||
+        document.querySelector('[role="dialog"]')) {
+      return;
+    }
     switch (pointerInfo.type) {
       case PointerEventTypes.POINTERDOWN:
         const spawn = pointerInfo.pickInfo.pickedMesh?.metadata?.spawn;
@@ -799,10 +764,11 @@ class SpawnController extends GameControllerChild {
           spawn &&
           typeof spawn === 'object'
         ) {
-          this.selectSpawn(spawn);
-          this.clickCallbacks.forEach((c) =>
-            c(spawn)
-          );
+          if (spawn.gridIdx !== undefined) {
+            this.beginWaypointDrag(pointerInfo.event, spawn.gridIdx);
+          } else {
+            this.editSpawn(spawn);
+          }
         }
 
         if (
@@ -1146,9 +1112,9 @@ class SpawnController extends GameControllerChild {
     delete modelContainer.__spirePreviewAnimationDonorFailureReason;
   }
 
-  instantiateSpawnModel(modelName, modelContainer, nameFunction) {
+  instantiateSpawnModel(modelName, modelContainer, nameFunction, options) {
     const instanceContainer = modelContainer.instantiateModelsToScene(
-      nameFunction
+      nameFunction, false, options
     );
     // Babylon does not guarantee that arbitrary GLTF extras survive every
     // AssetContainer clone path. Preserve the exporter-approved native-pose
@@ -1754,7 +1720,7 @@ class SpawnController extends GameControllerChild {
       skeleton: skeletonRoot.skeleton,
     };
     GlobalStore.actions.setLoading(false);
-    
+
     return this.modelExport;
   }
 
@@ -2013,11 +1979,12 @@ class SpawnController extends GameControllerChild {
     return this.modelExport;
   }
 
-  async addSpawn(modelName, models, loadToken = this.spawnLoadToken) {
+  async addSpawn(modelName, models, loadToken = this.spawnLoadToken, isCurrent = null, options = {}) {
     let loaded = 0;
     const spawnEntries = Object.values(models);
     const initializeEntry = async (spawnEntry) => {
-      if (loadToken !== this.spawnLoadToken) {
+      const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
+      if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent(id))) {
         return;
       }
       let babylonSpawn = null;
@@ -2028,15 +1995,29 @@ class SpawnController extends GameControllerChild {
           this.zoneSpawnsNode,
           this.sphereMat
         );
-        if (!(await babylonSpawn.initializeSpawn())) {
+        if (!(await babylonSpawn.initializeSpawn(options))) {
           babylonSpawn.dispose();
           return;
         }
-        if (loadToken !== this.spawnLoadToken) {
+        if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent(id))) {
           babylonSpawn.dispose();
           return;
         }
-        this.spawns[spawnEntry.__spireSpawnId ?? spawnEntry.id] = babylonSpawn;
+        // The first visual may still be loading when an edit settles. Use
+        // the latest editor row even when there is no model to replace.
+        const previous = this.spawnUpdates.get(id)?.latest ?? this.spawns[id]?.spawnEntry;
+        if (previous) {
+          for (const key of ['x', 'y', 'z', 'heading', 'respawntime', 'variance', 'pathgrid', 'grid']) {
+            if (Object.hasOwn(previous, key)) {
+              spawnEntry[key] = previous[key];
+            }
+          }
+        }
+        this.spawns[id]?.dispose();
+        this.spawns[id] = babylonSpawn;
+        if (previous) {
+          this.moveSpawn(spawnEntry);
+        }
         loaded++;
       } catch (error) {
         babylonSpawn?.dispose?.();
@@ -2065,9 +2046,11 @@ class SpawnController extends GameControllerChild {
     // the memory spike an unbounded Promise.all would create.
     let nextIndex = 0;
     const hardwareConcurrency = Number(window.navigator?.hardwareConcurrency) || 4;
+    // Instantiating rigs and uploading textures share a single render thread.
+    // Bound the number of unfinished hierarchies even on many-core hosts.
     const workerCount = Math.min(
-      12,
-      Math.max(4, Math.floor(hardwareConcurrency * 0.75)),
+      4,
+      Math.max(1, Math.floor(hardwareConcurrency / 2)),
       spawnEntries.length
     );
     const worker = async () => {
@@ -2085,6 +2068,7 @@ class SpawnController extends GameControllerChild {
 
   async deleteSpawn(spawn) {
     const spawnId = spawn?.__spireSpawnId ?? spawn?.id;
+    this.spawnUpdates.delete(spawnId);
     const existingSpawn = this.spawns[spawnId];
     existingSpawn?.dispose();
     delete this.spawns[spawnId];
@@ -2093,13 +2077,13 @@ class SpawnController extends GameControllerChild {
     }
     if (window.__spireSagePreview && window.__spireSageSpawnStats) {
       const sceneChildren = this.zoneSpawnsNode?.getChildren?.() ?? [];
-      const loadedSpawns = Object.values(this.spawns);
+      const remainingSpawns = Object.values(this.spawns);
       window.__spireSageSpawnStats = {
         ...window.__spireSageSpawnStats,
-        requested    : loadedSpawns.length,
-        sourceCount  : loadedSpawns.length,
-        loaded       : loadedSpawns.length,
-        modelGroups  : new Set(loadedSpawns.map((entry) => entry.modelName)).size,
+        requested    : remainingSpawns.length,
+        sourceCount  : remainingSpawns.length,
+        loaded       : remainingSpawns.length,
+        modelGroups  : new Set(remainingSpawns.map((entry) => entry.modelName)).size,
         rootNodeCount: sceneChildren.filter(
           (child) => child?.metadata?.spawnRoot === true
         ).length,
@@ -2157,27 +2141,49 @@ class SpawnController extends GameControllerChild {
     return candidates[0] ?? (window.__spireSagePreview ? null : 'hum');
   }
 
-  async updateSpawn(spawn) {
-    const firstSpawn = spawn.spawnentries?.find((entry) => entry?.npc_type)?.npc_type;
+  async updateSpawn(spawn, npcId = null) {
+    const firstSpawn = npcId === null ? spawnPreviewEntry(spawn.spawnentries)?.npc_type
+      : spawn.spawnentries?.find((entry) => entry?.npc_id === npcId)?.npc_type;
+    if (npcId !== null && !firstSpawn) {
+      throw new Error('Selected NPC is unavailable');
+    }
     if (!firstSpawn) {
       console.warn('Cannot update spawn without an associated NPC type', spawn);
       return;
     }
-    const newSpawn = {
-      ...firstSpawn,
-      ...spawn,
-    };
-    const realModel = await this.resolveAvailableSpawnModel(firstSpawn);
-    if (!realModel) {
-      console.warn('Cannot update spawn without a resolved NPC model', spawn);
-      return;
-    }
-    const restoreSelection = this.selectedSpawnId === spawn.id;
-    this.spawns[spawn.id]?.dispose();
-    delete this.spawns[spawn.id];
-    await this.addSpawn(realModel, [newSpawn], this.spawnLoadToken);
-    if (restoreSelection && this.spawns[spawn.id]) {
-      this.selectSpawn(newSpawn);
+    const id = spawn.id;
+    const token = this.spawnLoadToken;
+    const update = { source: spawn };
+    this.spawnUpdates.set(id, update);
+    const current = () => token === this.spawnLoadToken && this.spawnUpdates.get(id) === update;
+    try {
+      const realModel = this.gc.settings.showSpawns
+        ? await this.resolveAvailableSpawnModel(firstSpawn)
+        : null;
+      if (!current()) {
+        return;
+      }
+      if (!this.gc.settings.showSpawns) {
+        this.spawns[id]?.dispose();
+        delete this.spawns[id];
+        return;
+      }
+      // addSpawn replaces the old model only after its replacement is ready.
+      if (!realModel) {
+        throw new Error('NPC model unavailable');
+      }
+      const entry = { ...firstSpawn, ...spawn, npcTypeId: firstSpawn.id, __spireSpawnId: id };
+      const loaded = await this.addSpawn(realModel, [entry], token, current);
+      if (current() && !loaded) {
+        throw new Error('Could not display NPC');
+      }
+      if (current() && this.selectedSpawnId === id && this.spawns[id]) {
+        this.selectSpawn(entry, { showPath: false });
+      }
+    } finally {
+      if (current()) {
+        this.spawnUpdates.delete(id);
+      }
     }
   }
 
@@ -2983,9 +2989,74 @@ class SpawnController extends GameControllerChild {
     return stats;
   }
 
+  async groupSpawnsByModel(spawns, loadToken) {
+    const spawnList = Object.create(null);
+    const unresolvedModelSpawns = [];
+    let skippedNoNpcType = 0;
+    let count = 0;
+    for (const spawn of spawns) {
+      if (loadToken !== this.spawnLoadToken) {
+        return;
+      }
+      const firstSpawn = spawnPreviewEntry(spawn.spawnentries)?.npc_type;
+      if (!firstSpawn) {
+        skippedNoNpcType++;
+        continue;
+      }
+      const realModel = await this.resolveAvailableSpawnModel(firstSpawn);
+      if (!realModel) {
+        unresolvedModelSpawns.push({
+          gender : firstSpawn.gender,
+          race   : firstSpawn.race,
+          spawnId: spawn.id,
+        });
+        continue;
+      }
+      if (!spawnList[realModel]) {
+        spawnList[realModel] = [];
+      }
+      const spawnPointId =
+        spawn.id ??
+        spawn.spawn2_id ??
+        spawn.spawn_id ??
+        `${firstSpawn.id}_${count}`;
+      count++;
+      spawnList[realModel].push({
+        ...firstSpawn,
+        ...spawn,
+        id            : spawnPointId,
+        npcTypeId     : firstSpawn.id,
+        __spireSpawnId: spawnPointId,
+      });
+    }
+    return { spawnList, unresolvedModelSpawns, skippedNoNpcType, count };
+  }
+
+  syncPendingSpawns(rows) {
+    if (!this.spawnUpdates.size) {
+      return;
+    }
+    for (const row of rows) {
+      const update = this.spawnUpdates.get(row.id);
+      // Once a pending row has changed, returning to its original object
+      // is also an edit (for example, after a rejected move).
+      if (update && (update.latest || row !== update.source)) {
+        update.latest = row;
+      }
+    }
+  }
+
   async addSpawns(spawns, skipDispose = false) {
     if (!this.currentScene) {
       return;
+    }
+    if (skipDispose) {
+      // An incremental visibility reload only fills gaps. A pending NPC
+      // swap or earlier load already owns the visual for that spawn.
+      spawns = spawns.filter((row) => !this.spawnUpdates.has(row.id));
+      if (!spawns.length) {
+        return;
+      }
     }
     const loadToken = skipDispose
       ? this.spawnLoadToken
@@ -2999,6 +3070,7 @@ class SpawnController extends GameControllerChild {
     this.zoneSpawnsNode.id = 'zone-spawns';
     this.clearPostLoadGroundSnapTimers();
     if (!skipDispose) {
+      this.spawnUpdates.clear();
       this.clearSpawnSelection();
       for (const spawn of Object.values(this.spawns)) {
         spawn?.dispose?.();
@@ -3032,59 +3104,34 @@ class SpawnController extends GameControllerChild {
       return;
     }
 
-    const spawnList = {};
-    const unresolvedModelSpawns = [];
-    let skippedNoNpcType = 0;
-    let count = 0;
-    for (const spawn of spawns) {
-      if (
-        spawn.id !== 10787 && // Guard Mezzt
-        //  spawn.id !== 10811 && // Tubal Weaver
-        // spawn.id !== 10783 // && // POD
-        spawn.id !== 10847 // connie link
-      ) {
-        if (import.meta.env.VITE_LOCAL_DEV === 'true') {
-          // continue;
+    // Register before model resolution. A deletion or newer load invalidates
+    // just its own row, even when the rest of the population is still loading.
+    const batch = new Map(spawns.map((row) => [row.id, { source: row }]));
+    for (const [id, update] of batch) {
+      this.spawnUpdates.set(id, update);
+    }
+    const current = (id) => this.spawnUpdates.get(id) === batch.get(id);
+    try {
+      await this.loadSpawnModels(spawns, loadToken, skipDispose, current);
+    } finally {
+      for (const id of batch.keys()) {
+        if (current(id)) {
+          this.spawnUpdates.delete(id);
         }
       }
-      const firstSpawn = spawn.spawnentries?.find((entry) => entry?.npc_type)?.npc_type;
-      if (!firstSpawn) {
-        skippedNoNpcType++;
-        continue;
-      }
-      const realModel = await this.resolveAvailableSpawnModel(firstSpawn);
-      if (!realModel) {
-        unresolvedModelSpawns.push({
-          gender: firstSpawn.gender,
-          race  : firstSpawn.race,
-          spawnId: spawn.id,
-        });
-        continue;
-      }
-      if (!spawnList[realModel]) {
-        spawnList[realModel] = [];
-      }
-      const spawnPointId =
-        spawn.id ??
-        spawn.spawn2_id ??
-        spawn.spawn_id ??
-        `${firstSpawn.id}_${count}`;
-      count++;
-      spawnList[realModel].push({
-        ...firstSpawn,
-        ...spawn,
-        id: spawnPointId,
-        npcTypeId: firstSpawn.id,
-        __spireSpawnId: spawnPointId,
-      });
     }
+  }
 
+  async loadSpawnModels(spawns, loadToken, skipDispose, current) {
+    const grouped = await this.groupSpawnsByModel(spawns, loadToken);
+    if (!grouped || loadToken !== this.spawnLoadToken) {
+      return;
+    }
+    const { spawnList, unresolvedModelSpawns, skippedNoNpcType, count } = grouped;
     this.actions.setLoading(true);
     this.actions.setLoadingTitle('Loading Spawns');
     let loadedCount = 0;
     this.actions.setLoadingText(`Loaded ${loadedCount} of ${count} spawns`);
-
-    this.actions.setLoading(true);
 
     // Preprocess globalload
     this.actions.setLoadingTitle('Loading Global Dependencies');
@@ -3111,12 +3158,12 @@ class SpawnController extends GameControllerChild {
       );
     }
 
-    if (typeof window !== 'undefined' && window.__spireSagePreview) {
-      window.__spireSageBulkSpawnLoading = true;
-      window.__spireSageSkipBulkNameplates = new URLSearchParams(
-        window.location.search
-      ).has('sageValidateZones');
-    }
+    const preview = Boolean(window.__spireSagePreview);
+    const options = {
+      zoneCrowd     : preview && !skipDispose,
+      deferAnimation: preview,
+      deferNameplate: preview && new URLSearchParams(window.location.search).has('sageValidateZones'),
+    };
     try {
       for (const [modelName, models] of Object.entries(spawnList)) {
         if (loadToken !== this.spawnLoadToken) {
@@ -3125,7 +3172,7 @@ class SpawnController extends GameControllerChild {
         this.actions.setLoadingText(
           `Loaded ${loadedCount} of ${count} spawns`
         );
-        const loadedForModel = await this.addSpawn(modelName, models, loadToken);
+        const loadedForModel = await this.addSpawn(modelName, models, loadToken, current, options);
         if (loadToken !== this.spawnLoadToken) {
           return;
         }
@@ -3136,7 +3183,6 @@ class SpawnController extends GameControllerChild {
         await yieldToBrowser();
       }
       if (typeof window !== 'undefined' && window.__spireSagePreview) {
-        window.__spireSageBulkSpawnLoading = false;
         const loadedSpawns = Object.values(this.spawns);
         const scene = this.currentScene;
         const animationsWereEnabled = scene?.animationsEnabled !== false;
@@ -3171,11 +3217,7 @@ class SpawnController extends GameControllerChild {
         }
       }
     } finally {
-      if (typeof window !== 'undefined' && window.__spireSagePreview) {
-        window.__spireSageBulkSpawnLoading = false;
-        window.__spireSageSkipBulkNameplates = false;
-      }
-      if (typeof window !== 'undefined' && window.__spireSagePreview) {
+      if (loadToken === this.spawnLoadToken && window.__spireSagePreview) {
         const sceneChildren = this.zoneSpawnsNode?.getChildren?.() ?? [];
         const loadedSpawns = Object.values(this.spawns);
         const currentSpawnCount = skipDispose
@@ -3207,6 +3249,8 @@ class SpawnController extends GameControllerChild {
         console.log('[SageSpawns] loaded', JSON.stringify(stats));
       }
       if (loadToken === this.spawnLoadToken && loadedCount > 0) {
+        this.zoneSpawnsNode.setEnabled(!!this.gc.settings.showSpawns);
+        this.setSpawnLOD(this.gc.settings.spawnLOD);
         this.schedulePostLoadGroundSnap(loadToken);
       }
       if (loadToken === this.spawnLoadToken) {
@@ -3216,12 +3260,26 @@ class SpawnController extends GameControllerChild {
   }
 
   setSpawnLOD(value) {
-    /**
-     * @type {[BabylonSpawn]}
-     */
-    const allSpawns = Object.values(this.spawns);
-    for (const spawn of allSpawns) {
-      spawn.setLods(value);
+    const camera = this.CameraController?.camera;
+    if (!camera) {
+      return;
+    }
+    this.lastDistanceCheck = performance.now();
+    for (const spawn of Object.values(this.spawns)) {
+      if (!window.__spireSagePreview) {
+        spawn.setLods(value);
+        continue;
+      }
+      // Embedded actors use skinned hierarchies without a Babylon LOD proxy.
+      const root = spawn.rootNode;
+      if (!root || root.isDisposed()) {
+        continue;
+      }
+      const visible = value >= 50000 || spawn.spawnEntry.id === this.selectedSpawnId ||
+        Vector3.DistanceSquared(camera.position, root.position) <= value * value;
+      if (root.isEnabled(false) !== visible) {
+        root.setEnabled(visible);
+      }
     }
   }
 
@@ -3251,7 +3309,12 @@ class SpawnController extends GameControllerChild {
           spawn: synchronizedSpawn,
         };
       }
+      if (!spawn.rootNode || spawn.rootNode.isDisposed()) {
+        return;
+      }
+      spawn.rootNode.rotation.y = spawnYaw(infSpawn.heading);
       spawn.rootNode.position.set(infSpawn.y, infSpawn.z, infSpawn.x);
+      spawn.instance?.position.copyFrom(spawn.rootNode.position);
       spawn.rootNode.metadata = {
         ...(spawn.rootNode.metadata ?? {}),
         preserveRequestedGroundY: true,

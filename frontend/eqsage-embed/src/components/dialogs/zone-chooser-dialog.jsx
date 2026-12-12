@@ -37,6 +37,9 @@ import {
 import { Flyout, FlyoutButton } from '../common/flyout';
 import { AboutDialog } from './about-dialog';
 import { assetUrl } from '../../embed-config';
+const sameZone = (a, b) => a.short_name === b.short_name &&
+  Number(a.version ?? 0) === Number(b.version ?? 0);
+
 const ITEM_HEIGHT = 48;
 const ITEM_PADDING_TOP = 8;
 const POPUP_Z_INDEX = 2600;
@@ -76,6 +79,7 @@ export const ZoneChooserDialog = ({ open }) => {
   const [zoneList, setZoneList] = useState([]);
   const [expansionFilter, setExpansionFilter] = useState([]);
   const [zone, setZone] = useState(null);
+  const [loadingZones, setLoadingZones] = useState(true);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [enteringZone, setEnteringZone] = useState(false);
   const [enteringModelReview, setEnteringModelReview] = useState(false);
@@ -95,10 +99,11 @@ export const ZoneChooserDialog = ({ open }) => {
     const {
       target: { value },
     } = event;
-    setExpansionFilter(
-      // On autofill we get a stringified value.
-      typeof value === 'string' ? value.split(',') : value
-    );
+    const filter = typeof value === 'string' ? value.split(',').map(Number) : value;
+    setExpansionFilter(filter);
+    if (zone && filter.length && !filter.includes(zone.expansion)) {
+      setZone(null);
+    }
   };
 
   useEffect(() => {
@@ -132,9 +137,8 @@ export const ZoneChooserDialog = ({ open }) => {
       }
       setEnteringZone(true);
       try {
-        if (save && !recentList.some((a) => a.short_name === zone.short_name)) {
-          recentList.push(zone);
-          localStorage.setItem('recent-zones', JSON.stringify(recentList));
+        if (save) {
+          setRecentList((prev) => [zone, ...prev.filter((item) => !sameZone(item, zone))].slice(0, 10));
         }
         setSelectedZone(zone);
         setZoneDialogOpen(false);
@@ -145,7 +149,7 @@ export const ZoneChooserDialog = ({ open }) => {
         setEnteringZone(false);
       }
     },
-    [loadGameController, setZoneDialogOpen, setSelectedZone, recentList]
+    [loadGameController, setZoneDialogOpen, setSelectedZone, setRecentList]
   );
 
   useEffect(() => {
@@ -170,33 +174,44 @@ export const ZoneChooserDialog = ({ open }) => {
   }, [enteringZone, selectedZone, selectAndExit, zoneList]);
 
   useEffect(() => {
-    if (open) {
-      setTimeout(() => {
-        autocompleteRef.current?.querySelector('input')?.focus();
-      }, 0);
-      (async () => {
-        if (Spire) {
-          await Spire.Zones.getZones()
-            .then((zones) => {
-              if (!Array.isArray(zones)) {
-                console.log('Error with spire zones', zones);
-                throw new Error('Error with zones response');
-              }
-              setZoneList(zones);
-            })
-            .catch(async () => {
-              await fetch(assetUrl('static/zoneData.json'))
-                .then((r) => r.json())
-                .then(setZoneList);
-            });
-        } else {
-          await fetch(assetUrl('static/zoneData.json'))
-            .then((r) => r.json())
-            .then(setZoneList);
-        }
-      })();
+    if (!open) {
+      return;
     }
-  }, [open, Spire, setZones]);
+    let current = true;
+    setLoadingZones(true);
+    setZone(null);
+    const focus = setTimeout(() => autocompleteRef.current?.querySelector('input')?.focus(), 0);
+    const getZones = async () => {
+      if (Spire) {
+        try {
+          const zones = await Spire.Zones.getZones();
+          if (Array.isArray(zones)) {
+            return zones;
+          }
+        } catch (error) {
+          console.warn('Could not load zones from Spire', error);
+        }
+      }
+      const response = await fetch(assetUrl('static/zoneData.json'));
+      return response.json();
+    };
+    void getZones()
+      .then((rows) => {
+        if (current) {
+          setZoneList(rows);
+        }
+      })
+      .catch((error) => console.warn('Could not load zones', error))
+      .finally(() => {
+        if (current) {
+          setLoadingZones(false);
+        }
+      });
+    return () => {
+      current = false;
+      clearTimeout(focus);
+    };
+  }, [open, Spire]);
 
   useEffect(() => setZones(zoneList), [zoneList, setZones]);
 
@@ -347,19 +362,28 @@ export const ZoneChooserDialog = ({ open }) => {
                   },
                 },
               }}
-              id="combo-box-demo"
+              id="zone-chooser"
+              loading={loadingZones}
+              onInputChange={(_event, _value, reason) => {
+                if (reason === 'input' || reason === 'clear') {
+                  setZone(null);
+                }
+              }}
               isOptionEqualToValue={(option, value) => option.key === value.key}
               noOptionsText={'Enter Custom File and Press Return'}
               onChange={async (e, values) => {
                 if (!values) {
+                  setZone(null);
                   return;
                 }
                 if (typeof values === 'string') {
-                    await selectAndExit({
-                      short_name: e.target.value,
-                      id        : -1,
-                      long_name : e.target.value,
-                    }, false);
+                  const name = values.trim().toLowerCase();
+                  const existing = zoneList.find((row) => row.short_name === name && !row.version);
+                  if (existing) {
+                    await selectAndExit(existing);
+                  } else if (/^[a-z0-9_-]+$/i.test(name)) {
+                    await selectAndExit({ short_name: name, id: -1, long_name: name }, false);
+                  }
                 } else {
                   if (e.key === 'Enter') {
                     await selectAndExit(values.zone, true);
@@ -369,8 +393,9 @@ export const ZoneChooserDialog = ({ open }) => {
 
               }}
               renderOption={(props, option) => {
+                const { key: _key, ...attributes } = props;
                 return (
-                  <li {...props} key={option.key}>
+                  <li {...attributes} key={option.key}>
                     {option.label}
                   </li>
                 );
@@ -401,28 +426,30 @@ export const ZoneChooserDialog = ({ open }) => {
           </FormControl>
           <FormControl sx={{ maxWidth: '400px' }}>
             <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-              {!recentList.length && (
-                <Typography
-                  sx={{ fontSize: '15px', margin: '5px auto' }}
-                  color="text.secondary"
-                  gutterBottom
-                >
-                  No recent zones. Select a zone to get started!
-                </Typography>
-              )}
               {recentList.map((zone) => (
                 <Chip
-                  key={`chip-${zone.id}`}
+                  key={`chip-${zone.short_name}-${zone.version ?? 0}`}
+                  disabled={loadingZones}
                   label={`${zone.long_name} ${
                     zone.version > 0 ? `[v${zone.version}]` : ''
                   }`.trim()}
                   variant="outlined"
-                  onClick={() => {
-                    void selectAndExit(zone);
+                  onClick={async () => {
+                    const current = zoneList.find((row) => sameZone(row, zone));
+                    if (current) {
+                      return selectAndExit(current);
+                    }
+                    try {
+                      await confirm({
+                        title           : `Remove unavailable zone ${zone.short_name} from recents?`,
+                        confirmationText: 'Remove',
+                      });
+                      setRecentList((list) => list.filter((item) => !sameZone(item, zone)));
+                    } catch {
+                      // Cancel keeps the shortcut for another server.
+                    }
                   }}
-                  onDelete={() => {
-                    setRecentList((l) => l.filter((z) => z.id !== zone.id));
-                  }}
+                  onDelete={() => setRecentList((list) => list.filter((item) => !sameZone(item, zone)))}
                 />
               ))}
             </Stack>

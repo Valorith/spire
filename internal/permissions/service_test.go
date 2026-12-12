@@ -91,6 +91,40 @@ func TestConnectionPermissionsWithoutInstanceAdmin(t *testing.T) {
 	}
 }
 
+func TestZoneEditsShareOnlyTheRequestedCRUDGrant(t *testing.T) {
+	cache := gocache.New(gocache.NoExpiration, 0)
+	cache.Set("user-permissions-2", userPermissions{
+		connectionID: 3,
+		permissions: []Resource{
+			{RouteMatchPrefixes: []string{"spawn_2"}, CanRead: true, CanWrite: true},
+			{RouteMatchPrefixes: []string{"npc_type"}, CanRead: true},
+			{RouteMatchPrefixes: []string{"grid_entry"}, CanRead: true},
+		},
+	}, gocache.NoExpiration)
+	service := &Service{cache: cache}
+	for _, tc := range []struct {
+		method, path, resource string
+		want                   bool
+	}{
+		{http.MethodPatch, "/api/v1/sage-edit/:resource/:id", "spawn_2", true},
+		{http.MethodPost, "/api/v1/sage-edit/:resource", "spawn_2", true},
+		{http.MethodPatch, "/api/v1/sage-edit/:resource/:id", "npc_type", false},
+		{http.MethodDelete, "/api/v1/sage-edit/:resource/:id", "spawn_2", true},
+		{http.MethodDelete, "/api/v1/sage-edit/:resource/:id", "npc_type", false},
+		{http.MethodPost, "/api/v1/sage-edit/:resource", "spawnentry", false},
+		{http.MethodGet, "/api/v1/sage-edit/:resource/:id", "grid_entry", true},
+		{http.MethodPatch, "/api/v1/sage-edit/:resource/:id", "grid_entry", false},
+	} {
+		ctx := echo.New().NewContext(httptest.NewRequest(tc.method, "/api/v1/sage-edit/"+tc.resource, nil), httptest.NewRecorder())
+		ctx.SetPath(tc.path)
+		ctx.SetParamNames("resource")
+		ctx.SetParamValues(tc.resource)
+		if got := service.CanAccessResource(ctx, models.User{ID: 2}, 3); got != tc.want {
+			t.Errorf("%s %s grant = %t", tc.method, tc.resource, got)
+		}
+	}
+}
+
 func TestIsWriteRequestIncludesDelete(t *testing.T) {
 	service := &Service{}
 	e := echo.New()

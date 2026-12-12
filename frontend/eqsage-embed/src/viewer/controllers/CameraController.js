@@ -22,13 +22,63 @@ class CameraController extends GameControllerChild {
   keyboardMoveScene = null;
   mouseLookActive = false;
   canvasInputActive = false;
+  previousView = null;
+  pendingWheel = null;
 
+  rememberView() {
+    this.releaseInput();
+    this.previousView = {
+      position: this.camera.position.clone(),
+      rotation: this.camera.rotation.clone(),
+    };
+  }
+
+  goTo(position, target, panelWidth = 0) {
+    if (!this.camera || ![position.x, position.y, position.z].every(Number.isFinite)) {
+      return;
+    }
+    this.rememberView();
+    this.camera.position.copyFrom(position);
+    if (target) {
+      this.camera.setTarget(target);
+      // Center the selection between the left tool strip and the open editor.
+      if (panelWidth && this.canvas?.clientHeight) {
+        const offset = (panelWidth - 84) / this.canvas.clientHeight;
+        this.camera.rotation.y += Math.atan(offset * Math.tan(this.camera.fov / 2));
+      }
+    }
+  }
+
+  focusTerrain({ x, y, z }) {
+    if (!this.camera) {
+      return;
+    }
+    const target = new Vector3(x, y, z);
+    const offset = this.camera.position.subtract(target);
+    const range = Math.min(12, Math.max(3, offset.length() / 2));
+    offset.normalize();
+    offset.y = Math.max(0.4, offset.y);
+    this.goTo(target.add(offset.normalize().scale(range)), target);
+  }
+
+  restoreView() {
+    const view = this.previousView;
+    if (!this.camera || !view) {
+      return;
+    }
+    this.rememberView();
+    this.camera.position.copyFrom(view.position);
+    this.camera.rotation.copyFrom(view.rotation);
+  }
 
   dispose() {
+    this.previousView = null;
+    this.pendingWheel = null;
     if (this.camera) {
       this.stopCameraMotion();
       this.camera?.removeBehavior(this.#autoRotationBehavior);
       this.camera.dispose();
+      this.camera = null;
     }
     this.detachKeyboardMoveObserver();
     document.removeEventListener(
@@ -54,19 +104,19 @@ class CameraController extends GameControllerChild {
     document.removeEventListener('keydown', this.keyDownHandler);
     document.removeEventListener('keyup', this.keyUpHandler);
     document.removeEventListener('keypress', this.keyPressHandler);
-    document.exitPointerLock();
+    if (this.canvas && document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
     if (this.canvas) {
       this.canvas.removeEventListener('wheel', this.scrollHandler);
       this.canvas.removeEventListener('contextmenu', this.contextMenuHandler);
       this.canvas.removeEventListener('pointerdown', this.pointerDownHandler);
-      this.canvas.removeEventListener('mousedown', this.pointerDownHandler);
       this.canvas.removeEventListener('pointermove', this.pointerMoveHandler);
-      this.canvas.removeEventListener('mousemove', this.pointerMoveHandler);
     }
+    window.removeEventListener('blur', this.releaseInput);
+    document.removeEventListener('pointercancel', this.releaseInput);
     document.removeEventListener('pointerup', this.pointerUpHandler);
-    document.removeEventListener('mouseup', this.pointerUpHandler);
     document.removeEventListener('pointerdown', this.globalPointerDownHandler, true);
-    document.removeEventListener('mousedown', this.globalPointerDownHandler, true);
     this.isLocked = false;
     this.speedModified = false;
     this.unmodifiedSpeed = null;
@@ -101,22 +151,39 @@ class CameraController extends GameControllerChild {
     }
     this.canvas.focus({ preventScroll: true });
     this.canvasInputActive = true;
+    if (event.button === 0 && (this.ZoneController?.pickingRaycast ||
+        this.SpawnController?.planeDragTarget)) {
+      return;
+    }
     if (event.button === 0 || event.button === 2) {
       this.mouseLookActive = true;
       event.preventDefault();
     }
   }
 
+  releaseInput = () => {
+    this.pendingWheel = null;
+    this.canvasInputActive = false;
+    this.mouseLookActive = false;
+    this.movementKeys.clear();
+    if (this.speedModified && this.camera) {
+      this.camera.speed = clampFlySpeed(this.unmodifiedSpeed ?? this.camera.speed);
+    }
+    this.speedModified = false;
+    this.unmodifiedSpeed = null;
+    this.stopCameraMotion();
+  };
+
   globalPointerDownHandler(event) {
     if (event.target !== this.canvas) {
-      this.canvasInputActive = false;
-      this.movementKeys.clear();
-      this.stopCameraMotion();
+      this.releaseInput();
     }
   }
 
   pointerMoveHandler(event) {
-    if (!this.camera || (!this.mouseLookActive && !this.isLocked)) {
+    if (this.SpawnController?.planeDragTarget ||
+        (this.ZoneController?.pickingRaycast && event.buttons === 1) ||
+        !this.camera || (!this.mouseLookActive && !this.isLocked)) {
       return;
     }
     const movementX = event.movementX ?? 0;
@@ -182,9 +249,12 @@ class CameraController extends GameControllerChild {
     }
     this.keyboardMoveScene = this.currentScene;
     this.keyboardMoveObserver =
-      this.currentScene.onBeforeRenderObservable.add(() =>
-        this.applyKeyboardMovement()
-      );
+      this.currentScene.onBeforeRenderObservable.add(() => {
+        if (this.pendingWheel) {
+          this.applyWheelMovement();
+        }
+        this.applyKeyboardMovement();
+      });
   }
 
   isTextInputTarget(target) {
@@ -198,7 +268,8 @@ class CameraController extends GameControllerChild {
   }
 
   shouldHandleCameraKey(event) {
-    if (!this.camera || this.isTextInputTarget(event?.target)) {
+    if (!this.camera || event?.defaultPrevented || event?.ctrlKey || event?.metaKey ||
+        event?.altKey || event?.isComposing || this.isTextInputTarget(event?.target)) {
       return false;
     }
     const target = event?.target;
@@ -301,23 +372,49 @@ class CameraController extends GameControllerChild {
   }
 
   scrollHandler(event) {
-    const delta = event.deltaY;
-    const zoomSpeed = 50; // Adjust the speed of zooming
-    const zoomDirection = delta > 0 ? -1 : 1; // Determine the direction to zoom
-
-    // Calculate the new position
-    const forward = this.camera
-      .getTarget()
-      .subtract(this.camera.position)
-      .normalize();
-    forward.scaleInPlace(zoomSpeed * zoomDirection);
-
-    // Update the camera position
-    this.camera.position.addInPlace(forward);
-
-    // Prevent the page from scrolling
+    if (!this.camera || !event.deltaY || event.ctrlKey || event.metaKey) {
+      return;
+    }
     event.preventDefault();
+    if (this.SpawnController?.planeDragTarget) {
+      return;
+    }
+    if (!window.__spireSagePreview || !this.ZoneController?.zoneLoaded) {
+      this.camera.position.addInPlace(this.camera.getForwardRay().direction.scale(-50 * Math.sign(event.deltaY)));
+      return;
+    }
+    // A trackpad can emit many events per frame. Only pick the scene once.
+    const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.canvas.clientHeight : 1;
+    this.pendingWheel = {
+      clientX: event.clientX,
+      clientY: event.clientY,
+      delta  : (this.pendingWheel?.delta ?? 0) + event.deltaY * units,
+    };
   }
+
+  applyWheelMovement() {
+    const event = this.pendingWheel;
+    this.pendingWheel = null;
+    if (!this.camera || !event.delta || this.SpawnController?.planeDragTarget) {
+      return;
+    }
+    const steps = Math.min(3, Math.max(-3, event.delta / 100));
+    const point = this.ZoneController.pickZonePoint(event, { objects: true, actors: true });
+    if (!point) {
+      const amount = -steps * clampFlySpeed(this.camera.speed) * 5;
+      this.camera.position.addInPlace(this.camera.getForwardRay().direction.scale(amount));
+      return;
+    }
+    // Zoom toward the pointer, taking smaller steps as we approach its surface.
+    const ray = point.subtract(this.camera.position);
+    const distance = ray.length();
+    if (distance < 0.001) {
+      return;
+    }
+    const next = Math.max(Math.min(2, distance), distance * Math.exp(steps * 0.2));
+    this.camera.position.addInPlace(ray.scale(1 - next / distance));
+  }
+
   #autoRotationBehavior = null;
   #rotating = false;
   #rotateSpeed = 0.5;
@@ -385,7 +482,8 @@ class CameraController extends GameControllerChild {
       e.preventDefault();
       this.camera.position.y += 5;
     }
-    if (e.key === 'Shift' && !this.speedModified && this.shouldHandleCameraKey(e)) {
+    if (e.key === 'Shift' && !this.speedModified && !this.ZoneController?.activeMeshEditCleanup &&
+        this.shouldHandleCameraKey(e)) {
       this.speedModified = true;
       this.unmodifiedSpeed = clampFlySpeed(this.camera.speed);
       this.camera.speed = clampFlySpeed(
@@ -428,14 +526,9 @@ class CameraController extends GameControllerChild {
    */
   sceneMouseDown(e) {
     this.pointerDownHandler(e);
-    if (
-      (e.button === 2 && !this.isLocked && this.canvas.requestPointerLock) ||
-      this.canvas.msRequestPointerLock ||
-      this.canvas.mozRequestPointerLock ||
-      this.canvas.webkitRequestPointerLock
-    ) {
+    if (e.button === 2 && !this.isLocked && this.canvas.requestPointerLock) {
       try {
-        this.canvas.requestPointerLock();
+        this.canvas.requestPointerLock()?.catch(() => {});
       } catch {}
     }
   }
@@ -443,8 +536,8 @@ class CameraController extends GameControllerChild {
   sceneMouseUp(e) {
     this.mouseLookActive = false;
     this.stopCameraMotion();
-    if (e.button === 2) {
-      document.exitPointerLock();
+    if (e.button === 2 && document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
     }
     this.rotate(this.#rotating, this.#rotateSpeed);
   }
@@ -522,13 +615,11 @@ class CameraController extends GameControllerChild {
     this.canvas.addEventListener('wheel', this.scrollHandler);
     this.canvas.addEventListener('contextmenu', this.contextMenuHandler);
     this.canvas.addEventListener('pointerdown', this.pointerDownHandler);
-    this.canvas.addEventListener('mousedown', this.pointerDownHandler);
     this.canvas.addEventListener('pointermove', this.pointerMoveHandler);
-    this.canvas.addEventListener('mousemove', this.pointerMoveHandler);
+    window.addEventListener('blur', this.releaseInput);
+    document.addEventListener('pointercancel', this.releaseInput);
     document.addEventListener('pointerup', this.pointerUpHandler);
-    document.addEventListener('mouseup', this.pointerUpHandler);
     document.addEventListener('pointerdown', this.globalPointerDownHandler, true);
-    document.addEventListener('mousedown', this.globalPointerDownHandler, true);
     this.attachKeyboardMoveObserver();
 
     document.addEventListener(

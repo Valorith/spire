@@ -1,6 +1,6 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 
-import { Box, Typography } from '@mui/material';
+import { Box, Button, Stack, Typography } from '@mui/material';
 import { useMainContext } from '../main/context';
 import { OverlayProvider } from '../spire/provider';
 import { useSettingsContext } from '../../context/settings';
@@ -16,6 +16,8 @@ export const BabylonZone = () => {
   const canvasRef = useRef();
   const {
     selectedZone,
+    setSelectedZone,
+    setZoneDialogOpen,
     rootFileSystemHandle,
     canvasState,
     setCanvasState,
@@ -23,11 +25,16 @@ export const BabylonZone = () => {
   } = useMainContext();
 
   const settings = useSettingsContext();
+  // Capture current options when a zone load starts. Live settings (camera
+  // speed, visibility, etc.) should never restart the renderer.
+  const latestSettings = useRef(settings);
+  latestSettings.current = settings;
   const [viewerStage, setViewerStage] = useState('Preparing zone canvas');
   const [viewerDetail, setViewerDetail] = useState('');
   const [viewerReady, setViewerReady] = useState(false);
   const [viewerError, setViewerError] = useState(null);
   const zoneLoadRunRef = useRef(0);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     if (!selectedZone || !gameController) {
@@ -36,15 +43,22 @@ export const BabylonZone = () => {
     const zoneLoadRun = ++zoneLoadRunRef.current;
     const abortController = new AbortController();
     let current = true;
+    let ownedCanvas = null;
     const isCurrent = () =>
       current &&
       zoneLoadRun === zoneLoadRunRef.current &&
       !abortController.signal.aborted;
     setViewerReady(false);
     setViewerError(null);
+    delete window.__spireSageViewerError;
+    delete window.__spireSageLastZoneValidation;
     setViewerDetail('');
     setViewerStage('Loading viewer modules');
-    const loadSettings = { ...settings };
+    const loadSettings = { ...latestSettings.current };
+    // Copies and custom zones can share a client map. Keep database lookups
+    // keyed by short_name while loading geometry from the actual asset.
+    const file = selectedZone.file_name?.trim().replace(/\.(s3d|eqg|glb)$/i, '');
+    const assetName = file && /^[a-z0-9_-]+$/i.test(file) ? file.toLowerCase() : selectedZone.short_name;
 
     (async () => {
       let rendererPaused = false;
@@ -63,7 +77,7 @@ export const BabylonZone = () => {
         }
         setViewerStage('Processing zone assets');
         zoneMetadata = await processZone(
-          selectedZone.short_name,
+          assetName,
           loadSettings,
           rootFileSystemHandle,
           false,
@@ -99,7 +113,23 @@ export const BabylonZone = () => {
         }
         debugSageLog('Ref', canvasRef.current);
         setViewerStage('Initializing Babylon renderer');
-        await gameController.loadEngine(canvasRef.current, loadSettings.webgpu);
+        ownedCanvas = canvasRef.current;
+        try {
+          await gameController.loadEngine(ownedCanvas, loadSettings.webgpu);
+        } catch (error) {
+          if (!isCurrent()) {
+            return;
+          }
+          if (!loadSettings.webgpu) {
+            throw error;
+          }
+          gameController.openAlert?.('WebGPU unavailable. Switching to WebGL.', 'warning');
+          loadSettings.setOption('webgpu', false);
+          return;
+        }
+        if (!isCurrent()) {
+          return;
+        }
         gameController.setLoading(true);
         rendererPaused = true;
         if (!isCurrent()) {
@@ -115,7 +145,8 @@ export const BabylonZone = () => {
         await gameController.ZoneController.loadModel(
           selectedZone.short_name,
           zoneMetadata && typeof zoneMetadata === 'object' ? zoneMetadata : null,
-          abortController.signal
+          abortController.signal,
+          assetName
         );
         if (!isCurrent()) {
           return;
@@ -169,7 +200,9 @@ export const BabylonZone = () => {
       current = false;
       abortController.abort();
       zoneLoadRunRef.current += 1;
-      gameController.ZoneController.cancelPendingLoad?.();
+      if (ownedCanvas && gameController.canvas === ownedCanvas) {
+        gameController.dispose();
+      }
       gameController.setLoading(false);
       window.removeEventListener('resize', gameController.resize);
       window.removeEventListener('keydown', gameController.keyDown);
@@ -178,15 +211,16 @@ export const BabylonZone = () => {
     gameController,
     rootFileSystemHandle,
     selectedZone,
+    retry,
     settings?.webgpu,
     settings?.forceReload,
+    settings?.loadStaticObjects,
+    settings?.importBoundary,
   ]);
 
   useEffect(() => {
     if (!canvasState) {
-      setTimeout(() => {
-        setCanvasState(true);
-      }, 0);
+      setCanvasState(true);
     }
   }, [canvasState, setCanvasState]);
   return (
@@ -213,24 +247,22 @@ export const BabylonZone = () => {
               color        : '#e8dcc0',
               padding      : 3,
               textAlign    : 'center',
-              pointerEvents: 'none',
+              pointerEvents: viewerError ? 'auto' : 'none',
             }}
           >
-            <Typography sx={{ fontSize: 18, marginBottom: 1 }}>
-              Preparing Zone Editor
-            </Typography>
-            <Typography sx={{ fontSize: 15 }} color="text.secondary">
-              {viewerStage}
-            </Typography>
+            <Typography sx={{ fontSize: 17, mb: 1 }}>{viewerStage}</Typography>
             {viewerDetail && (
               <Typography sx={{ fontSize: 13, marginTop: 1 }} color="text.secondary">
                 {viewerDetail}
               </Typography>
             )}
             {viewerError && (
-              <Typography sx={{ fontSize: 13, marginTop: 1.5 }} color="error.main">
-                Zone viewer failed to initialize. Reopen Sage or reselect the zone after refresh.
-              </Typography>
+              <Stack direction="row" spacing={1} justifyContent="center" sx={{ mt: 2 }}>
+                <Button onClick={() => {
+                  setSelectedZone(null); setZoneDialogOpen(true);
+                }}>Main Menu</Button>
+                <Button variant="outlined" onClick={() => setRetry((value) => value + 1)}>Retry</Button>
+              </Stack>
             )}
           </Box>
         </Box>
@@ -245,12 +277,13 @@ export const BabylonZone = () => {
       >
         <Suspense fallback={null}>
           <Box sx={{ width: '100%', height: '100%', pointerEvents: 'none' }}>
-            <SpireOverlay inZone={!!selectedZone} />
+            <SpireOverlay inZone={viewerReady && !!selectedZone} />
           </Box>
         </Suspense>
       </Box>
       {canvasState && (
         <Box
+          key={settings.webgpu ? 'gpu' : 'gl'}
           component="canvas"
           sx={{
             display : 'block',

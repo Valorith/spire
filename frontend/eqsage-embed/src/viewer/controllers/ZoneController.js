@@ -5,6 +5,8 @@ import { getEQFile, writeEQFile } from 'sage-core/util/fileHandler';
 import { GlobalStore } from '../../state';
 import { assetUrl } from '../../embed-config';
 import { createGltfTransformIo, loadGltfTransformModules } from '../../util/gltf-transform';
+import { createZoneGlow } from '../helpers/zoneGlow';
+import { placementControls } from '../helpers/scenePlacement';
 import { clampFlySpeed } from '../common/cameraSettings';
 import {
   applyTextureAnimationFrame,
@@ -14,7 +16,6 @@ import {
 
 const {
   Color3,
-  Color4,
   Vector3,
   Texture,
   TransformNode,
@@ -27,19 +28,21 @@ const {
   Tools,
   Scene,
   MeshBuilder,
-  GlowLayer,
   Color3Gradient,
   CubeTexture,
   VertexData,
   SubMesh,
   MultiMaterial,
-  GLTF2Export,
-  STLExport,
 } = BABYLON;
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
-const scheduleZoneLoadCallback = (callback) => {
+const scheduleZoneLoadCallback = (controller, callback) => {
+  const generation = controller.loadGeneration;
   setTimeout(() => {
+    if (controller.loadGeneration !== generation || !controller.zoneLoaded ||
+        !controller.loadCallbacks.includes(callback)) {
+      return;
+    }
     Promise.resolve()
       .then(() => callback())
       .catch((error) => {
@@ -120,36 +123,50 @@ const isPassThroughMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasPassThroughMaterial) === true;
 };
 
-const isHiddenZoneMesh = (mesh) =>
-  isBoundaryMesh(mesh) || isPassThroughMesh(mesh);
-
-const reframePreviewCamera = (camera, zoneMesh) => {
-  if (!window.__spireSagePreview || !camera || !zoneMesh) {
+const reframePreviewCamera = (camera, terrain) => {
+  if (!window.__spireSagePreview || !camera || !terrain?.size) {
     return;
   }
 
   try {
-    zoneMesh.computeWorldMatrix?.(true);
-    zoneMesh.refreshBoundingInfo?.(true, true);
-    const boundingBox = zoneMesh.getBoundingInfo?.()?.boundingBox;
-    const center = boundingBox?.centerWorld;
-    const minimum = boundingBox?.minimumWorld;
-    const maximum = boundingBox?.maximumWorld;
-    if (!center || !minimum || !maximum) {
-      return;
+    const minimum = new Vector3(Infinity, Infinity, Infinity);
+    const maximum = new Vector3(-Infinity, -Infinity, -Infinity);
+    const corners = [];
+    for (const mesh of terrain) {
+      mesh.computeWorldMatrix(true);
+      const bounds = mesh.getBoundingInfo().boundingBox;
+      minimum.minimizeInPlace(bounds.minimumWorld);
+      maximum.maximizeInPlace(bounds.maximumWorld);
+      corners.push(...bounds.vectorsWorld);
     }
-
+    const center = minimum.add(maximum).scale(0.5);
     const span = maximum.subtract(minimum);
     const maxDimension = Math.max(span.x, span.y, span.z, 1);
     const diagonal = Math.max(span.length(), maxDimension);
     const distance = Math.max(diagonal * 0.42, maxDimension * 0.7, 125);
-    const verticalOffset = Math.max(span.y * 1.1, distance * 0.32, 60);
-    camera.position.set(
-      center.x + distance,
-      center.y + verticalOffset,
-      center.z + distance
-    );
-    camera.maxZ = Math.max(camera.maxZ ?? 10000, distance * 4);
+    const verticalOffset = Math.max(span.y * 1.1, distance * 0.85, 60);
+    const eye = new Vector3(distance, verticalOffset, distance);
+    let range = eye.length();
+    eye.normalize();
+    const right = Vector3.Cross(Vector3.Up(), eye).normalize();
+    const up = Vector3.Cross(eye, right);
+    const engine = camera.getEngine();
+    const canvas = engine.getRenderingCanvas();
+    // Reserve space for the toolbar and header on both wide and narrow screens.
+    const inset = (pixels) => Math.max(0.5, 1 - 192 / Math.max(1, pixels));
+    const slope = Math.tan(camera.fov / 2);
+    const horizontal = slope * engine.getAspectRatio(camera) * inset(canvas.clientWidth);
+    const vertical = slope * inset(canvas.clientHeight);
+    for (const corner of corners) {
+      const offset = corner.subtract(center);
+      // The closest corners need more room than a flat projection of the center.
+      range = Math.max(range, Vector3.Dot(offset, eye) + Math.max(
+        Math.abs(Vector3.Dot(offset, right)) / horizontal,
+        Math.abs(Vector3.Dot(offset, up)) / vertical
+      ));
+    }
+    camera.position.copyFrom(center.add(eye.scale(range)));
+    camera.maxZ = Math.max(camera.maxZ ?? 10000, range * 2.5);
     camera.speed = clampFlySpeed(camera.speed);
 
     camera.setTarget(center);
@@ -176,6 +193,7 @@ const reframePreviewCamera = (camera, zoneMesh) => {
         z: span.z,
       },
     };
+    return { position: camera.position.clone(), rotation: camera.rotation.clone() };
   } catch (error) {
     console.warn('[SageCamera] failed to reframe preview camera', error);
   }
@@ -200,11 +218,13 @@ class ZoneController extends GameControllerChild {
   /** @type {RecastJSPlugin} */
   navigationPlugin = null;
   pointerObserver = null;
-  renderObserver = null;
+  overviewPose = null;
   loadGeneration = 0;
   activeMeshEditCleanup = null;
   activeRaycastCleanup = null;
   pickingRaycast = false;
+  terrainMeshes = new Set();
+  exportJob = null;
 
   loadCallbacks = [];
   clickCallbacks = [];
@@ -226,7 +246,7 @@ class ZoneController extends GameControllerChild {
       this.loadCallbacks.push(cb);
     }
     if (this.zoneLoaded && !options.skipImmediate) {
-      scheduleZoneLoadCallback(cb);
+      scheduleZoneLoadCallback(this, cb);
     }
   };
   removeLoadCallback = (cb) => {
@@ -237,24 +257,31 @@ class ZoneController extends GameControllerChild {
     this.zoneLoaded = false;
   };
   dispose() {
+    this.exportJob = null;
+    this.terrainMeshes.clear();
     this.activeMeshEditCleanup?.(false);
     this.activeMeshEditCleanup = null;
     this.activeRaycastCleanup?.(null);
     this.activeRaycastCleanup = null;
     this.pickingRaycast = false;
     this.SpawnController.dispose();
+    if (this.scene && this.CameraController.camera?.getScene?.() === this.scene) {
+      this.CameraController.dispose();
+    }
     if (this.scene) {
       if (this.pointerObserver) {
         this.scene.onPointerObservable.remove(this.pointerObserver);
       }
-      if (this.renderObserver) {
-        this.scene.onBeforeRenderObservable.remove(this.renderObserver);
-      }
       this.scene.dispose();
     }
     this.pointerObserver = null;
-    this.renderObserver = null;
     this.scene = null;
+    this.glowLayer = null;
+    this.objectContainer = null;
+    this.regionNode = null;
+    this.doorNode = null;
+    this.skybox = null;
+    this.overviewPose = null;
     this.hadStoredScene = false;
     this.zoneLoaded = false;
     this.zoneName = '';
@@ -269,77 +296,94 @@ class ZoneController extends GameControllerChild {
     this.zoneLoaded = false;
   }
   async exportSTL(name) {
-    const zone =
-      this.currentScene.getMeshByName('zone') ??
-      this.currentScene.getMeshByName('__root__');
-    const objects =
-      this.currentScene.getNodeByName('static-objects')?.getChildMeshes() ?? [];
-    const zoneChildren = zone.getChildMeshes(false);
-    const objectsChildren = zone.getChildMeshes(false);
-
-    STLExport.CreateSTL(
-      [zone, ...objects, ...zoneChildren, ...objectsChildren],
-      true,
-      `${name}`,
-      undefined,
-      undefined,
-      false
-    );
+    return this.exportZone(name, 'stl');
   }
-  exportZone(name) {
-    GlobalStore.actions.setLoading(true);
-    GlobalStore.actions.setLoadingTitle(`Exporting zone ${name}`);
-    GlobalStore.actions.setLoadingText('LOADING, PLEASE WAIT...');
-    const staticObjects = this.objectContainer?.getChildMeshes() ?? [];
-    const exportObjects = this.gc.settings.exportObjects;
-    GLTF2Export.GLBAsync(this.scene, name, {
-      shouldExportNode(node) {
-        while (node.parent) {
-          node = node.parent;
-        }
-        return exportObjects
-          ? node.name === '__root__' ||
-              node.name.startsWith('zone') ||
-              staticObjects.includes(node) ||
-              node.name === 'static-objects'
-          : node.name === '__root__' || node.name.startsWith('zone');
-      },
-      shouldExportAnimation() {
-        return false;
-      },
-    })
-      .then(async (glb) => {
-        GlobalStore.actions.setLoadingTitle(`Optimizing ${name}`);
-        GlobalStore.actions.setLoadingText('Applying GLB optimizations');
-        let blob = Object.values(glb.glTFFiles)[0];
-        try {
-          const arr = new Uint8Array(await blob.arrayBuffer());
-          const io = await createGltfTransformIo();
-          const { dedup, prune, textureCompress } =
-            await loadGltfTransformModules();
-          const doc = await io.readBinary(arr);
-          await doc.transform(
-            dedup(),
-            prune(),
-            textureCompress({
-              targetFormat: 'png',
-            })
-          );
-          const bin = await io.writeBinary(doc);
-          blob = new Blob([bin]);
-        } catch (e) {
-          console.warn(e);
-        }
 
-        const assetUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = assetUrl;
-        link.download = `${name}.glb`;
+  async exportZone(name, format = 'glb') {
+    const scene = this.scene;
+    if (!this.zoneLoaded || !scene || !this.terrainMeshes.size) {
+      this.gc.openAlert?.('No terrain available for export', 'warning');
+      return;
+    }
+    if (this.exportJob?.scene === scene) {
+      this.gc.openAlert?.('A zone export is already running', 'warning');
+      return;
+    }
+    // Loading a replacement zone invalidates the old job. Its completion
+    // must not suppress a download or clear the replacement's progress.
+    const job = { scene };
+    this.exportJob = job;
+    const current = () => this.exportJob === job && this.scene === scene && !isSceneDisposed(scene);
+    const objects = this.gc.settings.exportObjects
+      ? this.objectContainer?.getChildMeshes() ?? [] : [];
+    const meshes = [...this.terrainMeshes, ...objects].filter((mesh) => !mesh.isDisposed() && mesh.getTotalVertices() > 0);
+    GlobalStore.actions.setLoading(true);
+    GlobalStore.actions.setLoadingTitle(`Exporting ${name}.${format}`);
+    GlobalStore.actions.setLoadingText('Preparing geometry');
+    try {
+      let blob;
+      if (format === 'stl') {
+        const { STLExport } = await import('@babylonjs/serializers/stl/stlSerializer');
+        if (!current()) {
+          return;
+        }
+        // The default serializer bakes transforms into the live scene. Use the
+        // instance-aware path, which transforms copies of the vertex buffers.
+        const data = STLExport.CreateSTL(meshes, false, name, true, true, true, true);
+        blob = new Blob([data], { type: 'model/stl' });
+      } else {
+        const { GLTF2Export } = await import('@babylonjs/serializers/glTF');
+        if (!current()) {
+          return;
+        }
+        const nodes = new Set();
+        for (const mesh of meshes) {
+          for (let node = mesh; node; node = node.parent) {
+            nodes.add(node);
+          }
+        }
+        const glb = await GLTF2Export.GLBAsync(scene, name, {
+          shouldExportNode     : (node) => nodes.has(node),
+          shouldExportAnimation: () => false,
+        });
+        if (!current()) {
+          return;
+        }
+        blob = Object.values(glb.glTFFiles)[0];
+        try {
+          GlobalStore.actions.setLoadingText('Optimizing textures');
+          const io = await createGltfTransformIo();
+          const { dedup, prune, textureCompress } = await loadGltfTransformModules();
+          const doc = await io.readBinary(new Uint8Array(await blob.arrayBuffer()));
+          await doc.transform(dedup(), prune(), textureCompress({ targetFormat: 'png' }));
+          blob = new Blob([await io.writeBinary(doc)], { type: 'model/gltf-binary' });
+        } catch (error) {
+          console.warn('Exporting original GLB without optimization', error);
+        }
+      }
+      if (!current()) {
+        return;
+      }
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      try {
+        link.href = url;
+        link.download = `${name}.${format}`;
         link.click();
-      })
-      .finally(() => {
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
+    } catch (error) {
+      if (current()) {
+        console.warn('Zone export failed', error);
+        this.gc.openAlert?.(`Could not export ${name}.${format}`, 'warning');
+      }
+    } finally {
+      if (this.exportJob === job) {
+        this.exportJob = null;
         GlobalStore.actions.setLoading(false);
-      });
+      }
+    }
   }
 
   loadViewerScene() {
@@ -360,66 +404,14 @@ class ZoneController extends GameControllerChild {
       this.CameraController.createCamera(new Vector3(0, 250, 0));
       this.CameraController.camera.rotation = new Vector3(1.57, 1.548, 0);
     }
-    if (window.__spireSagePreview) {
-      this.glowLayer = {
-        intensity: 0,
-        addIncludedOnlyMesh() {},
-        removeIncludedOnlyMesh() {},
-      };
-    } else {
-      const glowLayer = new GlowLayer('glow', this.scene, {
-        blurKernelSize: 10,
-      });
-      this.glowLayer = glowLayer;
-      glowLayer.intensity = this.gc.settings?.glow === false ? 0 : 0.7;
-      glowLayer.customEmissiveColorSelector = function (
-        mesh,
-        subMesh,
-        material,
-        result
-      ) {
-        if (mesh?.metadata?.emissiveColor) {
-          result.set(
-            mesh?.metadata?.emissiveColor.r,
-            mesh?.metadata?.emissiveColor.g,
-            mesh?.metadata?.emissiveColor.b,
-            0.5
-          );
-          if (mesh?.metadata?.occludedColor) {
-            if (mesh.isOccluded) {
-              result.set(
-                mesh?.metadata?.occludedColor.r,
-                mesh?.metadata?.occludedColor.g,
-                mesh?.metadata?.occludedColor.b,
-                0.5
-              );
-            }
-          }
-          if (mesh?.metadata?.onlyOccluded) {
-            if (mesh.isOccluded) {
-              result.set(
-                mesh?.metadata?.emissiveColor.r,
-                mesh?.metadata?.emissiveColor.g,
-                mesh?.metadata?.emissiveColor.b,
-                0.5
-              );
-            } else {
-              result.set(
-                mesh?.metadata?.emissiveColor.r,
-                mesh?.metadata?.emissiveColor.g,
-                mesh?.metadata?.emissiveColor.b,
-                0.0
-              );
-            }
-          }
-        }
-      };
-    }
+    this.scene.animationsEnabled = !this.gc.settings.disableAnimations;
+    this.glowLayer = createZoneGlow(this.scene);
+    this.setGlow(this.gc.settings.glow);
     this.regionMaterial = new StandardMaterial('region-material', this.scene);
 
     this.regionMaterial.alpha = 0.3;
-    this.regionMaterial.diffuseColor = new Color3(0, 127, 65); // Red color
-    this.regionMaterial.emissiveColor = new Color4(0, 127, 65, 0.3); // Red color
+    this.regionMaterial.diffuseColor = new Color3(0, 0.5, 0.25);
+    this.regionMaterial.emissiveColor = new Color3(0, 0.25, 0.12);
     if (!window.__spireSagePreview) {
       const hdrTexture = CubeTexture.CreateFromPrefilteredData(
         assetUrl('static/environment.env'),
@@ -446,9 +438,16 @@ class ZoneController extends GameControllerChild {
    * @param {PointerInfo} pointerInfo
    */
   onClick = (pointerInfo) => {
+    if (this.pickingRaycast || !pointerInfo.pickInfo || pointerInfo.event?.button > 0) {
+      return;
+    }
     switch (pointerInfo.type) {
       case PointerEventTypes.POINTERDOWN: {
         const pickedMesh = pointerInfo.pickInfo.pickedMesh;
+        if (pickedMesh?.metadata?.locationId) {
+          this.clickCallbacks.forEach((callback) => callback(pickedMesh));
+          break;
+        }
         let doorMesh = pickedMesh;
         while (doorMesh?.parent && doorMesh.parent !== this.doorNode) {
           doorMesh = doorMesh.parent;
@@ -477,16 +476,6 @@ class ZoneController extends GameControllerChild {
     }
   };
 
-  renderHook = () => {
-    if (window.aabbPerf === undefined) {
-      window.aabbPerf = 0;
-    }
-    if (window.aabbs === undefined) {
-      window.aabbs = [];
-    }
-    this.skybox.position = this.CameraController.camera.position;
-  };
-
   showRegions(value) {
     this.regionsShown = value;
     this.scene?.getNodeById('regions')?.setEnabled(value);
@@ -505,238 +494,183 @@ class ZoneController extends GameControllerChild {
     }
   }
 
-  /**
-   * Move, rotate, and scale a mesh against the active zone geometry.
-   * @param {Mesh} mesh
-   * @param {(commit: boolean) => void | Promise<void>} callback
-   */
-  editMesh(mesh, callback) {
-    if (!mesh || !this.scene || !this.canvas) {
-      return;
+  pickZonePoint(event, { objects = false, actors = false } = {}) {
+    if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
+      return null;
     }
-    this.activeRaycastCleanup?.(null);
-    this.activeMeshEditCleanup?.(false);
-    this.pickingRaycast = true;
-
-    const zoneMesh = this.scene.getMeshByName('zone');
-    const originalPosition = mesh.position.clone();
-    const originalScale = mesh.scaling.clone();
-    const originalRotation = mesh.rotation.clone();
-    const originalPickable = mesh.isPickable;
-    const mouseInput = this.CameraController.camera?.inputs?.attached?.mouse;
-    const cameraButtons = [...(mouseInput?.buttons ?? [0, 1, 2])];
-    const pointLight = new PointLight(
-      'door-edit-light',
-      new Vector3(0, 10, 0),
-      this.scene
-    );
-    pointLight.intensity = 500;
-    pointLight.range = 300;
-    pointLight.radius = 50;
-    pointLight.diffuse = new Color3(1, 1, 1);
-    pointLight.position = mesh.position;
-
-    const tooltip = document.createElement('div');
-    tooltip.className = 'raycast-tooltip';
-    tooltip.innerHTML = '<p>[T] Commit - [ESC] Cancel</p><p>Left Mouse: Rotate and [Shift] Scale</p>';
-    document.body.appendChild(tooltip);
-
-    let lastX = null;
-    let lastY = null;
-    let finished = false;
-    mesh.isPickable = false;
-    if (mouseInput) {
-      mouseInput.buttons = [2];
+    const rect = this.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    if (x < 0 || x >= rect.width || y < 0 || y >= rect.height) {
+      return null;
     }
-
-    const mouseMove = (event) => {
-      if (event.buttons === 1) {
-        let diffX = 0;
-        let diffY = 0;
-        if (lastX !== null && lastY !== null) {
-          diffX = event.clientX - lastX;
-          diffY = event.clientY - lastY;
-        }
-        if (event.shiftKey) {
-          mesh.scaling.setAll(Math.max(0.01, mesh.scaling.y - diffY / 50));
-        } else {
-          mesh.rotation.y += Tools.ToRadians(diffX);
-        }
-        lastX = event.clientX;
-        lastY = event.clientY;
-        event.stopPropagation();
-        event.preventDefault();
-        return;
-      }
-      lastX = null;
-      lastY = null;
-
-      const pickResult = this.scene.pick(
-        this.scene.pointerX,
-        this.scene.pointerY,
-        (candidate) => candidate === zoneMesh ||
-          (candidate !== mesh && candidate.isPickable &&
-            candidate.parent === this.objectContainer),
-        false,
-        this.CameraController.camera
-      );
-      if (!pickResult.hit || !pickResult.pickedPoint) {
-        return;
-      }
-      const hitPoint = pickResult.pickedPoint;
-      mesh.position.copyFrom(hitPoint);
-      tooltip.style.left = `${event.pageX - tooltip.clientWidth / 2}px`;
-      tooltip.style.top = `${event.pageY + tooltip.clientHeight / 2}px`;
-      tooltip.innerHTML = `<p>[T] Commit - [ESC] Cancel</p>
-        <p>X: ${hitPoint.z.toFixed(2)}, Y: ${hitPoint.x.toFixed(2)}, Z: ${hitPoint.y.toFixed(2)}</p>
-        <p>Left Mouse: Rotate and [Shift] Scale</p>`;
-    };
-
-    const finish = async (commit) => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      window.removeEventListener('keydown', keyHandler);
-      this.canvas.removeEventListener('mousemove', mouseMove);
-      if (mouseInput) {
-        mouseInput.buttons = cameraButtons;
-      }
-      mesh.isPickable = originalPickable;
-      if (!commit) {
-        mesh.position.copyFrom(originalPosition);
-        mesh.rotation.copyFrom(originalRotation);
-        mesh.scaling.copyFrom(originalScale);
-      }
-      pointLight.dispose();
-      tooltip.remove();
-      this.activeMeshEditCleanup = null;
-      this.pickingRaycast = false;
-      await callback?.(commit);
-    };
-    const keyHandler = (event) => {
-      if (event.key === 'Escape') {
-        finish(false);
-      } else if (event.key?.toLowerCase() === 't') {
-        finish(true);
-      }
-    };
-
-    this.activeMeshEditCleanup = finish;
-    window.addEventListener('keydown', keyHandler);
-    this.canvas.addEventListener('mousemove', mouseMove);
+    const result = this.scene.pick(x, y, (candidate) => this.terrainMeshes.has(candidate) ||
+      (candidate.isPickable && candidate.isVisible && candidate.isEnabled() &&
+        (actors || (objects && this.objectContainer && candidate.parent === this.objectContainer))),
+    false, this.CameraController.camera,
+    (p0, p1, p2, ray) => {
+      const normal = Vector3.Cross(p0.subtract(p1), p2.subtract(p1));
+      return Vector3.Dot(ray.direction, normal) > 0;
+    });
+    return result?.hit ? result.pickedPoint : null;
   }
 
-  pickRaycastForLoc(callback) {
-    const zoneMesh = this.scene.getMeshByName('zone');
-    if (!zoneMesh) {
+  editMesh(mesh, callback, { action = 'save', move = true } = {}) {
+    if (!mesh || !this.scene || !this.canvas || mesh.isDisposed()) {
+      callback?.(false);
       return;
     }
+    this.activeRaycastCleanup?.(null);
+    this.activeMeshEditCleanup?.(false);
+    this.pickingRaycast = true;
+    const original = {
+      position: mesh.position.clone(), scaling : mesh.scaling.clone(),
+      rotation: mesh.rotation.clone(), pickable: mesh.isPickable,
+    };
+    const mouse = this.CameraController.camera?.inputs?.attached?.mouse;
+    const buttons = mouse?.buttons;
+    if (mouse) {
+      mouse.buttons = [2];
+    }
+    mesh.isPickable = false;
+    const light = new PointLight('door-edit-light', mesh.position, this.scene);
+    light.intensity = 500;
+    light.range = 300;
+    light.radius = 50;
 
+    const finish = (commit) => {
+      if (controls.signal.aborted) {
+        return;
+      }
+      controls.dispose();
+      if (mouse) {
+        mouse.buttons = buttons;
+      }
+      mesh.isPickable = original.pickable;
+      if (!commit) {
+        mesh.position.copyFrom(original.position);
+        mesh.rotation.copyFrom(original.rotation);
+        mesh.scaling.copyFrom(original.scaling);
+      }
+      light.dispose();
+      this.activeMeshEditCleanup = null;
+      this.pickingRaycast = false;
+      return callback?.(commit);
+    };
+    const controls = placementControls(this.canvas,
+      `Drag rotate · Shift + drag scale\nEnter / T ${action} · Esc cancel`, finish);
+    this.activeMeshEditCleanup = finish;
+    const { signal } = controls;
+    let drag = null;
+    this.canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) {
+        return;
+      }
+      drag = { x: event.clientX, y: event.clientY };
+      this.canvas.setPointerCapture?.(event.pointerId);
+    }, { signal });
+    window.addEventListener('pointerup', () => {
+      drag = null;
+    }, { signal });
+    window.addEventListener('pointercancel', () => finish(false), { signal });
+    this.canvas.addEventListener('pointermove', (event) => {
+      if (drag && event.buttons === 1) {
+        if (event.shiftKey) {
+          mesh.scaling.setAll(Math.max(0.01, mesh.scaling.y + (drag.y - event.clientY) / 50));
+        } else {
+          mesh.rotation.y += Tools.ToRadians(event.clientX - drag.x);
+        }
+        drag = { x: event.clientX, y: event.clientY };
+        event.preventDefault();
+      } else if (move && !event.buttons) {
+        const point = this.pickZonePoint(event, { objects: true });
+        if (point) {
+          mesh.position.copyFrom(point);
+        }
+      }
+      controls.show(event, mesh.position);
+    }, { signal });
+  }
+
+  pickRaycastForLoc(callback, action = 'place') {
+    if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
+      callback(null);
+      return;
+    }
     this.activeMeshEditCleanup?.(false);
     this.activeRaycastCleanup?.(null);
-    const originalZonePickable = zoneMesh.isPickable;
-    zoneMesh.isPickable = true;
     this.pickingRaycast = true;
-
-    // Create node for moving
-    const raycastMesh = MeshBuilder.CreateSphere(
-      'raycast-sphere',
-      { diameter: 3, segments: 32 },
-      this.scene
-    );
-    const pointLight = new PointLight(
-      'pointLight',
-      new Vector3(0, 10, 0),
-      this.scene
-    );
-    // pointLight.parent = raycastMesh;
-    // Set the intensity of the point light
-    pointLight.intensity = 500.0;
-    pointLight.range = 300;
-    pointLight.radius = 50;
-
-    // Optional: Adjust other properties like the light's color
-    pointLight.diffuse = new Color3(1, 1, 1); // White light
-    pointLight.position = raycastMesh.position;
-    const material = new StandardMaterial('raycast-sphere', this.scene);
-
-    material.emissiveColor = new Color3(1, 1, 0);
-    raycastMesh.material = material;
-    raycastMesh.isPickable = false;
-    let chosenLocation = null;
-
-    const tooltip = document.createElement('div');
-    tooltip.className = 'raycast-tooltip';
-    document.body.appendChild(tooltip);
-
-    const mouseMove = (e) => {
-      // Calculate the pick ray from the camera position and mouse position
-
-      const pickResult = this.scene.pick(
-        this.scene.pointerX,
-        this.scene.pointerY,
-        (candidate) => candidate === zoneMesh,
-        false,
-        this.CameraController.camera,
-        (p0, p1, p2, ray) => {
-          const p0p1 = p0.subtract(p1);
-          const p2p1 = p2.subtract(p1);
-          const normal = Vector3.Cross(p0p1, p2p1);
-          return Vector3.Dot(ray.direction, normal) > 0;
-        }
-      );
-
-      // Check if the ray intersects with the specific mesh
-      if (!pickResult.hit || !pickResult.pickedPoint) {
-        chosenLocation = null;
-        raycastMesh.isVisible = false;
-        tooltip.hidden = true;
+    const marker = MeshBuilder.CreateSphere('raycast-sphere', { diameter: 1, segments: 8 }, this.scene);
+    marker.isPickable = false;
+    marker.isVisible = false;
+    marker.material = new StandardMaterial('raycast-sphere', this.scene);
+    marker.material.emissiveColor = new Color3(1, 0.8, 0);
+    let location = null;
+    const finish = (point) => {
+      if (controls.signal.aborted) {
         return;
       }
-      raycastMesh.isVisible = true;
-      tooltip.hidden = false;
-      if (pickResult.pickedMesh === zoneMesh) {
-        // Perform actions based on the hit
-        const hitPoint = pickResult.pickedPoint;
-        raycastMesh.position.set(hitPoint.x, hitPoint.y + 5, hitPoint.z);
-        chosenLocation = { x: hitPoint.x, y: hitPoint.y, z: hitPoint.z };
-
-        tooltip.style.left = `${e.pageX - tooltip.clientWidth / 2}px`;
-        tooltip.style.top = `${e.pageY + tooltip.clientHeight / 2}px`;
-        tooltip.innerHTML = `<p>[T] to commit - [Escape] to cancel</p><p>X: ${hitPoint.z.toFixed(
-          2
-        )}, Y: ${hitPoint.x.toFixed(2)}, Z: ${hitPoint.y.toFixed(2)}</p>`;
-      }
-    };
-    let finished = false;
-    const finish = (loc) => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      window.removeEventListener('keydown', keyHandler);
-      this.canvas.removeEventListener('mousemove', mouseMove);
-      zoneMesh.isPickable = originalZonePickable;
-      raycastMesh.dispose(false, true);
-      pointLight.dispose();
-      tooltip.remove();
+      controls.dispose();
+      marker.dispose(false, true);
       this.activeRaycastCleanup = null;
       this.pickingRaycast = false;
-      callback(loc);
+      return callback(point);
     };
-    const keyHandler = (e) => {
-      if (e.key === 'Escape') {
-        finish(null);
+    const controls = placementControls(this.canvas, `Click / T ${action} · Esc cancel`, (commit) => {
+      if (!commit || location) {
+        finish(commit ? location : null);
       }
-
-      if (e.key?.toLowerCase() === 't') {
-        finish(chosenLocation);
-      }
-    };
+    });
     this.activeRaycastCleanup = finish;
-    window.addEventListener('keydown', keyHandler);
-    this.canvas.addEventListener('mousemove', mouseMove);
+    const { signal } = controls;
+    const preview = (event) => {
+      const point = this.pickZonePoint(event);
+      location = point ? { x: point.x, y: point.y, z: point.z } : null;
+      marker.isVisible = !!point;
+      if (point) {
+        marker.position.copyFrom(point);
+      }
+      controls.show(event, location);
+    };
+    this.canvas.addEventListener('pointermove', preview, { signal });
+    this.canvas.addEventListener('pointerleave', (event) => {
+      marker.isVisible = false;
+      location = null;
+      controls.show(event, null);
+    }, { signal });
+    this.canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+      // Consume before Babylon dispatches the same click to an actor behind the marker.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      preview(event);
+      if (location) {
+        finish(location);
+      }
+    }, { capture: true, signal });
+  }
+
+  showOverview() {
+    const terrain = this.terrainMeshes;
+    if (!terrain.size || !this.CameraController.camera) {
+      return;
+    }
+    this.CameraController.rememberView();
+    this.overviewPose = reframePreviewCamera(this.CameraController.camera, terrain);
+  }
+
+  resizeOverview() {
+    const camera = this.CameraController?.camera;
+    if (!this.overviewPose || !camera || !this.scene) {
+      return;
+    }
+    const { position, rotation } = this.overviewPose;
+    if (!camera.position.equalsWithEpsilon(position) || !camera.rotation.equalsWithEpsilon(rotation)) {
+      return;
+    }
+    this.overviewPose = reframePreviewCamera(camera, this.terrainMeshes);
   }
 
   setFlySpeed(value) {
@@ -748,22 +682,15 @@ class ZoneController extends GameControllerChild {
   }
 
   setClipPlane(value) {
-    if (!this.CameraController?.camera || !this.skybox) {
+    if (!this.CameraController?.camera) {
       return;
     }
     this.CameraController.camera.maxZ = value;
-    const scaleValue = value / 10000;
-    this.skybox.scaling.setAll(scaleValue);
+    this.skybox?.scaling.setAll(value / 10000);
   }
 
   setGlow(value) {
-    if (!this.glowLayer) {
-      return;
-    }
-    this.glowLayer.intensity = value ? 0.7 : 0;
-    if (value) {
-    } else {
-    }
+    this.glowLayer?.setEnabled(value);
   }
 
   assignGlow(mesh) {
@@ -861,7 +788,7 @@ class ZoneController extends GameControllerChild {
     return newMergedMesh;
   };
 
-  async loadModel(name, cachedMetadata = null, signal = null) {
+  async loadModel(name, cachedMetadata = null, signal = null, assetName = name) {
     const loadGeneration = ++this.loadGeneration;
     const isCurrentLoad = () =>
       loadGeneration === this.loadGeneration && !signal?.aborted;
@@ -889,23 +816,16 @@ class ZoneController extends GameControllerChild {
     if (this.CameraController?.camera && Number.isFinite(configuredFlySpeed)) {
       this.setFlySpeed(configuredFlySpeed);
     }
-    if (this.renderObserver) {
-      this.scene.onBeforeRenderObservable.remove(this.renderObserver);
-    }
-    this.renderObserver = this.scene.onBeforeRenderObservable.add(this.renderHook);
-    // Skybox
-    const skybox = MeshBuilder.CreateBox(
-      'skyBox',
-      { size: 10000.0 },
-      this.scene
-    );
-    this.skybox = skybox;
-    const skyboxMaterial = new StandardMaterial('skyBox', this.scene);
-    skyboxMaterial.backFaceCulling = false;
-
     if (window.__spireSagePreview) {
-      skyboxMaterial.diffuseColor = new Color3(0.015, 0.018, 0.025);
+      // A solid skybox would occlude distant terrain in large zone overviews.
+      this.scene.clearColor.set(0.015, 0.018, 0.025, 1);
     } else {
+      const skybox = MeshBuilder.CreateBox('skyBox', { size: 10000 }, this.scene);
+      this.skybox = skybox;
+      skybox.infiniteDistance = true;
+      skybox.isPickable = false;
+      const skyboxMaterial = new StandardMaterial('skyBox', this.scene);
+      skyboxMaterial.backFaceCulling = false;
       const png_array = [];
       const map = ['px', 'py', 'pz', 'nx', 'ny', 'nz'];
       for (let i = 0; i < 6; i++) {
@@ -925,9 +845,10 @@ class ZoneController extends GameControllerChild {
       );
       skyboxMaterial.reflectionTexture.coordinatesMode = Texture.SKYBOX_MODE;
       skyboxMaterial.diffuseColor = new Color3Gradient(0, 0, 0);
+      skyboxMaterial.specularColor = new Color3(0, 0, 0);
+      skybox.material = skyboxMaterial;
     }
-    skyboxMaterial.specularColor = new Color3(0, 0, 0);
-    skybox.material = skyboxMaterial;
+    this.setClipPlane(this.gc.settings.clipPlane ?? 10000);
     if (window.__spireSagePreview) {
       const previewLight = new HemisphericLight(
         'preview-zone-light',
@@ -938,15 +859,15 @@ class ZoneController extends GameControllerChild {
       previewLight.groundColor = new Color3(0.25, 0.23, 0.2);
     }
 
-    const metadata = cachedMetadata || (await getEQFile('zones', `${name}.json`, 'json'));
+    const metadata = cachedMetadata || (await getEQFile('zones', `${assetName}.json`, 'json')) || {};
     assertCurrentLoad();
     let zoneRootUrl = '/eq/zones/';
-    let zoneFileName = `${name}.glb`;
+    let zoneFileName = `${assetName}.glb`;
     let zoneObjectUrl = null;
     if (window.__spireSagePreview) {
       const zoneBuffer =
-        (await this.gc.loadEQGltfFile?.('zones', `${name}.glb`)) ||
-        (await getEQFile('zones', `${name}.glb`));
+        (await this.gc.loadEQGltfFile?.('zones', `${assetName}.glb`)) ||
+        (await getEQFile('zones', `${assetName}.glb`));
       assertCurrentLoad();
       if (!zoneBuffer) {
         throw new Error(`Generated zone geometry is missing for ${name}`);
@@ -989,11 +910,11 @@ class ZoneController extends GameControllerChild {
       meshCount: zone.meshes.length,
       metadata : !!metadata,
     });
-    const shouldImportBoundary =
-      !window.__spireSagePreview && this.gc.settings.importBoundary;
+    const shouldImportBoundary = this.gc.settings.importBoundary === true;
 
-    if (!shouldImportBoundary) {
-      const hiddenZoneMeshes = zone.meshes.filter(isHiddenZoneMesh);
+    const skipMesh = (mesh) => (!shouldImportBoundary && isBoundaryMesh(mesh)) || isPassThroughMesh(mesh);
+    {
+      const hiddenZoneMeshes = zone.meshes.filter(skipMesh);
       logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
         count : hiddenZoneMeshes.length,
         meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
@@ -1006,28 +927,21 @@ class ZoneController extends GameControllerChild {
       });
     }
 
-    // const zoneMesh = this.mergeMeshesWithMaterials(zone.meshes.filter((m) => m.getTotalVertices() > 0), this.currentScene);
-    if (import.meta.env.VITE_LOCAL_DEV !== 'true') {
-      const renderMeshes = zone.meshes.filter(
-        (m) =>
-          (shouldImportBoundary || !isHiddenZoneMesh(m)) &&
-          !m.isDisposed?.() &&
-          !m._isDisposed &&
-          m.getTotalVertices() > 0
-      );
-      const zoneMesh = Mesh.MergeMeshes(
-        renderMeshes,
-        true,
-        true,
-        undefined,
-        false,
-        true
-      );
-      zoneMesh.name = 'zone';
-      zoneMesh.isPickable = false;
-      if (window.__spireSagePreview) {
-        reframePreviewCamera(this.CameraController?.camera, zoneMesh);
-      }
+    // Keep the imported terrain separate from markers, models and helpers
+    // even when local development disables the mesh merge.
+    const renderMeshes = zone.meshes.filter((mesh) =>
+      !skipMesh(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
+    const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
+      : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
+    if (merged) {
+      merged.name = 'zone';
+    }
+    this.terrainMeshes = new Set(merged ? [merged] : renderMeshes);
+    for (const mesh of this.terrainMeshes) {
+      mesh.isPickable = false;
+    }
+    if (window.__spireSagePreview) {
+      this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
     }
 
     await yieldToBrowser();
@@ -1042,7 +956,7 @@ class ZoneController extends GameControllerChild {
       const shouldLoadStaticObjects =
         !window.__spireSagePreview || this.gc.settings.loadStaticObjects === true;
       if (shouldLoadStaticObjects) {
-        for (const [key, value] of Object.entries(metadata.objects)) {
+        for (const [key, value] of Object.entries(metadata.objects ?? {})) {
           assertCurrentLoad();
           await yieldToBrowser();
           for (const mesh of await this.instantiateObjects(key, value, {
@@ -1073,13 +987,13 @@ class ZoneController extends GameControllerChild {
         );
         assertCurrentLoad();
         delete metadata.unoptimizedRegions;
-        await writeEQFile('zones', `${name}.json`, JSON.stringify(metadata));
+        await writeEQFile('zones', `${assetName}.json`, JSON.stringify(metadata));
         assertCurrentLoad();
       }
       let idx = 0;
 
       // Build out geometry, will have an option to toggle this on or off in the gui
-      for (const region of metadata.regions) {
+      for (const region of metadata.regions ?? []) {
         const minVertex = new Vector3(
           region.minVertex[0],
           region.minVertex[1],
@@ -1116,6 +1030,7 @@ class ZoneController extends GameControllerChild {
           region.center[2]
         );
 
+        box.isPickable = false;
         box.material = this.regionMaterial;
         box.parent = regionNode;
       }
@@ -1130,7 +1045,7 @@ class ZoneController extends GameControllerChild {
     assertCurrentLoad();
     this.zoneLoaded = true;
     this.loadCallbacks.forEach((callback) => {
-      scheduleZoneLoadCallback(callback);
+      scheduleZoneLoadCallback(this, callback);
     });
 
     GlobalStore.actions.setLoading(false);
@@ -1166,36 +1081,38 @@ class ZoneController extends GameControllerChild {
       return [];
     }
     const mergedMeshes = [];
+    // Instances from this import share the source materials and textures.
+    // Each merge also creates a separate MultiMaterial for that placement.
+    let livePlacements = 1; // Keep the source alive until the entire batch is built.
+    const releasePlacement = () => {
+      if (--livePlacements === 0) {
+        container.dispose();
+      }
+    };
 
     for (const [idx, v] of Object.entries(model)) {
-      const meshes = [];
-
-      const { x, y, z, rotateX, rotateY, rotateZ, scale } = v;
-      const instanceContainer = container.instantiateModelsToScene(
-        () => `${modelName}_${idx}`,
-        undefined,
-        { doNotInstantiate: true }
-      );
-      if (this.gc.settings.disableAnimations) {
-        instanceContainer.animationGroups?.forEach((ag) =>
-          targetScene.removeAnimationGroup(ag)
-        );
-        instanceContainer.animationGroups = [];
-      }
-
-      const hasAnimations = instanceContainer.animationGroups.length > 0;
-
-      for (const mesh of instanceContainer.rootNodes[0].getChildMeshes()) {
-        if (mesh.getTotalVertices() > 0) {
-          meshes.push(mesh);
-        }
-      }
+      let instanceContainer;
+      let mergedMesh;
+      let attached = false;
       try {
+        const { x, y, z, rotateX, rotateY, rotateZ, scale } = v;
+        instanceContainer = container.instantiateModelsToScene(
+          () => `${modelName}_${idx}`,
+          undefined,
+          { doNotInstantiate: true }
+        );
         let rootNode = instanceContainer.rootNodes[0];
+        if (!rootNode) {
+          continue;
+        }
+        const meshes = rootNode.getChildMeshes().filter((mesh) => mesh.getTotalVertices() > 0);
+        if (!meshes.length) {
+          continue;
+        }
+        const hasAnimations = instanceContainer.animationGroups.length > 0;
         const instanceSkeleton = instanceContainer.skeletons[0];
         const skeletonRoot = rootNode.getChildren(undefined, true)[0];
-
-        const mergedMesh = Mesh.MergeMeshes(
+        mergedMesh = Mesh.MergeMeshes(
           meshes,
           true,
           true,
@@ -1204,8 +1121,10 @@ class ZoneController extends GameControllerChild {
           true
         );
         if (mergedMesh) {
-          skeletonRoot.parent = mergedMesh;
-          skeletonRoot.skeleton = instanceSkeleton;
+          if (skeletonRoot && !skeletonRoot.isDisposed()) {
+            skeletonRoot.parent = mergedMesh;
+            skeletonRoot.skeleton = instanceSkeleton;
+          }
           rootNode.dispose();
           rootNode = mergedMesh;
           rootNode.name = rootNode.id = `${modelName}_${idx}`;
@@ -1237,11 +1156,23 @@ class ZoneController extends GameControllerChild {
           // Babylon already frustum-culls placed zone objects. A fixed null LOD
           // makes large zones visibly pop as the camera or a mesh's bounds cross
           // the cutoff, which is especially noticeable from the overview camera.
-          rootNode.id = `${modelName}_${idx}`;
+          const material = rootNode.material;
+          let playTimer;
+          rootNode.onDisposeObservable.addOnce(() => {
+            clearTimeout(playTimer);
+            instanceContainer.animationGroups.forEach((group) => group.dispose());
+            instanceContainer.skeletons.forEach((skeleton) => skeleton.dispose());
+            if (material instanceof MultiMaterial) {
+              material.dispose();
+            }
+            releasePlacement();
+          });
+          livePlacements++;
+          attached = true;
           if (!hasAnimations) {
             if (!options.editable) rootNode.freezeWorldMatrix();
           } else {
-            setTimeout(() => {
+            playTimer = setTimeout(() => {
               if (isCancelled() || isSceneDisposed(targetScene)) {
                 instanceContainer.animationGroups.forEach((ag) => ag.dispose?.());
                 return;
@@ -1254,14 +1185,27 @@ class ZoneController extends GameControllerChild {
           mergedMeshes.push(rootNode);
         }
       } catch (e) {
+        if (attached) {
+          mergedMesh.dispose();
+        }
         console.warn(`Warning merging object ${modelName}`, e);
+      } finally {
+        // An empty or malformed asset can fail before the merged mesh takes
+        // ownership of the cloned skeletons and animation groups.
+        if (!attached) {
+          const material = mergedMesh?.material;
+          mergedMesh?.dispose();
+          if (material instanceof MultiMaterial) {
+            material.dispose();
+          }
+          instanceContainer?.dispose();
+        }
       }
-
-      instanceContainer.rootNodes[0].dispose();
     }
 
+    releasePlacement();
     if (isCancelled() || isSceneDisposed(targetScene)) {
-      mergedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+      mergedMeshes.forEach((mesh) => mesh.dispose());
       return [];
     }
     return mergedMeshes;

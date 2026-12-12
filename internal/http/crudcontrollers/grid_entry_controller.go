@@ -208,7 +208,7 @@ func (e *GridEntryController) updateGridEntry(c echo.Context) error {
 
 	// save top-level using only changes
 	diff := database.ResultDifference(result, request)
-	err = query.Session(&gorm.Session{FullSaveAssociations: false}).Updates(diff).Error
+	err = e.db.UpdateGridEntries(query.Session(&gorm.Session{FullSaveAssociations: false, Context: c.Request().Context()}), diff)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": fmt.Sprintf("Error updating entity [%v]", err.Error())})
 	}
@@ -261,7 +261,7 @@ func (e *GridEntryController) createGridEntry(c echo.Context) error {
 		db = db.Omit(clause.Associations)
 	}
 
-	err := db.Create(&gridEntry).Error
+	err := e.db.CreateGridEntry(db.WithContext(c.Request().Context()), gridEntry)
 	if err != nil {
 		return c.JSON(
 			http.StatusInternalServerError,
@@ -345,7 +345,7 @@ func (e *GridEntryController) deleteGridEntry(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
 	}
 
-	err = query.Limit(10000).Delete(&result).Error
+	err = e.db.DeleteGridEntries(query.WithContext(c.Request().Context()).Limit(10000))
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": "Error deleting entity"})
 	}

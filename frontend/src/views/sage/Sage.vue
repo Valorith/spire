@@ -18,6 +18,7 @@
 
 <script>
 import * as SpireApiTypes from "@/app/api";
+import { TrapApi } from "@/app/api/api/trap-api";
 import { SpireApi } from "../../app/api/spire-api";
 import { SpireQueryBuilder } from "@/app/api/spire-query-builder";
 import { Navbar } from "../../app/navbar";
@@ -63,7 +64,7 @@ export default {
     getSpireBridge() {
       return {
         SpireApi,
-        SpireApiTypes,
+        SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
         Grid,
         Zones,

@@ -11,6 +11,7 @@ export const globalSettings = {
   flySpeed         : CAMERA_FLY_SPEED_DEFAULT,
   showRegions      : false,
   glow             : true,
+  loadStaticObjects: false,
   webgpu           : false,
   forceReload      : false,
   clipPlane        : 10000,
@@ -33,18 +34,19 @@ const normalizeStoredOptions = (options) => {
   }
 
   const normalized = { ...options };
-  if (normalized.__spireZoneEditorSettingsVersion !== SPIRE_ZONE_EDITOR_SETTINGS_VERSION) {
-    normalized.flySpeed = CAMERA_FLY_SPEED_DEFAULT;
-  } else {
-    normalized.flySpeed = clampFlySpeed(normalized.flySpeed);
+  const current = normalized.__spireZoneEditorSettingsVersion === SPIRE_ZONE_EDITOR_SETTINGS_VERSION;
+  const range = (value, min, max, fallback) =>
+    Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+  normalized.flySpeed = current ? clampFlySpeed(normalized.flySpeed) : CAMERA_FLY_SPEED_DEFAULT;
+  normalized.spawnLOD = current ? range(normalized.spawnLOD, 0, 50000, 50000) : 50000;
+  normalized.clipPlane = range(normalized.clipPlane, 5, 30000, 10000);
+  for (const [key, value] of Object.entries(globalSettings)) {
+    if (typeof value === 'boolean' && typeof normalized[key] !== 'boolean') {
+      delete normalized[key];
+    }
   }
-  if (
-    normalized.__spireZoneEditorSettingsVersion !== SPIRE_ZONE_EDITOR_SETTINGS_VERSION ||
-    !Number.isFinite(Number(normalized.spawnLOD)) ||
-    Number(normalized.spawnLOD) < 50000
-  ) {
-    normalized.spawnLOD = 50000;
-  }
+  normalized.glow = normalized.glow ?? false;
+  normalized.loadStaticObjects = normalized.loadStaticObjects ?? normalized.exportObjects ?? false;
   normalized.__spireZoneEditorSettingsVersion = SPIRE_ZONE_EDITOR_SETTINGS_VERSION;
   return normalized;
 };
@@ -55,34 +57,31 @@ export const SettingsProvider = ({
   storageKey = 'options',
   stateCallback = undefined,
 }) => {
-  const [options, setOptions] = useState(
-    () => normalizeStoredOptions(JSON.parse(localStorage.getItem(storageKey) ?? '{}'))
-  );
+  const [options, setOptions] = useState(() => {
+    let stored;
+    try {
+      stored = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
+    } catch {
+      stored = {};
+    }
+    const valid = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+    return defaultOptions === globalSettings ? normalizeStoredOptions(valid) : valid;
+  });
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.__spireSagePreview) {
-      return;
+    try {
+      const values = JSON.stringify(options, (key, value) => key === 'needsRender' ? undefined : value);
+      localStorage.setItem(storageKey, values);
+    } catch {
+      // Keep editing with in-memory settings if storage is unavailable.
     }
-    const serializedOptions = JSON.parse(JSON.stringify(options));
-    if (serializedOptions?.config) {
-      delete serializedOptions.config.needsRender;
-    }
-    localStorage.setItem(storageKey, JSON.stringify(serializedOptions));
   }, [options, storageKey]);
 
   const setOption = useCallback((itemKey, value) => {
     setOptions((options) => {
-      let newOptions = { ...options, [itemKey]: value };
-      if (stateCallback) {
-        newOptions = stateCallback(itemKey, options, newOptions);
-      }
-      const serializedOptions = JSON.parse(JSON.stringify(newOptions));
-      if (serializedOptions?.config) {
-        delete serializedOptions.config.needsRender;
-      }
-      localStorage.setItem(storageKey, JSON.stringify(serializedOptions));
-      return newOptions;
+      const updated = { ...options, [itemKey]: value };
+      return stateCallback ? stateCallback(itemKey, options, updated) : updated;
     });
-  }, [storageKey, stateCallback]);
+  }, [stateCallback]);
   return (
     <SettingsContext.Provider
       value={{

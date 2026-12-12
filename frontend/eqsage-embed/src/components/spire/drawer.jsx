@@ -1,72 +1,53 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Box, Typography } from '@mui/material';
-import classNames from 'classnames';
+import React from 'react';
+import { Box, IconButton, Stack, Typography } from '@mui/material';
+import CloseIcon from '@mui/icons-material/Close';
 import { DoorsDrawer } from './drawers/doors';
+import { GroundSpawnsDrawer } from './drawers/ground-spawns';
+import { LocationsDrawer } from './drawers/locations';
 import { useOverlayContext } from './provider';
 import superFancyBg from '../images/super_fancy_bg.png';
 
 import './drawer.scss';
 
-const zb = window.gameController.ZoneController;
-
 export const Drawer = () => {
-  const { dialogState, toggleDialog } = useOverlayContext();
-  const [selectedObject, setSelectedObject] = useState(null);
-  const openDrawer = useMemo(() => Object.entries(dialogState).find(([_key, value]) => !!value)?.[0], [dialogState]);
-  const content = useMemo(() => {
-    switch (openDrawer) {
-      case 'doors':
-        return <DoorsDrawer />;
-      default:
-        return null;
-    }
-  }, [openDrawer]);
+  const { dialogState, closeDialogs } = useOverlayContext();
+  if (!dialogState.doors && !dialogState.items && !dialogState.locations) {
+    return null;
+  }
+  const title = dialogState.doors ? 'Doors' : dialogState.items ? 'Ground Items' : 'Locations';
 
-  return content ? (
+  return (
     <Box
-      className={classNames('drawer-bg', {
-        'drawer-bg-open'  : openDrawer,
-        'drawer-bg-closed': !openDrawer,
-      })}
+      className="drawer-bg drawer-bg-open"
+      component="aside"
+      aria-label={title}
       sx={{
-        width          : '300px',
-        overflow       : 'hidden',
-        display        : 'flex',
-        height         : 'calc(100% - 40px)',
-        position       : 'fixed',
-        padding        : '15px',
-        zIndex         : 1000,
-        top            : 0,
+        width             : 'min(350px, calc(100vw - 86px))',
+        boxSizing         : 'border-box',
+        overflow          : 'hidden',
+        display           : 'flex',
+        flexDirection     : 'column',
+        top               : 0,
+        bottom            : 0,
+        p                 : 1.5,
         backgroundColor: 'rgba(20, 24, 31, 0.94)',
         backgroundImage: `url(${superFancyBg})`,
         backgroundRepeat: 'repeat',
         backgroundPosition: 'center',
       }}
     >
-      <Box
-        sx={{
-          width    : '100%',
-          height   : 'calc(100% - 5px)',
-          maxHeight: 'calc(100% - 5px',
-          overflowY: 'scroll',
-          padding  : '10px !important',
-        }}
-      >
-        <Typography
-          variant="h6"
-          sx={{
-            marginBottom  : '15px',
-            textAlign     : 'center',
-            fontWeight    : 300,
-            textDecoration: 'underline',
-          }}
-        >
-          {openDrawer?.toUpperCase()}
-        </Typography>
-        {content}
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+        <Typography variant="h6">{title}</Typography>
+        <IconButton size="small" aria-label={`Close ${title}`} onClick={closeDialogs}>
+          <CloseIcon />
+        </IconButton>
+      </Stack>
+      <Box sx={{ overflowY: 'auto', overflowX: 'hidden', px: 1, py: 1, flex: 1 }}>
+        {dialogState.doors ? <DoorsDrawer initialId={dialogState.doors.id} />
+          : dialogState.items ? <GroundSpawnsDrawer /> : <LocationsDrawer />}
       </Box>
     </Box>
-  ) : null;
+  );
 };
 
 export default Drawer;

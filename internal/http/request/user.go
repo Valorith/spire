@@ -13,3 +13,14 @@ func GetUser(c echo.Context) models.User {
 
 	return user
 }
+
+const authorizedConnectionKey = "spire.authorizedConnectionID"
+
+func SetAuthorizedConnectionID(c echo.Context, id uint) {
+	c.Set(authorizedConnectionKey, id)
+}
+
+func AuthorizedConnectionID(c echo.Context) (uint, bool) {
+	id, ok := c.Get(authorizedConnectionKey).(uint)
+	return id, ok
+}

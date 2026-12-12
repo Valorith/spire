@@ -86,7 +86,10 @@ export const fetchDoorsForZone = async (Spire, selectedZone) => {
     queryBuilder.orderBy(['doorid']);
     queryBuilder.limit(100000);
     const { data } = await doorsApi.listDoors(queryBuilder.get());
-    return Array.isArray(data) ? data : [];
+    if (!Array.isArray(data)) {
+      throw new Error('Invalid door response');
+    }
+    return data;
   }));
   const byId = new Map(batches.flat().map((door) => [door.id, door]));
   return [...byId.values()].sort((left, right) => left.doorid - right.doorid);
@@ -243,6 +246,7 @@ export const loadDoorsForZone = async ({
     renderableDoors: [],
   });
 
+  const ownedMeshes = [];
   const loadPromise = (async () => {
     const doors = await fetchDoorsForZone(Spire, selectedZone);
     if (!isCurrentLoad()) {
@@ -281,15 +285,13 @@ export const loadDoorsForZone = async ({
       }
       acc[modelName].push(toDoorPlacement(door));
       return acc;
-    }, {});
+    }, Object.create(null));
 
     const missingModels = [];
-    const ownedMeshes = [];
-    let loadedMeshes = 0;
 
     for (const [modelName, placements] of Object.entries(doorMap)) {
       if (!isCurrentLoad()) {
-        ownedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+        ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
       }
       const resolvedModelName = DOOR_MODEL_ALIASES[modelName] ?? modelName;
@@ -302,7 +304,7 @@ export const loadDoorsForZone = async ({
         catalogRefreshed = true;
       }
       if (!isCurrentLoad()) {
-        ownedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+        ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
       }
       if (!modelSet.has(resolvedModelName.toLowerCase())) {
@@ -315,9 +317,12 @@ export const loadDoorsForZone = async ({
         isCancelled: () => !isCurrentLoad(),
       });
       if (!isCurrentLoad()) {
-        meshes.forEach((mesh) => mesh?.dispose?.(false, true));
-        ownedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+        meshes.forEach((mesh) => mesh?.dispose?.());
+        ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
+      }
+      if (!meshes.length) {
+        missingModels.push(modelName);
       }
       meshes.forEach((mesh, idx) => {
         if (!mesh) {
@@ -331,15 +336,14 @@ export const loadDoorsForZone = async ({
           doorObject   : true,
         };
         ownedMeshes.push(mesh);
-        loadedMeshes += 1;
       });
     }
 
     return {
-      cancelled: false,
+      cancelled   : false,
       doors,
       invisibleDoors,
-      loadedMeshes,
+      loadedMeshes: ownedMeshes.length,
       missingModels,
       renderableDoors,
     };
@@ -365,6 +369,7 @@ export const loadDoorsForZone = async ({
     }
     return result;
   } catch (error) {
+    ownedMeshes.forEach((mesh) => mesh.dispose?.());
     if (
       controller &&
       doorLoadStateByController.get(controller)?.generation === generation

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useZoneEdits } from './use-zone-edits';
 import { useMainContext } from '../main/context';
 import {
   getRenderableDoors,
@@ -121,7 +122,7 @@ const isActiveBoundaryMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasBoundaryMaterial) === true;
 };
 
-const collectSpawnVisualStats = async (gameController) => {
+const collectSpawnVisualStats = async (gameController, isCurrent) => {
   if (!isPreviewValidationEnabled()) {
     return null;
   }
@@ -147,6 +148,9 @@ const collectSpawnVisualStats = async (gameController) => {
       gameController.currentScene?.render?.();
     } catch (_error) {}
     await wait(250);
+    if (!isCurrent()) {
+      return null;
+    }
     pollCount++;
     visualStats = spawnController.collectSpawnVisualStats();
     const transientTexturesReady =
@@ -618,7 +622,7 @@ const collectDoorVisualStatsNow = (gameController) => {
   return stats;
 };
 
-const collectDoorVisualStats = async (gameController, expectedDoorCount) => {
+const collectDoorVisualStats = async (gameController, expectedDoorCount, isCurrent) => {
   if (!isPreviewValidationEnabled()) {
     return null;
   }
@@ -627,6 +631,9 @@ const collectDoorVisualStats = async (gameController, expectedDoorCount) => {
   let visualStats = null;
   do {
     await wait(250);
+    if (!isCurrent()) {
+      return null;
+    }
     visualStats = collectDoorVisualStatsNow(gameController);
     const doorCountReady =
       expectedDoorCount === 0 || visualStats.doorMeshCount >= expectedDoorCount;
@@ -795,13 +802,24 @@ const collectGeometryArtifactStats = (gameController) => {
   };
 };
 
+const validViewport = (canvasStats) =>
+  !!canvasStats &&
+  canvasStats.attributeWidth === canvasStats.innerWidth &&
+  canvasStats.attributeHeight === canvasStats.innerHeight &&
+  Math.abs((canvasStats.boundsWidth ?? 0) - canvasStats.innerWidth) <= 1 &&
+  Math.abs((canvasStats.boundsHeight ?? 0) - canvasStats.innerHeight) <= 1 &&
+  canvasStats.cssWidth === '100vw' &&
+  canvasStats.cssHeight === '100vh';
+
 const emitZoneValidation = async ({
   selectedZone,
   spawnPoints,
-  gridPoints,
+  gridPathPoints,
+  loadFailures,
   doorPoints,
   doorLoad,
   gameController,
+  isCurrent,
 }) => {
   if (typeof window === 'undefined' || !window.__spireSagePreview) {
     return;
@@ -818,7 +836,10 @@ const emitZoneValidation = async ({
   const movement = runMovementProbe(gameController);
   const spawnStats = window.__spireSageSpawnStats ?? null;
   const canvasStats = window.__spireSageCanvasStats ?? null;
-  const visualStats = await collectSpawnVisualStats(gameController);
+  const visualStats = await collectSpawnVisualStats(gameController, isCurrent);
+  if (!isCurrent()) {
+    return;
+  }
   const spawnPlacementStats = collectSpawnPlacementStats(
     gameController,
     spawnPoints
@@ -831,26 +852,25 @@ const emitZoneValidation = async ({
     Math.max(0, doorPoints.length - visibleDoorCount);
   const doorVisualStats = await collectDoorVisualStats(
     gameController,
-    visibleDoorCount
+    visibleDoorCount,
+    isCurrent
   );
+  if (!isCurrent()) {
+    return;
+  }
   const geometryStats = collectGeometryArtifactStats(gameController);
   const boundaryMeshes =
     gameController?.currentScene?.meshes?.filter?.(isActiveBoundaryMesh) ?? [];
-  const canvasPass =
-    !!canvasStats &&
-    canvasStats.attributeWidth === canvasStats.innerWidth &&
-    canvasStats.attributeHeight === canvasStats.innerHeight &&
-    Math.abs((canvasStats.boundsWidth ?? 0) - canvasStats.innerWidth) <= 1 &&
-    Math.abs((canvasStats.boundsHeight ?? 0) - canvasStats.innerHeight) <= 1 &&
-    canvasStats.cssWidth === '100vw' &&
-    canvasStats.cssHeight === '100vh';
+  const canvasPass = validViewport(canvasStats);
   const movementPass =
     !!movement &&
     Number.isFinite(movement.distance) &&
     movement.speedSettingApplied === true &&
     movement.distance >= CAMERA_FLY_SPEED_MIN &&
     Number(movement.effectiveSpeed ?? 0) >= CAMERA_FLY_SPEED_MIN;
+  const recordsPass = loadFailures.length === 0;
   const spawnPass =
+    !loadFailures.includes('spawns') && !loadFailures.includes('spawn models') &&
     !!spawnStats &&
     spawnStats.requested > 0 &&
     spawnStats.loaded === spawnStats.requested &&
@@ -927,9 +947,9 @@ const emitZoneValidation = async ({
   const geometryPass =
     (geometryStats?.hiddenMaterialLeakCount ?? 0) === 0 &&
     (geometryStats?.oversizedSpawnMeshCount ?? 0) === 0;
-  const doorPass =
-    doorPoints.length === 0 ||
-    (
+  const sceneDoorCount = doorVisualStats?.doorMeshCount ?? doorLoad?.lifecycle?.sceneDoorCount;
+  const doorPass = !loadFailures.includes('doors') && (
+    doorPoints.length === 0 ? sceneDoorCount === 0 : (
       doorLoad?.lifecycle?.pass === true &&
       doorLoad.loadedMeshes === visibleDoorCount &&
       (doorLoad?.missingModels?.length ?? 0) === 0 &&
@@ -941,7 +961,8 @@ const emitZoneValidation = async ({
       doorVisualStats.pendingTextureCount === 0 &&
       doorVisualStats.fallbackTextureCount === 0 &&
       doorVisualStats.onePixelTextureCount === 0
-    );
+    )
+  );
   const scene = gameController?.currentScene;
   const performanceMemory = window.performance?.memory;
   const runtimeMemory = performanceMemory
@@ -964,7 +985,8 @@ const emitZoneValidation = async ({
     zone: selectedZone?.short_name ?? null,
     longName: selectedZone?.long_name ?? null,
     requestedSpawns: spawnPoints.length,
-    gridPathPoints: gridPoints.length,
+    gridPathPoints,
+    loadFailures,
     doors: {
       lifecycle    : doorLoad?.lifecycle ?? null,
       loaded       : doorLoad?.loadedMeshes ?? 0,
@@ -993,16 +1015,18 @@ const emitZoneValidation = async ({
     sceneResources,
     runtimeMemory,
     pass: {
-      canvas: canvasPass,
-      movement: movementPass,
-      spawns: spawnPass,
-      textures: texturePass,
+      canvas    : canvasPass,
+      records   : recordsPass,
+      movement  : movementPass,
+      spawns    : spawnPass,
+      textures  : texturePass,
       animations: animationPass,
       nameplates: nameplatePass,
-      boundary: boundaryPass,
-      geometry: geometryPass,
-      doors: doorPass,
-      all: canvasPass && movementPass && spawnPass && texturePass && animationPass && nameplatePass && boundaryPass && geometryPass && doorPass,
+      boundary  : boundaryPass,
+      geometry  : geometryPass,
+      doors     : doorPass,
+      all       : recordsPass && canvasPass && movementPass && spawnPass && texturePass && animationPass &&
+        nameplatePass && boundaryPass && geometryPass && doorPass,
     },
     timestamp: new Date().toISOString(),
   };
@@ -1011,21 +1035,84 @@ const emitZoneValidation = async ({
   window.__spireSageValidationReports =
     window.__spireSageValidationReports ?? [];
   window.__spireSageValidationReports.push(report);
+  if (!isPreviewValidationEnabled() && window.__spireSageValidationReports.length > 5) {
+    window.__spireSageValidationReports.splice(0, window.__spireSageValidationReports.length - 5);
+  }
   console.log('[SageValidation] zone-ready', JSON.stringify(report));
   window.dispatchEvent(
     new CustomEvent('spire-sage-zone-validation-ready', { detail: report })
   );
 };
 
+async function loadZoneSpawns(Spire, zone) {
+  const api = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
+  // Each version needs its own zone predicate. A top-level OR for -1 would
+  // fetch every shared spawn in the database.
+  const versions = [...new Set([normalizeZoneVersion(zone), -1])];
+  const batches = await Promise.all(versions.map(async (version) => {
+    const query = new Spire.SpireQueryBuilder()
+      .where('zone', '=', zone.short_name)
+      .where('version', '=', version)
+      .includes(['Spawnentries.NpcType', 'Spawngroup'])
+      .limit(100000);
+    const { data } = await api.listSpawn2s(query.get());
+    if (!Array.isArray(data)) {
+      throw new Error('Invalid spawn response');
+    }
+    return data;
+  }));
+  return [...new Map(batches.flat().map((row) => [row.id, row])).values()];
+}
+
+async function loadZoneWaypoints(Spire, zoneId) {
+  const points = await Spire.Grid.getById(zoneId);
+  if (!Array.isArray(points)) {
+    throw new Error('Invalid waypoint response');
+  }
+  return points;
+}
+
+function linkSpawnGrids(spawnPoints, gridPoints) {
+  const gridEntriesByGridId = new Map();
+  for (const path of gridPoints) {
+    if (!path.gridid) {
+      continue;
+    }
+    if (!gridEntriesByGridId.has(path.gridid)) {
+      gridEntriesByGridId.set(path.gridid, []);
+    }
+    gridEntriesByGridId.get(path.gridid).push(path);
+  }
+
+  for (const spawn of spawnPoints) {
+    const grid = gridEntriesByGridId.get(spawn.pathgrid);
+    if (grid?.length) {
+      spawn.grid = grid;
+    }
+  }
+}
+
 export const ZoneProvider = ({ children }) => {
   const { selectedZone, Spire, gameController } = useMainContext();
-  const [spawns, setSpawns] = useState([]);
+  const [spawns, setSpawnRows] = useState([]);
+  // A retry may resume in the same tick as a settled write, before React
+  // renders the acknowledged values. Keep the ref and the state in lockstep.
+  const spawnRows = useRef(spawns);
+  const setSpawns = useCallback((next) => {
+    const rows = typeof next === 'function' ? next(spawnRows.current) : next;
+    spawnRows.current = rows;
+    gameController.SpawnController.syncPendingSpawns?.(rows);
+    setSpawnRows(rows);
+  }, [gameController]);
   const [doors, setDoors] = useState([]);
   const refreshRunRef = useRef(0);
+  const invalidateRefresh = useCallback(() => ++refreshRunRef.current, []);
+  const [recordLoad, setRecordLoad] = useState(null);
+  const edits = useZoneEdits({ gameController, selectedZone, setSpawns, Spire });
 
   const loadCallback = useCallback(
     async (
-      { type, spawn } = {
+      { type, spawn, reuseSpawns } = {
         type : 'refresh',
         spawn: null,
       }
@@ -1036,14 +1123,6 @@ export const ZoneProvider = ({ children }) => {
         }
         await gameController.SpawnController.addSpawns([spawn], true);
         setSpawns(s => [...s, spawn]);
-      } else if (type === 'moveSpawn') {
-        setSpawns(spawns => spawns.map(s => s.id === spawn.id ? {
-          ...s,
-          x: spawn.x,
-          y: spawn.y,
-          z: spawn.z,
-        } : s));
-        gameController.SpawnController.moveSpawn(spawn);
       } else if (type === 'updateSpawn') {
         setSpawns(spawns => spawns.map(s => s.id === spawn.id ? spawn : s));
         await gameController.SpawnController.updateSpawn(spawn);
@@ -1051,27 +1130,21 @@ export const ZoneProvider = ({ children }) => {
         setSpawns(spawns => spawns.filter(s => s.id !== spawn.id));
         await gameController.SpawnController.deleteSpawn(spawn);
       } else if (type === 'refresh') {
-        const refreshRun = ++refreshRunRef.current;
-        const zoneShortName = selectedZone.short_name;
         const zoneController = gameController.ZoneController;
-        if (
-          zoneController.zoneName &&
-          zoneController.zoneName !== zoneShortName
-        ) {
+        if (!zoneController.zoneLoaded || zoneController.zoneName !== selectedZone.short_name) {
           return;
         }
+        const refreshRun = invalidateRefresh();
+        const scene = zoneController.scene;
+        const isCurrent = () => refreshRun === refreshRunRef.current &&
+          zoneController.scene === scene && zoneController.zoneLoaded;
+        setRecordLoad(reuseSpawns ? { ...reuseSpawns, failures: [], loadingDoors: true } : null);
+        delete window.__spireSageLastZoneValidation;
         const zoneVersion = normalizeZoneVersion(selectedZone);
         const zoneId = Number(selectedZone.zoneidnumber ?? selectedZone.id ?? 0);
         const [spawnResult, gridResult, doorResult] = await Promise.allSettled([
-          Spire.Spawn.getByZone(selectedZone.short_name, zoneVersion),
-          zoneId
-            ? Spire.Grid
-              ? Spire.Grid.getById(zoneId)
-              : fetch(
-                `${Spire.SpireApi.getBaseV1Path()}/grid_entries?where=zoneid__${zoneId
-                }&orderBy=gridid.number&limit=100000`
-              ).then((a) => a.json())
-            : Promise.resolve([]),
+          reuseSpawns ? spawnRows.current : loadZoneSpawns(Spire, selectedZone),
+          !reuseSpawns && zoneId > 0 ? loadZoneWaypoints(Spire, zoneId) : [],
           loadDoorsForZone({
             Spire,
             selectedZone: {
@@ -1082,14 +1155,15 @@ export const ZoneProvider = ({ children }) => {
           }),
         ]);
 
-        if (spawnResult.status === 'rejected') {
-          console.warn('Error loading zone spawns', spawnResult.reason);
+        if (!isCurrent()) {
+          return;
         }
-        if (gridResult.status === 'rejected') {
-          console.warn('Error loading zone grid entries', gridResult.reason);
-        }
-        if (doorResult.status === 'rejected') {
-          console.warn('Error loading zone doors', doorResult.reason);
+        const failures = [];
+        for (const [name, result] of [['spawns', spawnResult], ['waypoints', gridResult], ['doors', doorResult]]) {
+          if (result.status === 'rejected') {
+            failures.push(name);
+            console.warn(`Could not load ${name}`, result.reason);
+          }
         }
 
         const spawnPoints =
@@ -1119,50 +1193,38 @@ export const ZoneProvider = ({ children }) => {
               missingModels  : [],
               renderableDoors: [],
             };
-        if (
-          refreshRun !== refreshRunRef.current ||
-          zoneController.zoneName !== zoneShortName
-        ) {
-          return;
-        }
-
-        const gridEntriesByGridId = new Map();
-        for (const path of gridPoints) {
-          if (!path.gridid) {
-            continue;
-          }
-          if (!gridEntriesByGridId.has(path.gridid)) {
-            gridEntriesByGridId.set(path.gridid, []);
-          }
-          gridEntriesByGridId.get(path.gridid).push(path);
-        }
-
-        for (const spawn of spawnPoints) {
-          const grid = gridEntriesByGridId.get(spawn.pathgrid);
-          if (grid?.length) {
-            spawn.grid = grid;
-          }
-        }
-        setSpawns(spawnPoints);
         setDoors(doorPoints);
-        await gameController.SpawnController.addSpawns(spawnPoints);
-        if (
-          refreshRun !== refreshRunRef.current ||
-          zoneController.zoneName !== zoneShortName
-        ) {
+        if (!reuseSpawns) {
+          linkSpawnGrids(spawnPoints, gridPoints);
+          setSpawns(spawnPoints);
+          try {
+            await gameController.SpawnController.addSpawns(spawnPoints);
+          } catch (error) {
+            if (!isCurrent()) {
+              return;
+            }
+            failures.push('spawn models');
+            console.warn('Could not display spawns', error);
+          }
+        }
+        if (!isCurrent()) {
           return;
         }
+        const gridPathPoints = reuseSpawns?.gridPathPoints ?? gridPoints.length;
+        setRecordLoad({ generation: zoneController.loadGeneration, failures, gridPathPoints });
         await emitZoneValidation({
+          isCurrent,
           selectedZone,
-          spawnPoints,
-          gridPoints,
+          spawnPoints : reuseSpawns ? spawnRows.current : spawnPoints,
+          gridPathPoints,
+          loadFailures: failures,
           doorPoints,
           doorLoad,
           gameController,
         });
       }
     },
-    [gameController, selectedZone, Spire]
+    [gameController, selectedZone, Spire, invalidateRefresh, setSpawns]
   );
 
   useEffect(() => {
@@ -1180,13 +1242,26 @@ export const ZoneProvider = ({ children }) => {
       zoneController.zoneName !== selectedZone.short_name;
     zoneController.addLoadCallback(loadCallback, { skipImmediate });
     return () => {
+      invalidateRefresh();
       zoneController.removeLoadCallback(loadCallback);
     };
-  }, [gameController, loadCallback, selectedZone, Spire]);
+  }, [gameController, loadCallback, selectedZone, Spire, invalidateRefresh]);
+
+  const retryRecords = () => {
+    // Keep a healthy population (and its active edits) when just the doors failed.
+    const onlyDoors = recordLoad?.failures.length === 1 && recordLoad.failures[0] === 'doors';
+    return loadCallback({
+      type       : 'refresh',
+      reuseSpawns: onlyDoors ? recordLoad : null,
+    });
+  };
 
   return (
     <ZoneContext.Provider
       value={{
+        ...edits,
+        recordLoad,
+        retryRecords,
         spawns,
         setSpawns,
         doors,

@@ -39,7 +39,13 @@ const (
 )
 
 func (e *UserEvent) LogUserEvent(c echo.Context, eventName string, description string) {
-	_, _ = e.logUserEvent(c, eventName, description, false)
+	_, _ = e.logUserEvent(c, eventName, description, false, nil)
+}
+
+// LogBoundEvent keeps the audit record and webhooks tied to the write even
+// when the user switches active connections before the transaction commits.
+func (e *UserEvent) LogBoundEvent(c echo.Context, conn models.UserServerDatabaseConnection, eventName, description string) {
+	_, _ = e.logUserEvent(c, eventName, description, false, &conn)
 }
 
 // LogEditorEvent persists an auditable editor mutation and returns the new
@@ -47,7 +53,7 @@ func (e *UserEvent) LogUserEvent(c echo.Context, eventName string, description s
 // development connections are recorded with connection ID 0 so sensitive
 // editor operations never succeed without a trace.
 func (e *UserEvent) LogEditorEvent(c echo.Context, eventName string, description string) (uint, error) {
-	return e.logUserEvent(c, eventName, description, true)
+	return e.logUserEvent(c, eventName, description, true, nil)
 }
 
 // ActiveConnectionID returns the authenticated user's active Spire database
@@ -71,6 +77,7 @@ func (e *UserEvent) logUserEvent(
 	eventName string,
 	description string,
 	requirePersisted bool,
+	bound *models.UserServerDatabaseConnection,
 ) (uint, error) {
 	// request user context
 	user := request.GetUser(c)
@@ -78,7 +85,11 @@ func (e *UserEvent) logUserEvent(
 	// create
 	var event models.UserEventLog
 	event.UserId = user.ID
-	event.ServerDatabaseConnectionId = e.ActiveConnectionID(c)
+	if bound != nil {
+		event.ServerDatabaseConnectionId = bound.ServerDatabaseConnectionId
+	} else {
+		event.ServerDatabaseConnectionId = e.ActiveConnectionID(c)
+	}
 
 	if event.ServerDatabaseConnectionId == 0 && !requirePersisted {
 		return 0, nil
@@ -100,7 +111,12 @@ func (e *UserEvent) logUserEvent(
 	}
 
 	if event.ServerDatabaseConnectionId > 0 {
-		conn := e.db.GetUserConnection(user)
+		var conn models.UserServerDatabaseConnection
+		if bound != nil {
+			conn = *bound
+		} else {
+			conn = e.db.GetUserConnection(user)
+		}
 		if len(conn.ServerDatabaseConnection.DiscordWebhookUrl) > 0 {
 			// connection webhook
 			name := conn.ServerDatabaseConnection.Name

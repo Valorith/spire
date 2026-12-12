@@ -282,6 +282,7 @@ export const Main = ({ onBootStateChange } = {}) => {
       {!unsupported ? (
         <ThemeProvider
           theme={createTheme({
+            zIndex : { modal: 200050, tooltip: 200150 },
             palette: {
               mode   : 'dark',
               primary: {

@@ -58,13 +58,12 @@ func NewResolver(
 		cache:           cache,
 	}
 
-	go i.connectionKeepAlive()
-
 	// initialize
 	for c := range connectionTypes {
 		i.remoteDatabases[connectionTypes[c]] = map[uint]*gorm.DB{}
 	}
 
+	go i.connectionKeepAlive()
 	return i
 }
 
@@ -178,6 +177,33 @@ func (d *Resolver) ResolveUserEqemuConnection(model models.Modelable, user model
 		}
 	}
 
+	return d.openUserDatabase(model, user, conn, connectionType)
+}
+
+// BoundDatabase uses the exact connection that was authorized for a write.
+// Do not consult or replace the active-connection cache after that decision.
+func (d *Resolver) BoundDatabase(model models.Modelable, user models.User, conn models.UserServerDatabaseConnection) *gorm.DB {
+	if conn.ServerDatabaseConnectionId == 0 && conn.ID == 0 {
+		return d.connections.EqemuDb()
+	}
+	if conn.ID == 0 || conn.Active != 1 || user.ID == 0 || user.ID != conn.UserId ||
+		conn.ServerDatabaseConnectionId == 0 || conn.ServerDatabaseConnection.ID != conn.ServerDatabaseConnectionId {
+		return nil
+	}
+	connCreationMutex.Lock()
+	defer connCreationMutex.Unlock()
+	kind := model.Connection()
+	if kind != connectionTypeContent && kind != connectionTypeLogs {
+		kind = connectionTypeDefault
+	}
+	if db := d.remoteDatabases[kind][conn.ServerDatabaseConnectionId]; db != nil {
+		return db
+	}
+	return d.openUserDatabase(model, user, conn, kind)
+}
+
+// The caller holds connCreationMutex.
+func (d *Resolver) openUserDatabase(model models.Modelable, user models.User, conn models.UserServerDatabaseConnection, connectionType string) *gorm.DB {
 	// eqemu server default
 	dbUsername := conn.ServerDatabaseConnection.DbUsername
 	dbPassword := d.crypt.Decrypt(conn.ServerDatabaseConnection.DbPassword, d.GetEncKey(user.ID))
@@ -201,7 +227,7 @@ func (d *Resolver) ResolveUserEqemuConnection(model models.Modelable, user model
 	}
 
 	// init nested map if not set
-	_, ok = d.remoteDatabases[connectionType]
+	_, ok := d.remoteDatabases[connectionType]
 	if !ok {
 		d.remoteDatabases[connectionType] = map[uint]*gorm.DB{}
 	}
@@ -439,53 +465,61 @@ func (d *Resolver) GetUserConnection(user models.User) models.UserServerDatabase
 	return conn
 }
 
-// failedConnectionAttempts holds the number of failed connection attempts
-var failedConnectionAttempts = map[uint]uint{}
+// Take a snapshot under the connection lock. A keepalive ping can block on a
+// remote host and must not delay new edits or race a connection switch.
+type connectionSnapshot struct {
+	kind string
+	id   uint
+	db   *gorm.DB
+}
 
-// connectionKeepAlive is used to keep connections alive
-func (d *Resolver) connectionKeepAlive() {
-	for {
-		time.Sleep(1 * time.Second)
-
-		// loop through all connections
-		for _, connections := range d.remoteDatabases {
-			for connectionId, connection := range connections {
-				if connection != nil {
-					// ping connection
-					db, err := connection.DB()
-					if err != nil {
-						d.logger.Info().Any("connection", connectionId).Err(err).Msg("Failed to fetch database connection from MySQL")
-						continue
-					}
-
-					// if we have a failed connection attempt
-					if err := db.Ping(); err != nil {
-						d.logger.Info().Any("connection", connectionId).Err(err).Msg("Failed to ping database connection")
-						// if we have a failed connection attempt
-						if _, ok := failedConnectionAttempts[connectionId]; ok {
-							// increment
-							failedConnectionAttempts[connectionId] = failedConnectionAttempts[connectionId] + 1
-
-							// if we have 3 failed attempts, destroy connection
-							if failedConnectionAttempts[connectionId] >= 3 {
-								// delete map entry
-
-								for c := range connectionTypes {
-									if _, ok := d.remoteDatabases[connectionTypes[c]][connectionId]; ok {
-										delete(d.remoteDatabases[connectionTypes[c]], connectionId)
-									}
-								}
-
-								d.logger.Info().Any("connection", connectionId).Msg("Destroying connection after 3 failed attempts to ping")
-							}
-						} else {
-							// init failed connection attempt
-							failedConnectionAttempts[connectionId] = 1
-						}
-					}
-				}
+func (d *Resolver) connectionSnapshot() []connectionSnapshot {
+	connCreationMutex.Lock()
+	defer connCreationMutex.Unlock()
+	var snapshot []connectionSnapshot
+	for kind, connections := range d.remoteDatabases {
+		for id, db := range connections {
+			if db != nil {
+				snapshot = append(snapshot, connectionSnapshot{kind, id, db})
 			}
 		}
+	}
+	return snapshot
+}
+
+func (d *Resolver) connectionKeepAlive() {
+	var failures map[connectionSnapshot]int
+	for {
+		time.Sleep(time.Second)
+		snapshot := d.connectionSnapshot()
+		if len(snapshot) == 0 {
+			failures = nil
+			continue
+		}
+		next := make(map[connectionSnapshot]int)
+		for _, conn := range snapshot {
+			pool, err := conn.db.DB()
+			if err == nil {
+				err = pool.Ping()
+			}
+			if err == nil {
+				continue
+			}
+			if d.logger != nil {
+				d.logger.Info().Any("connection", conn.id).Err(err).Msg("Failed to ping database connection")
+			}
+			if failures[conn] < 2 {
+				next[conn] = failures[conn] + 1
+				continue
+			}
+			// A failed ping from an old pool cannot evict its replacement.
+			connCreationMutex.Lock()
+			if d.remoteDatabases[conn.kind][conn.id] == conn.db {
+				delete(d.remoteDatabases[conn.kind], conn.id)
+			}
+			connCreationMutex.Unlock()
+		}
+		failures = next
 	}
 }
 
@@ -500,6 +534,8 @@ func (d *Resolver) PurgeUserDbCache(id uint) {
 
 // PurgeDatabaseConnections is used to purge the database connections
 func (d *Resolver) PurgeDatabaseConnections() {
+	connCreationMutex.Lock()
+	defer connCreationMutex.Unlock()
 	for c := range connectionTypes {
 		d.remoteDatabases[connectionTypes[c]] = map[uint]*gorm.DB{}
 	}

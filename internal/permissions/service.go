@@ -48,6 +48,7 @@ func NewService(
 func (s *Service) RegisterManualResources() map[string][]string {
 	return map[string][]string{
 		"Client Files":              {"client-file"},
+		"Zone Duplication":          {"zone-editor"},
 		"Faction Editor":            {"faction-editor"},
 		"Content Flag Editor":       {"content-flag-editor"},
 		"Alternate Currency Editor": {"alternate-currency-editor"},
@@ -361,6 +362,12 @@ func (s *Service) IsWriteRequest(c echo.Context) bool {
 }
 
 func (s *Service) CanAccessResource(c echo.Context, user models.User, connectionId uint) bool {
+	// The editor shares the corresponding CRUD grants. Its handler checks
+	// all additional tables on the same connection before starting work.
+	switch c.Path() {
+	case "/api/v1/sage-edit/:resource", "/api/v1/sage-edit/:resource/:id":
+		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+c.Param("resource"), c.Request().Method != http.MethodGet)
+	}
 	return s.CanAccessRoute(c, user, connectionId, c.Request().URL.Path, s.IsWriteRequest(c))
 }
 
