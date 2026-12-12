@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -41,12 +42,36 @@ func achievementEditorFieldError(status int, field string, message string, detai
 	return achievementEditorHTTPError{status: status, field: field, message: message, details: details}
 }
 
+func (a *AchievementEditorController) bindConnection(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		user := request.GetUser(c)
+		var conn models.UserServerDatabaseConnection
+		if user.ID != 0 {
+			conn = a.db.GetUserConnection(user)
+		}
+		authorized, _ := request.AuthorizedConnectionID(c)
+		if authorized != conn.ServerDatabaseConnectionId {
+			return c.JSON(http.StatusConflict, echo.Map{"error": "Server connection changed. Reload the achievement editor."})
+		}
+		request.BindConnection(c, conn)
+		return next(c)
+	}
+}
+
+func (a *AchievementEditorController) boundDB(c echo.Context, model models.Modelable) *gorm.DB {
+	conn := request.BoundConnection(c)
+	if conn == nil {
+		return nil
+	}
+	return a.db.BoundDatabase(model, request.GetUser(c), *conn)
+}
+
 func (a *AchievementEditorController) contentDB(c echo.Context) *gorm.DB {
-	return a.db.Get(achievementEditorContentModel{}, c)
+	return a.boundDB(c, achievementEditorContentModel{})
 }
 
 func (a *AchievementEditorController) characterDB(c echo.Context) *gorm.DB {
-	return a.db.Get(models.CharacterDatum{}, c)
+	return a.boundDB(c, models.CharacterDatum{})
 }
 
 func achievementEditorPagination(c echo.Context, maximum int) (int, int) {

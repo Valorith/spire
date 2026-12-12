@@ -54,33 +54,34 @@ type achievementEditorSchemaCacheEntry struct {
 }
 
 func (a *AchievementEditorController) Routes() []*routes.Route {
-	graphLimit := []echo.MiddlewareFunc{middleware.BodyLimit(achievementEditorGraphBodyLimit)}
-	updateLimit := []echo.MiddlewareFunc{middleware.BodyLimit(achievementEditorUpdateBodyLimit)}
+	read := []echo.MiddlewareFunc{a.bindConnection}
+	graphLimit := []echo.MiddlewareFunc{middleware.BodyLimit(achievementEditorGraphBodyLimit), a.bindConnection}
+	updateLimit := []echo.MiddlewareFunc{middleware.BodyLimit(achievementEditorUpdateBodyLimit), a.bindConnection}
 	return []*routes.Route{
 		// Definition, category, and authoring support.
 		routes.RegisterRoute(http.MethodGet, "achievement-editor/metadata", a.metadata, nil),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/schema", a.definitionSchema, nil),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/definitions", a.listDefinitions, nil),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/definition/:id", a.getDefinition, nil),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/schema", a.definitionSchema, read),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/definitions", a.listDefinitions, read),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/definition/:id", a.getDefinition, read),
 		routes.RegisterRoute(http.MethodPut, "achievement-editor/definition", a.createDefinition, graphLimit),
 		routes.RegisterRoute(http.MethodPatch, "achievement-editor/definition/:id", a.updateDefinition, graphLimit),
 		routes.RegisterRoute(http.MethodPut, "achievement-editor/definition/:id/clone", a.cloneDefinition, graphLimit),
 		routes.RegisterRoute(http.MethodDelete, "achievement-editor/definition/:id", a.deleteDefinition, updateLimit),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/categories", a.listCategories, nil),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/category/:id", a.getCategory, nil),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/categories", a.listCategories, read),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/category/:id", a.getCategory, read),
 		routes.RegisterRoute(http.MethodPut, "achievement-editor/category", a.createCategory, updateLimit),
 		routes.RegisterRoute(http.MethodPatch, "achievement-editor/category/:id", a.updateCategory, updateLimit),
 		routes.RegisterRoute(http.MethodDelete, "achievement-editor/category/:id", a.deleteCategory, updateLimit),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/lookups/:kind", a.lookup, nil),
-		routes.RegisterRoute(http.MethodGet, "achievement-editor/audit", a.definitionAudit, nil),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/lookups/:kind", a.lookup, read),
+		routes.RegisterRoute(http.MethodGet, "achievement-editor/audit", a.definitionAudit, read),
 
 		// Character state is a separate permission resource because these actions
 		// can change durable player progress and reward retry state.
 		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/metadata", a.metadata, nil),
-		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/schema", a.characterSchema, nil),
-		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/characters", a.listAchievementCharacters, nil),
-		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/character/:id", a.getCharacterAchievements, nil),
-		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/character/:id/audit", a.characterAudit, nil),
+		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/schema", a.characterSchema, read),
+		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/characters", a.listAchievementCharacters, read),
+		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/character/:id", a.getCharacterAchievements, read),
+		routes.RegisterRoute(http.MethodGet, "character-achievement-editor/character/:id/audit", a.characterAudit, read),
 		routes.RegisterRoute(http.MethodPatch, "character-achievement-editor/character/:id/progress", a.setCharacterProgress, updateLimit),
 		routes.RegisterRoute(http.MethodPatch, "character-achievement-editor/character/:id/complete", a.completeCharacterAchievement, updateLimit),
 		routes.RegisterRoute(http.MethodPatch, "character-achievement-editor/character/:id/reset", a.resetCharacterAchievement, updateLimit),

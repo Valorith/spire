@@ -10,12 +10,68 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EQEmuTools/spire/internal/auditlog"
 	"github.com/EQEmuTools/spire/internal/database"
+	"github.com/EQEmuTools/spire/internal/http/request"
+	"github.com/EQEmuTools/spire/internal/models"
 	driver "github.com/go-sql-driver/mysql"
 	"github.com/labstack/echo/v4"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
+
+func TestAchievementEditorConnectionSwitchIntegration(t *testing.T) {
+	dsn := os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL")
+	if dsn == "" {
+		t.Skip("set SPIRE_ACHIEVEMENT_IT_MYSQL to a test DSN without a database name")
+	}
+	// Reuse the zone editor's isolated two-connection fixture.
+	t.Setenv("SPIRE_ZONE_COPY_TEST_DSN", dsn)
+	f := newEditorConnections(t)
+	log := auditlog.NewUserEvent(f.resolver, f.cache)
+	controller := NewAchievementEditorController(f.resolver, log)
+	original := f.content.Migrator().CurrentDatabase()
+	f.activate(17, original)
+	e := echo.New()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			c.Set("user", f.user)
+			request.SetAuthorizedConnectionID(c, 17)
+			return next(c)
+		}
+	})
+	e.PATCH("/test", func(c echo.Context) error {
+		f.activate(18, f.spire.Migrator().CurrentDatabase())
+		for _, db := range []*gorm.DB{controller.contentDB(c), controller.characterDB(c)} {
+			if db == nil || db.Migrator().CurrentDatabase() != original {
+				t.Fatal("achievement request followed a connection switch")
+			}
+			pool, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = pool.Close() })
+		}
+		id, err := writeOperationalEditorAudit(c, log, achievementEditorEventDefinitionUpdate, echo.Map{"achievement_id": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row models.UserEventLog
+		if err := f.spire.First(&row, id).Error; err != nil || row.ServerDatabaseConnectionId != 17 || log.ActiveConnectionID(c) != 17 {
+			t.Fatalf("misdirected audit entry: %+v, %v", row, err)
+		}
+		return c.NoContent(http.StatusOK)
+	}, controller.bindConnection)
+	// A switch inside the first request keeps its original databases. A
+	// switch between authorization and binding must reject the next request.
+	for _, want := range []int{http.StatusOK, http.StatusConflict} {
+		resp := httptest.NewRecorder()
+		e.ServeHTTP(resp, httptest.NewRequest(http.MethodPatch, "/test", nil))
+		if resp.Code != want {
+			t.Fatalf("got %d, want %d: %s", resp.Code, want, resp.Body)
+		}
+	}
+}
 
 // Use an isolated database, never the server's configured EQEmu database.
 func TestAchievementEditorLegacyServerIntegration(t *testing.T) {
