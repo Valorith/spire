@@ -1,6 +1,6 @@
 import BABYLON from '@bjs';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
-import { spawnWeightLabel, spawnYaw } from '../helpers/spawnPlacement';
+import { spawnPreviewEntry, spawnWeightLabel, spawnYaw } from '../helpers/spawnPlacement';
 import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
 import { AnimationNames, mapAnimations } from '../helpers/animationUtils';
@@ -1429,8 +1429,7 @@ export class BabylonSpawn {
     const entries = Array.isArray(this.spawnEntry.spawnentries)
       ? this.spawnEntry.spawnentries
       : [];
-    const entry = entries.find((candidate) => candidate?.npc_type && candidate.npc_id === this.spawnEntry.npcTypeId)
-      ?? entries.find((candidate) => candidate?.npc_type);
+    const entry = spawnPreviewEntry(entries, this.spawnEntry.npcTypeId);
     if (!entry?.npc_type) {
       return ['No Associated Spawns'];
     }

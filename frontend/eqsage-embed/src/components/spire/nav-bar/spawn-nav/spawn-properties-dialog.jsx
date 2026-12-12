@@ -5,6 +5,7 @@ import { useMainContext } from '../../../main/context';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useAlertContext } from '../../../../context/alerts';
 import { properties, propertyApi, propertyChanges } from './spawn-properties';
+import { spawnPreviewEntry } from '../../../../viewer/helpers/spawnPlacement';
 
 export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
   const { Spire, gameController } = useMainContext();
@@ -64,11 +65,11 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
       if (kind === 'group') {
         return row.spawngroup_id === id ? { ...row, spawngroup: saved } : row;
       }
-      if (!row.spawnentries?.some((entry) => entry.npc_id === id)) {
+      if (!row.spawnentries?.some((entry) => entry?.npc_id === id)) {
         return row;
       }
       const spawnentries = row.spawnentries.map((entry) =>
-        entry.npc_id === id ? { ...entry, npc_type: saved } : entry);
+        entry?.npc_id === id ? { ...entry, npc_type: saved } : entry);
       return { ...row, spawnentries };
     };
     setSpawns((rows) => rows.map(update));
@@ -78,7 +79,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
         continue;
       }
       const visual = actors.spawns[row.id]?.spawnEntry;
-      if (kind === 'npc' && (visual?.npcTypeId ?? next.spawnentries[0]?.npc_id) === id) {
+      if (kind === 'npc' && spawnPreviewEntry(next.spawnentries, visual?.npcTypeId)?.npc_id === id) {
         await actors.updateSpawn(next, id);
       } else if (visual) {
         Object.assign(visual, next);

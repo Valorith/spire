@@ -352,12 +352,24 @@ const parseQueryClause = (clause) => {
   };
 };
 
-const parseQueryClauses = (raw = '') =>
-  raw
-    .split('.')
-    .filter(Boolean)
-    .map(parseQueryClause)
-    .filter(({ field }) => !!field);
+// Mirror splitWhereFilters in internal/database/http_query.go for both
+// where and whereOr. Only a period or another backslash can be escaped.
+const parseQueryClauses = (raw = '') => {
+  const filters = [];
+  let filter = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\' && (raw[i + 1] === '.' || raw[i + 1] === '\\')) {
+      filter += raw[++i];
+    } else if (raw[i] === '.') {
+      if (filter) filters.push(filter);
+      filter = '';
+    } else {
+      filter += raw[i];
+    }
+  }
+  if (filter) filters.push(filter);
+  return filters.map(parseQueryClause).filter(({ field }) => !!field);
+};
 
 const matchesClause = (entity, clause) => {
   const actual = coercePreviewValue(getEntityValue(entity, clause.field));

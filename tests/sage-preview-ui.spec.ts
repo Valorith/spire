@@ -5,8 +5,7 @@ import * as path from 'path'
 
 const { createPreviewServer } = require('../scripts/serve-sage-preview.js')
 
-let previewServer: any
-let closePreviewServer: undefined | (() => Promise<void>)
+let preview: ReturnType<typeof createPreviewServer>
 let previewBaseUrl = ''
 const clientFixture = process.env.SPIRE_SAGE_EQ_DIR || 'C:/EQEmuCW-Live'
 
@@ -415,15 +414,13 @@ async function locationsPanel(page: Page, tab: string) {
 
 test.describe('Sage preview UI', () => {
   test.beforeEach(async () => {
-    const preview = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: clientFixture })
-    previewServer = preview.server
-    closePreviewServer = preview.close
+    preview = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: clientFixture })
 
     await new Promise<void>((resolve) => {
-      previewServer.listen(0, '127.0.0.1', resolve)
+      preview.server.listen(0, '127.0.0.1', resolve)
     })
 
-    const address = previewServer.address()
+    const address = preview.server.address()
     if (!address || typeof address === 'string') {
       throw new Error('Failed to bind sage preview server')
     }
@@ -432,11 +429,7 @@ test.describe('Sage preview UI', () => {
   })
 
   test.afterEach(async () => {
-    if (!previewServer) {
-      return
-    }
-
-    await closePreviewServer?.()
+    await preview?.close()
   })
 
   test('loads the native sage startup without the quests dialog popping open', async ({ page }) => {
@@ -2955,6 +2948,70 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     expect((await actor()).name).toBe('Restored_sentinel')
+    expect(errors).toEqual([])
+  })
+
+  test('uses the rendered NPC in the spawn list when a group starts with a missing NPC', async ({ page }) => {
+    const [spawn, second] = await (await page.request.get(previewBaseUrl +
+      '/api/v1/spawn_2s?where=zone__befallen&includes=Spawnentries.NpcType')).json()
+    const { npc_type: firstNpc, ...entry } = spawn.spawnentries[0]
+    const otherNpc = second.spawnentries[0].npc_type
+    preview.state.spawnentries.unshift({ ...entry, npc_id: 999999, chance: 0 })
+    preview.state.spawnentries.push({ ...entry, npc_id: otherNpc.id, chance: 10 })
+    const errors = await openBefallen(page)
+    const openList = () => page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    const row = page.getByRole('row').filter({ hasText: '#' + spawn.id })
+    const current = () => page.evaluate(id =>
+      (window as any).gameController.SpawnController.spawns[id].spawnEntry.npcTypeId, spawn.id)
+    await expect.poll(current).toBe(firstNpc.id)
+    await openList()
+    await expect(row).toContainText(firstNpc.name)
+    await row.getByRole('button', { name: 'Show spawn entries' }).click()
+    await expect(page.getByText(/999999 ·/)).toBeVisible()
+    await row.getByRole('button', { name: 'Edit', exact: true }).click()
+    const group = page.getByRole('combobox', { name: new RegExp('Group #' + spawn.spawngroup_id) })
+    await expect(group).toContainText(firstNpc.name)
+    await group.click()
+    await expect(page.getByRole('option').filter({ hasText: 'NPC #999999' })).toBeDisabled()
+    await page.getByRole('option').filter({ hasText: otherNpc.name }).click()
+    await expect.poll(current).toBe(otherNpc.id)
+    await openList()
+    await expect(row).toContainText(otherNpc.name)
+    expect(errors).toEqual([])
+  })
+
+  test('searches literal periods and backslashes in NPC names, last names, items and spells', async ({ page }) => {
+    preview.state.npcTypes.push(
+      { id: 99501, name: 'Dr. Green', level: 7, lastname: 'St. North' },
+      { id: 99502, name: 'Drake', level: 8, lastname: 'Steward' },
+      { id: 99503, name: 'Trail\\.End', level: 9, lastname: '' },
+    )
+    preview.state.items.push({ id: 99504, name: 'Ruby Mk.II', idfile: 'IT63' })
+    preview.state.spells.push({ id: 99505, name: 'Fog Rk. II' })
+    const errors = await openBefallen(page)
+    const search = async (field: string, query: string, match: string) => {
+      const input = page.getByRole('combobox', { name: field, exact: true })
+      await input.fill(query)
+      await expect(page.getByRole('option')).toHaveText([match])
+      await input.press('Escape')
+      await expect(page.getByRole('listbox')).toHaveCount(0)
+    }
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await search('NPC for New Spawn', 'Dr. G', 'Dr. Green - Level 7 (#99501)')
+    await search('NPC for New Spawn', 'St. N', 'Dr. Green - Level 7 (#99501)')
+    await search('NPC for New Spawn', 'Trail\\.E', 'Trail\\.End - Level 9 (#99503)')
+    await search('NPC for New Spawn', '99502', 'Drake - Level 8 (#99502)')
+    await page.getByRole('button', { name: 'Done', exact: true }).click()
+    await page.getByRole('button', { name: 'Items', exact: true }).click()
+    await page.getByRole('button', { name: 'New Ground Item' }).click()
+    await search('Item', 'Mk.II', 'Ruby Mk.II (#99504)')
+    await page.getByRole('button', { name: 'Close Ground Items' }).click()
+    await page.getByRole('button', { name: 'Discard', exact: true }).click()
+    const { panel, btn } = await locationsPanel(page, 'Traps')
+    await btn('New Trap').click()
+    await panel.getByLabel('Effect', { exact: true }).click()
+    await page.getByRole('option', { name: 'Spell', exact: true }).click()
+    await search('Spell', 'Rk. II', 'Fog Rk. II (#99505)')
     expect(errors).toEqual([])
   })
 

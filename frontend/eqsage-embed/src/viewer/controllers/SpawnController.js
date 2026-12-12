@@ -10,7 +10,7 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { influencingBoneNames } from '../helpers/headSkinning';
-import { spawnYaw } from '../helpers/spawnPlacement';
+import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
 import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
@@ -2133,8 +2133,7 @@ class SpawnController extends GameControllerChild {
   }
 
   async updateSpawn(spawn, npcId = null) {
-    const firstSpawn = spawn.spawnentries?.find((entry) => entry.npc_id === npcId)?.npc_type ??
-      spawn.spawnentries?.find((entry) => entry?.npc_type)?.npc_type;
+    const firstSpawn = spawnPreviewEntry(spawn.spawnentries, npcId)?.npc_type;
     if (!firstSpawn) {
       console.warn('Cannot update spawn without an associated NPC type', spawn);
       return;
@@ -2986,7 +2985,7 @@ class SpawnController extends GameControllerChild {
       if (loadToken !== this.spawnLoadToken) {
         return;
       }
-      const firstSpawn = spawn.spawnentries?.find((entry) => entry?.npc_type)?.npc_type;
+      const firstSpawn = spawnPreviewEntry(spawn.spawnentries)?.npc_type;
       if (!firstSpawn) {
         skippedNoNpcType++;
         continue;

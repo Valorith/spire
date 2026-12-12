@@ -1,5 +1,5 @@
-import { spawnWeightLabel } from '../../../../viewer/helpers/spawnPlacement';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { spawnPreviewEntry, spawnWeightLabel } from '../../../../viewer/helpers/spawnPlacement';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box, Button, Divider, IconButton, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
@@ -37,8 +37,8 @@ export default function SpawnNavBar({ loadingRecords }) {
   const { dialogState, closeDialogs } = useOverlayContext();
   const { spawns, loadCallback, changeSpawn, flushSpawn, trackEdit, revision } = useZoneContext();
   const spawn = spawns.find((s) => s.id === selectedId);
-  const entries = spawn?.spawnentries ?? emptyEntries;
-  const npc = entries.find((entry) => entry.npc_id === npcId) ?? entries[0];
+  const entries = useMemo(() => spawn?.spawnentries?.filter(Boolean) ?? emptyEntries, [spawn?.spawnentries]);
+  const npc = spawnPreviewEntry(entries, npcId);
   const confirm = useConfirm();
   const controller = gameController.SpawnController;
 
@@ -220,7 +220,7 @@ export default function SpawnNavBar({ loadingRecords }) {
               onChange={(event) => previewNpc(event.target.value)}
             >
               {entries.map((entry) => (
-                <MenuItem key={entry.npc_id} value={entry.npc_id}>
+                <MenuItem key={entry.npc_id} value={entry.npc_id} disabled={!entry.npc_type}>
                   {entry.npc_type?.name ?? `NPC #${entry.npc_id}`} · {spawnWeightLabel(entry, entries)}
                 </MenuItem>
               ))}

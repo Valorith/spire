@@ -1,4 +1,4 @@
-import { spawnWeightLabel } from '../../../viewer/helpers/spawnPlacement';
+import { spawnPreviewEntry, spawnWeightLabel } from '../../../viewer/helpers/spawnPlacement';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box, Button, Collapse, IconButton, Paper, Stack, Table, TableBody, TableCell,
@@ -63,8 +63,8 @@ export const NpcDialog = ({ onClose }) => {
     }
     return spawns.filter((spawn) =>
       [spawn.id, spawn.spawngroup_id].some((id) => String(id) === search) ||
-      spawn.spawnentries?.some((entry) => String(entry.npc_id) === search ||
-        entry.npc_type?.name?.toLowerCase().includes(search)));
+      spawn.spawnentries?.some((entry) => entry && (String(entry.npc_id) === search ||
+        entry.npc_type?.name?.toLowerCase().includes(search))));
   }, [spawns, filter]);
 
   useEffect(() => () => cancel.current?.(null), []);
@@ -151,7 +151,8 @@ export const NpcDialog = ({ onClose }) => {
 function Row({ spawn, onClose, disabled }) {
   const [expanded, setExpanded] = useState(false);
   const entries = spawn.spawnentries?.filter(Boolean) ?? [];
-  const name = entries[0]?.npc_type?.name ?? 'No associated spawns';
+  const previewId = gameController.SpawnController.spawns[spawn.id]?.spawnEntry?.npcTypeId;
+  const name = spawnPreviewEntry(entries, previewId)?.npc_type.name ?? 'No associated spawns';
   const teleport = (editing = false) => {
     gameController.SpawnController.focusSpawn(spawn, editing);
     onClose();

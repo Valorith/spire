@@ -94,6 +94,26 @@ test.describe('Sage preview API', () => {
     expect(gridEntries.map((entry: any) => entry.number)).toEqual([1, 2])
   })
 
+  test('keeps escaped filter values together alongside real filter separators', async () => {
+    const path = '/api/v1/npc_type/1001'
+    const original = await (await api.get(path)).json()
+    const ids = async (params: Record<string, string>) => {
+      const response = await api.get('/api/v1/npc_types', { params })
+      expect(response.ok()).toBe(true)
+      return (await response.json()).map((row: any) => row.id)
+    }
+    try {
+      const data = { name: 'Dr. Green', lastname: 'Trail\\.End' }
+      expect((await api.patch(path, { data })).ok()).toBe(true)
+      expect(await ids({ where: 'name_like_Dr\\. Green.level__10' })).toEqual([1001])
+      expect(await ids({ where: 'name_like_Dr\\. Green.level__99' })).toEqual([])
+      expect(await ids({ where: 'id__0', whereOr: 'lastname_like_Trail\\\\\\.End.id__1002' }))
+        .toEqual([1001, 1002])
+    } finally {
+      expect((await api.patch(path, { data: original })).ok()).toBe(true)
+    }
+  })
+
   test('supports spawn, spawnentry, and grid CRUD flows used by the editor', async () => {
     const freeGridIdResponse = await api.get('/api/v1/query/free-id-ranges/grid/id')
     expect(freeGridIdResponse.ok()).toBeTruthy()

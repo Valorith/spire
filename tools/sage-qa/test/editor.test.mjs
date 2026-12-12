@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { selectPreferredVisualAnimationGroup, zoneSpawnCloneOptions } from '../../../frontend/eqsage-embed/src/viewer/helpers/animationValidation.js';
 import { defaultSkinSlot } from '../../../frontend/eqsage-embed/src/viewer/helpers/appearanceValidation.js';
-import { spawnWeightLabel, spawnYaw } from '../../../frontend/eqsage-embed/src/viewer/helpers/spawnPlacement.js';
+import { spawnPreviewEntry, spawnWeightLabel, spawnYaw } from '../../../frontend/eqsage-embed/src/viewer/helpers/spawnPlacement.js';
 import { createSpawnWriter, deleteSpawn, spawnPayload } from '../../../frontend/eqsage-embed/src/components/spire/nav-bar/spawn-nav/spawn-edits.js';
 import { propertyApi, propertyChanges } from '../../../frontend/eqsage-embed/src/components/spire/nav-bar/spawn-nav/spawn-properties.js';
 import { gridEditor } from '../../../frontend/eqsage-embed/src/components/spire/nav-bar/spawn-nav/grid-edits.js';
@@ -111,6 +111,20 @@ test('character skin aliases keep the part and UV slot without affecting props o
   assert.equal(defaultSkinSlot('ikmhnsk04.png'), 'ikmhn0004.png');
   assert.equal(defaultSkinSlot('ikmfa0102'), null);
   assert.equal(defaultSkinSlot('desk01.png'), null);
+});
+
+test('spawn previews prefer a resolved selection and fall back to the first loaded NPC', () => {
+  const missing = { npc_id: 5, npc_type: null };
+  const first = { npc_id: 6, npc_type: { id: 6 } };
+  const second = { npc_id: 7, npc_type: { id: 7 } };
+  const entries = Object.freeze([null, missing, first, second]);
+  assert.equal(spawnPreviewEntry(entries), first);
+  assert.equal(spawnPreviewEntry(entries, 7), second);
+  assert.equal(spawnPreviewEntry(entries, 5), first);
+  assert.equal(spawnPreviewEntry(entries, 42), first);
+  assert.equal(spawnPreviewEntry([missing]), undefined);
+  assert.equal(spawnPreviewEntry([]), undefined);
+  assert.equal(spawnPreviewEntry(undefined, 7), undefined);
 });
 
 test('a spawn weight is a percentage only for comparable entries totaling 100', () => {

@@ -2,6 +2,15 @@
 export const spawnYaw = (heading) =>
   Number.isFinite(Number(heading)) ? -Number(heading) * Math.PI / 256 : 0;
 
+// A deleted NPC can leave its group entry behind. Keep those rows editable,
+// but use the active preview or the first resolved NPC to represent the group.
+export function spawnPreviewEntry(entries, npcId = null) {
+  const selected = npcId === null
+    ? undefined
+    : entries?.find((entry) => entry?.npc_type && entry.npc_id === npcId);
+  return selected ?? entries?.find((entry) => entry?.npc_type);
+}
+
 // EQEmu rolls against the sum of the eligible weights. A raw value is
 // only a percentage when the entries share their filters and sum to 100.
 export function spawnWeightLabel(entry, entries, full = false) {

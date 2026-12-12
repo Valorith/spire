@@ -30,9 +30,11 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
         if (/^\d+$/.test(query)) {
           builder.where('id', '=', query);
         } else {
-          builder.where('name', 'like', query);
+          // Spire separates filters with periods and uses backslash as the escape.
+          const term = query.replace(/\\/g, '\\\\').replace(/\./g, '\\.');
+          builder.where('name', 'like', term);
           if (kind === 'NPC') {
-            builder.whereOr('lastname', 'like', query);
+            builder.whereOr('lastname', 'like', term);
           }
         }
         const params = builder.orderBy(['name']).limit(50).get();
