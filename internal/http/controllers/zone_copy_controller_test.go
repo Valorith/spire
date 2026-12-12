@@ -16,6 +16,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/EQEmuTools/spire/internal/permissions"
 	"github.com/gertd/go-pluralize"
+	driver "github.com/go-sql-driver/mysql"
 	"github.com/labstack/echo/v4"
 	gocache "github.com/patrickmn/go-cache"
 	"gorm.io/driver/mysql"
@@ -94,7 +95,7 @@ func TestZoneCopyRejectsMissingAndUnauthorizedConnections(t *testing.T) {
 	}
 }
 
-// The optional DSN ends with / and points to a disposable MariaDB/MySQL
+// The optional DSN omits the database and points to a disposable MariaDB/MySQL
 // server. Create and drop only the uniquely named test schema.
 func zoneTestDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
@@ -103,11 +104,13 @@ func zoneTestDatabase(t *testing.T) *gorm.DB {
 	if dsn == "" {
 		t.Skip("set SPIRE_ZONE_COPY_TEST_DSN for MariaDB integration tests")
 	}
-	if !strings.HasSuffix(dsn, "/") {
+	cfg, err := driver.ParseDSN(dsn)
+	if err != nil || cfg.DBName != "" {
 		t.Fatal("DSN must omit the database name")
 	}
 	open := func(schema string) *gorm.DB {
-		db, err := gorm.Open(mysql.Open(dsn+schema+"?parseTime=true"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		cfg.DBName, cfg.ParseTime = schema, true
+		db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 		if err != nil {
 			t.Fatal(err)
 		}

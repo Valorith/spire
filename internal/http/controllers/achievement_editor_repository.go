@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -395,8 +396,50 @@ func achievementEditorComponentKey(componentType uint8, componentID uint32) stri
 	return fmt.Sprintf("%d:%d", componentType, componentID)
 }
 
-func (r *achievementEditorRepository) createDefinition(graph achievementEditorGraph, characterDB *gorm.DB) (uint32, error) {
-	err := achievementEditorWithAdvisoryTransaction(r.db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
+// A graph spans several tables. A concurrent publish must not mix versions
+// between the parent, components, grants and revision used by the editor.
+func (r *achievementEditorRepository) readDefinition(id uint32) (graph achievementEditorGraph, err error) {
+	err = r.db.Transaction(func(tx *gorm.DB) error {
+		var loadErr error
+		graph, loadErr = newAchievementEditorRepository(tx).loadDefinition(id)
+		return loadErr
+	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	return graph, err
+}
+
+type achievementEditorSaved[T any] struct {
+	Value    T
+	Revision string
+}
+
+// Read back assigned IDs and hash the committed representation under the
+// same authoring lock. Readback failures roll back the write as well.
+func saveAchievementEditorSnapshot[T any](db *gorm.DB, id uint32, update func(*gorm.DB) error,
+	read func(*achievementEditorRepository, uint32) (T, error), revision func(T) (string, error),
+) (achievementEditorSaved[T], error) {
+	var saved achievementEditorSaved[T]
+	err := achievementEditorWithAdvisoryTransaction(db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
+		if err := update(tx); err != nil {
+			return err
+		}
+		var err error
+		saved.Value, err = read(newAchievementEditorRepository(tx), id)
+		if err != nil {
+			return err
+		}
+		saved.Revision, err = revision(saved.Value)
+		return err
+	})
+	if err != nil {
+		return achievementEditorSaved[T]{}, err
+	}
+	return saved, nil
+}
+
+type achievementEditorIdentityGuard func(*gorm.DB, uint32) error
+
+func (r *achievementEditorRepository) createDefinition(graph achievementEditorGraph, checkIdentity achievementEditorIdentityGuard) (achievementEditorSaved[achievementEditorGraph], error) {
+	return saveAchievementEditorSnapshot(r.db, graph.ID, func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Table("achievements").Where("id = ?", graph.ID).Count(&count).Error; err != nil {
 			return err
@@ -408,7 +451,7 @@ func (r *achievementEditorRepository) createDefinition(graph achievementEditorGr
 		// Check the split character database while the content authoring lock is
 		// held so another editor cannot recreate this stable identity between the
 		// guard and the content commit.
-		if err := achievementEditorRejectDurableIdentityReuse(characterDB, graph.ID); err != nil {
+		if err := checkIdentity(tx, graph.ID); err != nil {
 			return err
 		}
 		validationContext, err := buildAchievementEditorValidationContext(tx, graph, false)
@@ -423,12 +466,11 @@ func (r *achievementEditorRepository) createDefinition(graph achievementEditorGr
 			return err
 		}
 		return syncAchievementEditorGraph(tx, graph, false)
-	})
-	return graph.ID, err
+	}, (*achievementEditorRepository).loadDefinition, achievementEditorDefinitionRevision)
 }
 
-func (r *achievementEditorRepository) updateDefinition(graph achievementEditorGraph, expectedVersion *uint32, expectedRevision string) error {
-	return achievementEditorWithAdvisoryTransaction(r.db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
+func (r *achievementEditorRepository) updateDefinition(graph achievementEditorGraph, expectedVersion *uint32, expectedRevision string) (achievementEditorSaved[achievementEditorGraph], error) {
+	return saveAchievementEditorSnapshot(r.db, graph.ID, func(tx *gorm.DB) error {
 		var current struct {
 			ID      uint32
 			Version uint32 `gorm:"column:version"`
@@ -438,10 +480,7 @@ func (r *achievementEditorRepository) updateDefinition(graph achievementEditorGr
 			return err
 		}
 		if expectedVersion != nil && current.Version != *expectedVersion {
-			return operationalEditorConflict(
-				"Achievement %d changed from version %d to %d; reload before saving",
-				graph.ID, *expectedVersion, current.Version,
-			)
+			return achievementEditorFieldError(409, "expected_revision", "The achievement version changed. Reload before saving.", nil)
 		}
 		persisted, err := newAchievementEditorRepository(tx).loadDefinition(graph.ID)
 		if err != nil {
@@ -489,7 +528,7 @@ func (r *achievementEditorRepository) updateDefinition(graph achievementEditorGr
 			return err
 		}
 		return syncAchievementEditorGraph(tx, graph, true)
-	})
+	}, (*achievementEditorRepository).loadDefinition, achievementEditorDefinitionRevision)
 }
 
 func insertAchievementEditorDefinition(tx *gorm.DB, graph achievementEditorGraph, create bool) error {
@@ -1081,9 +1120,8 @@ func achievementEditorAllocateUint32(tx *gorm.DB, table string, column string) (
 	return uint32(result.Next), nil
 }
 
-func (r *achievementEditorRepository) cloneDefinition(sourceID uint32, newID uint32, name string, expectedRevision string, characterDB *gorm.DB) (uint32, error) {
-	var clonedID uint32
-	err := achievementEditorWithAdvisoryTransaction(r.db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
+func (r *achievementEditorRepository) cloneDefinition(sourceID uint32, newID uint32, name string, expectedRevision string, checkIdentity achievementEditorIdentityGuard) (achievementEditorSaved[achievementEditorGraph], error) {
+	return saveAchievementEditorSnapshot(r.db, newID, func(tx *gorm.DB) error {
 		var sourceLock struct {
 			ID uint32
 		}
@@ -1104,10 +1142,7 @@ func (r *achievementEditorRepository) cloneDefinition(sourceID uint32, newID uin
 			return err
 		}
 		if newID == 0 {
-			newID, err = achievementEditorAllocateUint32(tx, "achievements", "id")
-			if err != nil {
-				return err
-			}
+			return achievementEditorFieldError(422, "new_id", "Choose a positive stable ID.", nil)
 		}
 		var duplicate int64
 		if err := tx.Table("achievements").Where("id = ?", newID).Count(&duplicate).Error; err != nil {
@@ -1116,7 +1151,7 @@ func (r *achievementEditorRepository) cloneDefinition(sourceID uint32, newID uin
 		if duplicate > 0 {
 			return operationalEditorConflict("Achievement %d already exists", newID)
 		}
-		if err := achievementEditorRejectDurableIdentityReuse(characterDB, newID); err != nil {
+		if err := checkIdentity(tx, newID); err != nil {
 			return err
 		}
 
@@ -1178,13 +1213,8 @@ func (r *achievementEditorRepository) cloneDefinition(sourceID uint32, newID uin
 		if err := insertAchievementEditorDefinition(tx, graph, true); err != nil {
 			return err
 		}
-		if err := syncAchievementEditorGraph(tx, graph, false); err != nil {
-			return err
-		}
-		clonedID = newID
-		return nil
-	})
-	return clonedID, err
+		return syncAchievementEditorGraph(tx, graph, false)
+	}, (*achievementEditorRepository).loadDefinition, achievementEditorDefinitionRevision)
 }
 
 func achievementEditorRequireUnusedDurableIdentity(id uint32, exists func(string) (bool, error)) error {
@@ -1329,8 +1359,8 @@ func (r *achievementEditorRepository) loadCategory(id uint32) (achievementEditor
 	return category, err
 }
 
-func (r *achievementEditorRepository) createCategory(category achievementEditorCategory) error {
-	return achievementEditorWithAdvisoryTransaction(r.db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
+func (r *achievementEditorRepository) createCategory(category achievementEditorCategory) (achievementEditorSaved[achievementEditorCategory], error) {
+	return saveAchievementEditorSnapshot(r.db, category.ID, func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Table("achievement_categories").Where("id = ?", category.ID).Count(&count).Error; err != nil {
 			return err
@@ -1353,11 +1383,11 @@ func (r *achievementEditorRepository) createCategory(category achievementEditorC
 			"id": category.ID, "parent_id": category.ParentID, "sequence": category.Sequence,
 			"name": category.Name, "description": category.Description, "icon": category.Icon,
 		}).Error
-	})
+	}, (*achievementEditorRepository).loadCategory, achievementEditorCategoryRevision)
 }
 
-func (r *achievementEditorRepository) updateCategory(category achievementEditorCategory, expectedParentID *uint32, expectedRevision string) error {
-	return achievementEditorWithAdvisoryTransaction(r.db, achievementEditorAuthoringLock, 5, func(tx *gorm.DB) error {
+func (r *achievementEditorRepository) updateCategory(category achievementEditorCategory, expectedParentID *uint32, expectedRevision string) (achievementEditorSaved[achievementEditorCategory], error) {
+	return saveAchievementEditorSnapshot(r.db, category.ID, func(tx *gorm.DB) error {
 		var current struct {
 			ID       uint32
 			ParentID uint32 `gorm:"column:parent_id"`
@@ -1367,7 +1397,7 @@ func (r *achievementEditorRepository) updateCategory(category achievementEditorC
 			return err
 		}
 		if expectedParentID != nil && current.ParentID != *expectedParentID {
-			return operationalEditorConflict("Category %d changed parent; reload before saving", category.ID)
+			return achievementEditorFieldError(409, "expected_revision", "The category parent changed. Reload before saving.", nil)
 		}
 		persisted, err := newAchievementEditorRepository(tx).loadCategory(category.ID)
 		if err != nil {
@@ -1395,7 +1425,7 @@ func (r *achievementEditorRepository) updateCategory(category achievementEditorC
 			"parent_id": category.ParentID, "sequence": category.Sequence, "name": category.Name,
 			"description": category.Description, "icon": category.Icon,
 		}).Error
-	})
+	}, (*achievementEditorRepository).loadCategory, achievementEditorCategoryRevision)
 }
 
 func achievementEditorAssertCategoryParent(tx *gorm.DB, categoryID uint32, parentID uint32) error {

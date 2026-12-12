@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/labstack/echo/v4"
 )
 
@@ -40,7 +41,7 @@ func (a *AchievementEditorController) definitionSchema(c echo.Context) error {
 	// Creating and cloning must check for existing character history. Expose
 	// only that capability to authors, not character database details.
 	stateReady := content.Ready && a.inspectAchievementSchema(a.characterDB(c), "character", achievementEditorCharacterSchemaSpec(), refresh).Ready
-	diagnostics := achievementEditorSchemaDiagnostics{
+	diagnostics := achievementEditorSchemaDiagnostics{ConnectionID: request.BoundConnection(c).ServerDatabaseConnectionId,
 		Ready:     content.Ready,
 		Guidance:  achievementEditorContentSchemaGuidance,
 		Content:   content,
@@ -53,7 +54,7 @@ func (a *AchievementEditorController) characterSchema(c echo.Context) error {
 	refresh := achievementEditorRefreshSchema(c)
 	content := a.inspectAchievementSchema(a.contentDB(c), "content", achievementEditorContentSchemaSpec(), refresh)
 	character := a.inspectAchievementSchema(a.characterDB(c), "character", achievementEditorCharacterSchemaSpec(), refresh)
-	diagnostics := achievementEditorSchemaDiagnostics{Ready: content.Ready && character.Ready, Guidance: achievementEditorCharacterSchemaGuidance, Content: content, Character: character}
+	diagnostics := achievementEditorSchemaDiagnostics{ConnectionID: request.BoundConnection(c).ServerDatabaseConnectionId, Ready: content.Ready && character.Ready, Guidance: achievementEditorCharacterSchemaGuidance, Content: content, Character: character}
 	return c.JSON(http.StatusOK, diagnostics)
 }
 
@@ -127,7 +128,7 @@ func (a *AchievementEditorController) getDefinition(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": err.Error()})
 	}
-	graph, err := newAchievementEditorRepository(a.contentDB(c)).loadDefinition(id)
+	graph, err := newAchievementEditorRepository(a.contentDB(c)).readDefinition(id)
 	if err != nil {
 		return achievementEditorRespondError(c, "Achievement definition", err)
 	}
@@ -200,8 +201,9 @@ func (a *AchievementEditorController) definitionAudit(c echo.Context) error {
 	identityClause := "1 = 1"
 	args := make([]interface{}, 0)
 	if id, ok := achievementEditorIntQuery(c, "achievement_id", 1, int(^uint32(0))); ok {
-		identityClause = "CAST(JSON_UNQUOTE(JSON_EXTRACT(logs.data, '$.achievement_id')) AS UNSIGNED) = ?"
-		args = append(args, id)
+		identityClause = `(CAST(JSON_UNQUOTE(JSON_EXTRACT(logs.data, '$.achievement_id')) AS UNSIGNED) = ?
+			OR (logs.event_name IN ? AND CAST(JSON_UNQUOTE(JSON_EXTRACT(logs.data, '$.new_achievement_id')) AS UNSIGNED) = ?))`
+		args = append(args, id, achievementAuditEvents([]string{achievementEditorEventDefinitionClone}), id)
 	}
 	events := []string{
 		achievementEditorEventDefinitionCreate, achievementEditorEventDefinitionUpdate,
@@ -209,7 +211,7 @@ func (a *AchievementEditorController) definitionAudit(c echo.Context) error {
 		achievementEditorEventCategoryCreate, achievementEditorEventCategoryUpdate,
 		achievementEditorEventCategoryDelete,
 	}
-	return listOperationalEditorAudit(c, a.db, a.auditLog, events, identityClause, args...)
+	return listOperationalEditorAudit(c, a.db, a.auditLog, achievementAuditEvents(events), identityClause, args...)
 }
 
 func achievementEditorAuditPayload(action string, graph achievementEditorGraph, reason string) map[string]interface{} {

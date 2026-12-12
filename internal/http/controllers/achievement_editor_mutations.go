@@ -22,12 +22,15 @@ func achievementEditorDefinitionMutationUsesCharacterSchema(operation string) bo
 }
 
 func (a *AchievementEditorController) requireDefinitionMutationSchema(c echo.Context, operation string) error {
-	if achievementEditorDefinitionMutationUsesCharacterSchema(operation) {
-		// Stable-ID reuse checks query durable character state. Fail closed with
-		// actionable schema diagnostics before touching legacy or missing tables.
-		return a.requireCharacterSchema(c)
+	if err := a.requireContentSchema(c); err != nil {
+		return err
 	}
-	return a.requireContentSchema(c)
+	if achievementEditorDefinitionMutationUsesCharacterSchema(operation) &&
+		!a.inspectAchievementSchema(a.characterDB(c), "character", achievementEditorCharacterSchemaSpec(), false).Ready {
+		// Authors need the capability, never the character database diagnostics.
+		return achievementEditorFieldError(http.StatusServiceUnavailable, "schema", "Creating and cloning require compatible character achievement tables.", echo.Map{"character": echo.Map{"ready": false}})
+	}
+	return nil
 }
 
 func (a *AchievementEditorController) createDefinition(c echo.Context) error {
@@ -57,23 +60,16 @@ func (a *AchievementEditorController) createDefinition(c echo.Context) error {
 		return achievementEditorValidationResponse(c, validation)
 	}
 	payload := achievementEditorAuditPayload("create", graph, request.Reason)
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, achievementEditorEventDefinitionCreate, payload)
+	var saved achievementEditorSaved[achievementEditorGraph]
+	auditID, err := a.auditedAchievementUpdate(c, achievementEditorEventDefinitionCreate, payload, func() error {
+		var saveErr error
+		saved, saveErr = newAchievementEditorRepository(a.contentDB(c)).createDefinition(graph, a.identityGuard(c))
+		return saveErr
+	})
 	if err != nil {
-		return achievementEditorRespondError(c, "Achievement audit record", err)
-	}
-	if _, err = newAchievementEditorRepository(a.contentDB(c)).createDefinition(graph, a.characterDB(c)); err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
 		return achievementEditorRespondError(c, "Achievement definition", err)
 	}
-	saved, err := newAchievementEditorRepository(a.contentDB(c)).loadDefinition(graph.ID)
-	if err != nil {
-		return achievementEditorRespondError(c, "Saved achievement definition", err)
-	}
-	revision, err := achievementEditorDefinitionRevision(saved)
-	if err != nil {
-		return achievementEditorRespondError(c, "Saved achievement definition revision", err)
-	}
-	return c.JSON(http.StatusCreated, echo.Map{"definition": saved, "revision": revision, "validation": validation.Findings, "audit_id": auditID})
+	return c.JSON(http.StatusCreated, echo.Map{"definition": saved.Value, "revision": saved.Revision, "validation": validation.Findings, "audit_id": auditID})
 }
 
 func (a *AchievementEditorController) updateDefinition(c echo.Context) error {
@@ -105,23 +101,16 @@ func (a *AchievementEditorController) updateDefinition(c echo.Context) error {
 	}
 	payload := achievementEditorAuditPayload("update", graph, request.Reason)
 	payload["expected_version"] = request.ExpectedVersion
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, achievementEditorEventDefinitionUpdate, payload)
+	var saved achievementEditorSaved[achievementEditorGraph]
+	auditID, err := a.auditedAchievementUpdate(c, achievementEditorEventDefinitionUpdate, payload, func() error {
+		var saveErr error
+		saved, saveErr = newAchievementEditorRepository(a.contentDB(c)).updateDefinition(graph, request.ExpectedVersion, request.ExpectedRevision)
+		return saveErr
+	})
 	if err != nil {
-		return achievementEditorRespondError(c, "Achievement audit record", err)
-	}
-	if err = newAchievementEditorRepository(a.contentDB(c)).updateDefinition(graph, request.ExpectedVersion, request.ExpectedRevision); err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
 		return achievementEditorRespondError(c, "Achievement definition", err)
 	}
-	saved, err := newAchievementEditorRepository(a.contentDB(c)).loadDefinition(id)
-	if err != nil {
-		return achievementEditorRespondError(c, "Saved achievement definition", err)
-	}
-	revision, err := achievementEditorDefinitionRevision(saved)
-	if err != nil {
-		return achievementEditorRespondError(c, "Saved achievement definition revision", err)
-	}
-	return c.JSON(http.StatusOK, echo.Map{"definition": saved, "revision": revision, "validation": validation.Findings, "audit_id": auditID})
+	return c.JSON(http.StatusOK, echo.Map{"definition": saved.Value, "revision": saved.Revision, "validation": validation.Findings, "audit_id": auditID})
 }
 
 func (a *AchievementEditorController) cloneDefinition(c echo.Context) error {
@@ -145,7 +134,7 @@ func (a *AchievementEditorController) cloneDefinition(c echo.Context) error {
 	if err := achievementEditorConfirmation(request.Confirmation, fmt.Sprintf("CLONE %d", sourceID)); err != nil {
 		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"error": err.Error(), "field": "confirmation"})
 	}
-	source, err := newAchievementEditorRepository(a.contentDB(c)).loadDefinition(sourceID)
+	source, err := newAchievementEditorRepository(a.contentDB(c)).readDefinition(sourceID)
 	if err != nil {
 		return achievementEditorRespondError(c, "Source achievement definition", err)
 	}
@@ -153,24 +142,16 @@ func (a *AchievementEditorController) cloneDefinition(c echo.Context) error {
 		"action": "clone", "achievement_id": sourceID, "new_achievement_id": request.NewID,
 		"achievement_name": source.Name, "new_name": strings.TrimSpace(request.Name), "reason": strings.TrimSpace(request.Reason),
 	}
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, achievementEditorEventDefinitionClone, payload)
+	var saved achievementEditorSaved[achievementEditorGraph]
+	auditID, err := a.auditedAchievementUpdate(c, achievementEditorEventDefinitionClone, payload, func() error {
+		var saveErr error
+		saved, saveErr = newAchievementEditorRepository(a.contentDB(c)).cloneDefinition(sourceID, request.NewID, request.Name, request.ExpectedRevision, a.identityGuard(c))
+		return saveErr
+	})
 	if err != nil {
-		return achievementEditorRespondError(c, "Achievement audit record", err)
-	}
-	clonedID, err := newAchievementEditorRepository(a.contentDB(c)).cloneDefinition(sourceID, request.NewID, request.Name, request.ExpectedRevision, a.characterDB(c))
-	if err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
 		return achievementEditorRespondError(c, "Achievement clone", err)
 	}
-	cloned, err := newAchievementEditorRepository(a.contentDB(c)).loadDefinition(clonedID)
-	if err != nil {
-		return achievementEditorRespondError(c, "Cloned achievement definition", err)
-	}
-	revision, err := achievementEditorDefinitionRevision(cloned)
-	if err != nil {
-		return achievementEditorRespondError(c, "Cloned achievement definition revision", err)
-	}
-	return c.JSON(http.StatusCreated, echo.Map{"definition": cloned, "revision": revision, "audit_id": auditID})
+	return c.JSON(http.StatusCreated, echo.Map{"definition": saved.Value, "revision": saved.Revision, "audit_id": auditID})
 }
 
 func (a *AchievementEditorController) deleteDefinition(c echo.Context) error {
@@ -191,17 +172,16 @@ func (a *AchievementEditorController) deleteDefinition(c echo.Context) error {
 	if err := achievementEditorConfirmation(request.Confirmation, achievementEditorDeleteConfirmation(id)); err != nil {
 		return c.JSON(http.StatusUnprocessableEntity, echo.Map{"error": err.Error(), "field": "confirmation"})
 	}
-	graph, err := newAchievementEditorRepository(a.contentDB(c)).loadDefinition(id)
+	graph, err := newAchievementEditorRepository(a.contentDB(c)).readDefinition(id)
 	if err != nil {
 		return achievementEditorRespondError(c, "Achievement definition", err)
 	}
 	payload := achievementEditorAuditPayload("delete", graph, request.Reason)
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, achievementEditorEventDefinitionDelete, payload)
+	payload["content_key"] = achievementContentKey(a.contentDB(c))
+	auditID, err := a.auditedAchievementUpdate(c, achievementEditorEventDefinitionDelete, payload, func() error {
+		return newAchievementEditorRepository(a.contentDB(c)).deleteDefinition(id, request.ExpectedRevision)
+	})
 	if err != nil {
-		return achievementEditorRespondError(c, "Achievement audit record", err)
-	}
-	if err = newAchievementEditorRepository(a.contentDB(c)).deleteDefinition(id, request.ExpectedRevision); err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
 		return achievementEditorRespondError(c, "Achievement definition", err)
 	}
 	return c.JSON(http.StatusOK, echo.Map{"deleted": true, "achievement_id": id, "audit_id": auditID})
@@ -253,33 +233,25 @@ func (a *AchievementEditorController) mutateCategory(c echo.Context, create bool
 		"action": action, "category_id": request.Category.ID, "category_name": request.Category.Name,
 		"parent_id": request.Category.ParentID, "reason": strings.TrimSpace(request.Reason),
 	}
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, event, payload)
+	var saved achievementEditorSaved[achievementEditorCategory]
+	auditID, err := a.auditedAchievementUpdate(c, event, payload, func() error {
+		repository := newAchievementEditorRepository(a.contentDB(c))
+		var saveErr error
+		if create {
+			saved, saveErr = repository.createCategory(request.Category)
+		} else {
+			saved, saveErr = repository.updateCategory(request.Category, request.ExpectedParentID, request.ExpectedRevision)
+		}
+		return saveErr
+	})
 	if err != nil {
-		return achievementEditorRespondError(c, "Achievement audit record", err)
-	}
-	repository := newAchievementEditorRepository(a.contentDB(c))
-	if create {
-		err = repository.createCategory(request.Category)
-	} else {
-		err = repository.updateCategory(request.Category, request.ExpectedParentID, request.ExpectedRevision)
-	}
-	if err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
 		return achievementEditorRespondError(c, "Achievement category", err)
-	}
-	saved, err := repository.loadCategory(request.Category.ID)
-	if err != nil {
-		return achievementEditorRespondError(c, "Saved achievement category", err)
 	}
 	status := http.StatusOK
 	if create {
 		status = http.StatusCreated
 	}
-	revision, err := achievementEditorCategoryRevision(saved)
-	if err != nil {
-		return achievementEditorRespondError(c, "Saved achievement category revision", err)
-	}
-	return c.JSON(status, echo.Map{"category": saved, "revision": revision, "validation": validation.Findings, "audit_id": auditID})
+	return c.JSON(status, echo.Map{"category": saved.Value, "revision": saved.Revision, "validation": validation.Findings, "audit_id": auditID})
 }
 
 func (a *AchievementEditorController) deleteCategory(c echo.Context) error {
@@ -308,12 +280,10 @@ func (a *AchievementEditorController) deleteCategory(c echo.Context) error {
 		"action": "delete", "category_id": id, "category_name": category.Name,
 		"parent_id": category.ParentID, "reason": strings.TrimSpace(request.Reason),
 	}
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, achievementEditorEventCategoryDelete, payload)
+	auditID, err := a.auditedAchievementUpdate(c, achievementEditorEventCategoryDelete, payload, func() error {
+		return newAchievementEditorRepository(a.contentDB(c)).deleteCategory(id, request.ExpectedRevision)
+	})
 	if err != nil {
-		return achievementEditorRespondError(c, "Achievement audit record", err)
-	}
-	if err = newAchievementEditorRepository(a.contentDB(c)).deleteCategory(id, request.ExpectedRevision); err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
 		return achievementEditorRespondError(c, "Achievement category", err)
 	}
 	return c.JSON(http.StatusOK, echo.Map{"deleted": true, "category_id": id, "audit_id": auditID})
@@ -359,8 +329,10 @@ func buildAchievementEditorValidationContext(db *gorm.DB, graph achievementEdito
 		AchievementID uint32 `gorm:"column:achievement_id"`
 		TargetID      uint32 `gorm:"column:target_id"`
 	}, 0)
-	if err := db.Table("achievement_criteria").Select("achievement_id, target_id").
-		Where("event_type = 11 AND enabled = 1").Scan(&dependencyRows).Error; err != nil {
+	if err := db.Table("achievement_criteria criterion").Select("criterion.achievement_id, criterion.target_id").
+		Joins(`JOIN achievement_components component ON component.achievement_id = criterion.achievement_id
+			AND component.component_type = criterion.component_type AND component.component_id = criterion.component_id`).
+		Where("criterion.event_type = 11 AND criterion.enabled = 1").Scan(&dependencyRows).Error; err != nil {
 		return context, err
 	}
 	for _, row := range dependencyRows {

@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -140,64 +139,27 @@ func validateCharacterAchievementPendingUpdateRequest(
 
 func (a *AchievementEditorController) executeCharacterAchievementUpdate(
 	c echo.Context,
+	lockedContent *gorm.DB,
 	character achievementEditorCharacter,
 	event string,
 	payload map[string]interface{},
-	mutate func(*gorm.DB, achievementEditorCharacter) error,
+	mutate func(tx, content *gorm.DB) error,
 ) (uint, error) {
-	auditID, err := writeOperationalEditorAudit(c, a.auditLog, event, payload)
-	if err != nil {
-		return 0, err
-	}
-	err = withCharacterAchievementEditorLock(a.characterDB(c), character.ID, character.Name, mutate)
-	if err != nil {
-		discardOperationalEditorAudit(a.db, auditID)
-		return 0, err
-	}
-	return auditID, nil
+	return a.auditedAchievementUpdate(c, event, payload, func() error {
+		return withCharacterAchievementEditorLock(a.characterDB(c), lockedContent, character.ID, character.Name, mutate)
+	})
 }
 
 func withCharacterAchievementEditorLock(
-	db *gorm.DB,
+	db, lockedContent *gorm.DB,
 	characterID uint32,
 	expectedName string,
-	mutate func(*gorm.DB, achievementEditorCharacter) error,
+	mutate func(tx, content *gorm.DB) error,
 ) error {
-	lockName := achievementEditorCharacterLockName(characterID)
-	return db.Connection(func(connection *gorm.DB) (err error) {
-		// Isolate lock acquisition, the transaction and release on this connection.
-		connection = connection.Session(&gorm.Session{NewDB: true})
-		var lock struct {
-			Acquired int `gorm:"column:acquired"`
-		}
-		if err := connection.Raw("SELECT GET_LOCK(?, 5) AS acquired", lockName).Scan(&lock).Error; err != nil {
-			return err
-		}
-		if lock.Acquired != 1 {
-			return operationalEditorConflict("Character %d is already being changed; retry after the other operation finishes", characterID)
-		}
-		// This defer belongs to the pinned-connection scope. The nested
-		// transaction below therefore commits or rolls back before the runtime
-		// advisory lock is released.
-		defer func() {
-			var release struct {
-				Released *int `gorm:"column:released"`
-			}
-			releaseErr := connection.Raw("SELECT RELEASE_LOCK(?) AS released", lockName).Scan(&release).Error
-			if releaseErr == nil && (release.Released == nil || *release.Released != 1) {
-				releaseErr = fmt.Errorf("character achievement lock %q was not released by its owner", lockName)
-			}
-			if releaseErr != nil {
-				connection.Logger.Error(
-					context.Background(),
-					"HIGH SEVERITY: character achievement unlock failed after work completed; preserving the update outcome to prevent an unsafe retry: %v",
-					releaseErr,
-				)
-			}
-			err = achievementEditorAdvisoryUpdateOutcome(err, releaseErr)
-		}()
-
-		err = connection.Transaction(func(tx *gorm.DB) error {
+	// Local installations may expose just one slot. Reuse it for the second
+	// lock and all transaction reads. Split servers retain independent sessions.
+	work := func(connection *gorm.DB) error {
+		return connection.Transaction(func(tx *gorm.DB) error {
 			var character achievementEditorCharacter
 			if err := tx.Table("character_data").Clauses(clause.Locking{Strength: "UPDATE"}).
 				Select("id, account_id, name, level, class, ingame AS in_game, last_login, deleted_at").
@@ -205,15 +167,19 @@ func withCharacterAchievementEditorLock(
 				return err
 			}
 			if character.Name != expectedName {
-				return operationalEditorConflict("The character name changed; reload and confirm the current name")
+				return operationalEditorConflict("The character name changed. Reload and confirm the current name.")
 			}
 			if character.InGame {
-				return operationalEditorConflict("Character %s is online; achievement state can be changed only while the character is offline", character.Name)
+				return operationalEditorConflict("Character %s is online. Achievement changes require an offline character.", character.Name)
 			}
-			return mutate(tx, character)
+			return mutate(tx, achievementEditorDatabaseForRole(tx, lockedContent))
 		})
-		return err
-	})
+	}
+	lock := achievementEditorCharacterLockName(characterID)
+	if achievementEditorSamePool(db, lockedContent) {
+		return achievementEditorOnPinnedConnection(lockedContent, lock, 5, work)
+	}
+	return achievementEditorWithAdvisoryLock(db, lock, 5, work)
 }
 
 func achievementEditorEffectiveRequiredCount(requiredCounts []uint32) (uint32, error) {
@@ -551,7 +517,7 @@ func (a *AchievementEditorController) setCharacterProgress(c echo.Context) error
 		if expectedCurrentCount != nil {
 			payload["expected_current_count"] = strconv.FormatUint(*expectedCurrentCount, 10)
 		}
-		auditID, lockErr = a.executeCharacterAchievementUpdate(c, character, achievementEditorEventProgressSet, payload, func(tx *gorm.DB, _ achievementEditorCharacter) error {
+		auditID, lockErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventProgressSet, payload, func(tx, contentDB *gorm.DB) error {
 			if err := assertAchievementEditorStoredStateVersions(
 				tx, characterID, request.AchievementID, policy.Version,
 			); err != nil {
@@ -640,7 +606,7 @@ func (a *AchievementEditorController) completeCharacterAchievement(c echo.Contex
 		}
 		payload := characterAchievementEditorAuditPayload(character, request.AchievementID, request.Reason)
 		payload["version"] = policy.Version
-		auditID, lockErr = a.executeCharacterAchievementUpdate(c, character, achievementEditorEventForceComplete, payload, func(tx *gorm.DB, _ achievementEditorCharacter) error {
+		auditID, lockErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventForceComplete, payload, func(tx, contentDB *gorm.DB) error {
 			if err := assertAchievementEditorStoredStateVersions(
 				tx, characterID, request.AchievementID, policy.Version,
 			); err != nil {
@@ -712,7 +678,7 @@ func (a *AchievementEditorController) resetCharacterAchievement(c echo.Context) 
 		payload["clear_reward_history"] = request.ClearRewardHistory
 		payload["definition_present"] = policyErr == nil
 		payload["stale_processing_lease_recovery_acknowledged"] = request.AcknowledgeStaleProcessingLease
-		auditID, policyErr = a.executeCharacterAchievementUpdate(c, character, achievementEditorEventReset, payload, func(tx *gorm.DB, _ achievementEditorCharacter) error {
+		auditID, policyErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventReset, payload, func(tx, contentDB *gorm.DB) error {
 			processing := make([]achievementEditorCharacterPendingUpdate, 0)
 			if err := tx.Table("character_achievement_pending_updates").Clauses(clause.Locking{Strength: "UPDATE"}).
 				Select("update_id, last_attempt_at").
@@ -821,7 +787,7 @@ func (a *AchievementEditorController) retryCharacterReward(c echo.Context) error
 		payload["reward_id"] = request.RewardID
 		payload["expected_status"] = request.ExpectedStatus
 		payload["duplicate_delivery_risk_acknowledged"] = true
-		auditID, lockErr = a.executeCharacterAchievementUpdate(c, character, achievementEditorEventRewardRetry, payload, func(tx *gorm.DB, _ achievementEditorCharacter) error {
+		auditID, lockErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventRewardRetry, payload, func(tx, contentDB *gorm.DB) error {
 			var ledger achievementEditorCharacterRewardLedger
 			if err := tx.Table("character_achievement_rewards").Clauses(clause.Locking{Strength: "UPDATE"}).Where(
 				"character_id = ? AND achievement_id = ? AND reward_id = ?", characterID, request.AchievementID, rewardID,
@@ -880,7 +846,7 @@ func (a *AchievementEditorController) retryCharacterSelection(c echo.Context) er
 		payload["reward_set_id"] = request.RewardSetID
 		payload["expected_status"] = request.ExpectedStatus
 		payload["duplicate_delivery_risk_acknowledged"] = true
-		auditID, lockErr = a.executeCharacterAchievementUpdate(c, character, achievementEditorEventSelectionRetry, payload, func(tx *gorm.DB, _ achievementEditorCharacter) error {
+		auditID, lockErr = a.executeCharacterAchievementUpdate(c, contentDB, character, achievementEditorEventSelectionRetry, payload, func(tx, contentDB *gorm.DB) error {
 			var ledger achievementEditorCharacterRewardSelection
 			if err := tx.Table("character_achievement_reward_selections").Clauses(clause.Locking{Strength: "UPDATE"}).Where(
 				"character_id = ? AND achievement_id = ? AND reward_set_id = ?", characterID, request.AchievementID, request.RewardSetID,
@@ -973,7 +939,7 @@ func (a *AchievementEditorController) changeCharacterPendingUpdate(c echo.Contex
 	var auditID uint
 	execute := func(contentDB *gorm.DB) error {
 		var executeErr error
-		auditID, executeErr = a.executeCharacterAchievementUpdate(c, character, event, payload, func(tx *gorm.DB, _ achievementEditorCharacter) error {
+		auditID, executeErr = a.executeCharacterAchievementUpdate(c, contentDB, character, event, payload, func(tx, contentDB *gorm.DB) error {
 			var update achievementEditorCharacterPendingUpdate
 			if err := tx.Table("character_achievement_pending_updates").Clauses(clause.Locking{Strength: "UPDATE"}).Where(
 				"character_id = ? AND update_id = ?", characterID, updateID,
@@ -1025,7 +991,7 @@ func (a *AchievementEditorController) changeCharacterPendingUpdate(c echo.Contex
 		return executeErr
 	}
 	if discard {
-		err = execute(a.contentDB(c))
+		err = execute(nil)
 	} else {
 		err = achievementEditorWithAdvisoryLock(a.contentDB(c), achievementEditorAuthoringLock, 5, execute)
 	}

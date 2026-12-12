@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	achievementEditorGraphBodyLimit  = "2M"
-	achievementEditorUpdateBodyLimit = "128K"
+	achievementEditorGraphBodyLimit  = "2MiB"
+	achievementEditorUpdateBodyLimit = "128KiB"
 	achievementEditorDefaultLimit    = 40
 	achievementEditorMaximumLimit    = 200
 	achievementEditorMaximumPage     = 100000
@@ -65,7 +65,7 @@ func (a *AchievementEditorController) Routes() []*routes.Route {
 		routes.RegisterRoute(http.MethodGet, "achievement-editor/definition/:id", a.getDefinition, read),
 		routes.RegisterRoute(http.MethodPut, "achievement-editor/definition", a.createDefinition, graphLimit),
 		routes.RegisterRoute(http.MethodPatch, "achievement-editor/definition/:id", a.updateDefinition, graphLimit),
-		routes.RegisterRoute(http.MethodPut, "achievement-editor/definition/:id/clone", a.cloneDefinition, graphLimit),
+		routes.RegisterRoute(http.MethodPut, "achievement-editor/definition/:id/clone", a.cloneDefinition, updateLimit),
 		routes.RegisterRoute(http.MethodDelete, "achievement-editor/definition/:id", a.deleteDefinition, updateLimit),
 		routes.RegisterRoute(http.MethodGet, "achievement-editor/categories", a.listCategories, read),
 		routes.RegisterRoute(http.MethodGet, "achievement-editor/category/:id", a.getCategory, read),

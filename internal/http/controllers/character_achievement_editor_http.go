@@ -69,7 +69,7 @@ func (a *AchievementEditorController) characterAudit(c echo.Context) error {
 		achievementEditorEventUpdateDiscard,
 	}
 	return listOperationalEditorAudit(
-		c, a.db, a.auditLog, events,
+		c, a.db, a.auditLog, achievementAuditEvents(events),
 		"CAST(JSON_UNQUOTE(JSON_EXTRACT(logs.data, '$.character_id')) AS UNSIGNED) = ?", characterID,
 	)
 }

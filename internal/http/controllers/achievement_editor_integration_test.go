@@ -21,6 +21,31 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestAchievementEditorConnectionPreconditions(t *testing.T) {
+	for _, tc := range []struct {
+		env, method, expected string
+		want                  int
+	}{
+		{"production", http.MethodGet, "", http.StatusForbidden},
+		{"production", http.MethodPatch, "0", http.StatusForbidden},
+		{"local", http.MethodGet, "", http.StatusNoContent},
+		{"local", http.MethodPatch, "", http.StatusPreconditionRequired},
+		{"local", http.MethodPatch, "1", http.StatusConflict},
+		{"local", http.MethodPatch, "0", http.StatusNoContent},
+	} {
+		t.Setenv("APP_ENV", tc.env)
+		e := echo.New()
+		e.Add(tc.method, "/", func(c echo.Context) error { return c.NoContent(http.StatusNoContent) }, (&AchievementEditorController{}).bindConnection)
+		req := httptest.NewRequest(tc.method, "/", nil)
+		req.Header.Set(achievementConnectionHeader, tc.expected)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%+v returned %d", tc, rec.Code)
+		}
+	}
+}
+
 func TestAchievementEditorConnectionSwitchIntegration(t *testing.T) {
 	dsn := os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL")
 	if dsn == "" {
@@ -65,13 +90,81 @@ func TestAchievementEditorConnectionSwitchIntegration(t *testing.T) {
 	}, controller.bindConnection)
 	// A switch inside the first request keeps its original databases. A
 	// switch between authorization and binding must reject the next request.
-	for _, want := range []int{http.StatusOK, http.StatusConflict} {
+	for _, tc := range []struct {
+		id   string
+		want int
+	}{{"18", http.StatusConflict}, {"17", http.StatusOK}, {"17", http.StatusConflict}} {
 		resp := httptest.NewRecorder()
-		e.ServeHTTP(resp, httptest.NewRequest(http.MethodPatch, "/test", nil))
-		if resp.Code != want {
-			t.Fatalf("got %d, want %d: %s", resp.Code, want, resp.Body)
+		req := httptest.NewRequest(http.MethodPatch, "/test", nil)
+		req.Header.Set(achievementConnectionHeader, tc.id)
+		e.ServeHTTP(resp, req)
+		if resp.Code != tc.want {
+			t.Fatalf("got %d, want %d: %s", resp.Code, tc.want, resp.Body)
 		}
 	}
+}
+
+func TestAchievementEditorAuditAndRetirementIntegration(t *testing.T) {
+	dsn := os.Getenv("SPIRE_ACHIEVEMENT_IT_MYSQL")
+	if dsn == "" {
+		t.Skip("set SPIRE_ACHIEVEMENT_IT_MYSQL to a test DSN without a database name")
+	}
+	t.Setenv("SPIRE_ZONE_COPY_TEST_DSN", dsn)
+	f := newEditorConnections(t)
+	controller := NewAchievementEditorController(f.resolver, auditlog.NewUserEvent(f.resolver, f.cache))
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodDelete, "/", nil), httptest.NewRecorder())
+	request.BindConnection(c, models.UserServerDatabaseConnection{})
+	event := achievementEditorEventDefinitionDelete
+	check := func(id uint, name, outcome string) {
+		t.Helper()
+		var row models.UserEventLog
+		var data struct {
+			Outcome string `json:"outcome"`
+		}
+		if err := f.spire.First(&row, id).Error; err != nil || row.EventName != name ||
+			json.Unmarshal([]byte(row.Data), &data) != nil || data.Outcome != outcome {
+			t.Fatalf("audit %d: %+v, %v", id, row, err)
+		}
+	}
+	payload := map[string]interface{}{"achievement_id": 42, "content_key": achievementContentKey(f.content)}
+	rejected := errors.New("stale revision")
+	id, err := controller.auditedAchievementUpdate(c, event, payload, func() error { return rejected })
+	if !errors.Is(err, rejected) {
+		t.Fatalf("lost original rejection: %v", err)
+	}
+	check(id, event+"_FAILED", "failed")
+	id, err = controller.auditedAchievementUpdate(c, event, payload, func() error {
+		var pending int64
+		if err := f.spire.Model(&models.UserEventLog{}).Where("event_name = ?", event+"_PENDING").Count(&pending).Error; err != nil || pending != 1 {
+			t.Fatalf("missing pending record: %d, %v", pending, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(id, event, "committed")
+	if err := controller.identityGuard(c)(f.content, 42); err == nil || !strings.Contains(err.Error(), "retired") {
+		t.Fatalf("accepted a retired ID: %v", err)
+	}
+	// A failure after commit cannot advertise a failed write or a successful one.
+	id, err = controller.auditedAchievementUpdate(c, event, payload, func() error {
+		return f.spire.Exec("CREATE TRIGGER reject_audit BEFORE UPDATE ON spire_user_event_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'unavailable'").Error
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(id, event+"_PENDING", "pending")
+	if err := f.spire.Exec("DROP TRIGGER reject_audit").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.spire.Exec("UPDATE spire_user_event_log SET created_at = ? WHERE id = ?", time.Now().Add(-time.Hour), id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controller.auditedAchievementUpdate(c, event, payload, func() error { return rejected }); !errors.Is(err, rejected) {
+		t.Fatal(err)
+	}
+	check(id, event+"_UNCONFIRMED", "unconfirmed")
 }
 
 // Use an isolated database, never the server's configured EQEmu database.
@@ -113,8 +206,15 @@ func newAchievementEditorTestDatabase(t *testing.T) *gorm.DB {
 
 func TestAchievementEditorLockedPolicyIntegration(t *testing.T) {
 	db := newAchievementEditorTestDatabase(t)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
 	for _, sql := range []string{
 		"CREATE TABLE achievements (id INT PRIMARY KEY, version INT, enabled INT)",
+		"CREATE TABLE character_data (id INT PRIMARY KEY, account_id INT, name VARCHAR(64), level INT, class INT, ingame INT, last_login INT, deleted_at DATETIME NULL)",
+		"INSERT INTO character_data VALUES (19, 1, 'Offline', 40, 2, 0, 0, NULL)",
 		"CREATE TABLE achievement_components (achievement_id INT, component_type INT, component_id INT, sequence INT)",
 		"CREATE TABLE achievement_criteria (id INT PRIMARY KEY, achievement_id INT, component_type INT, component_id INT, enabled INT, required_count INT)",
 		"INSERT INTO achievements VALUES (1, 5, 1)",
@@ -126,7 +226,7 @@ func TestAchievementEditorLockedPolicyIntegration(t *testing.T) {
 		}
 	}
 	lockName := db.Migrator().CurrentDatabase()
-	err := achievementEditorWithAdvisoryLock(db, lockName, 1, func(locked *gorm.DB) error {
+	err = achievementEditorWithAdvisoryLock(db, lockName, 1, func(locked *gorm.DB) error {
 		// Follow the exact progress handler's policy reads on one connection.
 		if _, err := loadAchievementDefinitionPolicyFromDB(locked, 1); err != nil {
 			return err
@@ -141,6 +241,15 @@ func TestAchievementEditorLockedPolicyIntegration(t *testing.T) {
 		var ownsLock bool
 		if err := locked.Raw("SELECT IS_USED_LOCK(?) = CONNECTION_ID()", lockName).Scan(&ownsLock).Error; err != nil || !ownsLock {
 			t.Errorf("lost lock during policy reads: %v", err)
+		}
+		if err := withCharacterAchievementEditorLock(db, locked, 19, "Offline", func(tx, policy *gorm.DB) error {
+			if tx != policy || achievementEditorDatabaseForRole(tx, db) != tx {
+				t.Fatal("shared pool did not reuse the active transaction")
+			}
+			_, err := loadAchievementDefinitionPolicyFromDB(policy, 1)
+			return err
+		}); err != nil {
+			return err
 		}
 		_, err = loadAchievementDefinitionPolicyFromDB(locked, 2)
 		return err
@@ -180,7 +289,9 @@ func TestAchievementEditorLegacyServerIntegration(t *testing.T) {
 				continue // These endpoints do not require achievement tables.
 			}
 			resp := httptest.NewRecorder()
-			e.ServeHTTP(resp, httptest.NewRequest(route.Method(), path+"?refresh=1", nil))
+			req := httptest.NewRequest(route.Method(), path+"?refresh=1", nil)
+			req.Header.Set(achievementConnectionHeader, "0")
+			e.ServeHTTP(resp, req)
 			if strings.HasSuffix(path, "/schema") {
 				var result achievementEditorSchemaDiagnostics
 				if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &result) != nil ||

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/EQEmuTools/spire/internal/env"
 	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
@@ -42,6 +43,8 @@ func achievementEditorFieldError(status int, field string, message string, detai
 	return achievementEditorHTTPError{status: status, field: field, message: message, details: details}
 }
 
+const achievementConnectionHeader = "X-Spire-Connection-ID"
+
 func (a *AchievementEditorController) bindConnection(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		user := request.GetUser(c)
@@ -49,9 +52,19 @@ func (a *AchievementEditorController) bindConnection(next echo.HandlerFunc) echo
 		if user.ID != 0 {
 			conn = a.db.GetUserConnection(user)
 		}
+		id := conn.ServerDatabaseConnectionId
+		if id == 0 && env.IsAppEnvProduction() {
+			return c.JSON(http.StatusForbidden, echo.Map{"error": "Select a server connection before accessing achievements."})
+		}
+		// The permission check binds this request. The header binds it to
+		// the earlier schema response that opened the user's workspace.
 		authorized, _ := request.AuthorizedConnectionID(c)
-		if authorized != conn.ServerDatabaseConnectionId {
-			return c.JSON(http.StatusConflict, echo.Map{"error": "Server connection changed. Reload the achievement editor."})
+		expected := c.Request().Header.Get(achievementConnectionHeader)
+		if expected == "" && c.Request().Method != http.MethodGet {
+			return c.JSON(http.StatusPreconditionRequired, echo.Map{"error": "Open the achievement editor before saving.", "field": "connection_id"})
+		}
+		if authorized != id || (expected != "" && expected != strconv.FormatUint(uint64(id), 10)) {
+			return c.JSON(http.StatusConflict, echo.Map{"error": "Server connection changed. Switch back to the original connection before continuing.", "field": "connection_id"})
 		}
 		request.BindConnection(c, conn)
 		return next(c)

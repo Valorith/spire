@@ -23,41 +23,57 @@ func achievementEditorWithAdvisoryLock(
 	timeoutSeconds int,
 	work func(*gorm.DB) error,
 ) error {
-	return db.Connection(func(connection *gorm.DB) (err error) {
-		// Connection supplies a mutable GORM statement. Start each query
-		// fresh on the pinned connection so neither predicates nor a failed
-		// policy read can leak into another query or RELEASE_LOCK.
-		connection = connection.Session(&gorm.Session{NewDB: true})
-		var lock struct {
-			Acquired *int `gorm:"column:acquired"`
-		}
-		if err := connection.Raw("SELECT GET_LOCK(?, ?) AS acquired", lockName, timeoutSeconds).Scan(&lock).Error; err != nil {
-			return err
-		}
-		if lock.Acquired == nil || *lock.Acquired != 1 {
-			return operationalEditorConflict("Another achievement update is active; retry after it completes")
-		}
-		defer func() {
-			var release struct {
-				Released *int `gorm:"column:released"`
-			}
-			releaseErr := connection.Raw("SELECT RELEASE_LOCK(?) AS released", lockName).Scan(&release).Error
-			if releaseErr == nil && (release.Released == nil || *release.Released != 1) {
-				releaseErr = fmt.Errorf("achievement advisory lock %q was not released by its owner", lockName)
-			}
-			if releaseErr != nil {
-				connection.Logger.Error(
-					context.Background(),
-					"HIGH SEVERITY: achievement advisory unlock failed after work completed; preserving the update outcome to prevent an unsafe retry: %v",
-					releaseErr,
-				)
-			}
-			err = achievementEditorAdvisoryUpdateOutcome(err, releaseErr)
-		}()
-
-		err = work(connection)
-		return err
+	return db.Connection(func(connection *gorm.DB) error {
+		return achievementEditorOnPinnedConnection(connection, lockName, timeoutSeconds, work)
 	})
+}
+
+// A transaction and its pinned parent share Config.ConnPool. The statement
+// pool, in contrast, is the current *sql.Conn or *sql.Tx.
+func achievementEditorSamePool(a, b *gorm.DB) bool {
+	return a != nil && b != nil && a.Config.ConnPool != nil && a.Config.ConnPool == b.Config.ConnPool
+}
+
+func achievementEditorDatabaseForRole(pinned, role *gorm.DB) *gorm.DB {
+	if achievementEditorSamePool(pinned, role) {
+		return pinned
+	}
+	return role
+}
+
+func achievementEditorOnPinnedConnection(connection *gorm.DB, lockName string, timeoutSeconds int, work func(*gorm.DB) error) (err error) {
+	// Connection supplies a mutable GORM statement. Start each query
+	// fresh on the pinned connection so neither predicates nor a failed
+	// policy read can leak into another query or RELEASE_LOCK.
+	connection = connection.Session(&gorm.Session{NewDB: true})
+	var lock struct {
+		Acquired *int `gorm:"column:acquired"`
+	}
+	if err := connection.Raw("SELECT GET_LOCK(?, ?) AS acquired", lockName, timeoutSeconds).Scan(&lock).Error; err != nil {
+		return err
+	}
+	if lock.Acquired == nil || *lock.Acquired != 1 {
+		return operationalEditorConflict("Another achievement update is active; retry after it completes")
+	}
+	defer func() {
+		var release struct {
+			Released *int `gorm:"column:released"`
+		}
+		releaseErr := connection.Raw("SELECT RELEASE_LOCK(?) AS released", lockName).Scan(&release).Error
+		if releaseErr == nil && (release.Released == nil || *release.Released != 1) {
+			releaseErr = fmt.Errorf("achievement advisory lock %q was not released by its owner", lockName)
+		}
+		if releaseErr != nil {
+			connection.Logger.Error(
+				context.Background(),
+				"HIGH SEVERITY: achievement advisory unlock failed after work completed; preserving the update outcome to prevent an unsafe retry: %v",
+				releaseErr,
+			)
+		}
+		err = achievementEditorAdvisoryUpdateOutcome(err, releaseErr)
+	}()
+
+	return work(connection)
 }
 
 // achievementEditorAdvisoryUpdateOutcome deliberately treats the committed
@@ -110,7 +126,7 @@ func achievementEditorRequireRevision(expected string, actual string, label stri
 		return achievementEditorFieldError(409, "expected_revision", label+" revision is required; reload before saving", nil)
 	}
 	if expected != actual {
-		return operationalEditorConflict("%s changed on the server; reload before continuing", label)
+		return achievementEditorFieldError(409, "expected_revision", label+" changed on the server. Reload before continuing.", nil)
 	}
 	return nil
 }

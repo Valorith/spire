@@ -221,10 +221,11 @@ type achievementEditorCategoryUpdateRequest struct {
 }
 
 type achievementEditorSchemaDiagnostics struct {
-	Ready     bool                        `json:"ready"`
-	Guidance  string                      `json:"guidance,omitempty"`
-	Content   achievementEditorSchemaArea `json:"content"`
-	Character achievementEditorSchemaArea `json:"character"`
+	ConnectionID uint                        `json:"connection_id"`
+	Ready        bool                        `json:"ready"`
+	Guidance     string                      `json:"guidance,omitempty"`
+	Content      achievementEditorSchemaArea `json:"content"`
+	Character    achievementEditorSchemaArea `json:"character"`
 }
 
 type achievementEditorSchemaArea struct {

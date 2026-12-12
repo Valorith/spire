@@ -2,9 +2,12 @@ package controllers
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/labstack/echo/v4"
 )
 
 func TestAchievementEditorReasonCountsUnicodeCharacters(t *testing.T) {
@@ -17,6 +20,7 @@ func TestAchievementEditorReasonCountsUnicodeCharacters(t *testing.T) {
 }
 
 func TestAchievementEditorUpdateRoutesUseExplicitNonPostVerbs(t *testing.T) {
+	t.Setenv("APP_ENV", "testing")
 	want := map[string]struct{}{
 		http.MethodPut + " achievement-editor/definition":                                {},
 		http.MethodPatch + " achievement-editor/definition/:id":                          {},
@@ -43,8 +47,20 @@ func TestAchievementEditorUpdateRoutesUseExplicitNonPostVerbs(t *testing.T) {
 		key := method + " " + path
 		if _, found := want[key]; found {
 			seen[key] = true
-			if len(route.Middlewares()) == 0 {
-				t.Errorf("update route %s has no request body limit", key)
+			limit := 128 * 1024
+			if method != http.MethodDelete && (path == "achievement-editor/definition" || path == "achievement-editor/definition/:id") {
+				limit = 2 * 1024 * 1024
+			}
+			e := echo.New()
+			e.Add(method, "/"+path, func(c echo.Context) error { return c.NoContent(http.StatusNoContent) }, route.Middlewares()...)
+			for _, check := range []struct{ size, status int }{{limit - 1, http.StatusNoContent}, {limit + 1, http.StatusRequestEntityTooLarge}} {
+				req := httptest.NewRequest(method, "/"+strings.ReplaceAll(path, ":id", "1"), strings.NewReader(strings.Repeat("a", check.size)))
+				req.Header.Set(achievementConnectionHeader, "0")
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, req)
+				if rec.Code != check.status {
+					t.Errorf("%s with %d bytes returned %d, want %d", key, check.size, rec.Code, check.status)
+				}
 			}
 		}
 	}
@@ -516,10 +532,8 @@ func TestValidateAchievementEditorGraphReferenceWildcardsDoNotRequireCatalogRows
 		context.KnownItemIDs = nil
 		context.KnownRecipeIDs = nil
 		result := validateAchievementEditorGraph(graph, context)
-		for _, finding := range result.Findings {
-			if strings.Contains(finding.Message, "could not be verified") || strings.Contains(finding.Message, "does not exist") {
-				t.Fatalf("event %d wildcard produced a catalog finding: %+v", criterion.EventType, finding)
-			}
+		if !result.Valid() {
+			t.Fatalf("event %d wildcard failed: %+v", criterion.EventType, result.Findings)
 		}
 	}
 }
