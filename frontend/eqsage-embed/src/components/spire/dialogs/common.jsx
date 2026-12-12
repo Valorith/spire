@@ -49,6 +49,7 @@ export const CommonDialog = ({
   cancelButton = false,
   doneText = 'Done',
   doneDisabled = false,
+  modal = false,
   hideBackdrop = true,
   disableEnforceFocus = true,
   hideButtons = false,
@@ -85,19 +86,19 @@ export const CommonDialog = ({
   return (
     <Dialog
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && !noEscClose) {
-          onClose();
+        if (e.key === 'Escape' && !noEscClose && !e.defaultPrevented) {
+          e.stopPropagation();
+          onClose(false);
         }
       }}
       open={open}
-      disablePortal
-      disableEnforceFocus={disableEnforceFocus}
+      disableEnforceFocus={!modal && disableEnforceFocus}
       fullWidth={fullWidth}
       maxWidth={maxWidth}
       className={'ui-dialog'}
-      sx={{ pointerEvents: 'none', ...sx }}
+      sx={{ pointerEvents: modal ? 'auto' : 'none', zIndex: 200000, ...sx }}
       slotProps={{ backdrop: { sx: { pointerEvents: 'none' } } }}
-      hideBackdrop={hideBackdrop}
+      hideBackdrop={!modal && hideBackdrop}
       PaperComponent={paperComponent}
       aria-labelledby={dialogTitleId}
     >
@@ -114,7 +115,7 @@ export const CommonDialog = ({
       {!hideButtons && (
         <DialogActions>
           {cancelButton && (
-            <Button className="ui-dialog-btn" onClick={() => onClose(false)}>
+            <Button disabled={noEscClose} className="ui-dialog-btn" onClick={() => onClose(false)}>
               Cancel
             </Button>
           )}

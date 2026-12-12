@@ -137,6 +137,13 @@ export const isKnownEffectOnlyCharacterModel = (modelName) =>
 // suffix (for example HUMCH0001 or HUFUAsk01). Object materials such as
 // ERBEDSIDE can also be attached to race-coded spawns, but their trailing
 // letters are semantic names and must never be rewritten as appearance slots.
+// Some classic archives (including Iksar) expose skin only through
+// appearance 00. Preserve the part and UV slot in either direction.
+export function defaultSkinSlot(name) {
+  const match = /^([a-z0-9]{3}[a-z]{2})sk(\d{2})(\.png)?$/i.exec(name);
+  return match ? (`${match[1] }00${ match[2] }${match[3] ?? ''}`).toLowerCase() : null;
+}
+
 export const isCharacterAppearanceMaterialName = (materialName) =>
   /^[a-z0-9]{3,}(?:\d{4}|sk\d{2})$/i.test(`${materialName ?? ''}`);
 

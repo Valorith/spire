@@ -48,6 +48,7 @@ func NewService(
 func (s *Service) RegisterManualResources() map[string][]string {
 	return map[string][]string{
 		"Client Files":              {"client-file"},
+		"Zone Duplication":          {"zone-editor"},
 		"Faction Editor":            {"faction-editor"},
 		"Content Flag Editor":       {"content-flag-editor"},
 		"Alternate Currency Editor": {"alternate-currency-editor"},
@@ -56,10 +57,16 @@ func (s *Service) RegisterManualResources() map[string][]string {
 		"Mail & Parcels Editor":     {"mail-parcels-editor"},
 		"Mercenary Editor":          {"mercenary-editor"},
 		"Player Operations":         {"player-operations"},
+		"Player Support":            {"player-support"},
 		"Inventory & Keyring":       {"inventory-keyring"},
 		"Data Buckets Editor":       {"data-bucket-editor"},
 		"QGlobals Editor":           {"qglobal-editor"},
 		"Chat Administration":       {"chat-administration"},
+
+		// Player Support handlers check these in addition to "player-support".
+		// No route starts with these prefixes.
+		"Player Support Chat Logs":       {"player-support-chat-logs"},
+		"Player Support Linked Accounts": {"player-support-linked-accounts"},
 
 		// admin server
 		"Server Configuration":     {"admin/serverconfig"},
@@ -76,13 +83,16 @@ func (s *Service) RegisterManualResources() map[string][]string {
 		"Server Dashboard Stats":   {"eqemuserver/dashboard-stats"},
 		"Server File Logs":         {"eqemuserver/log"},
 		"Server Manual Backup":     {"eqemuserver/manual-backup"},
+		"Server Database Backup":   {"backup/mysql"},
 		"Server Pre-Flight Checks": {"eqemuserver/pre-flight"},
 		"Server Reload API":        {"eqemuserver/reload"},
 		"Server Lock":              {"eqemuserver/get-lock-status", "eqemuserver/toggle-server-lock"},
 		"Server Process Management": {
+			"admin/launcherconfig",
 			"eqemuserver/server/start",
 			"eqemuserver/server/stop",
 			"eqemuserver/server/restart",
+			"eqemuserver/server/restart-schedules",
 			"eqemuserver/server/stop-cancel",
 		},
 		"Server Process Stats": {"eqemuserver/server-stats"},
@@ -305,10 +315,40 @@ func (s *Service) GetResources(routes []*echo.Route) []Resource {
 // root permissions object for users when running through access control list logic
 // gets cached on first access
 type userPermissions struct {
+	connectionID      uint
 	isConnectionOwner bool
 	canReadAll        bool
 	canWriteAll       bool
 	permissions       []Resource
+}
+
+// Only route grants are exposed; ownership and ALL grants are folded into the
+// effective read/write flags used by the same ACL as the API middleware.
+type permissionSnapshot struct {
+	ConnectionID uint     `json:"connection_id"`
+	ReadAll      bool     `json:"read_all"`
+	WriteAll     bool     `json:"write_all"`
+	Read         []string `json:"read"`
+	Write        []string `json:"write"`
+}
+
+func (p userPermissions) snapshot(connectionID uint) permissionSnapshot {
+	result := permissionSnapshot{
+		ConnectionID: connectionID,
+		ReadAll:      p.isConnectionOwner || p.canReadAll,
+		WriteAll:     p.isConnectionOwner || p.canWriteAll,
+	}
+	for _, resource := range p.permissions {
+		if resource.CanRead {
+			result.Read = append(result.Read, resource.RouteMatchPrefixes...)
+		}
+		if resource.CanWrite {
+			result.Write = append(result.Write, resource.RouteMatchPrefixes...)
+		}
+	}
+	sort.Strings(result.Read)
+	sort.Strings(result.Write)
+	return result
 }
 
 func (s *Service) IsWriteRequest(c echo.Context) bool {
@@ -324,6 +364,18 @@ func (s *Service) IsWriteRequest(c echo.Context) bool {
 }
 
 func (s *Service) CanAccessResource(c echo.Context, user models.User, connectionId uint) bool {
+	// The editor shares the corresponding CRUD grants. Its handler checks
+	// all additional tables on the same connection before starting work.
+	switch c.Path() {
+	case "/api/v1/sage-edit/:resource", "/api/v1/sage-edit/:resource/:id":
+		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+c.Param("resource"), c.Request().Method != http.MethodGet)
+	}
+	return s.CanAccessRoute(c, user, connectionId, c.Request().URL.Path, s.IsWriteRequest(c))
+}
+
+// CanAccessRoute also checks dependencies of an operation that uses another
+// editor's write path internally.
+func (s *Service) CanAccessRoute(c echo.Context, user models.User, connectionId uint, path string, isWriteRequest bool) bool {
 	p := s.getUserPermissions(c, user, connectionId)
 
 	if s.debug >= 3 {
@@ -338,8 +390,6 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 		return true
 	}
 
-	isWriteRequest := s.IsWriteRequest(c)
-
 	// global level rules
 	if p.canReadAll && !isWriteRequest {
 		return true
@@ -349,11 +399,11 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 	}
 
 	// match on v1 routes
-	if strings.Contains(c.Request().URL.Path, "/api/v1/") {
+	if strings.Contains(path, "/api/v1/") {
 		// the first parameter after `v1` is what we're describing as the "resource"
-		params := strings.Split(c.Request().URL.Path, "/")
+		params := strings.Split(path, "/")
 		resource := ""
-		if len(params) > 0 {
+		if len(params) > 3 {
 			resource = strings.TrimSpace(params[3])
 		}
 
@@ -362,7 +412,7 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 				// first check looks for CRUD generated resources eg task/tasks
 				// second check looks for things that would be in manually registered prefixes
 
-				isManualRouteMatch := strings.Contains(c.Request().URL.Path, prefix) && strings.Contains(prefix, "/")
+				isManualRouteMatch := strings.Contains(path, prefix) && strings.Contains(prefix, "/")
 
 				if prefix == resource || isManualRouteMatch {
 					if s.debug >= 3 {
@@ -370,7 +420,7 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 							Any("permissions", p).
 							Any("user", user).
 							Str("prefix", prefix).
-							Str("route", c.Request().URL.Path).
+							Str("route", path).
 							Msg("Found match for prefix")
 					}
 
@@ -421,11 +471,12 @@ func (s *Service) getUserPermissions(c echo.Context, user models.User, connectio
 	// return cached if exist
 	cacheKey := fmt.Sprintf("user-permissions-%v", user.ID)
 	cached, found := s.cache.Get(cacheKey)
-	if found {
+	if found && cached.(userPermissions).connectionID == connectionId {
 		return cached.(userPermissions)
 	}
 
 	var p userPermissions
+	p.connectionID = connectionId
 
 	p.canReadAll = false
 	p.canWriteAll = false

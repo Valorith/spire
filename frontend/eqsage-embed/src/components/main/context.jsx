@@ -106,11 +106,14 @@ export const MainProvider = ({
     [spireBridge]
   );
 
-  const [recentList, setRecentList] = useState(() =>
-    localStorage.getItem('recent-zones')
-      ? JSON.parse(localStorage.getItem('recent-zones'))
-      : []
-  );
+  const [recentList, setRecentList] = useState(() => {
+    try {
+      const recent = JSON.parse(localStorage.getItem('recent-zones') || '[]');
+      return Array.isArray(recent) ? recent.filter((zone) => zone?.short_name) : [];
+    } catch {
+      return [];
+    }
+  });
   const reset = useCallback(() => {
     setSelectedZone(null);
     setZoneDialogOpen(true);
@@ -303,10 +306,14 @@ export const MainProvider = ({
     if (Spire?.SpireApi) {
       Spire.SpireApi.remoteUrl = remoteUrl || Spire.SpireApi.remoteUrl;
     }
-  }, [remoteUrl]);
+  }, [remoteUrl, Spire]);
 
   useEffect(() => {
-    localStorage.setItem('recent-zones', JSON.stringify(recentList));
+    try {
+      localStorage.setItem('recent-zones', JSON.stringify(recentList));
+    } catch {
+      // A full storage quota must not interrupt the live editor.
+    }
   }, [recentList]);
 
   useEffect(() => {

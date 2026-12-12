@@ -140,6 +140,7 @@ export const ModelReviewWorkspace = () => {
   const runtimeRef = useRef(null);
   const previewRef = useRef(null);
   const loadTokenRef = useRef(0);
+  const invalidateLoad = useCallback(() => ++loadTokenRef.current, []);
   const framingRef = useRef(null);
   const animationFramingRef = useRef(null);
   const viewRef = useRef(initial.view);
@@ -512,6 +513,8 @@ export const ModelReviewWorkspace = () => {
     let current = true;
     let modelController = null;
     let previousGlowLayer = null;
+    let owner = null;
+    let ownedCanvas = null;
     let resizeHandler = null;
     const settingsSnapshot = { ...settings };
 
@@ -531,7 +534,12 @@ export const ModelReviewWorkspace = () => {
         modelController.setGameController(controller);
         controller.settings = settingsSnapshot;
         setRuntimeStage('Starting neutral model scene');
-        await controller.loadEngine(canvasRef.current, settingsSnapshot.webgpu);
+        owner = controller;
+        ownedCanvas = canvasRef.current;
+        await controller.loadEngine(ownedCanvas, settingsSnapshot.webgpu);
+        if (!current) {
+          return;
+        }
         await modelController.initializeModelExporter();
         if (!current) return;
 
@@ -586,7 +594,7 @@ export const ModelReviewWorkspace = () => {
 
     return () => {
       current = false;
-      loadTokenRef.current++;
+      invalidateLoad();
       previewRef.current?.preview?.dispose?.();
       previewRef.current?.root?.dispose?.();
       previewRef.current = null;
@@ -596,13 +604,14 @@ export const ModelReviewWorkspace = () => {
         controller.ZoneController.glowLayer = previousGlowLayer;
       }
       runtimeRef.current?.fillLight?.dispose?.();
-      modelController?.dispose?.();
-      controller?.stopRenderLoop?.();
+      if (ownedCanvas && owner?.canvas === ownedCanvas) {
+        owner.dispose();
+      }
       runtimeRef.current = null;
     };
   // Runtime ownership intentionally lasts for the workspace lifetime.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameModel]);
+  }, [frameModel, invalidateLoad]);
 
   useEffect(() => {
     if (!runtimeReady || !selectedEntry || !runtimeRef.current) return;
@@ -651,18 +660,12 @@ export const ModelReviewWorkspace = () => {
         controller.SpawnController.sphereMat
       );
 
-      const previousBulkLoading = window.__spireSageBulkSpawnLoading;
-      const previousSkipNameplates = window.__spireSageSkipBulkNameplates;
-      window.__spireSageBulkSpawnLoading = true;
-      window.__spireSageSkipBulkNameplates = true;
-      try {
-        const initialized = await createdPreview.initializeSpawn();
-        if (!initialized) {
-          throw new Error('No renderable model asset was found');
-        }
-      } finally {
-        window.__spireSageBulkSpawnLoading = previousBulkLoading;
-        window.__spireSageSkipBulkNameplates = previousSkipNameplates;
+      const initialized = await createdPreview.initializeSpawn({
+        deferAnimation: true,
+        deferNameplate: true,
+      });
+      if (!initialized) {
+        throw new Error('No renderable model asset was found');
       }
 
       if (loadToken !== loadTokenRef.current) {

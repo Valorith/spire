@@ -1,13 +1,108 @@
-## [Unreleased] (Beta) 8/8/2026
+## [Unreleased] (Beta)
 
-* Added a complete World Data achievement editor for definitions, categories, criteria, rewards, selectable reward sets, cast restrictions, references, validation, and authoring guidance.
-* Added Character Achievement administration with paginated state inspection, orphan diagnostics, exact progress repair, guarded completion/reset tools, reward recovery, and pending-mutation management.
-* Added fail-closed achievement schema diagnostics, split content/player database support, transactional stable-identity protection, optimistic concurrency, and audited high-risk operations.
-* Added achievement editor navigation, responsive layouts, contextual field help, canonical EQEmu skill labels, and focused backend and browser regression coverage.
-* Fixed achievement item lookup rows to retain their icon grid instead of inheriting the EQ window button skin.
-* Fixed item criterion lookup results to render the native item icon supplied by the achievement lookup API.
-* Fixed achievement definition loading by excluding manually hydrated graph children from GORM relationship discovery.
-* Fixed character achievement directory queries on MariaDB by replacing the reserved `character` table alias.
+* Added achievement definition and reward editing under World Data for servers with achievement support.
+* Added Character Achievements under Player Operations to inspect progress and repair offline character state.
+
+## [5.10.0] (Beta) 11/10/2026
+
+**Player Support: new tools**
+* Items: trace an item across the account and return it by parcel.
+* Quests & progress: fix task steps, remove tasks and expedition lockouts, and view flags and keys.
+* Account Action: kick, suspend, ban, or revoke chat. The player is mailed a notice.
+* Restore experience from a corpse, and move buried corpses.
+* Linked accounts (shared IP addresses, masked) and the account's /bug reports.
+* Every change to a player's data needs a reason, recorded on the case and in the audit log.
+
+**Player Support: workflow**
+* Assign, escalate and categorize cases, and name a reported player.
+* Unanswered cases are flagged after 30 minutes and Overdue after 2 hours.
+* Select mode acts on up to 50 cases at once.
+* Resolving can send a saved reply and clear the petition in game.
+* Account notes, a view of who else is on a case, keyboard shortcuts (press ?), and a pending count on the navigation button.
+
+**Player Support: talking to players**
+* Game Master messages arrive as a tell from "(GM) Game Master", or a persona name, and as an on-screen marquee.
+* Mail sent to GameMaster joins the player's case, and players are alerted in game to new mail.
+* A tell that reaches an AFK player is also mailed to them.
+* A new shared look for the queue, timeline, Live chat and tool dialogs.
+
+**Upgrading**
+* The new in-game features need the updated companion EQEmu patch: update Spire first, then rebuild World, zone and UCS (see docs/player-support-chat.md). Without it they turn off and the rest works as before.
+* New permissions: Player Support Chat Logs and Player Support Linked Accounts.
+
+**Player Operations**
+* Suspending or banning now sets the account status, so World blocks the login. Staff accounts are refused.
+* Edits are refused while the character is in game, because the game would overwrite them.
+
+## [5.9.0] (Beta) 11/9/2026
+
+**Player Support (new Server Admin tool)**
+* Work in-game petitions in one inbox: claim, wait and resolve cases, add private notes, and record a resolution summary. Cases keep the original petition after EQEmu clears it.
+* Reply by mail or send parcels from the case. Every delivery is recorded on the case timeline.
+* Move a character to a zone's safe point, exact coordinates, their bind point or another player, and move corpses. A reason is required and recorded.
+* Review the account's player events around the filing time, compare inventory snapshots and restore missing items as parcels, and see the account's earlier cases or merge them into the open one.
+* Share saved replies across staff, get desktop, sound or Discord alerts for new petitions, and track response times in Insights.
+* Live chat with players in game, and players' #petition command, need the companion EQEmu patch (see docs/player-support-chat.md). Without it, those features turn off and the rest works as usual.
+* Access is controlled by the new Player Support permission.
+
+**Other**
+* The GM parcel composer is shared between Mail & Parcels and Player Support.
+* Fixed a race in the World telnet connection pool.
+
+## [5.8.0] 11/6/2026
+
+* Server Restart Scheduler now available!
+
+## [5.7.3] 9/16/2026
+
+**Race/Model Viewer**
+* Integrated model codes, archive filenames, and zone locations directly into the Race Viewer using the Clumsy’s World RoF2 reference.
+* Added searches by race, ID, model code, archive, and zone, plus zone filtering with optional global models.
+* Clearly identified local, imported, and global model sources.
+* Added one-click copying of model/archive pairs, such as CLM,steamfont_chr.
+* Made the new Model Locations layout the default, with a Classic Gallery toggle that preserves filters and selection.
+* Matched both viewer panes to the available page height, with independent internal scrolling.
+* Expanded the reference inventory to 731 races and corrected missing single-gender model codes and truncated race names.
+* Improved mobile layout, missing-preview handling, and loading-error recovery.
+
+## [5.7.2] 9/15/2026
+
+* Fixed Open buttons in the item editor’s Evolution Chain table. Each now opens the selected item in a new browser tab, preserving the current editor and unsaved changes.
+* Added a Feedback button to the sidebar that opens GitHub’s issue form in a new tab.
+
+## [5.7.1] 9/14/2026
+
+* Fixed missing Spell Critical Damage descriptions in spell previews, including Deadeye Discipline. Effect 155 now displays correctly.
+* Fixed Spell Critical Chance being incorrectly described as critical damage. Effect 170 now shows the chance modifier.
+* Fixed missing descriptions for rear and frontal melee damage amount bonuses. Effect 504 now displays the correct amount.
+* Added missing descriptions for flat spell damage and healing focus bonuses. Effect 508 now displays its configured amount correctly.
+
+## [5.7.0] 9/14/2026
+
+* Spire now restarts automatically after updates on Windows and Linux. The built-in launcher updates with Spire.
+* Update restarts preserve launch settings and the desktop port without opening another browser tab.
+* The update window waits for the new version before reloading. If reconnection takes too long, you can retry without reinstalling.
+* Improved update reliability with safer executable replacement, download timeouts, and clearer error messages. Failed downloads leave Spire running.
+* Improved launcher shutdown and cleanup. Manually stopping Spire also stops its launcher without triggering an update restart.
+* Added an optional background launcher for development servers that prevents extra Windows console windows while preserving logs and child processes.
+
+## [5.6.2] 9/13/2026
+
+* Fixed Server Admin incorrectly redirecting authorized users back to Home.
+* Server Admin now shows only tools permitted by the active connection. The section is hidden entirely when no tools are accessible.
+* Dashboard information, server controls, and navigation search now respect connection permissions. Access refreshes when switching connections.
+* Fixed permission checks for direct Server Admin links and Chat Administration.
+* Added dedicated database-backup permissions and improved support for granting server process management without full access.
+* Fixed misleading permission errors after successfully saving rules, Discord webhooks, and logging settings. Automatic reloads now require reload permission.
+* Added Windows and Linux update scripts with documented commands. The scripts select the newest published version, including betas, and preserve a backup of the previous executable.
+
+## [5.6.1] 9/3/2026
+
+* Fix AA Editor rank chain sentinel handling
+
+## [5.6.0] (Beta) 9/1/2026
+
+* Improved ID management within the db strings editor.
 
 ## [5.5.2] (Beta) 7/31/2026
 

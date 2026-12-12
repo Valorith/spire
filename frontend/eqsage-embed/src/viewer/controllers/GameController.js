@@ -1,3 +1,4 @@
+import { canUseSceneShortcut } from '../common/shortcuts';
 import BABYLON from '@bjs';
 import { setGlobals } from 'sage-core';
 import { cameraController } from './CameraController';
@@ -13,6 +14,7 @@ import {
   getFiles,
 } from 'sage-core/util/fileHandler';
 import { assetUrl } from '../../embed-config';
+import { defaultSkinSlot } from '../helpers/appearanceValidation';
 import { textureAnimationMap } from '../helpers/textureAnimationMap';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 
@@ -126,6 +128,10 @@ const buildTextureCandidates = (rawName, { allowCharacterFallbacks = true } = {}
   candidates.add(base.replace(/[^a-z0-9]/g, ''));
 
   if (allowCharacterFallbacks) {
+    const alternative = defaultSkinSlot(base);
+    if (alternative) {
+      candidates.add(alternative);
+    }
     const modelPrefix = base.slice(0, 3);
     for (const aliasPrefix of MODEL_TEXTURE_PREFIX_ALIASES[modelPrefix] ?? []) {
       candidates.add(`${aliasPrefix}${base.slice(3)}`);
@@ -1121,29 +1127,30 @@ export class GameController {
   }
 
   async loadEngine(canvas, webgpu = false) {
-    this.stopRenderLoop();
-    if (this.engine) {
-      this.engine.dispose();
-    }
-    if (this.currentScene) {
-      this.currentScene.dispose();
-    }
-    this.ZoneController.dispose();
-    this.ZoneBuilderController.dispose();
-    this.#scene = null;
+    this.dispose();
     this.canvas = canvas;
     syncViewportCanvas(this.canvas);
     if (navigator.gpu && webgpu) {
-      this.engine = new WebGPUEngine(canvas);
-      if (window.define) {
-        window.define.amd = undefined;
+      const engine = new WebGPUEngine(canvas);
+      this.engine = engine;
+      const amd = window.define?.amd;
+      try {
+        if (window.define) {
+          window.define.amd = undefined;
+        }
+        await engine.initAsync();
+        if (this.engine !== engine) {
+          return;
+        }
+      } finally {
+        if (window.define && amd !== undefined) {
+          window.define.amd = amd;
+        }
       }
-      await this.engine.initAsync();
-      this.engineInitialized = true;
     } else {
-      this.engine = new Engine(canvas); // await EngineFactory.CreateAsync(canvas);
-      this.engineInitialized = true;
+      this.engine = new Engine(canvas);
     }
+    this.engineInitialized = true;
     this.engine.setHardwareScalingLevel(1 / window.devicePixelRatio);
     this.engine.disableManifestCheck = true;
     this.engine.enableOfflineSupport = true;
@@ -1175,6 +1182,7 @@ export class GameController {
   resize() {
     syncViewportCanvas(this.canvas);
     this.engine?.resize();
+    this.ZoneController.resizeOverview();
   }
 
   setLoading(val) {
@@ -1260,10 +1268,10 @@ export class GameController {
         if (!this.currentScene) {
           break;
         }
-        if (e?.target?.tagName === 'INPUT') {
+        if (!canUseSceneShortcut(e) || this.ZoneController?.pickingRaycast) {
           return;
         }
-        let inspector; 
+        let inspector;
         await import('@babylonjs/inspector').then((i) => {
           inspector = i.Inspector;
         });
@@ -1293,16 +1301,24 @@ export class GameController {
 
   dispose() {
     this.stopRenderLoop();
-    if (this.currentScene) {
-      this.currentScene.dispose();
-      this.engine.dispose();
+    this.ZoneController.cancelPendingLoad();
+    if (this.ZoneController.scene) {
+      this.ZoneController.dispose();
     }
-    this.ZoneController.dispose();
-    this.aabbTree = null;
-    this.ZoneController.dispose();
+    if (this.ModelController?.scene) {
+      this.ModelController.dispose();
+    }
+    if (this.ZoneBuilderController?.scene) {
+      this.ZoneBuilderController.dispose();
+    }
     this.CameraController.dispose();
     this.SkyController.dispose();
-    this.SpawnController.dispose();
+    this.engine?.dispose();
+    this.engine = null;
+    this.engineInitialized = false;
+    this.canvas = null;
+    this.#scene = null;
+    this.aabbTree = null;
   }
 }
 

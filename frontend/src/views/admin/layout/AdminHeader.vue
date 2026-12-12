@@ -1,133 +1,51 @@
 <template>
   <eq-window-simple
-    v-if="stats"
+    v-if="hasHeaderAccess"
     class="admin-header-window mb-4 pb-0"
     style="font-family: 'Cerebri Sans', sans-serif; color: white; padding: 10px; z-index: 1;"
     :title="stats.server_name"
     :bold-title="true"
   >
 
-    <div class="row align-items-center">
-
-      <!-- Server Metrics -->
-      <div class="col-lg-12 col-sm-12 pl-0 pr-0 ml-0 text-center">
-        <div
-          class="row align-items-center admin-header"
-        >
-
-          <!-- Server Metrics -->
-          <div class="col-lg-2 col-sm-12 mt-3-mobile pl-0 pr-0">
-            <div class="row" v-for="(metric, index) in serverStats.filter((e) => e.value !== '')" :key="index" style="height: 15px;">
-              <!-- Left Label -->
-              <div class="col-lg-6 col-3 p-0 m-0 text-right">
-                  <span class="small font-weight-bold" style="font-size: 12px; ">
-                    {{ metric.label }}
-                  </span>
-              </div>
-
-              <!-- Right Value -->
-              <div class="col-lg-6 col-3 p-0 m-0 pl-3 text-left">
-
-                <span
-                  v-if="metric.label !== 'Locked' && metric.label !== 'World'"
-                  class="small" :style="'font-size: 12px;' + (metric.color ? 'color: ' + metric.color : '')"
-                >
-                    {{ metric.value ? metric.value.toLocaleString() : 0 }}
-                  </span>
-
-                <!-- Server Lock -->
-                <a
-                  href="javascript:void(0)"
-                  v-if="metric.label === 'Locked'"
-                  class="small font-weight-bold text-muted"
-                  style="font-size: 12px;"
-                  @click="toggleServerLock"
-                >
-                  <span v-if="serverLocked" class="text-danger">
-                    <i class="fa fa-lock mr-1"></i> Locked
-                  </span>
-                  <span v-else class="text-success">
-                    <i class="fa fa-unlock mr-1"></i> Unlocked
-                  </span>
+    <div class="admin-header">
+      <div v-if="serverStats.length || canRead('eqemuserver/dashboard-stats')" class="admin-header-summary">
+        <dl v-if="serverStats.length" class="admin-header-stats" aria-label="World status">
+          <div v-for="metric in serverStats.filter((entry) => entry.value !== '')" :key="metric.label" class="admin-header-stat">
+            <dt>{{ metric.label }}</dt>
+            <dd>
+              <server-process-button-component v-if="metric.label === 'World' && canManageProcesses()"
+                                               :server-status="metric.value" class="d-inline-block" style="z-index: 1000" />
+              <template v-else-if="metric.label === 'Locked'">
+                <a v-if="canWrite('eqemuserver/toggle-server-lock')" href="javascript:void(0)" class="font-weight-bold"
+                   :class="serverLocked ? 'text-danger' : 'text-success'" @click="toggleServerLock">
+                  <i class="fa mr-1" :class="serverLocked ? 'fa-lock' : 'fa-unlock'" aria-hidden="true"></i>
+                  {{ serverLocked ? 'Locked' : 'Unlocked' }}
                 </a>
-
-                <!-- Server Process Button -->
-                <div v-if="metric.label === 'World'">
-                  <server-process-button-component
-                    style="z-index:1000"
-                    :server-status="metric.value"
-                    class="d-inline-block mr-3"
-                  />
-                </div>
-
-              </div>
-            </div>
+                <span v-else>{{ serverLocked ? 'Locked' : 'Unlocked' }}</span>
+              </template>
+              <span v-else :style="{ color: metric.color }">{{ metric.value ? metric.value.toLocaleString() : 0 }}</span>
+            </dd>
           </div>
-
-          <!-- Dash Stats -->
-          <div class="col-lg-1 col-sm-12 mt-3-mobile pl-0 pr-0">
-            <div class="row" v-for="(metric, index) in dashStats" :key="index" style="height: 15px;">
-              <!-- Left Label -->
-              <div class="col-lg-6 col-3 p-0 m-0 text-right">
-                  <span class="small font-weight-bold" style="font-size: 12px; ">
-                    {{ metric.label }}
-                  </span>
-              </div>
-
-              <!-- Right Value -->
-              <div class="col-lg-6 col-3 p-0 m-0 pl-3 text-left">
-
-                <span
-                  class="small" style="font-size: 12px;"
-                >
-                    {{ metric.value ? metric.value.toLocaleString() : 0 }}
-                  </span>
-
-              </div>
-            </div>
+        </dl>
+        <dl v-if="canRead('eqemuserver/dashboard-stats')" class="admin-header-stats" aria-label="Database totals">
+          <div v-for="metric in dashStats" :key="metric.label" class="admin-header-stat">
+            <dt>{{ metric.label }}</dt>
+            <dd>{{ metric.value }}</dd>
           </div>
+        </dl>
+      </div>
 
-          <!-- Resource Metrics -->
-          <div
-            v-for="(host, hostIndex) in hostMetrics"
-            :key="'host-metrics-' + hostIndex"
-            class="col-xl-3 col-lg-4 col-sm-12 mt-3-mobile admin-host-metrics"
-            data-testid="admin-host-metrics"
-          >
-            <!-- Render Metrics Dynamically -->
-            <div
-              v-for="(metric, metricIndex) in host"
-              :key="metricIndex"
-              class="admin-host-metric"
-              :class="{ 'admin-host-metric--identity': typeof metric.percent === 'undefined' }"
-              data-testid="admin-host-metric"
-            >
-              <span class="admin-host-metric__label">
-                {{ metric.label }}
-              </span>
-
-              <div
-                v-if="typeof metric.percent !== 'undefined'"
-                class="admin-host-metric__progress"
-              >
-                <eq-progress-bar
-                  style="opacity: .95;"
-                  :percent="metric.percent"
-                  :show-percent="false"
-                  :color="metric.color"
-                />
-              </div>
-
-              <span
-                class="admin-host-metric__value"
+      <div v-for="(host, hostIndex) in hostMetrics" :key="'host-metrics-' + hostIndex"
+           class="admin-host-metrics" data-testid="admin-host-metrics">
+        <div v-for="metric in host" :key="metric.label" class="admin-host-metric"
+             :class="{ 'admin-host-metric--identity': typeof metric.percent === 'undefined' }" data-testid="admin-host-metric">
+          <span class="admin-host-metric__label">{{ metric.label }}</span>
+          <div v-if="typeof metric.percent !== 'undefined'" class="admin-host-metric__progress">
+            <eq-progress-bar style="opacity: .95;" :percent="metric.percent" :show-percent="false" :color="metric.color" />
+          </div>
+          <span class="admin-host-metric__value"
                 :class="{ 'admin-host-metric__value--host': typeof metric.percent === 'undefined' }"
-                :title="typeof metric.percent === 'undefined' ? metric.value : null"
-              >
-                {{ metric.value }}
-              </span>
-            </div>
-          </div>
-
+                :title="typeof metric.percent === 'undefined' ? metric.value : null">{{ metric.value }}</span>
         </div>
       </div>
     </div>
@@ -135,6 +53,7 @@
 </template>
 
 <script>
+import {canReadAdminApi, canWriteAdminApi, canManageServerProcesses} from "@/app/user/server-admin-access";
 import ServerProcessButtonComponent from "@/views/admin/components/ServerProcessButtonComponent.vue";
 import {EventBus}                   from "@/app/event-bus/event-bus";
 import {SpireApi}                   from "@/app/api/spire-api";
@@ -181,6 +100,10 @@ export default {
   },
 
   computed: {
+    hasHeaderAccess() {
+      return ['eqemuserver/server-stats', 'eqemuserver/dashboard-stats',
+        'eqemuserver/system-all', 'eqemuserver/get-lock-status'].some(this.canRead)
+    },
 
     isWorldOnline() {
       if (!this.stats || !this.stats.main_process_stats) {
@@ -224,7 +147,8 @@ export default {
           label: "Locked",
           value: this.serverLocked ? "Yes" : "No",
         },
-      ]
+      ].filter(metric => this.canRead(metric.label === 'Locked'
+        ? 'eqemuserver/get-lock-status' : 'eqemuserver/server-stats'))
     },
 
     dashStats() {
@@ -322,41 +246,44 @@ export default {
     clearInterval(this.timer)
 
     EventBus.$off("ROUTE_CHANGE", this.handleRouteChange);
-    EventBus.$off('process-change')
+    EventBus.$off('process-change', this.loadServerStats)
 
     SpireWebsocket.removeEventListener('message', this.handleWebsocketMessage);
   },
   created() {
     EventBus.$on("ROUTE_CHANGE", this.handleRouteChange);
 
-    SpireWebsocket.addEventListener('message', this.handleWebsocketMessage);
+    if (this.canRead('eqemuserver/server-stats')) {
+      SpireWebsocket.addEventListener('message', this.handleWebsocketMessage);
+    }
 
     this.loadServerStats()
 
-    EventBus.$on('process-change', async (event) => {
-      this.loadServerStats()
-    })
+    EventBus.$on('process-change', this.loadServerStats)
 
     this.getServerLockedStatus()
 
-    this.timer = setInterval(() => {
-      if (!document.hidden) {
-        this.loadServerStats()
-      }
-    }, 1000)
+    if (this.canRead('eqemuserver/server-stats') || this.canRead('eqemuserver/system-all')) {
+      this.timer = setInterval(() => {
+        if (!document.hidden) this.loadServerStats()
+      }, 1000)
+    }
 
     // initial page name set
     if (this.$route.meta && this.$route.meta.title) {
       this.pageName = this.$route.meta.title
     }
 
-    SpireApi.v1().get("eqemuserver/dashboard-stats").then((r) => {
-      if (r.status === 200) {
-        this.dashstats = r.data
-      }
-    })
+    if (this.canRead('eqemuserver/dashboard-stats')) {
+      SpireApi.v1().get("eqemuserver/dashboard-stats").then((r) => {
+        if (r.status === 200) this.dashstats = r.data
+      })
+    }
   },
   methods: {
+    canRead: canReadAdminApi,
+    canWrite: canWriteAdminApi,
+    canManageProcesses: canManageServerProcesses,
 
     formatUptime(t) {
       // reformat
@@ -392,6 +319,7 @@ export default {
     },
 
     getServerLockedStatus() {
+      if (!this.canRead('eqemuserver/get-lock-status')) return
       SpireApi.v1().get("eqemuserver/get-lock-status").then((r) => {
         if (r.status === 200) {
           this.serverLocked = r.data.locked
@@ -412,14 +340,17 @@ export default {
     },
 
     async loadServerStats() {
-      SpireApi.v1().get("eqemuserver/server-stats").then((r) => {
-        if (r.status === 200) {
-          this.stats = r.data
-          this.$forceUpdate()
-          EventBus.$emit("server-stats", r.data)
-        }
-      })
+      if (this.canRead('eqemuserver/server-stats')) {
+        SpireApi.v1().get("eqemuserver/server-stats").then((r) => {
+          if (r.status === 200) {
+            this.stats = r.data
+            this.$forceUpdate()
+            EventBus.$emit("server-stats", r.data)
+          }
+        })
+      }
 
+      if (!this.canRead('eqemuserver/system-all')) return
       SpireApi.v1().get("eqemuserver/system-all").then((r) => {
         let lastSys = JSON.parse(JSON.stringify(this.sys))
 
@@ -560,15 +491,48 @@ export default {
 </script>
 
 <style scoped>
-.admin-header-window .text-muted {
+.admin-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 28px;
+}
 
+.admin-header-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  min-width: 0;
+}
+
+.admin-header-stats {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 9px;
+  align-items: baseline;
+  margin: 0;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.admin-header-stat {
+  display: contents;
+}
+
+.admin-header-stats dt {
+  text-align: right;
+}
+
+.admin-header-stats dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .admin-host-metrics {
-  display: inline-block;
-  min-width: 0;
-  padding-left: 12px !important;
-  padding-right: 12px !important;
+  flex: 0 1 290px;
+  min-width: min(100%, 230px);
+  max-width: 100%;
 }
 
 .admin-host-metric {
@@ -615,11 +579,17 @@ export default {
   width: 100%;
 }
 
-@media (max-width: 991.98px) {
+@media (max-width: 575.98px) {
+  .admin-header {
+    gap: 12px;
+  }
+
+  .admin-header-summary {
+    gap: 10px 18px;
+  }
+
   .admin-host-metrics {
-    margin-left: auto;
-    margin-right: auto;
-    max-width: 360px;
+    flex-basis: 100%;
   }
 }
 </style>

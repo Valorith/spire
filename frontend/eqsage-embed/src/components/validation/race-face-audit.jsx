@@ -270,7 +270,7 @@ const waitForTextures = async (textures) => {
 };
 
 const getHeadOrientationDiagnostic = (material) => {
-  const orientationPolicy = getCharacterHeadOrientationPolicy(material?.name);
+  const orientationPolicy = getCharacterHeadOrientationPolicy(material);
   return inspectHeadTextureOrientation(material, orientationPolicy);
 };
 

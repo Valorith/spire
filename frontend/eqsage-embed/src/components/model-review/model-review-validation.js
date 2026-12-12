@@ -181,7 +181,7 @@ export const inspectModelReviewSpawn = (spawn) => {
   const headOrientation = headMaterials.map((material) =>
     inspectHeadTextureOrientation(
       material,
-      getCharacterHeadOrientationPolicy(material?.name)
+      getCharacterHeadOrientationPolicy(material)
     )
   );
   const nonFiniteBoneMatrixCount = countNonFiniteBoneMatrices(spawn);
@@ -265,7 +265,8 @@ export const inspectModelReviewSpawn = (spawn) => {
       : 'exact';
   const incompatibleFallbackHeadAttached =
     resolutionKind === 'fallback' &&
-    spawn?.hasAttachedSecondaryHead === true;
+    spawn?.hasAttachedSecondaryHead === true &&
+    spawn?.headModelName?.slice(0, 3) !== resolvedModel;
 
   return {
     appearance,

@@ -1,3 +1,19 @@
+.raycast-tooltip {
+  position: fixed;
+  top: 88px;
+  left: 100px;
+  z-index: 200120;
+  pointer-events: none;
+  color: #ffe49d;
+  background: rgba(13, 16, 20, 0.94);
+  border: 1px solid #8e866b;
+  padding: 5px 9px;
+  max-width: calc(100vw - 40px);
+  white-space: pre-line;
+  font: 13px/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
 .spire-left-nav {
   svg {
     fill: #ddd !important;
@@ -62,6 +78,86 @@
             margin-left: 6px;
         }
     }
+}
+
+// Keep the beveled frame and all four actions in the viewport at small widths.
+.spire-editor-header .zone-buttons button {
+  white-space: nowrap;
+}
+
+@media (max-width: 1000px) {
+  .spire-editor-logo.has-editor { display: none; }
+
+  .spire-editor-header.has-editor {
+    .builder-header, .builder-header-bg {
+      min-width: 0;
+      width: calc(100vw - 360px);
+      left: 5px !important;
+    }
+
+    .builder-header-bg {
+      width: calc(100vw - 356px);
+      left: 3px !important;
+    }
+  }
+}
+
+@media (max-width: 880px) {
+  .spire-editor-header.has-editor .zone-buttons {
+    button { min-width: 0; }
+    button:nth-child(-n + 2) p, button:nth-child(n + 3) svg { display: none; }
+  }
+}
+
+@media (max-width: 760px) {
+  .spire-editor-logo { display: none; }
+
+  .spire-editor-header:not(.has-editor) {
+    .builder-header, .builder-header-bg {
+      left: 0 !important;
+      min-width: 0;
+      width: calc(100vw - 135px);
+    }
+  }
+}
+
+@media (max-width: 680px) {
+  .spire-editor-header.has-editor {
+    .builder-header, .builder-header-bg { width: calc(100vw - 10px); }
+  }
+
+  .spire-editor-header.has-editor ~ .nav-bg-open,
+  .spire-editor-header.has-editor ~ .drawer-bg-open { top: 84px; }
+
+  .spire-editor-header .zone-buttons {
+    button { min-width: 0; }
+    button:nth-child(-n + 2) p, button:nth-child(n + 3) svg { display: none; }
+  }
+}
+
+.spire-left-nav {
+  .builder-left-nav, .builder-left-nav-bg {
+    clip-path: polygon(0 0, 100% 4%, 100% 96%, 0 100%);
+  }
+
+  .builder-left-nav > .MuiStack-root {
+    box-sizing: border-box;
+    padding: 3.2vh 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .builder-left-nav .builder-nav-button {
+    height: clamp(44px, 9vh, 70px);
+    flex-shrink: 0;
+    padding: 0;
+
+    svg { height: clamp(18px, 4vh, 30px); }
+  }
+
+  @media (max-height: 500px) {
+    .builder-left-nav > .MuiStack-root { justify-content: flex-start; }
+  }
 }
 
 .outline-text-strong {

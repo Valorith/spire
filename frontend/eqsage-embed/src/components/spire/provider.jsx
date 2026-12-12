@@ -1,10 +1,12 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useConfirm } from 'material-ui-confirm';
 
 /**
  * @typedef OverlayContext
- * @property {(name: string, value: boolean, clearAll: boolean) => void} toggleDialog
- * @property {() => void} closeDialogs
+ * @property {(name: string, value: boolean, clearAll: boolean) => Promise<boolean>} toggleDialog
+ * @property {() => Promise<boolean>} closeDialogs
  * @property {object} dialogState
+ * @property {(check: Function) => Function} registerCloseGuard
  */
 
 const OverlayContext = React.createContext({});
@@ -15,22 +17,80 @@ const OverlayContext = React.createContext({});
  */
 export const useOverlayContext = () => React.useContext(OverlayContext);
 
+// Toolbar navigation, scene picks and direct changes of record all use the
+// same decision. A second click must not replace a pending confirmation.
+export function useDiscardGuard(label, dirty, blocked) {
+  const { registerCloseGuard } = useOverlayContext();
+  const confirm = useConfirm();
+  const pending = useRef(false);
+  const canLeave = useCallback(async () => {
+    if (blocked || pending.current) {
+      return false;
+    }
+    if (!dirty) {
+      return true;
+    }
+    pending.current = true;
+    try {
+      await confirm({
+        title           : `Discard ${label} changes?`,
+        confirmationText: 'Discard',
+        cancellationText: 'Keep editing',
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      pending.current = false;
+    }
+  }, [blocked, dirty, confirm, label]);
+  useEffect(() => registerCloseGuard(canLeave), [canLeave, registerCloseGuard]);
+  useEffect(() => {
+    if (!dirty) {
+      return;
+    }
+    const prevent = (event) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', prevent);
+    return () => window.removeEventListener('beforeunload', prevent);
+  }, [dirty]);
+  return canLeave;
+}
+
 export const OverlayProvider = ({ children }) => {
   const [dialogState, setDialogState] = useState({});
-  const toggleDialog = useCallback(
-    (name, value, clearAll = true) =>
-      setDialogState((prevState) =>
-        clearAll ? { [name]: value } : { ...prevState, [name]: value }
-      ),
-    []
-  );
-  const closeDialogs = useCallback(() => setDialogState({}), []);
+  const guard = useRef(null);
+  const registerCloseGuard = useCallback((check) => {
+    guard.current = check;
+    return () => {
+      if (guard.current === check) {
+        guard.current = null;
+      }
+    };
+  }, []);
+  const toggleDialog = useCallback(async (name, value, clearAll = true) => {
+    if (guard.current && !await guard.current()) {
+      return false;
+    }
+    setDialogState((prev) => clearAll ? { [name]: value } : { ...prev, [name]: value });
+    return true;
+  }, []);
+  const closeDialogs = useCallback(async () => {
+    if (guard.current && !await guard.current()) {
+      return false;
+    }
+    setDialogState({});
+    return true;
+  }, []);
   return (
     <OverlayContext.Provider
       value={{
         dialogState,
         toggleDialog,
         closeDialogs,
+        registerCloseGuard,
       }}
     >
       {children}

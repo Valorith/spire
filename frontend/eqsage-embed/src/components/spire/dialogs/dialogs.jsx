@@ -4,6 +4,9 @@ import { useOverlayContext } from '../provider';
 const SettingsDialog = React.lazy(() =>
   import('./settings-dialog').then((module) => ({ default: module.SettingsDialog }))
 );
+const ViewDialog = React.lazy(() =>
+  import('./view-dialog').then((module) => ({ default: module.ViewDialog }))
+);
 const ZoneDialog = React.lazy(() =>
   import('./zone-dialog').then((module) => ({ default: module.ZoneDialog }))
 );
@@ -18,6 +21,7 @@ export const OverlayDialogs = () => {
   const { dialogState, closeDialogs } = useOverlayContext();
   return (
     <Suspense fallback={null}>
+      {dialogState.view && <ViewDialog onClose={closeDialogs} />}
       {dialogState['settings'] && <SettingsDialog onClose={closeDialogs} />}
       {dialogState['zone'] && <ZoneDialog onClose={closeDialogs} />}
       {dialogState['quests'] && (

@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { editPreview, validCopyTables, hasPointNumber, advancePath } = require('./sage-preview-edits');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 
@@ -9,12 +10,11 @@ const defaultIndexPath = path.join(defaultDistRoot, 'index.html');
 const defaultChangelogPath = path.resolve(__dirname, '..', 'CHANGELOG.md');
 const defaultPackagePath = path.resolve(__dirname, '..', 'package.json');
 const repoRoot = path.resolve(__dirname, '..');
-const defaultZoneDataPath = path.join(
-  defaultDistRoot,
-  'eqsage-embed',
-  'static',
-  'zoneData.json'
-);
+const builtZoneDataPath = path.join(defaultDistRoot, 'eqsage-embed', 'static', 'zoneData.json');
+// API-only runs can use the same zone catalog before the UI is built.
+const defaultZoneDataPath = fs.existsSync(builtZoneDataPath)
+  ? builtZoneDataPath
+  : path.join(repoRoot, 'frontend', 'eqsage-embed', 'public', 'static', 'zoneData.json');
 
 const mimeTypes = {
   '.css' : 'text/css; charset=utf-8',
@@ -156,12 +156,17 @@ const getTextureCandidates = (rawName) => {
   ].filter((candidate, index, candidates) => candidate && candidates.indexOf(candidate) === index);
 };
 
-const readPreviewTexture = async (root, rawName) => {
+const readPreviewTexture = async (root, rawName, cache) => {
   const textureRoot = path.join(root, 'eqsage', 'textures');
   for (const candidate of getTextureCandidates(rawName)) {
     for (const extension of ['png', 'jpg', 'jpeg']) {
       const fileName = `${candidate}.${extension}`;
       const filePath = path.join(textureRoot, fileName);
+      const cached = cache?.read(filePath);
+      if (cached !== undefined) {
+        if (Buffer.isBuffer(cached)) return { data: cached, fileName };
+        continue;
+      }
       const data = await fs.promises.readFile(filePath).catch((error) => {
         if (error.code === 'ENOENT') {
           return null;
@@ -181,7 +186,7 @@ const readPreviewTexture = async (root, rawName) => {
   return null;
 };
 
-const hydratePreviewGlbImages = async (root, data) => {
+const hydratePreviewGlbImages = async (root, data, cache) => {
   if (
     data.length < 20 ||
     data[0] !== 0x67 ||
@@ -237,7 +242,7 @@ const hydratePreviewGlbImages = async (root, data) => {
     const textureName = image.name ?? image.extras?.name;
     const texture = usePreviewPlaceholderTextures
       ? { data: fallbackPngBuffer, fileName: `${textureName ?? 'texture'}.png` }
-      : await readPreviewTexture(root, textureName);
+      : await readPreviewTexture(root, textureName, cache);
     if (!texture) {
       continue;
     }
@@ -352,12 +357,24 @@ const parseQueryClause = (clause) => {
   };
 };
 
-const parseQueryClauses = (raw = '') =>
-  raw
-    .split('.')
-    .filter(Boolean)
-    .map(parseQueryClause)
-    .filter(({ field }) => !!field);
+// Mirror splitWhereFilters in internal/database/http_query.go for both
+// where and whereOr. Only a period or another backslash can be escaped.
+const parseQueryClauses = (raw = '') => {
+  const filters = [];
+  let filter = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\' && (raw[i + 1] === '.' || raw[i + 1] === '\\')) {
+      filter += raw[++i];
+    } else if (raw[i] === '.') {
+      if (filter) filters.push(filter);
+      filter = '';
+    } else {
+      filter += raw[i];
+    }
+  }
+  if (filter) filters.push(filter);
+  return filters.map(parseQueryClause).filter(({ field }) => !!field);
+};
 
 const matchesClause = (entity, clause) => {
   const actual = coercePreviewValue(getEntityValue(entity, clause.field));
@@ -408,6 +425,7 @@ const applyQuery = (collection, searchParams) => {
   }
 
   if (orderByFields.length > 0) {
+    const direction = searchParams.get('orderDirection')?.toLowerCase() === 'desc' ? -1 : 1;
     result.sort((left, right) => {
       for (const field of orderByFields) {
         const a = coercePreviewValue(getEntityValue(left, field));
@@ -415,7 +433,7 @@ const applyQuery = (collection, searchParams) => {
         if (a === b) {
           continue;
         }
-        return a > b ? 1 : -1;
+        return a > b ? direction : -direction;
       }
       return 0;
     });
@@ -730,6 +748,13 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
   };
 
   const query = (columns, sql) => runMysqlRows(config, columns, sql);
+  // A null zone requests a cross-zone list. Keep scoped reads in SQL so
+  // opening a path never loads the rest of the database.
+  const pathQuery = (zoneId, key, columns, select, order) => {
+    if (zoneId !== null && (!Number.isSafeInteger(zoneId) || zoneId <= 0)) return null;
+    const where = zoneId === null ? '' : ` WHERE zoneid = ${zoneId}`;
+    return cached(`${key}:${zoneId}`, () => query(columns, `${select}${where} ORDER BY zoneid, ${order}`));
+  };
 
   return {
     async loadDoors(zone, version) {
@@ -751,48 +776,27 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
     },
 
     async loadGridEntries(zoneId) {
-      const id = Number(zoneId);
-      if (!Number.isFinite(id) || id <= 0) {
-        return null;
-      }
-      return cached(`grid_entries:${id}`, () =>
-        query(
-          DB_GRID_ENTRY_COLUMNS,
-          `SELECT gridid, zoneid, number, x, y, z, heading, pause, centerpoint
-             FROM grid_entries
-            WHERE zoneid = ${id}
-            ORDER BY gridid, number`
-        )
-      );
+      return pathQuery(zoneId, 'grid_entries', DB_GRID_ENTRY_COLUMNS,
+        'SELECT gridid, zoneid, number, x, y, z, heading, pause, centerpoint FROM grid_entries', 'gridid, number');
     },
 
     async loadGrids(zoneId) {
-      const id = Number(zoneId);
-      if (!Number.isFinite(id) || id <= 0) {
-        return null;
-      }
-      return cached(`grids:${id}`, () =>
-        query(
-          DB_GRID_COLUMNS,
-          `SELECT id, zoneid, type, type2 AS type_2
-             FROM grid
-            WHERE zoneid = ${id}
-            ORDER BY id`
-        )
-      );
+      return pathQuery(zoneId, 'grids', DB_GRID_COLUMNS,
+        'SELECT id, zoneid, type, type2 AS type_2 FROM grid', 'id');
     },
 
-    async loadGrid(gridId) {
+    async loadGrid(gridId, zoneId) {
       const id = Number(gridId);
       if (!Number.isFinite(id) || id <= 0) {
         return null;
       }
-      return cached(`grid:${id}`, async () => {
+      const zone = Number.isSafeInteger(zoneId) ? ` AND zoneid = ${zoneId}` : '';
+      return cached(`grid:${id}:${zoneId}`, async () => {
         const rows = await query(
           DB_GRID_COLUMNS,
           `SELECT id, zoneid, type, type2 AS type_2
              FROM grid
-            WHERE id = ${id}
+            WHERE id = ${id}${zone}
             LIMIT 1`
         );
         return rows[0] ?? null;
@@ -1041,15 +1045,83 @@ const validatePreviewSageFsRoot = async (rootPath) => {
   return root;
 };
 
-const handlePreviewFsRequest = async (req, res, reqPath, reqUrl) => {
+// Browser tests read a real, often very large EQ installation. Keep cache
+// changes local to one preview server without copying the client's assets.
+// Undefined reads fall through to disk. Null entries mask deleted files.
+const createFixtureCache = (root) => {
+  const base = path.resolve(root);
+  const files = new Map();
+  const removedDirs = new Set();
+  const directory = Symbol('directory');
+  const key = (target) => process.platform === 'win32' ? target.toLowerCase() : target;
+  const hidden = (name) => {
+    for (const dir of removedDirs) {
+      if (name === dir || name.startsWith(dir + path.sep)) return true;
+    }
+    return false;
+  };
+  const set = (target, data) => {
+    // Replacing a deleted disk file with an overlay directory must not
+    // re-read the old file as a directory (or expose its old contents).
+    if (data === null) removedDirs.add(key(target));
+    files.set(key(target), { name: path.basename(target), data });
+    // A write also creates its enclosing directories.
+    if (data !== null) {
+      let dir = path.dirname(target);
+      while (dir !== path.dirname(dir) && path.relative(base, dir) !== '') {
+        files.set(key(dir), { name: path.basename(dir), data: directory });
+        dir = path.dirname(dir);
+      }
+    }
+  };
+  return {
+    matches: (candidate) => candidate && path.relative(base, candidate) === '',
+    mkdir: (target) => set(target, directory),
+    read(target) {
+      const name = key(target);
+      if (files.has(name)) return files.get(name).data;
+      return hidden(name) ? null : undefined;
+    },
+    hidesDisk: (target) => hidden(key(target)),
+    list(target, entries) {
+      const dir = key(target);
+      const result = new Map(hidden(dir) ? [] : entries.map((entry) => [key(entry.name), entry]));
+      for (const [file, { name, data }] of files) {
+        if (path.dirname(file) !== dir) continue;
+        if (data === null) {
+          result.delete(key(name));
+        } else {
+          result.set(key(name), { name, isDirectory: () => data === directory, isFile: () => Buffer.isBuffer(data) });
+        }
+      }
+      return [...result.values()];
+    },
+    set,
+    removeDir(target) {
+      const dir = key(target);
+      removedDirs.add(dir);
+      for (const name of files.keys()) {
+        if (name.startsWith(dir + path.sep)) files.delete(name);
+      }
+      set(target, null);
+    },
+    clear() {
+      files.clear();
+      removedDirs.clear();
+    },
+  };
+};
+
+const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
   const operation = reqPath.replace('/__sage-preview-fs/', '');
   const root = reqUrl.searchParams.get('root');
   const requestedPath = reqUrl.searchParams.get('path') || root || '';
+  const cache = fixture?.matches(root) ? fixture : null;
 
   try {
     if (operation === 'readdir' && req.method === 'GET') {
       const target = resolvePreviewFsPath(root, requestedPath);
-      const entries = await fs.promises
+      const entries = cache?.hidesDisk(target) ? [] : await fs.promises
         .readdir(target, { withFileTypes: true })
         .catch((error) => {
           if (error.code === 'ENOENT') {
@@ -1061,7 +1133,7 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl) => {
       json(
         res,
         200,
-        entries.map((entry) => {
+        (cache ? cache.list(target, entries) : entries).map((entry) => {
           const entryPath = path.join(target, entry.name).replaceAll('\\', '/');
           return {
             name       : entry.name,
@@ -1076,13 +1148,14 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl) => {
 
     if (operation === 'read-file' && req.method === 'GET') {
       const target = resolvePreviewFsPath(root, requestedPath);
-      const stat = await fs.promises.stat(target).catch((error) => {
+      const cached = cache?.read(target);
+      const stat = cached === undefined ? await fs.promises.stat(target).catch((error) => {
         if (error.code === 'ENOENT') {
           return null;
         }
         throw error;
-      });
-      if (!stat?.isFile()) {
+      }) : null;
+      if (!Buffer.isBuffer(cached) && !stat?.isFile()) {
         res.writeHead(200, {
           'Cache-Control'         : 'no-store, no-cache, must-revalidate',
           'Connection'            : 'close',
@@ -1094,13 +1167,13 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl) => {
         return;
       }
 
-      let data = await fs.promises.readFile(target);
+      let data = cached ?? await fs.promises.readFile(target);
       const relativeTarget = path.relative(path.resolve(root), target);
       if (
         /\.glb$/i.test(target) &&
         /(^|[\\/])eqsage[\\/]zones[\\/]/i.test(relativeTarget)
       ) {
-        data = await hydratePreviewGlbImages(path.resolve(root), data);
+        data = await hydratePreviewGlbImages(path.resolve(root), data, cache);
       }
       res.writeHead(200, {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -1114,33 +1187,49 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl) => {
 
     if (operation === 'mkdir' && req.method === 'POST') {
       const target = resolvePreviewFsPath(root, requestedPath, { cacheOnly: true });
-      await fs.promises.mkdir(target, { recursive: true });
+      if (cache) {
+        cache.mkdir(target);
+      } else {
+        await fs.promises.mkdir(target, { recursive: true });
+      }
       json(res, 200, { ok: true });
       return;
     }
 
     if (operation === 'write-file' && req.method === 'POST') {
       const target = resolvePreviewFsPath(root, requestedPath, { cacheOnly: true });
-      await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      await fs.promises.writeFile(target, await readRawBody(req));
+      if (cache) {
+        cache.set(target, await readRawBody(req));
+      } else {
+        await fs.promises.mkdir(path.dirname(target), { recursive: true });
+        await fs.promises.writeFile(target, await readRawBody(req));
+      }
       json(res, 200, { ok: true });
       return;
     }
 
     if (operation === 'delete-file' && req.method === 'DELETE') {
       const target = resolvePreviewFsPath(root, requestedPath, { cacheOnly: true });
-      await fs.promises.unlink(target).catch((error) => {
-        if (error.code !== 'ENOENT') {
-          throw error;
-        }
-      });
+      if (cache) {
+        cache.set(target, null);
+      } else {
+        await fs.promises.unlink(target).catch((error) => {
+          if (error.code !== 'ENOENT') {
+            throw error;
+          }
+        });
+      }
       json(res, 200, { ok: true });
       return;
     }
 
     if (operation === 'delete-folder' && req.method === 'DELETE') {
       const target = resolvePreviewFsPath(root, requestedPath, { cacheOnly: true });
-      await fs.promises.rm(target, { recursive: true, force: true });
+      if (cache) {
+        cache.removeDir(target);
+      } else {
+        await fs.promises.rm(target, { recursive: true, force: true });
+      }
       json(res, 200, { ok: true });
       return;
     }
@@ -1151,7 +1240,7 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl) => {
   }
 };
 
-const handleSageFsApiRequest = async (req, res, reqPath, reqUrl) => {
+const handleSageFsApiRequest = async (req, res, reqPath, reqUrl, fixture) => {
   const operation = reqPath.replace('/api/v1/app/sage-fs/', '');
 
   try {
@@ -1173,7 +1262,8 @@ const handleSageFsApiRequest = async (req, res, reqPath, reqUrl) => {
       req,
       res,
       `/__sage-preview-fs/${operation}`,
-      bridgeUrl
+      bridgeUrl,
+      fixture
     );
   } catch (error) {
     json(res, error.statusCode || 500, {
@@ -1532,6 +1622,7 @@ const buildSeedState = (zoneData) => {
       });
       spawnentries.push({
         chance                : 100,
+        condition_value_filter: 1,
         content_flags         : null,
         content_flags_disabled: null,
         max_expansion         : -1,
@@ -1600,6 +1691,19 @@ const buildSeedState = (zoneData) => {
     doors,
     gridEntries,
     grids,
+    groundSpawns: [],
+    zonePoints: [],
+    objects: [],
+    traps: [],
+    spells: [{ id: 11, name: 'Preview Mist' }],
+    items: [
+      { id: 8001, name: 'Preview Ruby', idfile: 'IT63' },
+      { id: 8002, name: 'Preview Emerald', idfile: 'IT64' },
+    ],
+    nextGroundSpawnId: 6001,
+    nextZonePointId: 7001,
+    nextObjectId: 8001,
+    nextTrapId: 9001,
     nextDoorId      : 5002,
     nextGridId      : 3002,
     nextNpcTypeId   : 1004,
@@ -1707,21 +1811,18 @@ const buildSpawnPayload = (state, spawn) => {
 const findIndexById = (collection, id) =>
   collection.findIndex((entry) => Number(entry.id) === Number(id));
 
+const sameWaypoint = (a, b) => ['gridid', 'zoneid', 'number'].every((key) => Number(a[key]) === Number(b[key]));
+const gridZone = (params) => params.has('zoneid')
+  ? Number(params.get('zoneid')) : getWhereNumber(params, 'zoneid', 'zone_id');
+
 const findGridEntryIndex = (collection, id, searchParams) => {
-  const filtered = applyQuery(collection, searchParams);
-  const match = filtered.find((entry) => Number(entry.gridid) === Number(id));
-  if (!match) {
-    return -1;
-  }
-  return collection.findIndex(
-    (entry) =>
-      Number(entry.gridid) === Number(match.gridid) &&
-      Number(entry.zoneid) === Number(match.zoneid) &&
-      Number(entry.number) === Number(match.number)
-  );
+  const candidates = collection.filter((row) => Number(row.gridid) === id &&
+    ['zoneid', 'number'].every((key) => !searchParams.get(key) || Number(row[key]) === Number(searchParams.get(key))));
+  const [match] = applyQuery(candidates, searchParams);
+  return match ? collection.findIndex((row) => sameWaypoint(row, match)) : -1;
 };
 
-const createApiHandler = (state, databaseBridge = null) => {
+const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   let databaseWarningShown = false;
   const tryDatabase = async (loader) => {
     if (!databaseBridge) {
@@ -1738,6 +1839,32 @@ const createApiHandler = (state, databaseBridge = null) => {
       }
       return null;
     }
+  };
+
+  // Once opened or edited, a preview path owns its grid and waypoints.
+  // An initialized key with no grid left is a deletion, even if the
+  // database still returns the original row.
+  const initialized = (zoneid, gridid) => state.pathRevisions?.has(`${zoneid}/${gridid}`);
+  const loadGrids = (zoneid) => tryDatabase((db) => db.loadGrids(zoneid));
+  const loadEntries = (zoneid) => tryDatabase((db) => db.loadGridEntries(zoneid));
+  // Both APIs must initialize the entire path before changing any part
+  // of it. Otherwise adding one point can hide the other database rows.
+  const seedPath = async (id, zoneid) => {
+    if (!databaseBridge || !(id > 0) || !Number.isSafeInteger(zoneid) || zoneid <= 0 || initialized(zoneid, id)) return;
+    const [grid, points] = await tryDatabase((db) => Promise.all([db.loadGrid(id, zoneid), db.loadGridEntries(zoneid)])) ?? [];
+    if (grid?.id !== id || grid.zoneid !== zoneid || !Array.isArray(points) || initialized(zoneid, id)) return;
+    const onPath = (p) => p.zoneid === zoneid && p.gridid === id;
+    state.grids = state.grids.filter((g) => g.zoneid !== zoneid || g.id !== id).concat(clone(grid));
+    state.gridEntries = state.gridEntries.filter((p) => !onPath(p)).concat(clone(points.filter(onPath)));
+    advancePath(state, zoneid, id);
+  };
+  // Merge by the whole path key before applying list filters or counting.
+  // Both applyQuery and the grid allocator select their own matching zones.
+  const pathRows = (stored, field, reserveFixtures = false) => {
+    const local = field === 'gridid' ? state.gridEntries : state.grids;
+    if (!Array.isArray(stored)) return local;
+    const known = (row) => initialized(row.zoneid, row[field]);
+    return stored.filter((row) => !known(row)).concat(reserveFixtures ? local : local.filter(known));
   };
 
   return async (req, res, reqPath, reqUrl) => {
@@ -1764,7 +1891,7 @@ const createApiHandler = (state, databaseBridge = null) => {
   }
 
   if (reqPath.startsWith('/api/v1/app/sage-fs/')) {
-    await handleSageFsApiRequest(req, res, reqPath, reqUrl);
+    await handleSageFsApiRequest(req, res, reqPath, reqUrl, fixture);
     return;
   }
 
@@ -1779,8 +1906,169 @@ const createApiHandler = (state, databaseBridge = null) => {
   }
 
   if (req.method === 'GET' && reqPath === '/api/v1/zones') {
-    json(res, 200, clone(state.zoneData));
+    json(res, 200, clone(applyQuery(state.zoneData, reqUrl.searchParams)));
     return;
+  }
+
+  const zoneMatch = reqPath.match(/^\/api\/v1\/zone\/(\d+)$/);
+  if (zoneMatch) {
+    const id = Number(zoneMatch[1]);
+    const index = findIndexById(state.zoneData, id);
+    if (index < 0) return notFound(res, reqPath);
+    if (req.method === 'PATCH') {
+      state.zoneData[index] = { ...await readJsonBody(req), id };
+    } else if (req.method !== 'GET') return notFound(res, reqPath);
+    return json(res, 200, clone(state.zoneData[index]));
+  }
+
+  const edit = reqPath.match(/^\/api\/v1\/sage-edit\/([a-z_0-9]+)(?:\/(\d+))?$/);
+  if (edit) {
+    const id = edit[2] ? Number(edit[2]) : null;
+    const body = req.method === 'GET' ? { zoneid: Number(reqUrl.searchParams.get('zoneid')) } : await readJsonBody(req);
+    if (edit[1] === 'grid_entry' && req.method === 'GET') {
+      await seedPath(id, body.zoneid);
+    } else if (edit[1] === 'grid' && req.method === 'PATCH') {
+      await seedPath(id, body?.expected?.zoneid);
+    }
+    let allocation;
+    if (databaseBridge && req.method === 'POST' && edit[1] === 'grid_entry' && body?.action === 'add' &&
+        body.gridid === 0 && Number.isSafeInteger(body.zoneid) && body.zoneid > 0) {
+      // Merge only after both reads finish. Another request may have
+      // allocated a path while we waited. Reserve fallback fixtures too.
+      const { zoneid } = body;
+      const [grids, entries] = await Promise.all([loadGrids(zoneid), loadEntries(zoneid)]);
+      allocation = {
+        grids: pathRows(grids, 'id', true),
+        gridEntries: pathRows(entries, 'gridid', true),
+      };
+    }
+    const [status, result] = editPreview(state, req.method, edit[1], id, body, allocation);
+    return json(res, status, result);
+  }
+
+  if (req.method === 'POST' && reqPath === '/api/v1/zone-editor/duplicate') {
+    const { source_id, short_name, long_name, zoneidnumber, tables } = await readJsonBody(req);
+    const source = state.zoneData.find((row) => row.id === source_id);
+    if (!source || !Array.isArray(tables) || !validCopyTables(tables) || !Number.isInteger(zoneidnumber) || zoneidnumber < 1 ||
+        zoneidnumber > 65535 || !long_name?.trim() || !/^[a-z0-9_]{1,32}$/.test(short_name)) {
+      return json(res, 400, { error: 'Invalid zone copy request' });
+    }
+    if (tables.includes('spawngroup')) {
+      const groups = new Set(state.spawngroups.map((group) => group.id));
+      if (state.spawns.some((row) => row.zone === source.short_name &&
+          (row.version == null || row.version === source.version || row.version === -1) &&
+          row.spawngroup_id > 0 && !groups.has(row.spawngroup_id))) {
+        return json(res, 409, { error: 'A source spawn group is missing' });
+      }
+    }
+    if (state.zoneData.some((row) => row.short_name === short_name || row.zoneidnumber === zoneidnumber)) {
+      return json(res, 409, { error: 'Zone ID or short name is already in use' });
+    }
+    const zone = {
+      ...source, id: Math.max(...state.zoneData.map((row) => row.id)) + 1, short_name, long_name, zoneidnumber,
+      file_name: source.file_name || source.short_name, map_file_name: source.map_file_name || source.short_name,
+    };
+    const counts = { zone: 1, ...Object.fromEntries(tables.map((key) => [key, 0])) };
+    // Only the in-memory collections exposed by this preview have fixture rows.
+    const copy = (table, collection, key, nextId) => {
+      if (!tables.includes(table)) return;
+      const from = key === 'zone' ? source.short_name : source.zoneidnumber;
+      const to = key === 'zone' ? zone.short_name : zone.zoneidnumber;
+      const rows = collection.filter((row) => row[key] === from &&
+        (row.version == null || (row.version === -1 && table !== 'traps') || row.version === source.version));
+      for (const row of rows) {
+        const created = { ...row, [key]: to };
+        if (nextId) created.id = state[nextId]++;
+        if (table === 'spawn2' && !tables.includes('grid')) created.pathgrid = 0;
+        if (table === 'grid') advancePath(state, created.zoneid, created.id);
+        if (table === 'spawn2' && !tables.includes('spawn_conditions')) created._condition = 0;
+        if (table === 'doors' && row.dest_zone === source.short_name) created.dest_zone = zone.short_name;
+        if (table === 'zone_points' && row.target_zone_id === source.zoneidnumber) {
+          created.target_zone_id = zone.zoneidnumber;
+          created.target_instance = 0;
+        }
+        collection.push(created);
+      }
+      counts[table] = rows.length;
+    };
+    copy('doors', state.doors, 'zone', 'nextDoorId');
+    copy('spawn2', state.spawns, 'zone', 'nextSpawnId');
+    if (tables.includes('spawngroup')) {
+      const groups = new Map();
+      counts.spawnentry = 0;
+      for (const spawn of state.spawns.filter((row) => row.zone === zone.short_name && row.spawngroup_id > 0)) {
+        const sourceId = spawn.spawngroup_id;
+        if (!groups.has(sourceId)) {
+          const group = state.spawngroups.find((row) => row.id === sourceId);
+          const id = state.nextSpawngroupId++;
+          groups.set(sourceId, id);
+          state.spawngroups.push({ ...group, id, name: short_name + '_' + zoneidnumber + '_' + sourceId });
+          const entries = state.spawnentries.filter((row) => row.spawngroup_id === sourceId);
+          state.spawnentries.push(...entries.map((row) => ({ ...row, spawngroup_id: id })));
+          counts.spawnentry += entries.length;
+        }
+        spawn.spawngroup_id = groups.get(sourceId);
+      }
+      counts.spawngroup = groups.size;
+    }
+    copy('ground_spawns', state.groundSpawns, 'zoneid', 'nextGroundSpawnId');
+    copy('zone_points', state.zonePoints, 'zone', 'nextZonePointId');
+    copy('object', state.objects, 'zoneid', 'nextObjectId');
+    copy('traps', state.traps, 'zone', 'nextTrapId');
+    copy('grid', state.grids, 'zoneid');
+    copy('grid_entries', state.gridEntries, 'zoneid');
+    state.zoneData.push(zone);
+    return json(res, 200, { zone: clone(zone), counts });
+  }
+
+  if (req.method === 'GET' && reqPath === '/api/v1/items') {
+    json(res, 200, clone(applyQuery(state.items, reqUrl.searchParams)));
+    return;
+  }
+
+  if (req.method === 'POST' && reqPath === '/api/v1/items/bulk') {
+    const { ids } = await readJsonBody(req);
+    json(res, 200, clone(state.items.filter((item) => ids.includes(item.id))));
+    return;
+  }
+
+  if (req.method === 'GET' && reqPath === '/api/v1/spells_news') {
+    return json(res, 200, clone(applyQuery(state.spells, reqUrl.searchParams)));
+  }
+
+  const placed = reqPath.match(/^\/api\/v1\/(ground_spawn|zone_point|object|trap)(s|\/(\d+))?$/);
+  if (placed) {
+    const [rows, nextId] = {
+      ground_spawn: [state.groundSpawns, 'nextGroundSpawnId'],
+      zone_point: [state.zonePoints, 'nextZonePointId'],
+      object: [state.objects, 'nextObjectId'],
+      trap: [state.traps, 'nextTrapId'],
+    }[placed[1]];
+    if (req.method === 'GET' && placed[2] === 's') {
+      return json(res, 200, clone(applyQuery(rows, reqUrl.searchParams)));
+    }
+    if (req.method === 'PUT' && !placed[2]) {
+      const body = await readJsonBody(req);
+      if (placed[1] === 'zone_point') {
+        if (body.id) return json(res, 400, { error: 'New zone points cannot have an ID' });
+        if (hasPointNumber(rows, body)) {
+          return json(res, 409, { error: 'Zone point number is already in use' });
+        }
+      }
+      const row = { ...body, id: state[nextId]++ };
+      rows.push(row);
+      return json(res, 200, clone(row));
+    }
+    const id = Number(placed[3]);
+    const index = findIndexById(rows, id);
+    if (index === -1) return notFound(res, reqPath);
+    if (req.method === 'PATCH') {
+      rows[index] = { ...await readJsonBody(req), id };
+    } else if (req.method === 'DELETE') {
+      rows.splice(index, 1);
+      return json(res, 200, 'ok');
+    } else if (req.method !== 'GET') return notFound(res, reqPath);
+    return json(res, 200, clone(rows[index]));
   }
 
   if (req.method === 'GET' && reqPath === '/api/v1/query/free-id-ranges/grid/id') {
@@ -1877,6 +2165,10 @@ const createApiHandler = (state, databaseBridge = null) => {
     if (!npcType) {
       notFound(res, reqPath);
       return;
+    }
+    if (req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      Object.assign(npcType, body, { id: npcType.id });
     }
     json(res, 200, clone(npcType));
     return;
@@ -2071,31 +2363,26 @@ const createApiHandler = (state, databaseBridge = null) => {
     }
   }
 
-  if (req.method === 'GET' && reqPath === '/api/v1/grids') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGrids = await tryDatabase((db) => db.loadGrids(zoneId));
-    if (databaseGrids) {
-      json(res, 200, clone(databaseGrids));
-      return;
-    }
-    json(res, 200, clone(applyQuery(state.grids, reqUrl.searchParams)));
-    return;
-  }
-
-  if (req.method === 'GET' && reqPath === '/api/v1/grids/count') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGrids = await tryDatabase((db) => db.loadGrids(zoneId));
-    if (databaseGrids) {
-      json(res, 200, databaseGrids.length);
-      return;
-    }
-    json(res, 200, applyQuery(state.grids, reqUrl.searchParams).length);
-    return;
+  const pathList = reqPath.match(/^\/api\/v1\/(grids|grid_entries)(\/count)?$/);
+  if (req.method === 'GET' && pathList) {
+    // An OR branch can match rows outside the first zone.
+    const zoneId = reqUrl.searchParams.get('whereOr') ? null : getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
+    const rows = pathList[1] === 'grid_entries'
+      ? pathRows(await loadEntries(zoneId), 'gridid')
+      : pathRows(await loadGrids(zoneId), 'id');
+    const matches = applyQuery(rows, reqUrl.searchParams);
+    return json(res, 200, pathList[2] ? matches.length : matches);
   }
 
   if (req.method === 'PUT' && reqPath === '/api/v1/grid') {
     const body = normalizeGrid(state, await readJsonBody(req));
+    await seedPath(body.id, body.zoneid);
+    if (state.grids.some((row) => row.id === body.id && row.zoneid === body.zoneid)) {
+      return json(res, 409, { error: 'Duplicate grid' });
+    }
+    state.nextGridId = Math.max(state.nextGridId, Number(body.id) + 1);
     state.grids.push(body);
+    advancePath(state, body.zoneid, body.id);
     json(res, 200, clone(body));
     return;
   }
@@ -2103,14 +2390,23 @@ const createApiHandler = (state, databaseBridge = null) => {
   const gridMatch = reqPath.match(/^\/api\/v1\/grid\/(\d+)$/);
   if (gridMatch) {
     const id = Number(gridMatch[1]);
-    let gridIndex = findIndexById(state.grids, id);
-    if (gridIndex === -1) {
-      const databaseGrid = await tryDatabase((db) => db.loadGrid(id));
-      if (databaseGrid) {
-        state.grids.push(clone(databaseGrid));
-        gridIndex = findIndexById(state.grids, id);
+    const zoneId = gridZone(reqUrl.searchParams);
+    const body = req.method === 'PATCH' ? await readJsonBody(req) : null;
+    if (req.method === 'GET' && databaseBridge && !initialized(zoneId, id)) {
+      // Metadata-only reads still work when waypoint data is unavailable.
+      const grid = await tryDatabase((db) => db.loadGrid(id, zoneId));
+      if (grid?.id === id && (zoneId === null || grid.zoneid === zoneId) && !initialized(grid.zoneid, id)) {
+        return json(res, 200, grid);
       }
+    } else if (zoneId !== null) {
+      await seedPath(id, zoneId);
+    } else if (databaseBridge && !state.grids.some((row) => Number(row.id) === id)) {
+      const grid = await tryDatabase((db) => db.loadGrid(id, null));
+      if (grid) await seedPath(id, grid.zoneid);
     }
+    const gridIndex = state.grids.findIndex((row) =>
+      Number(row.id) === id && (zoneId === null || Number(row.zoneid) === zoneId)
+    );
 
     if (gridIndex === -1) {
       notFound(res, reqPath);
@@ -2123,51 +2419,36 @@ const createApiHandler = (state, databaseBridge = null) => {
     }
 
     if (req.method === 'PATCH') {
-      const body = await readJsonBody(req);
       state.grids[gridIndex] = {
         ...state.grids[gridIndex],
         ...body,
         id,
       };
+      const { zoneid } = state.grids[gridIndex];
+      if (!initialized(zoneid, id)) advancePath(state, zoneid, id);
       json(res, 200, clone(state.grids[gridIndex]));
       return;
     }
 
     if (req.method === 'DELETE') {
-      state.grids.splice(gridIndex, 1);
+      const [removed] = state.grids.splice(gridIndex, 1);
+      advancePath(state, removed.zoneid, id);
       state.gridEntries = state.gridEntries.filter(
-        (entry) => Number(entry.gridid) !== id
+        (entry) => Number(entry.gridid) !== id || Number(entry.zoneid) !== Number(removed.zoneid)
       );
       json(res, 200, 'ok');
       return;
     }
   }
 
-  if (req.method === 'GET' && reqPath === '/api/v1/grid_entries') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGridEntries = await tryDatabase((db) => db.loadGridEntries(zoneId));
-    if (databaseGridEntries) {
-      json(res, 200, clone(databaseGridEntries));
-      return;
-    }
-    json(res, 200, clone(applyQuery(state.gridEntries, reqUrl.searchParams)));
-    return;
-  }
-
-  if (req.method === 'GET' && reqPath === '/api/v1/grid_entries/count') {
-    const zoneId = getWhereNumber(reqUrl.searchParams, 'zoneid', 'zone_id');
-    const databaseGridEntries = await tryDatabase((db) => db.loadGridEntries(zoneId));
-    if (databaseGridEntries) {
-      json(res, 200, databaseGridEntries.length);
-      return;
-    }
-    json(res, 200, applyQuery(state.gridEntries, reqUrl.searchParams).length);
-    return;
-  }
-
   if (req.method === 'PUT' && reqPath === '/api/v1/grid_entry') {
     const body = normalizeGridEntry(await readJsonBody(req));
+    await seedPath(body.gridid, body.zoneid);
+    if (state.gridEntries.some((row) => sameWaypoint(row, body))) {
+      return json(res, 409, { error: 'Waypoint number is already in use' });
+    }
     state.gridEntries.push(body);
+    advancePath(state, body.zoneid, body.gridid);
     json(res, 200, clone(body));
     return;
   }
@@ -2175,6 +2456,12 @@ const createApiHandler = (state, databaseBridge = null) => {
   const gridEntryMatch = reqPath.match(/^\/api\/v1\/grid_entry\/(\d+)$/);
   if (gridEntryMatch) {
     const id = Number(gridEntryMatch[1]);
+    const body = req.method === 'PATCH' ? await readJsonBody(req) : null;
+    const zoneId = gridZone(reqUrl.searchParams);
+    await seedPath(id, zoneId);
+    if (body && (body.gridid !== undefined || body.zoneid !== undefined)) {
+      await seedPath(body.gridid ?? id, body.zoneid ?? zoneId);
+    }
     const gridEntryIndex = findGridEntryIndex(
       state.gridEntries,
       id,
@@ -2192,18 +2479,23 @@ const createApiHandler = (state, databaseBridge = null) => {
     }
 
     if (req.method === 'PATCH') {
-      const body = await readJsonBody(req);
-      state.gridEntries[gridEntryIndex] = {
-        ...state.gridEntries[gridEntryIndex],
-        ...body,
-        gridid: id,
-      };
-      json(res, 200, clone(state.gridEntries[gridEntryIndex]));
+      const before = state.gridEntries[gridEntryIndex];
+      const after = { ...before, ...body };
+      if (!sameWaypoint(before, after)) {
+        if (state.gridEntries.some((row) => sameWaypoint(row, after))) {
+          return json(res, 409, { error: 'Waypoint number is already in use' });
+        }
+        advancePath(state, before.zoneid, id);
+        if (after.zoneid !== before.zoneid || after.gridid !== id) advancePath(state, after.zoneid, after.gridid);
+      }
+      state.gridEntries[gridEntryIndex] = after;
+      json(res, 200, clone(after));
       return;
     }
 
     if (req.method === 'DELETE') {
-      state.gridEntries.splice(gridEntryIndex, 1);
+      const [removed] = state.gridEntries.splice(gridEntryIndex, 1);
+      advancePath(state, removed.zoneid, id);
       json(res, 200, 'ok');
       return;
     }
@@ -2219,8 +2511,10 @@ const createPreviewServer = ({
   host = '127.0.0.1',
   indexPath = defaultIndexPath,
   state = createPreviewState(),
+  isolatedCacheRoot = null,
 } = {}) => {
-  const apiHandler = createApiHandler(state, databaseBridge);
+  const fixture = isolatedCacheRoot ? createFixtureCache(isolatedCacheRoot) : null;
+  const apiHandler = createApiHandler(state, databaseBridge, fixture);
   const sockets = new Set();
 
   const server = http.createServer((req, res) => {
@@ -2228,7 +2522,7 @@ const createPreviewServer = ({
     const reqPath = reqUrl.pathname;
 
     if (reqPath.startsWith('/__sage-preview-fs/')) {
-      handlePreviewFsRequest(req, res, reqPath, reqUrl);
+      handlePreviewFsRequest(req, res, reqPath, reqUrl, fixture);
       return;
     }
 
@@ -2294,6 +2588,7 @@ const createPreviewServer = ({
       }
 
       server.close((error) => {
+        fixture?.clear();
         if (error) {
           reject(error);
           return;

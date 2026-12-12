@@ -7,6 +7,7 @@ import {
 } from './door-placement';
 
 export {
+  applyDoorPlacement,
   degreesToEqHeading,
   eqHeadingToDegrees,
   getRenderableDoors,
@@ -75,14 +76,23 @@ export const fetchDoorsForZone = async (Spire, selectedZone) => {
   }
 
   const doorsApi = new Spire.SpireApiTypes.DoorApi(...Spire.SpireApi.cfg());
-  const queryBuilder = new Spire.SpireQueryBuilder();
-  queryBuilder.where('zone', '=', selectedZone.short_name);
-  queryBuilder.where('version', '=', normalizeZoneVersion(selectedZone));
-  queryBuilder.orderBy(['doorid']);
-  queryBuilder.limit(100000);
-
-  const { data: doors } = await doorsApi.listDoors(queryBuilder.get());
-  return Array.isArray(doors) ? doors : [];
+  // Keep the zone predicate on both queries. Spire's whereOr would also
+  // return shared doors from every other zone.
+  const versions = [...new Set([normalizeZoneVersion(selectedZone), -1])];
+  const batches = await Promise.all(versions.map(async (version) => {
+    const queryBuilder = new Spire.SpireQueryBuilder();
+    queryBuilder.where('zone', '=', selectedZone.short_name);
+    queryBuilder.where('version', '=', version);
+    queryBuilder.orderBy(['doorid']);
+    queryBuilder.limit(100000);
+    const { data } = await doorsApi.listDoors(queryBuilder.get());
+    if (!Array.isArray(data)) {
+      throw new Error('Invalid door response');
+    }
+    return data;
+  }));
+  const byId = new Map(batches.flat().map((door) => [door.id, door]));
+  return [...byId.values()].sort((left, right) => left.doorid - right.doorid);
 };
 
 const angularDistance = (left, right) =>
@@ -110,14 +120,20 @@ export const collectDoorLifecycleStats = ({
 
   for (const mesh of doorMeshes) {
     const expected = expectedById.get(Number(mesh.dataReference?.id));
-    const actual = [
-      mesh.position?.x,
-      mesh.position?.y,
-      mesh.position?.z,
-      mesh.rotation?.y,
-      mesh.scaling?.x,
-      mesh.scaling?.y,
-      mesh.scaling?.z,
+    // Validate the rendered transform. Frozen meshes can report edited local
+    // properties while still drawing at their original location.
+    const world = mesh.computeWorldMatrix?.(true)?.m;
+    const actual = world ? [
+      world[12], world[13], world[14],
+      Math.atan2(world[8], world[10]),
+      Math.atan2(world[1], world[5]),
+      Math.hypot(world[0], world[1], world[2]),
+      Math.hypot(world[4], world[5], world[6]),
+      Math.hypot(world[8], world[9], world[10]),
+    ] : [
+      mesh.position?.x, mesh.position?.y, mesh.position?.z,
+      mesh.rotation?.y, mesh.rotation?.z ?? 0,
+      mesh.scaling?.x, mesh.scaling?.y, mesh.scaling?.z,
     ].map(Number);
     if (!actual.every(Number.isFinite)) {
       nonFinitePlacementCount++;
@@ -136,7 +152,8 @@ export const collectDoorLifecycleStats = ({
     const expectedRotationY = Number(expected.rotateY) * (Math.PI / 180);
     if (
       angularDistance(actual[3], expectedRotationY) > 0.001 ||
-      actual.slice(4).some((scale) =>
+      angularDistance(actual[4], expected.rotateZ * (Math.PI / 180)) > 0.001 ||
+      actual.slice(5).some((scale) =>
         Math.abs(scale - Number(expected.scale)) > 0.001
       )
     ) {
@@ -216,7 +233,10 @@ export const loadDoorsForZone = async ({
 
   const generation = (existingState?.generation ?? 0) + 1;
   const isCurrentLoad = () =>
-    !controller || doorLoadStateByController.get(controller)?.generation === generation;
+    !controller || (
+      doorLoadStateByController.get(controller)?.generation === generation &&
+      controller.doorNode === doorNode && !doorNode?.isDisposed?.()
+    );
   const cancelledResult = (doors = []) => ({
     cancelled      : true,
     doors,
@@ -226,6 +246,7 @@ export const loadDoorsForZone = async ({
     renderableDoors: [],
   });
 
+  const ownedMeshes = [];
   const loadPromise = (async () => {
     const doors = await fetchDoorsForZone(Spire, selectedZone);
     if (!isCurrentLoad()) {
@@ -258,21 +279,19 @@ export const loadDoorsForZone = async ({
       if (!door?.name) {
         return acc;
       }
-      const modelName = door.name.toLowerCase();
+      const modelName = door.name.trim().toLowerCase();
       if (!acc[modelName]) {
         acc[modelName] = [];
       }
       acc[modelName].push(toDoorPlacement(door));
       return acc;
-    }, {});
+    }, Object.create(null));
 
     const missingModels = [];
-    const ownedMeshes = [];
-    let loadedMeshes = 0;
 
     for (const [modelName, placements] of Object.entries(doorMap)) {
       if (!isCurrentLoad()) {
-        ownedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+        ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
       }
       const resolvedModelName = DOOR_MODEL_ALIASES[modelName] ?? modelName;
@@ -285,7 +304,7 @@ export const loadDoorsForZone = async ({
         catalogRefreshed = true;
       }
       if (!isCurrentLoad()) {
-        ownedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+        ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
       }
       if (!modelSet.has(resolvedModelName.toLowerCase())) {
@@ -294,34 +313,37 @@ export const loadDoorsForZone = async ({
       }
 
       const meshes = await controller.instantiateObjects(resolvedModelName, placements, {
+        editable: true,
         isCancelled: () => !isCurrentLoad(),
       });
       if (!isCurrentLoad()) {
-        meshes.forEach((mesh) => mesh?.dispose?.(false, true));
-        ownedMeshes.forEach((mesh) => mesh.dispose?.(false, true));
+        meshes.forEach((mesh) => mesh?.dispose?.());
+        ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
+      }
+      if (!meshes.length) {
+        missingModels.push(modelName);
       }
       meshes.forEach((mesh, idx) => {
         if (!mesh) {
           return;
         }
         mesh.parent = doorNode;
-        mesh.dataReference = placements[idx] ?? placements[0];
+        mesh.dataReference = placements[mesh.metadata?.placementIndex ?? idx];
         mesh.metadata = {
           ...(mesh.metadata ?? {}),
           doorModelName: resolvedModelName,
           doorObject   : true,
         };
         ownedMeshes.push(mesh);
-        loadedMeshes += 1;
       });
     }
 
     return {
-      cancelled: false,
+      cancelled   : false,
       doors,
       invisibleDoors,
-      loadedMeshes,
+      loadedMeshes: ownedMeshes.length,
       missingModels,
       renderableDoors,
     };
@@ -347,6 +369,7 @@ export const loadDoorsForZone = async ({
     }
     return result;
   } catch (error) {
+    ownedMeshes.forEach((mesh) => mesh.dispose?.());
     if (
       controller &&
       doorLoadStateByController.get(controller)?.generation === generation

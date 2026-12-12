@@ -21,7 +21,10 @@ export const CHARACTER_HEAD_NATIVE_UV_MODELS = new Set([
 const CHARACTER_HEAD_NATIVE_UV_MATERIAL_PATTERN =
   /^[a-z0-9]{3}(?:he(?:00|sk)\d{2}|fa\d{4})$/i;
 
-export const getCharacterHeadOrientationPolicy = (materialName) => {
+// A face swap changes the bitmap, but the UV layout belongs to the mesh's
+// original material. Preserve that provenance through repeated swaps.
+export const getCharacterHeadOrientationPolicy = (material) => {
+  const materialName = material?.metadata?.spireHeadSourceName ?? material?.name ?? material;
   const normalizedName = normalizeCharacterMaterialName(materialName);
   const isCharacterHead = CHARACTER_HEAD_TEXTURE_PATTERN.test(normalizedName);
   const modelName = normalizedName.slice(0, 3);
