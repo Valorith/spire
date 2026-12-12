@@ -1,267 +1,176 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-
-import { CommonDialog } from '../../dialogs/common';
-import {
-  Autocomplete,
-  IconButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
-  TextField,
-  Typography,
-} from '@mui/material';
+import React, { useEffect, useState } from 'react';
+import { Box, IconButton, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
+import TuneIcon from '@mui/icons-material/Tune';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
-
-import { useDebouncedCallback } from 'use-debounce';
+import { CommonDialog } from '../../dialogs/common';
+import { EntitySearch } from '../../entity-search';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { useAlertContext } from '../../../../context/alerts';
+import { makeSpawnEntry, saveSpawnEntries, validChances, validEntry } from './spawn-entries';
 
-export const AddEditSpawnDialog = ({
-  onClose,
-  open,
-  entries = [],
-  spawn,
-  setSelectedSpawn,
-}) => {
+function EntryRules({ entry, setField, saving }) {
+  const number = (key, label, min, max, fallback) => {
+    const value = entry[key] ?? fallback;
+    const invalid = !Number.isInteger(value) || value < min || value > max ||
+      (key.endsWith('expansion') && entry.max_expansion >= 0 && entry.min_expansion > entry.max_expansion);
+    return (
+      <TextField disabled={saving} size="small" type="number" label={label} value={value} error={invalid}
+        inputProps={{ min, max, step: 1 }}
+        onChange={({ target }) => setField(key, target.value === '' ? '' : target.valueAsNumber)} />
+    );
+  };
+  const flags = (key, label) => (
+    <TextField disabled={saving} size="small" label={label} value={entry[key] ?? ''} inputProps={{ maxLength: 100 }}
+      onChange={({ target }) => setField(key, target.value || null)} />
+  );
+  return (
+    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 1.5, py: 1 }}>
+      {number('min_time', 'Start hour', 0, 24, 0)}
+      {number('max_time', 'End hour', 0, 24, 0)}
+      {number('min_expansion', 'Min expansion', -1, 127, -1)}
+      {number('max_expansion', 'Max expansion', -1, 127, -1)}
+      {flags('content_flags', 'Required flags')}
+      {flags('content_flags_disabled', 'Disabled flags')}
+      {number('condition_value_filter', 'Condition value', 0, 65535, 1)}
+    </Box>
+  );
+}
+
+export const AddEditSpawnDialog = ({ onClose, entries, spawn }) => {
   const { Spire } = useMainContext();
   const { openAlert } = useAlertContext();
-  const [npcList, setNpcList] = useState(entries);
-  const [spawnList, setSpawnList] = useState([]);
-  const { loadCallback } = useZoneContext();
-  const dialogClosed = useCallback(
-    async (forSave) => {
-      if (forSave) {
-        try {
-          // First list all spawn entries, then diff
-          const builder = new Spire.SpireQueryBuilder();
-          builder.where('spawngroupID', '=', spawn.spawngroup_id);
-
-          const spawnEntryApi = new Spire.SpireApiTypes.SpawnentryApi(
-            ...Spire.SpireApi.cfg()
-          );
-          const existingSpawnEntries = await spawnEntryApi.listSpawnentries(
-            builder.get()
-          );
-          const firstExisting = existingSpawnEntries.data[0];
-          for (const existing of existingSpawnEntries.data) {
-            // Existed before and doesn't now, we need to delete
-            const matched = npcList.find(
-              (entry) => entry.npc_id === existing.npc_id
-            );
-            if (!matched) {
-              const builder = new Spire.SpireQueryBuilder();
-              builder.where('npcID', '=', existing.npc_id);
-              await spawnEntryApi.deleteSpawnentry(
-                { id: spawn.spawngroup_id },
-                { query: builder.get() }
-              );
-            } else {
-              // Or see if there's a diff and update
-              const cloneMatch = JSON.parse(JSON.stringify(matched));
-              if (
-                JSON.stringify({ ...cloneMatch, npc_type: 0 }) !==
-                JSON.stringify({ ...existing, npc_type: 0 })
-              ) {
-                const builder = new Spire.SpireQueryBuilder();
-                builder.where('npcID', '=', existing.npc_id);
-                await spawnEntryApi.updateSpawnentry(
-                  { id: spawn.spawngroup_id, spawnentry: cloneMatch },
-                  { query: builder.get() }
-                );
-              }
-            }
-          }
-
-          for (const existing of npcList) {
-            // Existed now and didn't before, we need to create
-            const matched = existingSpawnEntries.data.find(
-              (entry) => entry.npc_id === existing.npc_id
-            );
-            if (!matched) {
-              await spawnEntryApi.createSpawnentry({
-                id        : spawn.spawngroup_id,
-                spawnentry: existing,
-              });
-            }
-          }
-          const spawn2Builder = new Spire.SpireQueryBuilder();
-          spawn2Builder.where('id', '=', spawn.id);
-          spawn2Builder.includes(['Spawnentries.NpcType']);
-          const spawn2Api = new Spire.SpireApiTypes.Spawn2Api(
-            ...Spire.SpireApi.cfg()
-          );
-
-          const {
-            data: [latestSpawn],
-          } = await spawn2Api.listSpawn2s(spawn2Builder.get());
-
-          openAlert('Updated spawn entries');
-          console.log('spawn', spawn, 'latest', latestSpawn);
-          loadCallback({
-            type     : 'updateSpawn',
-            spawn    : latestSpawn,
-            prevSpawn: firstExisting,
-          });
-          setSelectedSpawn(latestSpawn);
-        } catch (e) {
-          openAlert('Failed to update spawn entries', 'warning');
-        }
-      }
-      onClose();
-    },
-    [onClose, spawn, npcList, loadCallback, Spire, openAlert, setSelectedSpawn]
-  );
-
+  const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
+  const [draft, setDraft] = useState(entries);
+  const [saving, setSaving] = useState(false);
+  const [expanded, setExpanded] = useState(null);
+  const dirty = draft !== entries;
   useEffect(() => {
-    setNpcList(entries);
-  }, [entries]);
+    if (!dirty) {
+      return;
+    }
+    const prevent = (event) => {
+      event.preventDefault(); event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', prevent);
+    return () => window.removeEventListener('beforeunload', prevent);
+  }, [dirty]);
+  const total = draft.reduce((sum, row) => sum + Number(row.chance), 0);
+  const groupId = spawn.spawngroup_id;
+  const valid = validChances(draft);
 
-  const totalChance = useMemo(
-    () => npcList.map((c) => c.chance).reduce((acc, val) => acc + val, 0),
-    [npcList]
-  );
+  const save = async () => {
+    await flushSpawn(spawn.id);
+    await saveSpawnEntries(Spire, groupId, entries, draft);
+    const sameGroup = (row) => row.spawngroup_id === groupId;
+    const updated = (row) => ({ ...row, spawnentries: draft });
+    setSpawns((rows) => rows.map((row) => sameGroup(row) ? updated(row) : row));
+    const controller = window.gameController.SpawnController;
+    for (const row of spawns.filter(sameGroup)) {
+      try {
+        const previewId = controller.spawns[row.id]?.spawnEntry?.npcTypeId;
+        await controller.updateSpawn(updated(row), previewId);
+      } catch {
+        openAlert('Entries saved. Reload the zone to refresh the model.', 'warning');
+        return;
+      }
+    }
+    openAlert('Updated spawn entries');
+  };
 
-  const debouncedSearch = useDebouncedCallback(async (val) => {
-    const npcs = await Spire.Npcs.listNpcsByName(val);
-    setSpawnList(npcs);
-  }, 500);
+  const finish = async (commit) => {
+    if (saving) {
+      return;
+    }
+    if (commit) {
+      if (!valid) {
+        return;
+      }
+      setSaving(true);
+      try {
+        await trackEdit(save());
+      } catch (error) {
+        openAlert(error.message || 'Could not save spawn entries', 'warning');
+        setSaving(false);
+        return;
+      }
+    }
+    onClose();
+  };
 
   return (
-    <CommonDialog
-      onClose={dialogClosed}
-      title={'Add/Edit Spawn Entries'}
-      open={open}
-      doneText="Save"
-      doneDisabled={totalChance !== 100}
-      cancelButton
-    >
-      <Table>
+    <CommonDialog modal fullWidth maxWidth="sm" title="Add/Edit Spawn Entries" onClose={finish} cancelButton
+      doneText="Save" doneDisabled={!dirty || !valid || saving} noEscClose={saving}>
+      <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Name</TableCell>
+            <TableCell>NPC</TableCell>
             <TableCell>Level</TableCell>
-            <TableCell>Chance %</TableCell>
-            <TableCell>Remove</TableCell>
-            <TableCell>Link</TableCell>
+            <TableCell sx={{ color: valid ? undefined : 'error.main' }}>Weight ({total})</TableCell>
+            <TableCell />
           </TableRow>
         </TableHead>
-        <TableBody
-          sx={{
-            td: {
-              padding: '5px !important',
-            },
-          }}
-        >
-          {npcList.map((entry, index) => (
-            <TableRow key={index}>
-              <TableCell>{entry?.npc_type?.name}</TableCell>
-              <TableCell align="center">{entry?.npc_type?.level}</TableCell>
-              <TableCell>
-                <TextField
-                  size="small"
-                  type="number"
-                  inputProps={{
-                    min  : 0,
-                    max  : 100,
-                    step : 1,
-                    style: { textAlign: 'center' },
-                  }}
-                  sx={{ margin: 0, padding: 0, width: '80px' }}
-                  value={entry.chance}
-                  onChange={(e) =>
-                    setNpcList((current) =>
-                      current.map((candidate, candidateIndex) =>
-                        candidateIndex === index
-                          ? { ...candidate, chance: +e.target.value }
-                          : candidate
-                      )
-                    )
-                  }
-                ></TextField>
-              </TableCell>
-              <TableCell align="center">
-                <IconButton
-                  aria-label={`Remove ${entry?.npc_type?.name ?? 'spawn entry'}`}
-                  onClick={() => {
-                    setNpcList((c) => {
-                      const newC = [...c];
-                      newC[index] = null;
-                      return newC.filter((a) => a !== null);
-                    });
-                  }}
-                >
-                  <DeleteIcon />
-                </IconButton>
-              </TableCell>
-              <TableCell align="center">
-                <IconButton
-                  aria-label={`Open ${entry?.npc_type?.name ?? 'spawn entry'} NPC editor`}
-                  onClick={() => {
-                    window.open(
-                      `${Spire.SpireApi?.remoteUrl ?? ''}/npc/${entry.npc_id}`,
-                      '_blank'
-                    );
-                  }}
-                >
-                  <OpenInNewIcon />
-                </IconButton>
-              </TableCell>
-            </TableRow>
-          ))}
+        <TableBody>
+          {draft.map((entry) => {
+            const name = entry.npc_type?.name ?? `NPC #${entry.npc_id}`;
+            return (
+              <React.Fragment key={entry.npc_id}>
+                <TableRow>
+                  <TableCell>{name}</TableCell>
+                  <TableCell>{entry.npc_type?.level}</TableCell>
+                  <TableCell>
+                    <TextField
+                      size="small" type="number" disabled={saving}
+                      inputProps={{ min: 0, max: 32767, step: 1, 'aria-label': `${name} chance` }}
+                      sx={{ width: 90 }} value={entry.chance}
+                      error={!Number.isInteger(entry.chance) || entry.chance < 0 || entry.chance > 32767}
+                      onChange={({ target }) => {
+                        const chance = target.value === '' ? '' : target.valueAsNumber;
+                        setDraft((list) => list.map((row) => row === entry ? { ...row, chance } : row));
+                      }}
+                    />
+                  </TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                    <IconButton aria-label={`Rules for ${name}`} disabled={saving}
+                      color={validEntry(entry) ? 'default' : 'error'} aria-expanded={expanded === entry.npc_id}
+                      onClick={() => setExpanded(expanded === entry.npc_id ? null : entry.npc_id)}>
+                      <TuneIcon />
+                    </IconButton>
+                    <IconButton aria-label={`Open ${name} NPC editor`}
+                      onClick={() => window.open(`${Spire.SpireApi.remoteUrl ?? ''}/npc/${entry.npc_id}`, '_blank', 'noopener')}>
+                      <OpenInNewIcon />
+                    </IconButton>
+                    <IconButton aria-label={`Remove ${name}`} disabled={saving}
+                      onClick={() => setDraft((list) => list.filter((row) => row !== entry))}>
+                      <DeleteIcon />
+                    </IconButton>
+                  </TableCell>
+                </TableRow>
+                {expanded === entry.npc_id && (
+                  <TableRow>
+                    <TableCell colSpan={4}>
+                      <EntryRules entry={entry} saving={saving} setField={(key, value) =>
+                        setDraft((list) => list.map((row) => row === entry ? { ...row, [key]: value } : row))} />
+                    </TableCell>
+                  </TableRow>
+                )}
+              </React.Fragment>
+            );
+          })}
         </TableBody>
       </Table>
-      <Autocomplete
-        disablePortal
-        size="small"
-        onKeyDown={(e) => {
-          // e.preventDefault();
-          e.stopPropagation();
+      <EntitySearch
+        id="add-new-spawn" label="Add New Spawn" selected={null} disabled={saving}
+        sx={{ my: 2 }} exclude={draft.map((entry) => entry.npc_id)}
+        onSelect={(npc) => {
+          if (!npc) {
+            return;
+          }
+          const row = makeSpawnEntry(groupId, npc, Math.max(0, 100 - total));
+          setDraft((list) => [...list, { ...row, npc_type: npc }]);
         }}
-        sx={{ width: '100%', margin: '25px auto' }}
-        id="add-new-spawn"
-        onChange={async (_, { spawn: newSpawn }) => {
-          const spawnEntry = {
-            spawngroup_id         : spawn.spawngroup_id,
-            chance                : 100,
-            condition_value_filter: 1,
-            content_flags         : null,
-            content_flags_disabled: null,
-            max_expansion         : -1,
-            max_time              : 0,
-            min_expansion         : -1,
-            min_time              : 0,
-            npc_id                : newSpawn.id,
-            npc_type              : newSpawn,
-          };
-          setNpcList((list) => [...list, spawnEntry]);
-        }}
-        value=""
-        options={spawnList.map((spawn, idx) => {
-          return {
-            label: `${spawn.name} - Level ${spawn.level}`,
-            id   : idx,
-            spawn,
-          };
-        })}
-        isOptionEqualToValue={() => true}
-        //  sx={{ width: 300 }}
-        renderInput={(params) => (
-          <TextField
-            onChange={(e) => debouncedSearch(e.target.value)}
-            {...params}
-            label="Add New Spawn"
-          />
-        )}
       />
-      {totalChance !== 100 && (
-        <Typography color="error.main" variant="p">
-          Chances must total 100 across all spawns. Total is {totalChance}
-        </Typography>
-      )}
     </CommonDialog>
   );
 };

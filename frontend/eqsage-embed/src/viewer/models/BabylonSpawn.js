@@ -1,5 +1,6 @@
 import BABYLON from '@bjs';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
+import { spawnWeightLabel, spawnYaw } from '../helpers/spawnPlacement';
 import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
 import { AnimationNames, mapAnimations } from '../helpers/animationUtils';
@@ -12,11 +13,12 @@ import {
   isStaticPoseOnlyCharacterModel,
   retargetDetachedAnimationTargets,
   selectPreferredVisualAnimationGroup,
+  zoneSpawnCloneOptions,
 } from '../helpers/animationValidation';
 import { getCharacterBodyModelVariation } from '../common/raceModelResolution';
 import raceModelMetadata from '../common/raceModelMetadata.json';
 import { evaluateNameplatePlacement } from '../helpers/nameplateValidation';
-import { isCharacterAppearanceMaterialName } from '../helpers/appearanceValidation';
+import { defaultSkinSlot, isCharacterAppearanceMaterialName } from '../helpers/appearanceValidation';
 import {
   getEQFile,
   getEQFileDirectoryRevision,
@@ -34,7 +36,6 @@ const {
   PBRMaterial,
   ParticleSystem,
   DynamicTexture,
-  Tools,
   MeshBuilder,
   Ray,
   VertexBuffer,
@@ -348,89 +349,94 @@ const getCachedTransparentSentinelTexture = async (fileName) => {
     return cached.promise;
   }
   const promise = getEQFile('textures', fileName)
-        .then(async (data) => {
-          if (!data) {
-            return false;
-          }
-          const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-          if (
-            bytes.byteLength < 24 ||
-            bytes[0] !== 0x89 ||
-            bytes[1] !== 0x50 ||
-            bytes[2] !== 0x4e ||
-            bytes[3] !== 0x47
-          ) {
-            return false;
-          }
-          const view = new DataView(
-            bytes.buffer,
-            bytes.byteOffset,
-            bytes.byteLength
-          );
-          const width = view.getUint32(16, false);
-          const height = view.getUint32(20, false);
-          if (width <= 0 || height <= 0) {
-            return false;
-          }
+    .then(async (data) => {
+      // Use the same source as GLB hydration when an SK slot is absent.
+      const alternative = !data && defaultSkinSlot(fileName);
+      if (alternative) {
+        data = await getEQFile('textures', alternative);
+      }
+      if (!data) {
+        return false;
+      }
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (
+        bytes.byteLength < 24 ||
+        bytes[0] !== 0x89 ||
+        bytes[1] !== 0x50 ||
+        bytes[2] !== 0x4e ||
+        bytes[3] !== 0x47
+      ) {
+        return false;
+      }
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+      const width = view.getUint32(16, false);
+      const height = view.getUint32(20, false);
+      if (width <= 0 || height <= 0) {
+        return false;
+      }
 
-          // Character archives use fully transparent PNGs as sentinels for
-          // exposed skin. Most classic sentinels are 8x8, but later race
-          // archives contain the same marker at 32-256px. Dimensions therefore
-          // cannot determine intent: several valid EQ textures (teeth, eyes,
-          // and effect details) are also 8x8. Decode every candidate and only
-          // classify an image whose complete alpha channel is transparent.
-          const blob = new Blob([bytes], { type: 'image/png' });
-          let bitmap = null;
-          let objectUrl = null;
-          if (typeof createImageBitmap === 'function') {
-            bitmap = await createImageBitmap(blob);
-          } else if (
-            typeof document !== 'undefined' &&
-            typeof URL !== 'undefined' &&
-            typeof URL.createObjectURL === 'function'
-          ) {
-            objectUrl = URL.createObjectURL(blob);
-            bitmap = await new Promise((resolve, reject) => {
-              const image = document.createElement('img');
-              image.onload = () => resolve(image);
-              image.onerror = () => reject(new Error(`Unable to decode ${fileName}`));
-              image.src = objectUrl;
+      // Character archives use fully transparent PNGs as sentinels for
+      // exposed skin. Most classic sentinels are 8x8, but later race
+      // archives contain the same marker at 32-256px. Dimensions therefore
+      // cannot determine intent: several valid EQ textures (teeth, eyes,
+      // and effect details) are also 8x8. Decode every candidate and only
+      // classify an image whose complete alpha channel is transparent.
+      const blob = new Blob([bytes], { type: 'image/png' });
+      let bitmap = null;
+      let objectUrl = null;
+      if (typeof createImageBitmap === 'function') {
+        bitmap = await createImageBitmap(blob);
+      } else if (
+        typeof document !== 'undefined' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+      ) {
+        objectUrl = URL.createObjectURL(blob);
+        bitmap = await new Promise((resolve, reject) => {
+          const image = document.createElement('img');
+          image.onload = () => resolve(image);
+          image.onerror = () => reject(new Error(`Unable to decode ${fileName}`));
+          image.src = objectUrl;
+        });
+      } else {
+        return false;
+      }
+      try {
+        const canvas = typeof OffscreenCanvas === 'function'
+          ? new OffscreenCanvas(bitmap.width, bitmap.height)
+          : Object.assign(document.createElement('canvas'), {
+            width : bitmap.width,
+            height: bitmap.height,
             });
-          } else {
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) {
+          return false;
+        }
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(
+          0,
+          0,
+          bitmap.width,
+          bitmap.height
+        ).data;
+        for (let index = 3; index < pixels.length; index += 4) {
+          if (pixels[index] !== 0) {
             return false;
           }
-          try {
-            const canvas = typeof OffscreenCanvas === 'function'
-              ? new OffscreenCanvas(bitmap.width, bitmap.height)
-              : Object.assign(document.createElement('canvas'), {
-                  width: bitmap.width,
-                  height: bitmap.height,
-                });
-            const context = canvas.getContext('2d', { willReadFrequently: true });
-            if (!context) {
-              return false;
-            }
-            context.drawImage(bitmap, 0, 0);
-            const pixels = context.getImageData(
-              0,
-              0,
-              bitmap.width,
-              bitmap.height
-            ).data;
-            for (let index = 3; index < pixels.length; index += 4) {
-              if (pixels[index] !== 0) {
-                return false;
-              }
-            }
-            return true;
-          } finally {
-            bitmap.close?.();
-            if (objectUrl) {
-              URL.revokeObjectURL(objectUrl);
-            }
-          }
-        })
-        .catch(() => false);
+        }
+        return true;
+      } finally {
+        bitmap.close?.();
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+        }
+      }
+    })
+    .catch(() => false);
   transparentSentinelTextureCache.set(fileName, { promise, revision });
   return promise;
 };
@@ -835,6 +841,68 @@ export class BabylonSpawn {
     return bindings;
   }
 
+  async createAppearanceMaterial({
+    scene, material, sourceTexture, newFullName, headSourceName, pendingMaterialKey,
+  }) {
+    const textureData = await getAppearanceTextureData(`${newFullName}.png`);
+    if (!textureData?.byteLength || scene.isDisposed) {
+      return null;
+    }
+    const MaterialClass =
+      typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
+    const newMat = material.clone?.(newFullName) ?? new MaterialClass(
+      newFullName,
+      scene
+    );
+    newMat.name = newFullName;
+    if ('metallic' in newMat) {
+      newMat.metallic = 0;
+    }
+    if ('roughness' in newMat) {
+      newMat.roughness = 1;
+    }
+    newMat.metadata = material.metadata
+      ? { ...material.metadata }
+      : null;
+    if (newMat.metadata) {
+      delete newMat.metadata.transparentTextureSentinel;
+      delete newMat.metadata.transparentTextureSentinelSuppressed;
+    }
+    if (headSourceName) {
+      newMat.metadata = {
+        ...newMat.metadata,
+        spireHeadSourceName: headSourceName,
+        spireHeadSourceId  : material.metadata?.spireHeadSourceId ?? material.uniqueId,
+        spireHeadSwapKey   : pendingMaterialKey,
+      };
+    }
+    if (isSecondaryHeadMaterial(material)) {
+      markSecondaryHeadMaterial(newMat);
+    }
+    newMat.metadata = { ...newMat.metadata, spireAppearanceTexturePending: true, spireAppearanceTextureDecodeFailed: false };
+    const clonedTexture = this.getMaterialTexture(newMat);
+    const newTexture = startAppearanceTextureDecode({
+      name         : newFullName,
+      scene,
+      sourceTexture,
+      textureData,
+      material     : newMat,
+      assignTexture: (targetMaterial, targetTexture) =>
+        this.setMaterialTexture(targetMaterial, targetTexture),
+    });
+    // Babylon clones the original diffuse texture along with the material.
+    // Release only that private copy once no material slot uses it.
+    if (clonedTexture && clonedTexture !== sourceTexture &&
+        newMat.hasTexture?.(clonedTexture) === false) {
+      clonedTexture.dispose();
+    }
+    if (!newTexture) {
+      newMat.dispose?.();
+      return null;
+    }
+    return newMat;
+  }
+
   async applyTextureSwaps(rootNode, multiMaterial = null) {
     const texture = Number(this.spawnEntry.texture ?? 0);
     this.appearanceTextureDecodeFailureCount = 0;
@@ -1112,12 +1180,13 @@ export class BabylonSpawn {
         continue;
       }
 
-      let existing = scene.materials
-        .flat()
-        .find((entry) => entry.name === newFullName &&
-          (!headSourceName || entry.metadata?.spireHeadSwapKey === pendingMaterialKey)
-        );
+      let existing = scene.materials.find((entry) =>
+        entry.name === newFullName && (!headSourceName || entry.metadata?.spireHeadSwapKey === pendingMaterialKey)
+      );
+      // On a cache miss, do not yield until the creation promise is registered.
+      // Otherwise every concurrent spawn of this model clones the same material.
       if (
+        existing &&
         !isHead &&
         canSwapBodyTexture &&
         (await isTransparentSentinelMaterial(existing))
@@ -1132,13 +1201,9 @@ export class BabylonSpawn {
           prefix,
           textNum
         );
-        const skinMaterial = scene.materials
-          .flat()
-          .find(
-            (entry) =>
-              skinMaterialName &&
-              entry.name.toLowerCase() === skinMaterialName.toLowerCase()
-          );
+        const skinMaterial = skinMaterialName && scene.materials.find(
+          (entry) => entry.name.toLowerCase() === skinMaterialName.toLowerCase()
+        );
         if (
           !skinMaterial ||
           (await isTransparentSentinelMaterial(skinMaterial))
@@ -1163,65 +1228,9 @@ export class BabylonSpawn {
         continue;
       }
 
-      const materialCreationPromise = (async () => {
-        const MaterialClass =
-          typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
-        const newMat = material.clone?.(newFullName) ?? new MaterialClass(
-          newFullName,
-          scene
-        );
-        newMat.name = newFullName;
-        if ('metallic' in newMat) {
-          newMat.metallic = 0;
-        }
-        if ('roughness' in newMat) {
-          newMat.roughness = 1;
-        }
-        newMat.metadata = material.metadata
-          ? { ...material.metadata }
-          : null;
-        if (newMat.metadata) {
-          delete newMat.metadata.transparentTextureSentinel;
-          delete newMat.metadata.transparentTextureSentinelSuppressed;
-        }
-        if (headSourceName) {
-          newMat.metadata = {
-            ...newMat.metadata,
-            spireHeadSourceName: headSourceName,
-            spireHeadSourceId: material.metadata?.spireHeadSourceId ?? material.uniqueId,
-            spireHeadSwapKey: pendingMaterialKey,
-          };
-        }
-        if (isSecondaryHeadMaterial(material)) {
-          markSecondaryHeadMaterial(newMat);
-        }
-        const textureFileName = `${newFullName}.png`;
-        const textureData = await getAppearanceTextureData(textureFileName);
-        if ((textureData?.byteLength ?? 0) === 0) {
-          newMat.dispose?.();
-          return null;
-        }
-
-        newMat.metadata = {
-          ...(newMat.metadata ?? {}),
-          spireAppearanceTexturePending: true,
-          spireAppearanceTextureDecodeFailed: false,
-        };
-        const newTexture = startAppearanceTextureDecode({
-          name: newFullName,
-          scene,
-          sourceTexture,
-          textureData,
-          material: newMat,
-          assignTexture: (targetMaterial, targetTexture) =>
-            this.setMaterialTexture(targetMaterial, targetTexture),
-        });
-        if (!newTexture) {
-          newMat.dispose?.();
-          return null;
-        }
-        return newMat;
-      })();
+      const materialCreationPromise = this.createAppearanceMaterial({
+        scene, material, sourceTexture, newFullName, headSourceName, pendingMaterialKey,
+      });
       pendingAppearanceMaterials.set(
         pendingMaterialKey,
         materialCreationPromise
@@ -1420,7 +1429,8 @@ export class BabylonSpawn {
     const entries = Array.isArray(this.spawnEntry.spawnentries)
       ? this.spawnEntry.spawnentries
       : [];
-    const entry = entries.find((candidate) => candidate?.npc_type);
+    const entry = entries.find((candidate) => candidate?.npc_type && candidate.npc_id === this.spawnEntry.npcTypeId)
+      ?? entries.find((candidate) => candidate?.npc_type);
     if (!entry?.npc_type) {
       return ['No Associated Spawns'];
     }
@@ -1430,9 +1440,7 @@ export class BabylonSpawn {
     const level = Number.isFinite(Number(npcType.level))
       ? Number(npcType.level)
       : '?';
-    const chance = Number.isFinite(Number(entry.chance))
-      ? `${Number(entry.chance)}% Chance`
-      : 'Chance Unknown';
+    const chance = spawnWeightLabel(entry, entries, true);
     return [`${name} - Level ${level} - ${chance}`];
   }
 
@@ -2472,7 +2480,7 @@ export class BabylonSpawn {
         await window.gameController.SpawnController.getAssetContainer(
           modelVariation,
           false,
-            { optional: true, generateIfMissing: true }
+          { optional: true, generateIfMissing: true }
         );
       if (assetContainer) {
         this.loadedModelVariation = modelVariation;
@@ -2500,11 +2508,12 @@ export class BabylonSpawn {
       animationSafetyByAsset.set(assetContainer, new Map());
     }
     this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
+    const cloneOptions = window.__spireSageBulkSpawnLoading
+      ? zoneSpawnCloneOptions(assetContainer) : undefined;
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
-        this.loadedModelVariation ?? this.modelName,
-        assetContainer
-      ) ?? assetContainer.instantiateModelsToScene();
+        this.loadedModelVariation ?? this.modelName, assetContainer, undefined, cloneOptions
+      ) ?? assetContainer.instantiateModelsToScene(undefined, false, cloneOptions);
     this.animationGroups = this.instanceContainer.animationGroups;
     this.previewAnimationDonor =
       this.instanceContainer.__spirePreviewAnimationDonor ?? null;
@@ -2719,11 +2728,7 @@ export class BabylonSpawn {
     this.rootNode.scaling.z = scale;
     this.rootNode.scaling.x = scale;
     this.rootNode.scaling.y = Math.abs(scale);
-    this.rootNode.rotation = new Vector3(
-      Tools.ToRadians(0),
-      Tools.ToRadians(this.spawn.heading),
-      Tools.ToRadians(0)
-    );
+    this.rootNode.rotation = new Vector3(0, spawnYaw(this.spawn.heading), 0);
     if (this.instance) {
       this.instance.position.copyFrom(this.rootNode.position);
     }

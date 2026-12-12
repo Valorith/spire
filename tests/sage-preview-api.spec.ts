@@ -13,7 +13,7 @@ let closePreviewServer: undefined | (() => Promise<void>)
 
 test.describe('Sage preview API', () => {
   test.beforeAll(async () => {
-    const preview = createPreviewServer()
+    const preview = createPreviewServer({ databaseBridge: null })
     previewServer = preview.server
     closePreviewServer = preview.close
 
@@ -39,6 +39,25 @@ test.describe('Sage preview API', () => {
     }
 
     await closePreviewServer?.()
+  })
+
+  test('scopes duplicate grid numbers and their entries to the requested zone', async () => {
+    const id = 7654
+    for (const zoneid of [11, 12]) {
+      const data = { id, zoneid, type: 0, type_2: 1 }
+      expect((await api.put('/api/v1/grid', { data })).ok()).toBeTruthy()
+      expect((await api.put('/api/v1/grid_entry', { data: { gridid: id, zoneid, number: 1 } })).ok()).toBeTruthy()
+    }
+    const url = `/api/v1/grid/${id}`
+    const second = { id, zoneid: 12, type: 2, type_2: 1 }
+    expect((await api.patch(url + '?zoneid=12', { data: second })).ok()).toBeTruthy()
+    expect(await (await api.get(url + '?zoneid=11')).json()).toMatchObject({ zoneid: 11, type: 0 })
+    expect(await (await api.get(url + '?zoneid=12')).json()).toEqual(second)
+    expect((await api.delete(url + '?zoneid=12')).ok()).toBeTruthy()
+    expect((await api.get(url + '?zoneid=12')).status()).toBe(404)
+    const points = await (await api.get(`/api/v1/grid_entries?where=gridid__${id}`)).json()
+    expect(points.map((entry: any) => entry.zoneid)).toEqual([11])
+    expect((await api.delete(url + '?zoneid=11')).ok()).toBeTruthy()
   })
 
   test('serves seeded zone, spawn, grid, and npc data', async () => {
@@ -276,6 +295,55 @@ test.describe('Sage preview API', () => {
       expect((await readResponse.body()).toString('utf8')).toBe('{"version":2.05}')
     } finally {
       await fs.promises.rm(eqRoot, { force: true, recursive: true })
+    }
+  })
+
+  test('isolates local client cache updates per preview without touching the underlying files', async ({ request }) => {
+    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
+    const cache = path.join(root, 'eqsage', 'data')
+    const original = path.join(cache, 'version.json')
+    const other = path.join(cache, 'nested', 'preview.json')
+    const preview = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: root })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const base = 'http://127.0.0.1:' + preview.server.address().port
+      const url = (op: string, file: string, bridge = '/api/v1/app/sage-fs/') =>
+        base + bridge + op + '?' + new URLSearchParams({ root, path: file })
+      const contents = async (file: string) => {
+        const response = await request.get(url('read-file', file, '/__sage-preview-fs/'))
+        expect(response.ok()).toBe(true)
+        return response.headers()['x-sage-preview-missing'] ? null : (await response.body()).toString()
+      }
+      const names = async () => (await (await request.get(url('readdir', cache))).json())
+        .map((entry: { name: string }) => entry.name).sort()
+
+      await fs.promises.writeFile(path.join(root, 'eqgame.exe'), '')
+      await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), 'data')
+      await fs.promises.mkdir(cache, { recursive: true })
+      await fs.promises.writeFile(original, 'original')
+      expect(await contents(original)).toBe('original')
+      expect((await request.post(url('write-file', original), { data: 'changed' })).ok()).toBe(true)
+      expect((await request.post(url('write-file', other), { data: 'temporary' })).ok()).toBe(true)
+      expect(await contents(original)).toBe('changed')
+      expect(await names()).toEqual(['nested', 'version.json'])
+      expect((await request.delete(url('delete-file', original))).ok()).toBe(true)
+      expect(await contents(original)).toBeNull()
+      expect(await contents(other)).toBe('temporary')
+      expect(await names()).toEqual(['nested'])
+      expect((await request.delete(url('delete-folder', cache, '/__sage-preview-fs/'))).ok()).toBe(true)
+      expect(await contents(original)).toBeNull()
+      expect(await contents(other)).toBeNull()
+      expect(await names()).toEqual([])
+      expect((await request.post(url('mkdir', path.dirname(other)))).ok()).toBe(true)
+      expect(await names()).toEqual(['nested'])
+      expect((await request.post(url('write-file', other), { data: 'recreated' })).ok()).toBe(true)
+      expect(await contents(other)).toBe('recreated')
+      expect(await names()).toEqual(['nested'])
+      expect(await fs.promises.readdir(cache)).toEqual(['version.json'])
+      expect(await fs.promises.readFile(original, 'utf8')).toBe('original')
+    } finally {
+      await preview.close()
+      await fs.promises.rm(root, { force: true, recursive: true })
     }
   })
 })

@@ -1,446 +1,197 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CommonDialog } from './common';
-import Box from '@mui/material/Box';
-import Collapse from '@mui/material/Collapse';
-import IconButton from '@mui/material/IconButton';
-import Table from '@mui/material/Table';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableContainer from '@mui/material/TableContainer';
-import TableHead from '@mui/material/TableHead';
-import TableRow from '@mui/material/TableRow';
-import Paper from '@mui/material/Paper';
+import { spawnWeightLabel } from '../../../viewer/helpers/spawnPlacement';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box, Button, Collapse, IconButton, Paper, Stack, Table, TableBody, TableCell,
+  TableContainer, TableHead, TablePagination, TableRow, TextField,
+} from '@mui/material';
 import AddCircleIcon from '@mui/icons-material/AddCircle';
-import { v4 } from 'uuid';
-
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import { Autocomplete, Button, FormControl, Stack, TextField } from '@mui/material';
-import { useDebouncedCallback } from 'use-debounce';
+import { v4 } from 'uuid';
+import { CommonDialog } from './common';
 import { gameController } from '../../../viewer/controllers/GameController';
-import BABYLON from '@bjs';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
-import { useOverlayContext } from '../provider';
+import { EntitySearch } from '../entity-search';
+import { makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 
-const { Tools, Vector3 } = BABYLON;
+const pageSize = 50;
+
+async function createSpawn(Spire, zone, npc, point) {
+  const groups = new Spire.SpireApiTypes.SpawngroupApi(...Spire.SpireApi.cfg());
+  const spawns = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
+  const entries = new Spire.SpireApiTypes.SpawnentryApi(...Spire.SpireApi.cfg());
+  const { data: group } = await groups.createSpawngroup({ spawngroup: { name: v4() } });
+  const entry = makeSpawnEntry(group.id, npc);
+  let created;
+  try {
+    created = (await spawns.createSpawn2({
+      spawn2: {
+        _condition   : 0, cond_value   : 1, heading      : 0, max_expansion: -1, min_expansion: -1,
+        pathgrid     : 0, respawntime  : 1200, spawngroup_id: group.id, variance     : 0,
+        version      : Number(zone.version ?? 0), zone         : zone.short_name,
+        x            : point.z, y            : point.x, z            : point.y,
+      },
+    })).data;
+    await entries.createSpawnentry({ spawnentry: entry });
+  } catch (error) {
+    if (created) {
+      await spawns.deleteSpawn2({ id: created.id });
+    }
+    await groups.deleteSpawngroup({ id: group.id });
+    throw error;
+  }
+  return { ...created, spawnentries: [{ ...entry, npc_type: npc }] };
+}
+
 export const NpcDialog = ({ onClose }) => {
-  const [spawnFilter, setSpawnFilter] = useState('');
-  const [newSpawnNpc, setNewSpawnNpc] = useState(null);
-  const [newSpawnNpcInput, setNewSpawnNpcInput] = useState('');
-  const [newSpawnNpcOptions, setNewSpawnNpcOptions] = useState([]);
-  const [newSpawnNpcOpen, setNewSpawnNpcOpen] = useState(false);
-  const [creatingSpawn, setCreatingSpawn] = useState(false);
-  const npcSearchRunRef = useRef(0);
+  const [filter, setFilter] = useState('');
+  const [npc, setNpc] = useState(null);
+  const [page, setPage] = useState(0);
+  const [picking, setPicking] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const cancel = useRef(null);
   const { selectedZone, Spire } = useMainContext();
-  const { toggleDialog } = useOverlayContext();
-  const { spawns, loadCallback } = useZoneContext();
+  const { spawns, loadCallback, trackEdit } = useZoneContext();
   const { openAlert } = useAlertContext();
-  const [hidden, setHidden] = useState(false);
-  const runNewSpawnNpcSearch = useCallback(async (value) => {
-    const searchRun = ++npcSearchRunRef.current;
-    const query = `${value ?? ''}`.trim();
-    if (!query || !Spire) {
-      setNewSpawnNpcOptions([]);
-      setNewSpawnNpcOpen(false);
+
+  const rows = useMemo(() => {
+    const search = filter.trim().toLowerCase();
+    if (!search) {
+      return spawns;
+    }
+    return spawns.filter((spawn) =>
+      [spawn.id, spawn.spawngroup_id].some((id) => String(id) === search) ||
+      spawn.spawnentries?.some((entry) => String(entry.npc_id) === search ||
+        entry.npc_type?.name?.toLowerCase().includes(search)));
+  }, [spawns, filter]);
+
+  useEffect(() => () => cancel.current?.(null), []);
+  const place = () => {
+    const zone = gameController.ZoneController;
+    if (!npc || creating || zone.pickingRaycast) {
       return;
     }
-    try {
-      const npcs = (await Spire.Npcs.listNpcsByName(query)) ?? [];
-      if (searchRun === npcSearchRunRef.current) {
-        setNewSpawnNpcOptions(npcs);
-        setNewSpawnNpcOpen(npcs.length > 0);
-      }
-    } catch (_error) {
-      if (searchRun === npcSearchRunRef.current) {
-        setNewSpawnNpcOptions([]);
-        setNewSpawnNpcOpen(false);
-      }
-    }
-  }, [Spire]);
-  const searchNewSpawnNpcs = useDebouncedCallback(
-    runNewSpawnNpcSearch,
-    350
-  );
-  const filteredSpawns = useMemo(
-    () => {
-      const normalizedFilter = spawnFilter?.trim()?.toLowerCase();
-      if (!normalizedFilter) {
-        return spawns;
-      }
-
-      return spawns.filter((s) =>
-        s.spawnentries?.some((e) =>
-          e?.npc_type?.name?.toLowerCase()?.includes(normalizedFilter)
-        )
-      );
-    },
-    [spawns, spawnFilter]
-  );
-
-  const addSpawn = useCallback(async () => {
-    if (!newSpawnNpc || creatingSpawn || !Spire) {
-      return;
-    }
-    setHidden(true);
-    gameController.ZoneController.pickRaycastForLoc(async (loc) => {
-      setHidden(false);
-      if (!loc) {
+    setPicking(true);
+    zone.pickRaycastForLoc((location) => {
+      cancel.current = null;
+      setPicking(false);
+      if (!location) {
         return;
       }
-      setCreatingSpawn(true);
-      const spawn2Api = new Spire.SpireApiTypes.Spawn2Api(
-        ...Spire.SpireApi.cfg()
-      );
-      const spawnGroupApi = new Spire.SpireApiTypes.SpawngroupApi(
-        ...Spire.SpireApi.cfg()
-      );
-      const spawnEntryApi = new Spire.SpireApiTypes.SpawnentryApi(
-        ...Spire.SpireApi.cfg()
-      );
-      let createdSpawnGroupId = null;
-      let createdSpawnId = null;
-      try {
-        const spawnGroup = await spawnGroupApi.createSpawngroup({
-          spawngroup: { name: v4() },
-        });
-        createdSpawnGroupId = spawnGroup.data.id;
-        const createResult = await spawn2Api.createSpawn2({
-          spawn2: {
-            _condition   : 0,
-            cond_value  : 1,
-            heading     : 0,
-            max_expansion: -1,
-            min_expansion: -1,
-            pathgrid    : 0,
-            respawntime : 1200,
-            spawngroup_id: createdSpawnGroupId,
-            variance    : 0,
-            version     : Number(selectedZone.version ?? 0),
-            x           : loc.z,
-            y           : loc.x,
-            z           : loc.y,
-            zone        : selectedZone.short_name,
-          },
-        });
-        createdSpawnId = createResult.data.id;
-        const spawnEntry = {
-          chance                : 100,
-          condition_value_filter: 1,
-          content_flags         : null,
-          content_flags_disabled: null,
-          max_expansion         : -1,
-          max_time              : 0,
-          min_expansion         : -1,
-          min_time              : 0,
-          npc_id                : newSpawnNpc.id,
-          npc_type              : newSpawnNpc,
-          spawngroup_id         : createdSpawnGroupId,
-        };
-        await spawnEntryApi.createSpawnentry({
-          id        : createdSpawnGroupId,
-          spawnentry: spawnEntry,
-        });
-
-        await loadCallback({
-          type : 'create',
-          spawn: {
-            ...createResult.data,
-            spawnentries: [spawnEntry],
-          },
-        });
-        openAlert(`Created new spawn at location [${loc.z} ${loc.x} ${loc.y}]`);
-        setNewSpawnNpc(null);
-        setNewSpawnNpcInput('');
-        setNewSpawnNpcOptions([]);
-        toggleDialog('npc', false);
-      } catch (error) {
-        if (createdSpawnId) {
-          await spawn2Api.deleteSpawn2({ id: createdSpawnId }).catch(() => {});
+      setCreating(true);
+      return trackEdit((async () => {
+        let spawn;
+        try {
+          spawn = await createSpawn(Spire, selectedZone, npc, location);
+          await loadCallback({ type: 'create', spawn });
+          gameController.SpawnController.editSpawn(spawn);
+          openAlert(`Created spawn #${spawn.id}`);
+          onClose();
+        } catch {
+          if (spawn) {
+            openAlert(`Spawn #${spawn.id} saved. Reload the zone to refresh its model.`, 'warning');
+            onClose();
+          } else {
+            openAlert('Could not create spawn', 'warning');
+          }
+        } finally {
+          setCreating(false);
         }
-        if (createdSpawnGroupId) {
-          await spawnGroupApi
-            .deleteSpawngroup({ id: createdSpawnGroupId })
-            .catch(() => {});
-        }
-        console.warn('Error creating spawn', error);
-        openAlert('Failed to create spawn. No partial spawn was kept.', 'warning');
-      } finally {
-        setCreatingSpawn(false);
-      }
+      })());
     });
-  }, [
-    Spire,
-    creatingSpawn,
-    loadCallback,
-    newSpawnNpc,
-    openAlert,
-    selectedZone,
-    toggleDialog,
-  ]);
+    cancel.current = zone.activeRaycastCleanup;
+  };
 
-  useEffect(() => {
-    const meshes =
-      gameController.ZoneController.scene
-        .getNodeById('zone-spawns')
-        ?.getChildMeshes() ?? [];
-    for (const mesh of meshes.filter((m) => m.name.startsWith('zone-spawn-'))) {
-      if (filteredSpawns.some((s) => mesh.id === `zone-spawn-${s.id}`)) {
-        mesh.setEnabled(true);
-      } else {
-        mesh.setEnabled(false);
-      }
-    }
-  }, [filteredSpawns]);
-  useEffect(() => () => {
-    npcSearchRunRef.current += 1;
-    searchNewSpawnNpcs.cancel();
-  }, [searchNewSpawnNpcs]);
+  if (picking) {
+    return null;
+  }
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / pageSize) - 1));
   return (
-    <CommonDialog
-      noEscClose={hidden}
-      sx={
-        hidden
-          ? {
-            width        : '400px',
-            height       : '250px',
-            position     : 'fixed !important',
-            bottom       : '20px !important',
-            right        : 'calc(50vw - 200px) !important',
-            top          : 'unset',
-            left         : 'unset',
-            pointerEvents: 'none',
-          }
-          : {}
-      }
-      fullWidth
-      onClose={onClose}
-      title={'Spawns'}
-    >
-      <Stack
-        alignItems={'center'}
-        justifyContent={'center'}
-        direction="row"
-        flexWrap="wrap"
-      >
-        <FormControl
-          margin="dense"
-          size="small"
-          sx={{ m: 1, width: 300, top: 0, left: 0 }}
-        >
-          <TextField
-            margin="dense"
-            onKeyDown={(e) => {
-              e.stopPropagation();
-            }}
-            label="Spawn Filter"
-            value={spawnFilter}
-            helperText={`${filteredSpawns.length} filtered spawns`}
-            onChange={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              setSpawnFilter(e.target.value);
-            }}
-          />
-        </FormControl>
-        <Autocomplete
-          disablePortal
-          ListboxProps={{
-            onMouseDown: (event) => event.preventDefault(),
-          }}
-          open={newSpawnNpcOpen}
-          value={newSpawnNpc}
-          inputValue={newSpawnNpcInput}
-          options={newSpawnNpcOptions}
-          getOptionLabel={(option) =>
-            `${option?.name ?? 'Unknown NPC'} - Level ${option?.level ?? '?'}`
-          }
-          isOptionEqualToValue={(option, value) => option?.id === value?.id}
-          onChange={(_event, value) => {
-            setNewSpawnNpc(value);
-            setNewSpawnNpcInput(
-              value
-                ? `${value?.name ?? 'Unknown NPC'} - Level ${value?.level ?? '?'}`
-                : ''
-            );
-            setNewSpawnNpcOpen(false);
-          }}
-          onInputChange={(_event, value, reason) => {
-            if (reason === 'input') {
-              setNewSpawnNpcInput(value);
-              setNewSpawnNpcOpen(Boolean(value.trim()));
-              searchNewSpawnNpcs(value);
-            }
-          }}
-          renderInput={(params) => (
-            <TextField
-              {...params}
-              label="NPC for New Spawn"
-              helperText="Select an NPC before placing the spawn"
-              onFocus={() => {
-                if (newSpawnNpcOptions.length > 0) {
-                  setNewSpawnNpcOpen(true);
-                }
-              }}
-              onBlur={() => {
-                setTimeout(() => setNewSpawnNpcOpen(false), 150);
-              }}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-                if (event.key === 'Escape') {
-                  setNewSpawnNpcOpen(false);
-                }
-              }}
-            />
-          )}
-          size="small"
-          sx={{ m: 1, width: 320 }}
-        />
-        <Button
-          startIcon={<AddCircleIcon />}
-          sx={{ height: '40px', marginBottom: '20px' }}
-          disabled={!newSpawnNpc || creatingSpawn}
-          onClick={addSpawn}
-        >
-          {creatingSpawn ? 'Creating Spawn...' : 'Add Spawn'}
+    <CommonDialog fullWidth onClose={onClose} title={`Spawns (${rows.length})`}
+      doneDisabled={creating} noEscClose={creating}>
+      <Stack direction="row" spacing={1.5} sx={{ my: 2 }} alignItems="center">
+        <TextField size="small" label="Spawn Filter" value={filter} sx={{ flex: 1 }}
+          onChange={(event) => {
+            setFilter(event.target.value); setPage(0);
+          }} />
+        <EntitySearch selected={npc} onSelect={setNpc} label="NPC for New Spawn"
+          disabled={creating} sx={{ flex: 1.4, minWidth: 0 }} />
+        <Button startIcon={<AddCircleIcon />} disabled={!npc || creating} onClick={place}>
+          Add Spawn
         </Button>
       </Stack>
-      <CollapsibleTable spawns={filteredSpawns} />
+      <TableContainer component={Paper} sx={{ background: 'transparent', maxHeight: '52vh' }}>
+        <Table stickyHeader size="small" aria-label="Zone spawns">
+          <TableHead>
+            <TableRow>
+              <TableCell>Spawn</TableCell>
+              <TableCell>NPC</TableCell>
+              <TableCell>Location</TableCell>
+              <TableCell>Respawn (s)</TableCell>
+              <TableCell />
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((spawn) =>
+              <Row key={spawn.id} spawn={spawn} onClose={onClose} disabled={creating} />)}
+          </TableBody>
+        </Table>
+      </TableContainer>
+      {rows.length > pageSize && (
+        <TablePagination component="div" count={rows.length} page={currentPage}
+          rowsPerPage={pageSize} rowsPerPageOptions={[pageSize]}
+          onPageChange={(_, value) => setPage(value)} />
+      )}
     </CommonDialog>
   );
 };
 
-function Row(props) {
-  const { spawn } = props;
-  const [open, setOpen] = useState(false);
-  const spawnEntries = useMemo(
-    () => Array.isArray(spawn.spawnentries)
-      ? spawn.spawnentries.filter(Boolean)
-      : [],
-    [spawn.spawnentries]
-  );
-  const spawnName = useMemo(() => {
-    if (spawnEntries.length === 0) {
-      return 'No associated spawns';
-    }
-    const firstName = spawnEntries[0]?.npc_type?.name ?? 'Unknown NPC';
-    return spawnEntries.length === 1
-      ? firstName
-      : `${firstName} + ${
-          spawnEntries.length - 1
-        } more`;
-  }, [spawnEntries]);
-  const hasMultipleEntries = useMemo(
-    () => spawnEntries.length > 1,
-    [spawnEntries]
-  );
+function Row({ spawn, onClose, disabled }) {
+  const [expanded, setExpanded] = useState(false);
+  const entries = spawn.spawnentries?.filter(Boolean) ?? [];
+  const name = entries[0]?.npc_type?.name ?? 'No associated spawns';
+  const teleport = (editing = false) => {
+    gameController.SpawnController.focusSpawn(spawn, editing);
+    onClose();
+  };
   return (
-    <React.Fragment>
-      <TableRow sx={{ '& > *': { borderBottom: 'unset' } }}>
-        <TableCell component="th" scope="row">
-          {spawnName}
-          {hasMultipleEntries && (
-            <IconButton
-              aria-label="expand row"
-              size="small"
-              onClick={() => setOpen(!open)}
-            >
-              {open ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
+    <>
+      <TableRow>
+        <TableCell>#{spawn.id}</TableCell>
+        <TableCell>
+          {name}
+          {entries.length > 1 && (
+            <IconButton aria-label="Show spawn entries" aria-expanded={expanded}
+              size="small" onClick={() => setExpanded(!expanded)}>
+              {expanded ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
             </IconButton>
           )}
         </TableCell>
-        <TableCell align="left">
-          X: {spawn.y}, Y: {spawn.x}, Z: {spawn.z}
-        </TableCell>
-        <TableCell align="left">{spawn.respawntime}</TableCell>
-        <TableCell align="center">
-          <Button
-            className="ui-dialog-btn"
-            onClick={() => {
-              const camera = gameController.CameraController.camera;
-              const target = new Vector3(spawn.y, spawn.z + 3, spawn.x);
-              const heading =
-                Tools.ToRadians(Number(spawn.heading ?? 0)) - Math.PI / 2;
-              const cameraDistance = 12;
-              camera.position = new Vector3(
-                target.x + Math.sin(heading) * cameraDistance,
-                target.y + 3,
-                target.z + Math.cos(heading) * cameraDistance
-              );
-              camera.setTarget(target);
-            }}
-          >
-            Teleport
-          </Button>
+        <TableCell>X: {spawn.x}, Y: {spawn.y}, Z: {spawn.z}</TableCell>
+        <TableCell>{spawn.respawntime}</TableCell>
+        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+          <Button size="small" disabled={disabled} onClick={() => teleport()}>Teleport</Button>
+          <Button size="small" disabled={disabled} onClick={() => {
+            teleport(true);
+            gameController.SpawnController.editSpawn(spawn);
+          }}>Edit</Button>
         </TableCell>
       </TableRow>
-      {hasMultipleEntries && (
+      {entries.length > 1 && (
         <TableRow>
-          <TableCell style={{ paddingBottom: 0, paddingTop: 0 }} colSpan={6}>
-            <Collapse in={open} timeout="auto" unmountOnExit>
-              <Box sx={{ margin: 1 }}>
-                <Table aria-label="spawns">
-                  <TableHead>
-                    <TableRow>
-                      <TableCell>Name</TableCell>
-                      <TableCell>Level</TableCell>
-                      <TableCell>Spawn Chance</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {spawnEntries.map((entry) => (
-                      <TableRow key={entry.npc_id}>
-                        <TableCell component="th" scope="row">
-                          {entry.npc_type?.name}
-                        </TableCell>
-                        <TableCell>{entry.npc_type?.level}</TableCell>
-                        <TableCell>{entry.chance}%</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+          <TableCell sx={{ p: 0 }} colSpan={5}>
+            <Collapse in={expanded} unmountOnExit>
+              <Box sx={{ p: 1 }}>
+                {entries.map((entry) => (
+                  <div key={entry.npc_id}>{entry.npc_type?.name ?? entry.npc_id} · {spawnWeightLabel(entry, entries)}</div>
+                ))}
               </Box>
             </Collapse>
           </TableCell>
         </TableRow>
       )}
-    </React.Fragment>
-  );
-}
-
-function CollapsibleTable({ spawns }) {
-  return (
-    <TableContainer
-      sx={{
-        background: 'transparent',
-        overflowX : 'visible',
-        height    : '400px',
-        maxHeight : '400px',
-      }}
-      component={Paper}
-    >
-      <Table stickyHeader size="medium" aria-label="collapsible table">
-        <TableHead>
-          <TableRow>
-            <TableCell sx={{ maxWidth: '250px', width: '250px' }}>
-              Name
-            </TableCell>
-            <TableCell sx={{ maxWidth: '150px', width: '200px' }} align="left">
-              Location
-            </TableCell>
-            <TableCell sx={{ maxWidth: '100px', width: '100px' }} align="left">
-              Respawn
-            </TableCell>
-            <TableCell align="center">Actions</TableCell>
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {spawns.map((spawn) => (
-            <Row key={spawn.id} spawn={spawn} />
-          ))}
-        </TableBody>
-      </Table>
-    </TableContainer>
+    </>
   );
 }

@@ -1,716 +1,439 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Autocomplete,
-  Box,
-  Button,
-  Divider,
-  FormControl,
-  IconButton,
-  Stack,
-  Checkbox,
-  FormControlLabel,
-  TextField,
-  Typography,
-  Slider,
+  Alert, Autocomplete, Button, Checkbox, Divider, FormControlLabel, IconButton, Stack, TextField, createFilterOptions,
 } from '@mui/material';
-
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import { useConfirm } from 'material-ui-confirm';
 import BABYLON from '@bjs';
 import { gameController } from '../../../viewer/controllers/GameController';
-import { useMainContext } from '@/components/main/context';
-import { useZoneContext } from '@/components/zone/zone-context';
-import { useAlertContext } from '@/context/alerts';
+import { canUseSceneShortcut } from '../../../viewer/common/shortcuts';
+import { useMainContext } from '../../main/context';
+import { useZoneContext } from '../../zone/zone-context';
+import { useAlertContext } from '../../../context/alerts';
+import { useOverlayContext } from '../provider';
+import { NumericField } from '../numeric-field';
+import { mergeRecord, RecordConflict, requireUnchanged } from '../record-edit';
+import { useLocationMarkers } from './location-markers';
+import { doorEdits, newDoor, nextDoorNumber } from '../door-edits';
 import {
-  applyDoorPlacement,
-  collectDoorLifecycleStats,
-  getRenderableDoors,
-  loadDoorModelCatalog,
-  loadDoorsForZone,
-  degreesToEqHeading,
-  stripDoorEditorFields,
-  toDoorPlacement,
-  toDoorPayload,
+  applyDoorPlacement, collectDoorLifecycleStats, fetchDoorsForZone, getRenderableDoors, isInvisibleDoor,
+  loadDoorModelCatalog, loadDoorsForZone, stripDoorEditorFields, toDoorPayload,
 } from '../door-loader';
 
-const { Tools } = BABYLON;
-function getRandomNumber(min, max) {
-  return Math.random() * (max - min) + min;
-}
+const filterOptions = createFilterOptions({ limit: 100 });
+const doorLabel = (door) =>
+  `#${door.doorid} · ${door.name} (${door.id})${door.version === -1 ? ' · All versions' : ''}`;
 
-const getDoorController = () =>
-  window.gameController?.ZoneController ?? gameController.ZoneController;
-
-// The scene outlives the drawer. Keep writes ordered across drawer remounts
-// and only let the newest edit for each mesh change its live transform.
-const savesByDoorNode = new WeakMap();
-const latestSaveByMesh = new WeakMap();
-const waitForDoorSaves = (node) =>
-  (savesByDoorNode.get(node) ?? Promise.resolve()).catch(() => undefined);
-
-const DoorField = ({ mesh, field, label, disabled, onSave, ...props }) => {
-  const [draft, setDraft] = useState(null);
-  const current = mesh?.dataReference?.[field] ??
-    (field === 'incline' && mesh ? 0 : '');
-  return (
-    <TextField
-      {...props}
-      label={field === 'size' ? 'Size (%)' : label}
-      disabled={disabled || !mesh?.dataReference}
-      size="small"
-      type="number"
-      inputProps={{
-        'aria-label': `Door ${label}`,
-        step: field === 'size' || field === 'incline' ? 1 : 'any',
-        min: field === 'size' ? 1 : undefined,
-        style: { textAlign: 'center' },
-      }}
-      value={draft ?? current ?? ''}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={(event) => {
-        setDraft(null);
-        const value = event.target.valueAsNumber;
-        if (!Number.isFinite(value) || value === current || !mesh || mesh.isDisposed()) return;
-        onSave(field, value);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.target.blur();
-        if (event.key === 'Escape') setDraft(null);
-      }}
-    />
-  );
-};
-
-export const DoorsDrawer = ({ selectedObject }) => {
+export function DoorsDrawer({ initialId }) {
   const { openAlert } = useAlertContext();
   const { selectedZone, Spire } = useMainContext();
-  const { setDoors } = useZoneContext();
-  const [selectedModel, setSelectedModel] = useState('');
-  const [doRandom, setDoRandom] = useState(false);
-  const [rotateClamp, setRotateClamp] = useState([0, 360]);
-  const [scaleClamp, setScaleClamp] = useState([1, 3]);
-  const [importOpen, setImportOpen] = useState(false);
-  const [, forceRender] = useState({});
-  const [objectMap, setObjectMap] = useState({});
-  const [availableModels, setAvailableModels] = useState([]);
-  const [availableModelsLoaded, setAvailableModelsLoaded] = useState(false);
-  const [selectedMesh, setSelectedMesh] = useState(selectedObject);
-  const [mutationPending, setMutationPending] = useState(false);
-  const editing = useRef(false);
-  const doorsRef = useRef([]);
-  const missingModelsRef = useRef([]);
-  const canTransformDoors = typeof getDoorController()?.editMesh === 'function';
-  const availableModelSet = useMemo(
-    () => new Set(availableModels.map((model) => model.toLowerCase())),
-    [availableModels]
-  );
+  const { doors, setDoors, trackEdit } = useZoneContext();
+  const { registerCloseGuard } = useOverlayContext();
+  const confirm = useConfirm();
+  const controller = gameController.ZoneController;
+  const node = controller.doorNode;
+  const edits = node && doorEdits(node);
+  const [selectedId, setSelectedId] = useState(initialId ?? edits?.selection ?? null);
+  const [model, setModel] = useState(null);
+  const [models, setModels] = useState([]);
+  const [status, setStatus] = useState('loading');
+  const [retry, setRetry] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [placing, setPlacing] = useState(false);
+  const cancelPlacement = useRef(null);
+  const loaded = useRef(null);
+  const api = useMemo(() => new Spire.SpireApiTypes.DoorApi(...Spire.SpireApi.cfg()), [Spire]);
+  const door = doors.find((row) => row.id === selectedId);
+  const draft = door && edits?.draft(door);
+  const mesh = door && node?.getChildren().find((child) => child.dataReference?.id === door.id);
+  const locked = busy || placing || status !== 'ready';
+  const modelIndex = models.indexOf(model);
+  const canAdd = nextDoorNumber(doors) !== null;
+  const unrendered = useMemo(() => {
+    if (!node || node.isDisposed() || status !== 'ready') {
+      return [];
+    }
+    const visible = new Set(node.getChildren().map((child) => child.dataReference?.id));
+    return doors.filter((row) => !visible.has(row.id));
+  }, [node, doors, status]);
+  const selectMarker = useCallback((row) => {
+    if (row && !locked) {
+      setSelectedId(row.id);
+    }
+  }, [locked]);
+  useLocationMarkers('door', unrendered, !mesh && status === 'ready' ? draft : null, selectMarker);
+
+  const load = useCallback(async (forceReload = false) => {
+    const result = await loadDoorsForZone({ Spire, selectedZone, gameController, forceReload });
+    if (result.cancelled || node !== controller.doorNode) {
+      return;
+    }
+    loaded.current = result;
+    setDoors([...result.doors]);
+    setStatus('ready');
+  }, [Spire, selectedZone, setDoors, node, controller]);
 
   useEffect(() => {
-    const controller = getDoorController();
+    let current = true;
+    setStatus('loading');
+    load().catch(() => {
+      if (current) {
+        setStatus('error');
+      }
+    });
+    loadDoorModelCatalog().then(({ objectMap, availableModels }) => {
+      if (!current) {
+        return;
+      }
+      setModels(availableModels.map((name) => {
+        const zone = objectMap?.[name.toUpperCase()];
+        return { name, label: zone ? `[${zone}] ${name}` : name };
+      }));
+    }).catch(() => {
+      if (current) {
+        openAlert('Could not load door models', 'warning');
+      }
+    });
     return () => {
-      if (editing.current) controller?.activeMeshEditCleanup?.(false);
-      editing.current = false;
+      current = false;
+      cancelPlacement.current?.();
     };
-  }, [selectedZone?.short_name, selectedZone?.version]);
+  }, [load, openAlert, retry]);
 
-  const createDoorApi = useCallback(() => {
-    if (!Spire) {
-      return null;
-    }
-    return new Spire.SpireApiTypes.DoorApi(...Spire.SpireApi.cfg());
-  }, [Spire]);
-
-  const refreshDoorStats = useCallback((doors = doorsRef.current) => {
-    const controller = getDoorController();
-    const renderableDoors = getRenderableDoors(doors);
-    return collectDoorLifecycleStats({
-      controller,
-      result: {
-        doors,
-        loadedMeshes  : controller?.doorNode?.getChildren?.().filter(
-          (node) => node?.dataReference
-        ).length ?? 0,
-        missingModels : missingModelsRef.current,
-        renderableDoors,
-      },
-      zoneKey: `${selectedZone?.short_name ?? ''}:${selectedZone?.version ?? 0}`,
-    });
-  }, [selectedZone?.short_name, selectedZone?.version]);
-
-  const loadDoors = useCallback(async (forceReload = false) => {
-    if (!Spire || !selectedZone?.short_name) {
-      doorsRef.current = [];
-      missingModelsRef.current = [];
-      setDoors([]);
-      return {
-        doors          : [],
-        invisibleDoors : [],
-        loadedMeshes   : 0,
-        missingModels  : [],
-        renderableDoors: [],
-      };
-    }
-
-    const result = await loadDoorsForZone({
-      Spire,
-      selectedZone,
-      availableModelSet: availableModelsLoaded ? availableModelSet : null,
-      forceReload,
-    });
-    if (result.cancelled) return result;
-    const doors = result.doors ?? [];
-    doorsRef.current = doors;
-    missingModelsRef.current = result.missingModels ?? [];
-    setDoors([...doors]);
-
-    return result;
-  }, [
-    Spire,
-    selectedZone,
-    availableModelSet,
-    availableModelsLoaded,
-    setDoors,
-  ]);
-
-  const persistDoor = useCallback(
-    (mesh = selectedMesh) => {
-      const doorNode = getDoorController()?.doorNode;
-      if (!mesh?.dataReference?.id || !selectedZone || !doorNode ||
-          mesh.isDisposed() || mesh.parent !== doorNode) {
-        return Promise.resolve(null);
-      }
-
-      const payload = stripDoorEditorFields(
-        toDoorPayload(mesh.dataReference, selectedZone, mesh)
-      );
-      latestSaveByMesh.set(mesh, payload);
-      const queued = waitForDoorSaves(doorNode)
-        .then(async () => {
-          const doorsApi = createDoorApi();
-          let response;
-          try {
-            response = await doorsApi.updateDoor({ id: payload.id, door: payload });
-          } catch (error) {
-            const saved = doorsRef.current.find((door) => door.id === payload.id);
-            if (saved && latestSaveByMesh.get(mesh) === payload && !mesh.isDisposed() &&
-                mesh.parent === getDoorController()?.doorNode) {
-              applyDoorPlacement(mesh, saved);
-              setDoors([...doorsRef.current]);
-              forceRender({});
-            }
-            throw error;
-          }
-          const data = Array.isArray(response?.data) ? response.data[0] : response?.data;
-          const updatedDoor = { ...payload, ...data };
-          if (mesh.isDisposed() || mesh.parent !== getDoorController()?.doorNode) {
-            return updatedDoor;
-          }
-          if (latestSaveByMesh.get(mesh) === payload) {
-            applyDoorPlacement(mesh, updatedDoor);
-            forceRender({});
-          }
-          // Keep the loader's shared result current when the drawer reopens.
-          const saved = doorsRef.current.find((door) => door.id === payload.id);
-          if (saved) Object.assign(saved, updatedDoor);
-          setDoors([...doorsRef.current]);
-          if (latestSaveByMesh.get(mesh) === payload) {
-            refreshDoorStats(doorsRef.current);
-          }
-          return updatedDoor;
-        });
-      savesByDoorNode.set(doorNode, queued);
-      return queued;
-    },
-    [
-      createDoorApi,
-      refreshDoorStats,
-      selectedMesh,
-      selectedZone,
-      setDoors,
-    ]
-  );
-
-  const editMesh = useCallback(async () => {
-    const controller = getDoorController();
-    if (typeof controller?.editMesh !== 'function' || !selectedMesh ||
-        mutationPending || editing.current || selectedMesh.isDisposed()) {
-      return;
-    }
-    editing.current = true;
-    setMutationPending(true);
-    // Clicking Move blurs a numeric field first. Finish that save (or its
-    // rollback) before the gizmo captures the transform for Escape.
-    await waitForDoorSaves(controller.doorNode);
-    if (!editing.current || !controller.scene || !controller.canvas ||
-        selectedMesh.isDisposed() || selectedMesh.parent !== controller.doorNode) {
-      editing.current = false;
-      setMutationPending(false);
-      return;
-    }
-    controller.editMesh(selectedMesh, (commit) => {
-      editing.current = false;
-      if (!commit) {
-        setMutationPending(false);
-        return;
-      }
-      persistDoor(selectedMesh)
-        .then(() => openAlert(`Updated ${selectedMesh.name}`))
-        .catch((e) => {
-          console.warn('Error updating door', e);
-          openAlert(`Error updating ${selectedMesh.name}`, 'warning');
-        })
-        .finally(() => setMutationPending(false));
-    });
-  }, [selectedMesh, persistDoor, openAlert, mutationPending]);
-
-  const deleteMesh = useCallback(async () => {
-    const mesh = selectedMesh;
-    if (!mesh || mutationPending || editing.current || mesh.isDisposed()) {
-      return;
-    }
-
-    const deleteLocal = () => {
-      const id = Number(mesh.dataReference?.id);
-      mesh.dispose();
-      if (Number.isFinite(id)) {
-        doorsRef.current = doorsRef.current.filter(
-          (door) => Number(door.id) !== id
-        );
-        setDoors(doorsRef.current);
-      }
-      setSelectedMesh(null);
-      refreshDoorStats(doorsRef.current);
-    };
-
-    if (!mesh.dataReference?.id || !Spire) {
-      deleteLocal();
-      return;
-    }
-
-    setMutationPending(true);
-    try {
-      await waitForDoorSaves(mesh.parent);
-      await createDoorApi().deleteDoor({ id: mesh.dataReference.id });
-      await loadDoors(true);
-      setSelectedMesh(null);
-      openAlert(`Deleted ${mesh.name}`);
-    } catch (e) {
-      console.warn('Error deleting door', e);
-      openAlert(`Error deleting ${mesh.name}`, 'warning');
-    } finally {
-      setMutationPending(false);
-    }
-  }, [
-    Spire,
-    createDoorApi,
-    loadDoors,
-    mutationPending,
-    openAlert,
-    refreshDoorStats,
-    selectedMesh,
-    setDoors,
-  ]);
+  useEffect(() => registerCloseGuard(() => !busy), [busy, registerCloseGuard]);
 
   useEffect(() => {
-    const clickCallback = (mesh) => {
-      if (editing.current) {
+    if (edits) {
+      edits.selection = selectedId;
+    }
+    controller.assignGlow(mesh);
+    return () => controller.unassignGlow(mesh);
+  }, [mesh, edits, selectedId, controller]);
+
+  const persist = (fields) => {
+    const result = edits.save(door, fields, async () => {
+      const { data } = await api.getDoor({ id: door.id });
+      const payload = mergeRecord(door, data, fields, ['id', 'zone', 'version', 'doorid', 'name', 'opentype']);
+      return api.updateDoor({ id: door.id, door: stripDoorEditorFields(payload) });
+    }, (current) => {
+      if (controller.doorNode !== node || node.isDisposed()) {
         return;
       }
-      const controller = getDoorController();
-      const objectContainer = controller?.doorNode ?? controller?.objectContainer;
-      if (objectContainer && mesh?.parent === objectContainer) {
-        setSelectedMesh(mesh);
+      if (mesh && !mesh.isDisposed()) {
+        applyDoorPlacement(mesh, current);
       }
-    };
-
-    const controller = getDoorController();
-    controller?.addClickCallback?.(clickCallback);
-    const keydown = (e) => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement ||
-        e.target?.isContentEditable
-      ) {
+      setDoors((rows) => [...rows]);
+    });
+    return trackEdit(result).catch((error) => {
+      if (error instanceof RecordConflict && controller.doorNode === node) {
+        setStatus('stale');
+      }
+      throw error;
+    }).finally(() => {
+      if (!loaded.current || controller.doorNode !== node) {
         return;
       }
-      if (e.key.toLowerCase() === 'r') {
-        editMesh();
+      collectDoorLifecycleStats({
+        controller,
+        result : { ...loaded.current, renderableDoors: getRenderableDoors(loaded.current.doors) },
+        zoneKey: `${selectedZone.short_name}:${selectedZone.version ?? 0}`,
+      });
+    });
+  };
+
+  // Reload the scene after a structural change. A failed refresh should never
+  // invite a second create or delete after the write already succeeded.
+  const mutate = (action, operation) => {
+    setBusy(true);
+    return trackEdit((async () => {
+      try {
+        await edits.flush();
+        const nextId = await operation();
+        setSelectedId(nextId);
+        try {
+          await load(true);
+        } catch {
+          setStatus('error');
+          openAlert('Door saved. Could not refresh the scene', 'warning');
+        }
+      } catch (error) {
+        if (error instanceof RecordConflict) {
+          setStatus('stale');
+        } else {
+          openAlert(`Could not ${action} door`, 'warning');
+        }
+      } finally {
+        setBusy(false);
       }
-      if (e.key === 'Delete') {
-        deleteMesh();
+    })());
+  };
+
+  const saveField = (field, value) => {
+    if (locked || !draft || value === draft[field]) {
+      return;
+    }
+    if (field === 'name' || (field === 'opentype' && isInvisibleDoor({ opentype: value }) !== isInvisibleDoor(draft))) {
+      return mutate('update', async () => {
+        await persist({ [field]: value });
+        return selectedId;
+      });
+    }
+    persist({ [field]: value }).catch(() => openAlert('Error saving door edits', 'warning'));
+  };
+
+  const transform = async () => {
+    if (locked || !draft || controller.pickingRaycast) {
+      return;
+    }
+    setPlacing(true);
+    if (!mesh) {
+      controller.pickRaycastForLoc((point) => {
+        cancelPlacement.current = null;
+        setPlacing(false);
+        if (point) {
+          persist({ pos_x: point.z, pos_y: point.x, pos_z: point.y })
+            .catch(() => openAlert('Error saving door edits', 'warning'));
+        }
+      });
+      const finish = controller.activeRaycastCleanup;
+      cancelPlacement.current = () => finish?.(null);
+      return;
+    }
+    // A click can blur a field first. Capture the transform after its save.
+    let cancelled = false;
+    cancelPlacement.current = () => {
+      cancelled = true;
+    };
+    await edits.flush();
+    if (cancelled || mesh.isDisposed() || mesh.parent !== controller.doorNode) {
+      setPlacing(false);
+      return;
+    }
+    controller.editMesh(mesh, (commit) => {
+      cancelPlacement.current = null;
+      setPlacing(false);
+      if (!commit) {
+        return;
+      }
+      const { pos_x, pos_y, pos_z, heading, size } = toDoorPayload(mesh.dataReference, selectedZone, mesh);
+      persist({ pos_x, pos_y, pos_z, heading, size: Math.min(size, 65535) })
+        .catch(() => openAlert('Error saving door edits', 'warning'));
+    });
+    const finish = controller.activeMeshEditCleanup;
+    cancelPlacement.current = () => finish?.(false);
+  };
+
+  const remove = async () => {
+    if (locked || !door) {
+      return;
+    }
+    try {
+      await confirm({ title: 'Delete Door', description: `Delete ${doorLabel(door)}?` });
+    } catch {
+      return;
+    }
+    mutate('delete', async () => {
+      const { data } = await api.getDoor({ id: door.id });
+      requireUnchanged(stripDoorEditorFields(door), data);
+      await api.deleteDoor({ id: door.id });
+      openAlert(`Deleted ${door.name}`);
+      return null;
+    });
+  };
+
+  const add = () => {
+    if (!model || locked || controller.pickingRaycast) {
+      return;
+    }
+    setPlacing(true);
+    controller.pickRaycastForLoc((point) => {
+      cancelPlacement.current = null;
+      setPlacing(false);
+      if (!point) {
+        return;
+      }
+      return mutate('create', async () => {
+        const latest = await fetchDoorsForZone(Spire, selectedZone);
+        const { data } = await api.createDoor({ door: newDoor(selectedZone, model.name, latest, point) });
+        const created = Array.isArray(data) ? data[0] : data;
+        openAlert(`Created ${model.name}`);
+        return created.id;
+      });
+    });
+    const finish = controller.activeRaycastCleanup;
+    cancelPlacement.current = () => finish?.(null);
+  };
+
+  useEffect(() => {
+    if (locked) {
+      return;
+    }
+    const click = (picked) => {
+      if (picked?.parent === node && picked.dataReference?.id && !document.querySelector('[role="dialog"]')) {
+        setSelectedId(picked.dataReference.id);
       }
     };
-
+    const keydown = (event) => {
+      if (!door || controller.pickingRaycast || !canUseSceneShortcut(event)) {
+        return;
+      }
+      if (event.key.toLowerCase() === 'r') {
+        transform();
+      }
+      if (event.key === 'Delete') {
+        remove();
+      }
+    };
+    controller.addClickCallback(click);
     document.addEventListener('keydown', keydown);
     return () => {
+      controller.removeClickCallback(click);
       document.removeEventListener('keydown', keydown);
-      controller?.removeClickCallback?.(clickCallback);
-      controller?.unassignGlow?.(selectedMesh);
     };
-  }, [editMesh, selectedMesh, deleteMesh]);
+  });
 
-  useEffect(() => {
-    if (!Spire || !selectedZone?.short_name) {
-      return;
-    }
-    let current = true;
-    (async () => {
-      try {
-        const result = await loadDoors();
-        if (!current || result.cancelled) {
-          return;
-        }
-        doorsRef.current = result.doors ?? [];
-      } catch (e) {
-        console.warn('Error loading doors', e);
-        openAlert('Error updating zone', 'warning');
-      }
-    })();
+  const teleport = () => {
+    const { pos_x: z, pos_y: x, pos_z: y } = draft;
+    gameController.CameraController.goTo(
+      new BABYLON.Vector3(x + 8, y + 6, z + 8), new BABYLON.Vector3(x, y + 2, z), 350
+    );
+  };
 
-    return () => {
-      current = false;
-    };
-  }, [Spire, selectedZone?.short_name, selectedZone?.version, openAlert, loadDoors]);
-
-  useEffect(() => {
-    const controller = getDoorController();
-    controller?.assignGlow?.(selectedMesh);
-
-    return () => controller?.unassignGlow?.(selectedMesh);
-  }, [selectedMesh]);
-
-  useEffect(() => {
-    let current = true;
-    loadDoorModelCatalog()
-      .then(({ objectMap, availableModels }) => {
-        if (!current) {
-          return;
-        }
-        setObjectMap(objectMap || {});
-        setAvailableModels(availableModels);
-        setAvailableModelsLoaded(true);
-      })
-      .catch((error) => {
-        console.warn('Error loading door model catalog', error);
-        if (current) {
-          setAvailableModelsLoaded(true);
-          openAlert('Error loading door model catalog', 'warning');
-        }
-      });
-    return () => {
-      current = false;
-    };
-  }, [openAlert]);
-
-  const stamp = useCallback(() => {
-    if (!selectedModel || mutationPending) {
-      return;
-    }
-    const commitDoor = async (loc, mesh = null) => {
-      if (!loc) {
-        return;
-      }
-      const { x, y, z } = loc;
-      const rotationY = doRandom
-        ? getRandomNumber(rotateClamp[0], rotateClamp[1])
-        : Tools.ToDegrees(mesh?.rotation?.y ?? 0);
-      const scale = doRandom
-        ? getRandomNumber(scaleClamp[0], scaleClamp[1])
-        : mesh?.scaling?.y ?? 1;
-      const nextDoorId =
-        Math.max(0, ...doorsRef.current.map((door) => door.doorid ?? 0)) + 1;
-      const draftDoor = toDoorPlacement({
-        buffer                : 0,
-        client_version_mask   : 0xffffffff,
-        close_timer_ms        : 0,
-        content_flags         : null,
-        content_flags_disabled: null,
-        dest_heading          : 0,
-        dest_instance         : 0,
-        dest_x                : 0,
-        dest_y                : 0,
-        dest_z                : 0,
-        dest_zone             : null,
-        disable_timer         : 0,
-        door_param            : 0,
-        doorid                : nextDoorId,
-        doorisopen            : 0,
-        dz_switch_id          : 0,
-        guild                 : 0,
-        heading               : degreesToEqHeading(rotationY),
-        incline               : 0,
-        invert_state          : 0,
-        is_ldon_door          : 0,
-        keyitem               : 0,
-        lockpick              : 0,
-        max_expansion         : -1,
-        min_expansion         : -1,
-        name                  : selectedModel,
-        nokeyring             : 0,
-        opentype              : 0,
-        pos_x                 : z,
-        pos_y                 : x,
-        pos_z                 : y,
-        size                  : Math.max(1, Math.round(scale * 100)),
-        triggerdoor           : 0,
-        triggertype           : 0,
-        version               : selectedZone?.version ?? 0,
-        zone                  : selectedZone?.short_name,
-      });
-
-      const payload = stripDoorEditorFields(
-        toDoorPayload(draftDoor, selectedZone)
-      );
-
-      setMutationPending(true);
-      try {
-        await waitForDoorSaves(controller.doorNode);
-        const response = await createDoorApi().createDoor({ door: payload });
-        const createdDoor = Array.isArray(response?.data)
-          ? response.data[0]
-          : response?.data;
-        await loadDoors(true);
-        const createdMesh = getDoorController()?.doorNode?.getChildren?.().find(
-          (candidate) =>
-            Number(candidate?.dataReference?.id) === Number(createdDoor?.id)
-        );
-        setSelectedMesh(createdMesh ?? null);
-        openAlert(`Created ${createdDoor?.name ?? selectedModel}`);
-      } catch (e) {
-        console.warn('Error creating door', e);
-        openAlert(`Error creating ${selectedModel}`, 'warning');
-      } finally {
-        setMutationPending(false);
-      }
-    };
-
-    const controller = getDoorController();
-    if (typeof controller?.pickRaycastForLoc !== 'function') {
-      return;
-    }
-    controller.pickRaycastForLoc(commitDoor);
-  }, [
-    createDoorApi,
-    doRandom,
-    loadDoors,
-    mutationPending,
-    openAlert,
-    rotateClamp,
-    scaleClamp,
-    selectedModel,
-    selectedZone,
-  ]);
-
-  const modelOptions = useMemo(
-    () =>
-      availableModels.map((model, idx) => ({
-        id   : idx,
-        key  : model,
-        label: objectMap[model.toUpperCase()]
-          ? `[${objectMap[model.toUpperCase()]}] ${model}`
-          : model,
-        model,
-      })),
-    [availableModels, objectMap]
+  const toggle = (key, label) => (
+    <FormControlLabel label={label} control={<Checkbox size="small" disabled={locked} checked={!!draft[key]}
+      onChange={(_, checked) => saveField(key, Number(checked))} />} />
   );
-  const optionIdx = modelOptions.findIndex((option) => option.model === selectedModel);
-
-  const saveFieldEdit = useCallback((field, value) => {
-    if (editing.current || mutationPending) return;
-    const door = { ...selectedMesh.dataReference, [field]: value };
-    if (field === 'size') door.size = Math.max(1, Math.min(65535, Math.round(value)));
-    if (field === 'incline') door.incline = Math.round(value);
-    applyDoorPlacement(selectedMesh, door);
-    forceRender({});
-    persistDoor().catch((e) => {
-      console.warn('Error saving door edits', e);
-      openAlert('Error saving door edits', 'warning');
-    });
-  }, [persistDoor, openAlert, selectedMesh, mutationPending]);
-
+  const numeric = (key, label, props = {}) => (
+    <NumericField key={key} fullWidth disabled={locked}
+      label={key === 'size' ? 'Size (%)' : label} ariaLabel={`Door ${label}`}
+      value={draft?.[key] ?? 0} onCommit={(value) => saveField(key, value)} {...props} />
+  );
+  if (status === 'stale') {
+    return <Alert severity="warning" action={<Button onClick={() => {
+      setStatus('loading');
+      edits.flush().then(() => load(true)).catch(() => setStatus('error'));
+    }}>Reload</Button>}>Door changed on the server</Alert>;
+  }
+  if (status === 'error') {
+    return <Alert severity="error" action={<Button onClick={() => setRetry((n) => n + 1)}>Retry</Button>}>
+      Could not load doors
+    </Alert>;
+  }
   return (
-    <Stack direction="column" sx={{ height: '90%' }}>
-      <Divider sx={{ margin: '5px' }} />
-      <Box sx={{ padding: '10px' }}>
-        <Stack direction="column" sx={{ marginBottom: '5px' }}>
-          <Typography
-            sx={{
-              fontSize   : '17px',
-              marginTop  : '5px',
-              paddingLeft: '5px',
-            }}
-          >
-            Selected Door [{selectedMesh?.name ?? 'None'}]
-          </Typography>
-          <>
-            <Button
-              fullWidth
-              variant={'outlined'}
-              sx={{ margin: '5px auto' }}
-              disabled={!selectedMesh || !canTransformDoors || mutationPending}
-              onClick={editMesh}
-            >
-              <Typography
-                variant="h6"
-                sx={{
-                  textAlign : 'center',
-                  userSelect: 'none',
-                  fontSize  : '17px',
-                  color     : selectedMesh ? 'text.primary' : 'text.secondary',
-                }}
-              >
-                Move/Rotate/Scale [R]
-              </Typography>
+    <Stack spacing={1.5}>
+      <Autocomplete
+        size="small" disabled={locked} options={doors} value={door ?? null}
+        getOptionLabel={doorLabel} filterOptions={filterOptions}
+        isOptionEqualToValue={(option, value) => option.id === value.id}
+        onChange={(_, row) => setSelectedId(row?.id ?? null)}
+        renderInput={(params) => <TextField {...params} label={`Placed Doors (${doors.length})`} />}
+      />
+      {draft && (
+        <Stack key={draft.id} spacing={1.5}>
+          <Stack direction="row" spacing={1}>
+            <Button variant="outlined" disabled={locked} onClick={transform}>
+              {mesh ? 'Move/Rotate/Scale [R]' : 'Move [R]'}
             </Button>
-            <Button
-              fullWidth
-              variant={'outlined'}
-              sx={{ margin: '5px auto' }}
-              disabled={!selectedMesh || mutationPending}
-              onClick={deleteMesh}
-            >
-              <Typography
-                variant="h6"
-                sx={{
-                  textAlign : 'center',
-                  userSelect: 'none',
-                  fontSize  : '17px',
-                  color     : selectedMesh ? 'text.primary' : 'text.secondary',
-                }}
-              >
-                Remove Door [Delete]
-              </Typography>
-            </Button>
-            <Stack direction="row" mt={2} gap={1} key={selectedMesh?.uniqueId}>
-              {['x', 'y', 'z'].map((axis) => (
-                <DoorField
-                  key={axis}
-                  field={`pos_${axis}`}
-                  label={axis.toUpperCase()}
-                  mesh={selectedMesh}
-                  disabled={mutationPending}
-                  onSave={saveFieldEdit}
-                />
-              ))}
-            </Stack>
-            <Stack direction="row" sx={{ marginTop: '8px', gap: '8px' }}>
-              {['heading', 'incline', 'size'].map((field) => (
-                <DoorField
-                  key={`${selectedMesh?.uniqueId}-${field}`}
-                  fullWidth
-                  field={field}
-                  label={field[0].toUpperCase() + field.slice(1)}
-                  mesh={selectedMesh}
-                  disabled={mutationPending}
-                  onSave={saveFieldEdit}
-                />
-              ))}
-            </Stack>
-          </>
-        </Stack>
-      </Box>
-      <Divider sx={{ margin: '5px' }} />
-
-      <Box sx={{ padding: '10px' }}>
-        <Stack direction="row" sx={{ marginBottom: '5px' }}>
-          <Typography
-            sx={{
-              fontSize   : '17px',
-              marginTop  : '15px',
-              paddingLeft: '5px',
-            }}
-          >
-            Placable Doors
-          </Typography>
-          <Stack
-            direction="row"
-            sx={{ position: 'absolute', right: '20px', marginTop: '7px' }}
-          >
-            <IconButton
-              disabled={optionIdx < 1}
-              onClick={() => {
-                if (optionIdx >= 1) {
-                  setSelectedModel(modelOptions[optionIdx - 1].model);
-                }
-              }}
-            >
-              <ArrowBackIcon />
-            </IconButton>
-            <IconButton
-              disabled={optionIdx === -1 || optionIdx >= modelOptions.length - 1}
-              onClick={() => {
-                if (optionIdx >= 0 && optionIdx < modelOptions.length - 1) {
-                  setSelectedModel(modelOptions[optionIdx + 1].model);
-                }
-              }}
-            >
-              <ArrowForwardIcon />
-            </IconButton>
+            <Button disabled={locked} onClick={teleport}>Teleport</Button>
           </Stack>
+          <Stack direction="row" spacing={1}>
+            {numeric('pos_x', 'X')}{numeric('pos_y', 'Y')}{numeric('pos_z', 'Z')}
+          </Stack>
+          <Stack direction="row" spacing={1}>
+            {numeric('heading', 'Heading')}
+            {numeric('incline', 'Incline', { step: 1 })}
+            {numeric('size', 'Size', { min: 1, max: 65535, step: 1 })}
+          </Stack>
+          <details>
+            <summary>Behavior</summary>
+            <Stack spacing={1.5} sx={{ pt: 1.5 }}>
+              <Stack direction="row" spacing={1}>
+                {numeric('opentype', 'Open Type', { min: 0, max: 255, step: 1 })}
+                {numeric('close_timer_ms', 'Close (ms)', { min: 0, max: 65535, step: 1 })}
+              </Stack>
+              <Stack direction="row" spacing={1}>
+                {numeric('keyitem', 'Key Item ID', { min: 0, step: 1 })}
+                {numeric('lockpick', 'Lockpick', { min: 0, max: 32767, step: 1 })}
+              </Stack>
+              <Stack direction="row" spacing={1}>
+                {numeric('triggerdoor', 'Trigger Door', { min: 0, max: 255, step: 1 })}
+                {numeric('triggertype', 'Trigger Type', { min: 0, max: 255, step: 1 })}
+              </Stack>
+              <TextField key={draft.dest_zone ?? ''} label="Destination Zone" size="small" disabled={locked}
+                defaultValue={draft.dest_zone ?? ''}
+                onBlur={({ target }) => {
+                  const value = target.value.trim();
+                  if (value !== (draft.dest_zone ?? '')) {
+                    saveField('dest_zone', value || null);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.target.blur();
+                  }
+                  if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    event.target.value = draft.dest_zone ?? '';
+                  }
+                }} />
+              <Stack direction="row" spacing={1}>
+                {numeric('dest_x', 'Dest X')}{numeric('dest_y', 'Dest Y')}{numeric('dest_z', 'Dest Z')}
+              </Stack>
+              <Stack direction="row" spacing={1}>
+                {numeric('dest_heading', 'Dest Facing')}
+                {numeric('dest_instance', 'Instance', { min: 0, step: 1 })}
+              </Stack>
+            </Stack>
+          </details>
+          <details>
+            <summary>Door Options</summary>
+            <Stack spacing={1.5} sx={{ pt: 1.5 }}>
+              <Stack direction="row" spacing={1}>
+                {numeric('guild', 'Guild ID', { min: 0, max: 32767, step: 1 })}
+                {numeric('dz_switch_id', 'DZ Switch ID', { min: 0, step: 1 })}
+              </Stack>
+              <Stack direction="row" spacing={1}>
+                {numeric('door_param', 'Parameter', { step: 1 })}
+                {numeric('buffer', 'Buffer')}
+              </Stack>
+              {numeric('client_version_mask', 'Client Version Mask', { min: 0, max: 4294967295, step: 1 })}
+              <Stack direction="row" spacing={1}>
+                {numeric('min_expansion', 'Min Expansion', { min: -1, max: 127, step: 1 })}
+                {numeric('max_expansion', 'Max Expansion', { min: -1, max: 127, step: 1 })}
+              </Stack>
+              {toggle('disable_timer', 'Disable Timer')}
+              {toggle('nokeyring', 'No Key Ring')}
+              {toggle('invert_state', 'Invert State')}
+              {toggle('doorisopen', 'Start Open')}
+              {toggle('is_ldon_door', 'LDoN Door')}
+            </Stack>
+          </details>
+          <Button color="error" disabled={locked} onClick={remove}>Remove Door [Delete]</Button>
         </Stack>
-
-        <FormControl fullWidth>
-          <Autocomplete
-            value={
-              modelOptions.find((option) => option.model === selectedModel) ?? null
-            }
-            size="small"
-            sx={{ margin: '5px 0' }}
-            slotProps={{
-              popper: {
-                sx: { zIndex: 200100 },
-              },
-            }}
-            isOptionEqualToValue={(option, value) => option.key === value?.key}
-            onChange={async (e, values) => {
-              setSelectedModel(values?.model ?? '');
-            }}
-            renderOption={(props, option) => {
-              return (
-                <li {...props} key={option.key}>
-                  {option.label}
-                </li>
-              );
-            }}
-            options={modelOptions}
-            renderInput={(params) => (
-              <TextField
-                onKeyDown={(e) => e.stopPropagation()}
-                {...params}
-                label="Select Door"
-              />
-            )}
-          />
-        </FormControl>
-        <Button
-          fullWidth
-          variant={'outlined'}
-          sx={{ margin: '5px auto' }}
-          disabled={!selectedModel || mutationPending}
-          onClick={stamp}
-        >
-          <Typography
-            variant="h6"
-            sx={{
-              textAlign : 'center',
-              userSelect: 'none',
-              fontSize  : '17px',
-              color     : selectedModel ? 'text.primary' : 'text.secondary',
-            }}
-          >
-            Add Door [{selectedModel || 'None'}]
-          </Typography>
+      )}
+      <Divider />
+      <Stack direction="row" alignItems="center">
+        <IconButton aria-label="Previous door model" disabled={locked || modelIndex < 1}
+          onClick={() => setModel(models[modelIndex - 1])}><ArrowBackIcon /></IconButton>
+        <Autocomplete
+          size="small" fullWidth value={model} disabled={locked} options={models}
+          filterOptions={filterOptions} isOptionEqualToValue={(option, value) => option.name === value.name}
+          onChange={(_, value) => setModel(value)}
+          renderInput={(params) => <TextField {...params} label="Select Door" />}
+        />
+        <IconButton aria-label="Next door model" disabled={locked || modelIndex >= models.length - 1}
+          onClick={() => setModel(models[modelIndex + 1])}><ArrowForwardIcon /></IconButton>
+      </Stack>
+      {draft && model && model.name.toLowerCase() !== draft.name.toLowerCase() && (
+        <Button variant="outlined" disabled={locked} onClick={() => saveField('name', model.name)}>
+          Replace Model
         </Button>
-
-        <Divider sx={{ margin: '5px' }} />
-      </Box>
+      )}
+      {!canAdd && <Alert severity="warning">No free door numbers</Alert>}
+      <Button variant="outlined" disabled={!model || locked || !canAdd} onClick={add}>
+        {model ? `Add Door [${model.name}]` : 'Add Door'}
+      </Button>
     </Stack>
   );
-};
+}

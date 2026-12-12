@@ -1,899 +1,273 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { spawnWeightLabel } from '../../../../viewer/helpers/spawnPlacement';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  FormControl,
-  IconButton,
-  InputLabel,
-  MenuItem,
-  TextField,
-  Select,
-  Stack,
-  Typography,
-  Tooltip,
+  Box, Button, Divider, IconButton, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
-import AddCircleIcon from '@mui/icons-material/AddCircle';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import CloseIcon from '@mui/icons-material/Close';
 import DeleteIcon from '@mui/icons-material/Delete';
-import classNames from 'classnames';
+import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useConfirm } from 'material-ui-confirm';
-
 import { AddEditSpawnDialog } from './add-edit-spawn-dialog';
+import { SpawnGrid } from './spawn-grid';
+import { deleteSpawn } from './spawn-edits';
+import { RecordConflict } from '../../record-edit';
+import { SpawnPropertiesDialog } from './spawn-properties-dialog';
+import { NumericField } from '../../numeric-field';
+import { canUseSceneShortcut } from '../../../../viewer/common/shortcuts';
+import { useOverlayContext } from '../../provider';
 import { useAlertContext } from '../../../../context/alerts';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { gameController } from '../../../../viewer/controllers/GameController';
-
 import './spawn-nav.scss';
 
-function SpawnNavBar() {
-  const [selectedSpawn, setSelectedSpawn] = useState(null);
-  const [initialSpawn, setInitialSpawn] = useState(null);
-  const [gridUpdater, setGridUpdater] = useState(0);
-  const [grid, setGrid] = useState(null);
-  const [, forceRender] = useState({});
+const emptyEntries = [];
+
+export default function SpawnNavBar({ loadingRecords }) {
+  const [selectedId, setSelectedId] = useState(null);
+  const [index, setIndex] = useState(0);
+  const [npcId, setNpcId] = useState(null);
+  const [editor, setEditor] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const cancelPick = useRef(null);
   const { openAlert } = useAlertContext();
   const { selectedZone, Spire, setRightDrawerOpen } = useMainContext();
-  const { loadCallback } = useZoneContext();
-  const [open, setOpen] = useState(false);
-  const [selectedIdx, setSelectedIdx] = useState(0);
-  const [gridLoading, setGridLoading] = useState(false);
-  const [selectedGridIdx, setSelectedGridIdx] = useState(0);
-  const [addEditDialogOpen, setAddEditDialogOpen] = useState(false);
-  const selectionRunRef = useRef(0);
-  const spawnSaveTimerRef = useRef(null);
-  const spawnSaveQueueRef = useRef(Promise.resolve());
-  const spawnSaveSequenceRef = useRef(0);
-  const gridSaveQueueRef = useRef(Promise.resolve());
+  const { dialogState, closeDialogs } = useOverlayContext();
+  const { spawns, loadCallback, changeSpawn, flushSpawn, trackEdit, revision } = useZoneContext();
+  const spawn = spawns.find((s) => s.id === selectedId);
+  const entries = spawn?.spawnentries ?? emptyEntries;
+  const npc = entries.find((entry) => entry.npc_id === npcId) ?? entries[0];
   const confirm = useConfirm();
+  const controller = gameController.SpawnController;
 
-  const pickRaycast = useCallback(() => {
-    gameController.ZoneController.pickRaycastForLoc((loc) => {
-      if (!loc) {
-        return;
-      }
-      setSelectedSpawn((s) => ({ ...s, x: loc.z, y: loc.x, z: loc.y }));
-    });
-  }, []);
+  const close = useCallback(() => {
+    cancelPick.current?.(null);
+    setSelectedId(null);
+    setEditor(null);
+    controller.clearSpawnSelection();
+  }, [controller]);
+
+  const hasSpawn = Boolean(spawn);
+  useEffect(() => {
+    setRightDrawerOpen(hasSpawn);
+    return () => setRightDrawerOpen(false);
+  }, [hasSpawn, setRightDrawerOpen]);
 
   useEffect(() => {
-    if (!open) {
-      selectionRunRef.current += 1;
-      gameController.SpawnController.clearSpawnSelection();
+    if (spawn && controller.selectedSpawnId === spawn.id && !controller.spawns[spawn.id]) {
+      controller.showTargetRing(spawn);
     }
-    setRightDrawerOpen(open);
-  }, [open, setRightDrawerOpen]);
+  }, [controller, spawn]);
 
   useEffect(() => {
-    if (
-      !selectedSpawn ||
-      !initialSpawn ||
-      selectedSpawn.id !== initialSpawn.id ||
-      !Spire
-    ) {
-      spawnSaveSequenceRef.current += 1;
+    if (selectedId === null) {
       return;
     }
-
-    // Keep the in-scene model synchronized even when the user restores the
-    // last persisted coordinates and no API request is needed.
-    gameController.SpawnController.moveSpawn(selectedSpawn);
-
-    if (
-      initialSpawn.x === selectedSpawn.x &&
-      initialSpawn.y === selectedSpawn.y &&
-      initialSpawn.z === selectedSpawn.z
-    ) {
-      return;
-    }
-
-    const updatedSpawn = { ...selectedSpawn };
-    const saveSequence = ++spawnSaveSequenceRef.current;
-    window.clearTimeout(spawnSaveTimerRef.current);
-    spawnSaveTimerRef.current = window.setTimeout(() => {
-      spawnSaveTimerRef.current = null;
-      const queuedSave = spawnSaveQueueRef.current
-        .catch(() => {})
-        .then(async () => {
-          if (saveSequence !== spawnSaveSequenceRef.current) {
-            return;
-          }
-          const spawn2Api = new Spire.SpireApiTypes.Spawn2Api(
-            ...Spire.SpireApi.cfg()
-          );
-          await spawn2Api.updateSpawn2({
-            id    : updatedSpawn.id,
-            spawn2: updatedSpawn,
-          });
-          if (saveSequence !== spawnSaveSequenceRef.current) {
-            return;
-          }
-          setInitialSpawn((current) =>
-            current?.id === updatedSpawn.id
-              ? {
-                ...current,
-                x: updatedSpawn.x,
-                y: updatedSpawn.y,
-                z: updatedSpawn.z,
-              }
-              : current
-          );
-          await loadCallback({ type: 'moveSpawn', spawn: updatedSpawn });
-          openAlert(`Updated ${updatedSpawn.name}`);
-        });
-      spawnSaveQueueRef.current = queuedSave.catch(() => {
-        if (saveSequence === spawnSaveSequenceRef.current) {
-          openAlert(`Failed to update ${updatedSpawn.name}`, 'warning');
-        }
-      });
-    }, 350);
-
     return () => {
-      window.clearTimeout(spawnSaveTimerRef.current);
-      spawnSaveTimerRef.current = null;
+      void flushSpawn(selectedId);
     };
-  }, [   // eslint-disable-line
-    selectedSpawn?.id,
-    selectedSpawn?.x,
-    selectedSpawn?.y,
-    selectedSpawn?.z,
-    Spire,
-    initialSpawn?.id,
-    initialSpawn?.x,
-    initialSpawn?.y,
-    initialSpawn?.z,
-    loadCallback,
-    openAlert,
-  ]);
+  }, [selectedId, flushSpawn]);
 
   useEffect(() => {
-    setOpen(false);
+    if (loadingRecords || dialogState.doors || dialogState.items || dialogState.locations) {
+      close();
+    }
+  }, [loadingRecords, dialogState.doors, dialogState.items, dialogState.locations, close]);
+
+  useEffect(() => {
     if (!selectedZone) {
       return;
     }
-    const clickCallback = async (spawn) => {
-      console.log('Spawn', spawn);
-      if (spawn.gridIdx !== undefined) {
-        setSelectedGridIdx(spawn.gridIdx);
+    const select = async (row) => {
+      if (Number.isInteger(row.gridIdx)) {
+        setIndex(row.gridIdx);
         return;
       }
-
-      const selectionRun = selectionRunRef.current + 1;
-      selectionRunRef.current = selectionRun;
-      spawnSaveSequenceRef.current += 1;
-      window.clearTimeout(spawnSaveTimerRef.current);
-      gameController.SpawnController.npcLight(spawn);
-      const s = JSON.parse(JSON.stringify(spawn));
-      if (!s.pathgrid) {
-        s.grid = [];
+      if (!await closeDialogs()) {
+        return false;
       }
-      const gridApi = new Spire.SpireApiTypes.GridEntryApi(
-        ...Spire?.SpireApi.cfg()
-      );
-      const builder = new Spire.SpireQueryBuilder();
-      if (s.pathgrid) {
-        builder.where('gridid', '=', s.pathgrid);
-        builder.where('zoneid', '=', selectedZone.zoneidnumber);
-      }
-
-      if (s.pathgrid) {
-        const gridApi = new Spire.SpireApiTypes.GridApi(
-          ...Spire?.SpireApi.cfg()
-        );
-        const entry = await gridApi.getGrid({ id: s.pathgrid });
-        if (selectionRun !== selectionRunRef.current) {
-          return;
-        }
-        setGrid(entry.data);
-      } else {
-        setGrid(null);
-      }
-
-      // const spawnGroupApi = new SpawngroupApi(...Spire?.SpireApi.cfg());
-      // spawnGroupApi.getSpawngroup({ id: s.spawngroup_id }).then(r => setSpawnGroup(r.data)).catch(() => {});
-      setSelectedSpawn(s);
-      setInitialSpawn(s);
-      setAddEditDialogOpen(false);
-      setSelectedIdx(0);
-      setSelectedGridIdx(0);
-      setOpen(true);
-
-      if (!s.pathgrid) {
-        return;
-      }
-
-      const gridEntries = await gridApi.listGridEntries(builder.get());
-      if (selectionRun !== selectionRunRef.current) {
-        return;
-      }
-      const gridData = gridEntries.data ?? [];
-      setSelectedSpawn((current) =>
-        current?.id === s.id ? { ...current, grid: gridData } : current
-      );
+      setSelectedId(row.id);
+      setEditor(null);
+      setNpcId(controller.spawns[row.id]?.spawnEntry?.npcTypeId ?? null);
+      setIndex(0);
     };
-
-    const keyHandle = (e) => {
-      if (e.key === 'Escape') {
-        gameController.SpawnController.npcLight(null);
-        setOpen(false);
-      }
-      if (e.key.toLowerCase() === 'r') {
-        pickRaycast();
-      }
-    };
-    gameController.SpawnController.addClickCallback(clickCallback);
-    window.addEventListener('keydown', keyHandle);
+    controller.addClickCallback(select);
     return () => {
-      gameController.SpawnController.removeClickCallback(clickCallback);
-      window.removeEventListener('keydown', keyHandle);
+      controller.removeClickCallback(select);
+      close();
     };
-  }, [selectedZone, pickRaycast, Spire]);
+  }, [selectedZone, controller, closeDialogs, close]);
 
-  const spawnSubtext = useMemo(() => {
-    if (!selectedSpawn) {
-      return '';
-    }
-    if (!selectedSpawn.spawnentries?.length) {
-      return 'No associated NPCS';
-    }
-    return `${selectedSpawn.spawnentries[0].npc_type?.name} and ${
-      selectedSpawn.spawnentries?.length - 1
-    } more`;
-  }, [selectedSpawn]);
-
-  const spawnEntries = useMemo(
-    () => selectedSpawn?.spawnentries ?? [],
-    [selectedSpawn?.spawnentries]
-  );
-  const doDelete = () => {
-    confirm({
-      description: 'Are you sure you want to delete this spawn?',
-      title      : 'Delete Spawn',
-    })
-      .then(() => {
-        const spawn2Api = new Spire.SpireApiTypes.Spawn2Api(
-          ...Spire?.SpireApi.cfg()
-        );
-        spawn2Api
-          .deleteSpawn2({ id: selectedSpawn?.id })
-          .then(() => {
-            openAlert(`Deleted ${selectedSpawn.name}`);
-            setOpen(false);
-            loadCallback({ type: 'deleteSpawn', spawn: selectedSpawn });
-          })
-          .catch(() => {
-            openAlert(`Error deleting ${selectedSpawn.name}`, 'warning');
-          });
-      })
-      .catch(() => {});
-  };
-  const selectedGridEntry = useMemo(
-    () => selectedSpawn?.grid?.[selectedGridIdx],
-    [selectedSpawn?.grid, selectedGridIdx]
-  );
-  const createGridEntry = useCallback(async () => {
-    let updateSpawn = false;
-    if (!selectedSpawn.pathgrid) {
-      const gridApi = new Spire.SpireApiTypes.GridApi(
-        ...Spire?.SpireApi.cfg()
-      );
-      const freeIdRes = await Spire?.SpireApi.v1().get(
-        'query/free-id-ranges/grid/id'
-      );
-      const freeId = +freeIdRes.data.data[0].start_id;
-      const newEntry = await gridApi.createGrid({
-        grid: {
-          zoneid: selectedZone.zoneidnumber,
-          id    : freeId,
-        },
-      });
-      selectedSpawn.pathgrid = newEntry.data.id;
-      const spawn2Api = new Spire.SpireApiTypes.Spawn2Api(
-        ...Spire?.SpireApi.cfg()
-      );
-      await spawn2Api.updateSpawn2({
-        spawn2: selectedSpawn,
-        id    : selectedSpawn.id,
-      });
-      selectedSpawn.grid = [];
-      updateSpawn = true;
-      setGrid(newEntry.data);
-    }
-    let existingLast = {
-      number : 0,
-      heading: -1,
-      pause  : 0,
-      x      : selectedSpawn.x,
-      y      : selectedSpawn.y,
-      z      : selectedSpawn.z,
-    };
-    if (
-      Array.isArray(selectedSpawn?.grid) &&
-      selectedSpawn.grid[selectedSpawn.grid.length - 1]
-    ) {
-      existingLast = selectedSpawn.grid[selectedSpawn.grid.length - 1];
-    }
-    const gridApi = new Spire.SpireApiTypes.GridEntryApi(
-      ...Spire?.SpireApi.cfg()
-    );
-    const newEntry = await gridApi.createGridEntry({
-      gridEntry: {
-        ...existingLast,
-        zoneid: selectedZone.zoneidnumber,
-        gridid: selectedSpawn.pathgrid,
-        number: selectedSpawn.grid.length + 1,
-        x     : existingLast.x + (updateSpawn ? 0 : 15),
-      },
-    });
-    selectedSpawn.grid?.push?.(newEntry.data);
-    setSelectedGridIdx(selectedSpawn.grid.length - 1);
-    setGridUpdater((g) => g + 1);
-    forceRender({});
-    if (updateSpawn) {
-      await loadCallback({ type: 'updateSpawn', spawn: selectedSpawn });
-      setSelectedSpawn(selectedSpawn);
-    }
-  }, [Spire?.SpireApi, selectedZone, selectedSpawn, loadCallback]); // eslint-disable-line
-
-  const updateGridEntry = useCallback(
-    (gridEntry, number = gridEntry.number) => {
-      const builder = new Spire.SpireQueryBuilder();
-      builder.where('number', '=', number);
-      builder.where('zoneid', '=', gridEntry.zoneid);
-      builder.where('gridid', '=', gridEntry.gridid);
-      forceRender({});
-      const clone = JSON.parse(JSON.stringify(gridEntry));
-      const query = builder.get();
-      const queuedSave = gridSaveQueueRef.current
-        .catch(() => {})
-        .then(async () => {
-          const gridApi = new Spire.SpireApiTypes.GridEntryApi(
-            ...Spire?.SpireApi.cfg()
-          );
-          await gridApi.updateGridEntry(
-            {
-              id       : clone.gridid,
-              gridEntry: clone,
-            },
-            { query }
-          );
-        });
-      gridSaveQueueRef.current = queuedSave;
-      return queuedSave;
-    },
-    [Spire?.SpireApi, Spire?.SpireQueryBuilder]
-  );
-
-  const deleteGridEntry = useCallback(async () => {
-    if (!selectedGridEntry || selectedSpawn.grid.length <= 1) {
+  const pickLocation = useCallback((commit) => {
+    const zone = gameController.ZoneController;
+    if (!zone.scene || zone.pickingRaycast) {
       return;
     }
-    setGridLoading(true);
-    try {
-      const gridApi = new Spire.SpireApiTypes.GridEntryApi(
-        ...Spire?.SpireApi.cfg()
-      );
-      const builder = new Spire.SpireQueryBuilder();
-      builder.where('number', '=', selectedGridEntry.number);
-      builder.where('zoneid', '=', selectedGridEntry.zoneid);
-      builder.where('gridid', '=', selectedGridEntry.gridid);
-      await gridApi.deleteGridEntry(
-        { id: selectedGridEntry.gridid },
-        { query: builder.get() }
-      );
-      const filteredGrid = selectedSpawn.grid.filter(
-        (g) => g.number !== selectedGridEntry.number
-      );
-      for (const g of filteredGrid) {
-        if (selectedGridEntry.number < g.number) {
-          g.number--;
-          await updateGridEntry(g, g.number + 1);
-          setSelectedSpawn((s) => ({ ...s, grid: filteredGrid }));
-          forceRender({});
-        }
+    setPicking(true);
+    zone.pickRaycastForLoc((location) => {
+      cancelPick.current = null;
+      setPicking(false);
+      if (location) {
+        commit({ x: location.z, y: location.x, z: location.y });
       }
-      setSelectedSpawn((s) => ({ ...s, grid: filteredGrid }));
-      setSelectedGridIdx(0);
-    } catch {
-      openAlert('Something went wrong deleting a grid entry', 'warning');
-      setSelectedSpawn(null);
-    } finally {
-      setGridLoading(false);
-    }
-  }, [Spire, selectedGridEntry, selectedSpawn, updateGridEntry, openAlert]);
+    });
+    cancelPick.current = zone.activeRaycastCleanup;
+  }, []);
 
-  const updateGrid = useCallback(
-    async (gridEntry, newPosition) => {
-      gridEntry.x = Math.round(newPosition.z);
-      gridEntry.y = Math.round(newPosition.x);
-      gridEntry.z = Math.round(newPosition.y);
-      await updateGridEntry(gridEntry);
-    },
-    [updateGridEntry]
-  );
+  const move = useCallback(() => {
+    if (!spawn || busy || picking) {
+      return;
+    }
+    pickLocation((values) => changeSpawn(spawn, values));
+  }, [spawn, busy, picking, changeSpawn, pickLocation]);
 
   useEffect(() => {
-    if (selectedSpawn?.grid) {
-      gameController.SpawnController.showSpawnPath(
-        selectedSpawn?.grid ?? [],
-        selectedGridIdx,
-        updateGrid
-      );
-    } else {
-      gameController.SpawnController.showSpawnPath([]);
+    if (!spawn || editor || Object.values(dialogState).some(Boolean)) {
+      return;
     }
-  }, [selectedGridIdx, selectedSpawn?.grid, updateGrid, gridUpdater]);
-  return open ? (
+    const handleKey = (event) => {
+      if (gameController.ZoneController.pickingRaycast || event.defaultPrevented) {
+        return;
+      }
+      if (event.key === 'Escape' && !document.querySelector('[role="dialog"], [role="listbox"]')) {
+        close();
+      } else if (event.key?.toLowerCase() === 'r' && canUseSceneShortcut(event)) {
+        event.preventDefault();
+        move();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [close, dialogState, spawn, editor, move]);
+
+  if (!spawn) {
+    return null;
+  }
+  const locked = busy || picking || Boolean(editor);
+  const previewNpc = async (nextId) => {
+    setBusy(true);
+    try {
+      await controller.updateSpawn(spawn, nextId);
+      setNpcId(nextId);
+    } catch {
+      openAlert(`Could not preview NPC #${nextId}`, 'warning');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    try {
+      await confirm({ title: 'Delete Spawn', description: `Delete spawn #${spawn.id}?` });
+    } catch {
+      return;
+    }
+    setBusy(true);
+    try {
+      const api = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
+      await trackEdit(deleteSpawn(api, spawn, flushSpawn));
+      await loadCallback({ type: 'deleteSpawn', spawn });
+      close();
+      openAlert(`Deleted spawn #${spawn.id}`);
+    } catch (error) {
+      openAlert(error instanceof RecordConflict
+        ? `Spawn #${spawn.id} changed. Reload the zone before deleting.`
+        : `Could not delete spawn #${spawn.id}`, 'warning');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
     <>
-      {addEditDialogOpen && spawnEntries && (
+      {editor && editor !== 'entries' && (
+        <SpawnPropertiesDialog spawn={spawn} npc={npc} kind={editor} onClose={() => setEditor(null)} />
+      )}
+      {editor === 'entries' && (
         <AddEditSpawnDialog
-          open={addEditDialogOpen}
-          spawn={selectedSpawn}
-          setSelectedSpawn={setSelectedSpawn}
-          onClose={() => setAddEditDialogOpen(false)}
-          entries={spawnEntries}
+          open spawn={spawn} entries={entries}
+          onClose={() => setEditor(null)}
         />
       )}
-
       <Box
-        className={classNames('nav-bg', {
-          'nav-bg-open'  : open,
-          'nav-bg-closed': !open,
-        })}
+        component="aside" aria-label="Spawn editor" className="nav-bg nav-bg-open"
         sx={{
-          width   : '300px',
-          overflow: 'hidden',
-          display : 'flex',
-          height  : 'calc(100% - 40px)',
-          position: 'fixed',
-          padding : '15px',
-          zIndex  : 1000,
-          top     : 0,
-          pointerEvents: 'auto',
+          width        : 'min(340px, calc(100vw - 86px))', position     : 'fixed',
+          top          : 0, bottom       : 0, overflowY    : 'auto', padding      : '14px',
+          pointerEvents: 'auto', zIndex       : 100000,
         }}
       >
-        <Box
-          sx={{
-            width    : '100%',
-            height   : 'calc(100% - 5px)',
-            maxHeight: 'calc(100% - 5px',
-            //  textAlign: 'center',
-            overflowY: 'scroll',
-            padding  : '10px !important',
-          }}
-        >
-          <Typography
-            variant="h6"
-            sx={{ marginBottom: '15px', textAlign: 'center' }}
-          >
-            Spawn Group ID - {selectedSpawn?.id}
-            <Typography variant="body2" color="textSecondary" component="p">
-              {spawnSubtext}
-            </Typography>
-          </Typography>
-          <IconButton
-            aria-label="Delete spawn"
-            sx={{ position: 'absolute', top: 15, right: 15 }}
-            onClick={doDelete}
-          >
-            <DeleteIcon />
-          </IconButton>
-          <Typography
-            onClick={() => setAddEditDialogOpen(true)}
-            variant="h6"
-            sx={{
-              fontSize  : '18px',
-              margin    : '25px 10px 15px 10px',
-              textAlign : 'center',
-              userSelect: 'none',
-              color     : 'primary.main',
-              '&:hover' : {
-                color: 'secondary.main',
-              },
-              '&:active': {
-                color: 'info.main',
-              },
-            }}
-          >
-            Add/Edit Spawn Entries
-          </Typography>
-          <FormControl
-            sx={{ margin: '0 auto', maxWidth: '100%', width: '100%' }}
-          >
-            <Stack direction="row" justifyContent="space-evenly">
-              <InputLabel id="spawn-select-label">Spawn</InputLabel>
-              <Select
-                sx={{ width: 'calc(100% - 90px)' }}
-                size="small"
-                labelId="spawn-select-label"
-                id="spawn-select"
-                value={selectedIdx}
-                label="Age"
-                onChange={(e) => setSelectedIdx(e.target.value)}
-              >
-                {selectedSpawn?.spawnentries?.map?.((e, idx) => (
-                  <MenuItem key={idx} value={idx}>
-                    {e.npc_type?.name} - Level {e.npc_type?.level}
-                  </MenuItem>
-                ))}
-              </Select>
-              <IconButton
-                sx={{ borderRadius: '5px', minWidth: '75px', width: '75px' }}
-                disabled={selectedIdx === -1}
-                onClick={() => {
-                  window.open(
-                    `${Spire?.SpireApi?.remoteUrl ?? ''}/npc/${
-                      selectedSpawn?.spawnentries?.[selectedIdx]?.npc_id
-                    }`,
-                    '_blank'
-                  );
-                }}
-              >
-                <Typography
-                  variant="p"
-                  sx={{ margin: '0 5px', fontSize: '14px' }}
-                >
-                  Edit
-                </Typography>
-                <OpenInNewIcon sx={{ width: '20px', height: '20px' }} />
-              </IconButton>
-            </Stack>
-          </FormControl>
-          <Typography
-            onClick={pickRaycast}
-            variant="h6"
-            sx={{
-              fontSize  : '18px',
-              margin    : '25px 10px 10px 10px',
-              textAlign : 'center',
-              userSelect: 'none',
-              color     : 'primary.main',
-              '&:hover' : {
-                color: 'secondary.main',
-              },
-              '&:active': {
-                color: 'info.main',
-              },
-            }}
-          >
-            Choose Raycast Location [R]
-          </Typography>
-          <Stack direction="row" justifyContent={'space-around'}>
-            <Typography sx={{ fontSize: 18 }}>X</Typography>
-            <Typography sx={{ fontSize: 18 }}>Y</Typography>
-            <Typography sx={{ fontSize: 18 }}>Z</Typography>
+        <Stack key={spawn.id} spacing={1.5}>
+          <Stack direction="row" alignItems="center">
+            <Typography variant="h6" sx={{ flex: 1 }}>Spawn #{spawn.id}</Typography>
+            <IconButton aria-label="Focus spawn" title="Focus spawn" disabled={locked}
+              onClick={() => controller.focusSpawn(spawn)}>
+              <CenterFocusStrongIcon />
+            </IconButton>
+            <IconButton aria-label="Delete spawn" disabled={locked} onClick={remove}>
+              <DeleteIcon />
+            </IconButton>
+            <IconButton aria-label="Close spawn editor" onClick={close}>
+              <CloseIcon />
+            </IconButton>
           </Stack>
-          <Stack direction="row">
+          <Stack direction="row" alignItems="center">
             <TextField
-              size="small"
-              type="number"
-              inputProps={{
-                'aria-label': 'Spawn X',
-                style: { textAlign: 'center' },
-              }}
-              sx={{ margin: 0, padding: 0 }}
-              value={selectedSpawn?.x}
-              onChange={(e) =>
-                setSelectedSpawn((s) => ({ ...s, x: +e.target.value }))
-              }
-            ></TextField>
-            <TextField
-              size="small"
-              type="number"
-              inputProps={{
-                'aria-label': 'Spawn Y',
-                style: { textAlign: 'center' },
-              }}
-              sx={{ margin: 0, padding: 0 }}
-              value={selectedSpawn?.y}
-              onChange={(e) =>
-                setSelectedSpawn((s) => ({ ...s, y: +e.target.value }))
-              }
-            ></TextField>
-            <TextField
-              size="small"
-              type="number"
-              inputProps={{
-                'aria-label': 'Spawn Z',
-                style: { textAlign: 'center' },
-              }}
-              sx={{ margin: 0, padding: 0 }}
-              value={selectedSpawn?.z}
-              onChange={(e) =>
-                setSelectedSpawn((s) => ({ ...s, z: +e.target.value }))
-              }
-            ></TextField>
-          </Stack>
-
-          <Stack
-            sx={{ margin: '25px 10px 10px 10px' }}
-            direction="row"
-            justifyContent={'center'}
-            alignContent={'center'}
-          >
-            <Typography
-              variant="h6"
-              sx={{
-                color     : 'primary.main',
-                fontSize  : '18px',
-                userSelect: 'none',
-                lineHeight: '40px',
-              }}
+              size="small" select fullWidth disabled={!entries.length || locked}
+              label={`Group #${spawn.spawngroup_id}`}
+              value={npc?.npc_id ?? ''}
+              onChange={(event) => previewNpc(event.target.value)}
             >
-              Grid Pathing
-            </Typography>
-            <Stack direction="row">
-              <IconButton
-                disabled={
-                  gridLoading || !selectedSpawn.grid || selectedGridIdx < 1
-                }
-                onClick={() => {
-                  setSelectedGridIdx((g) => g - 1);
-                }}
-              >
-                <ArrowBackIcon />
-              </IconButton>
-              <IconButton
-                disabled={
-                  gridLoading ||
-                  !selectedSpawn.grid ||
-                  selectedGridIdx === (selectedSpawn.grid?.length ?? 0) - 1
-                }
-                onClick={() => {
-                  setSelectedGridIdx((g) => g + 1);
-                }}
-              >
-                <ArrowForwardIcon />
-              </IconButton>
+              {entries.map((entry) => (
+                <MenuItem key={entry.npc_id} value={entry.npc_id}>
+                  {entry.npc_type?.name ?? `NPC #${entry.npc_id}`} · {spawnWeightLabel(entry, entries)}
+                </MenuItem>
+              ))}
+            </TextField>
+            <IconButton
+              aria-label="Open NPC editor" title="Open NPC editor in a new tab" disabled={!npc?.npc_id || locked}
+              onClick={() => window.open(`${Spire.SpireApi.remoteUrl ?? ''}/npc/${npc.npc_id}`, '_blank', 'noopener')}
+            >
+              <OpenInNewIcon />
+            </IconButton>
+          </Stack>
+          <Stack direction="row" spacing={0.75} sx={{ '& button': { px: 0.5, whiteSpace: 'nowrap' } }}>
+            <Button fullWidth variant="outlined" disabled={locked || !npc?.npc_id}
+              onClick={() => setEditor('npc')}>Edit NPC</Button>
+            <Button fullWidth variant="outlined" disabled={locked || !spawn.spawngroup_id}
+              onClick={() => setEditor('group')}>Edit Group</Button>
+            <Button fullWidth variant="outlined" disabled={locked}
+              onClick={() => setEditor('spawn')}>Rules</Button>
+          </Stack>
+          <Button variant="outlined" disabled={locked} onClick={() => setEditor('entries')}>
+            Add/Edit Spawn Entries{entries.length > 1 ? ` (${entries.length})` : ''}
+          </Button>
+          <Divider />
+          <Stack spacing={1.5} key={revision}>
+            <Stack direction="row" spacing={0.75}>
+              {['x', 'y', 'z'].map((key) => (
+                <NumericField key={key} label={key.toUpperCase()} ariaLabel={`Spawn ${key.toUpperCase()}`}
+                  value={spawn[key]} disabled={locked}
+                  onValue={(value) => changeSpawn(spawn, { [key]: value })} />
+              ))}
+            </Stack>
+            <Stack direction="row" spacing={0.75}>
+              <NumericField label="Facing" value={spawn.heading ?? 0} min={0} max={512} disabled={locked}
+                onValue={(heading) => changeSpawn(spawn, { heading })} />
+              <Button fullWidth variant="outlined" disabled={locked} onClick={move}>Move [R]</Button>
+            </Stack>
+            <Stack direction="row" spacing={0.75}>
+              <NumericField label="Respawn (s)" value={spawn.respawntime ?? 0} min={0} step={1} disabled={locked}
+                onValue={(respawntime) => changeSpawn(spawn, { respawntime })} />
+              <NumericField label="Variance (s)" value={spawn.variance ?? 0} min={0} step={1} disabled={locked}
+                onValue={(variance) => changeSpawn(spawn, { variance })} />
             </Stack>
           </Stack>
-          <FormControl
-            sx={{ margin: '0 auto', maxWidth: '100%', width: '100%' }}
-          >
-            <Stack direction="row" justifyContent="space-evenly">
-              <InputLabel id="spawn-grid-label">Grid Entry</InputLabel>
-              <Select
-                fullWidth
-                disabled={gridLoading}
-                labelId="spawn-grid-label"
-                id="spawn-select"
-                value={selectedGridIdx}
-                label="Age"
-                onChange={(e) => setSelectedGridIdx(e.target.value)}
-              >
-                {selectedSpawn?.grid?.map?.((g, idx) => (
-                  <MenuItem key={idx} value={idx}>
-                    Grid Path {g.number}
-                  </MenuItem>
-                ))}
-              </Select>
-              <IconButton
-                aria-label="Add grid waypoint"
-                disabled={gridLoading}
-                sx={{ width: '56px' }}
-                onClick={createGridEntry}
-              >
-                <AddCircleIcon />
-              </IconButton>
-              <IconButton
-                aria-label="Delete grid waypoint"
-                disabled={
-                  gridLoading ||
-                  !selectedGridEntry ||
-                  (selectedSpawn.grid?.length ?? 0) <= 1
-                }
-                sx={{ width: '56px' }}
-                onClick={deleteGridEntry}
-              >
-                <DeleteIcon />
-              </IconButton>
-            </Stack>
-          </FormControl>
-          {selectedGridEntry && (
-            <FormControl sx={{ margin: '5px 0' }} disabled={gridLoading}>
-              <Stack direction="row">
-                <TextField
-                  sx={{ margin: '10px 5px 10px 0px' }}
-                  inputProps={{ type: 'number' }}
-                  label="Heading"
-                  value={selectedGridEntry.heading}
-                  onChange={(e) => {
-                    selectedGridEntry.heading = +e.target.value;
-                    setGridUpdater((value) => value + 1);
-                  }}
-                  onBlur={() => updateGridEntry(selectedGridEntry)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.target.blur();
-                    }
-                  }}
-                ></TextField>
-                <TextField
-                  sx={{ margin: '10px 0' }}
-                  inputProps={{ type: 'number' }}
-                  label="Pause (Seconds)"
-                  value={selectedGridEntry.pause}
-                  onChange={(e) => {
-                    selectedGridEntry.pause = +e.target.value;
-                    setGridUpdater((value) => value + 1);
-                  }}
-                  onBlur={() => updateGridEntry(selectedGridEntry)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.target.blur();
-                    }
-                  }}
-                ></TextField>
-              </Stack>
-            </FormControl>
-          )}
-          {grid && (
-            <>
-              <Typography
-                variant="h6"
-                sx={{
-                  fontSize  : '18px',
-                  margin    : '10px 10px 10px 10px',
-                  textAlign : 'center',
-                  userSelect: 'none',
-                  color     : 'primary.main',
-                }}
-              >
-                Grid
-              </Typography>
-
-              <FormControl sx={{ margin: '5px 0' }} fullWidth>
-                <InputLabel id="grid-wander-label">Wander Type</InputLabel>
-                <Select
-                  labelId="grid-wander-label"
-                  sx={{ width: '100%' }}
-                  size={'small'}
-                  label="Wander Type"
-                  value={grid.type}
-                  onChange={(e) => {
-                    const gridApi = new Spire.SpireApiTypes.GridApi(
-                      ...Spire?.SpireApi.cfg()
-                    );
-                    grid.type = +e.target.value;
-                    gridApi
-                      .updateGrid({ id: grid.id, grid })
-                      .then(() => {
-                        openAlert('Updated Grid Wander Type');
-                      })
-                      .catch(() => {
-                        openAlert('Error Updating Grid Wander Type', 'warning');
-                      })
-                      .finally(() => {
-                        forceRender({});
-                      });
-                  }}
-                >
-                  {[
-                    [
-                      0,
-                      'Circular',
-                      'NPC will cycle waypoints in order, then head back to the first waypoint.',
-                    ],
-                    [
-                      1,
-                      'Random 10',
-                      'NPC will pick a random of the nearest 10 waypoints and go to it.',
-                    ],
-                    [
-                      2,
-                      'Random',
-                      'NPC will pick a random waypoint in the grid and go to it.',
-                    ],
-                    [
-                      3,
-                      'Patrol',
-                      'NPC will walk the waypoints to the end, then turn and backtrack.',
-                    ],
-                    [
-                      4,
-                      'One Way',
-                      'NPC will walk the waypoints to the end, then repop.',
-                    ],
-                    [
-                      5,
-                      'Random 5 LoS',
-                      'NPC will pick a random of the nearest 5 waypoints within line of sight.',
-                    ],
-                    [
-                      6,
-                      'One Way',
-                      'NPC will walk the waypoints to the end, then Depop.',
-                    ],
-                    [
-                      7,
-                      'Center Point',
-                      'NPC will treat wp0 as center and move between it and a random wp.',
-                    ],
-                    [
-                      8,
-                      'Random Center Point',
-                      'NPC will alternate between a random waypoint and a random waypoint that is marked as center point.',
-                    ],
-                    [
-                      9,
-                      'Random Path',
-                      'Pick random waypoints, but follow path instead of heading there directly.',
-                    ],
-                  ].map(([val, short, long], idx) => (
-                    <Tooltip
-                      key={idx}
-                      value={val}
-                      placement="left"
-                      title={long}
-                    >
-                      <MenuItem>
-                        [{val}] {short}
-                      </MenuItem>
-                    </Tooltip>
-                  ))}
-                </Select>
-              </FormControl>
-
-              <FormControl sx={{ margin: '5px 0' }} fullWidth>
-                <InputLabel id="grid-pause-label">Pause Type</InputLabel>
-
-                <Select
-                  labelId="grid-pause-label"
-                  sx={{ width: '100%' }}
-                  size={'small'}
-                  label="Pause Type"
-                  value={grid.type_2}
-                  onChange={(e) => {
-                    const gridApi = new Spire.SpireApiTypes.GridApi(
-                      ...Spire?.SpireApi.cfg()
-                    );
-                    grid.type_2 = +e.target.value;
-                    gridApi
-                      .updateGrid({ id: grid.id, grid })
-                      .then(() => {
-                        openAlert('Updated Grid Pause Type');
-                      })
-                      .catch(() => {
-                        openAlert('Error Updating Grid Pause Type', 'warning');
-                      })
-                      .finally(() => {
-                        forceRender({});
-                      });
-                  }}
-                >
-                  {[
-                    [
-                      0,
-                      'Random half',
-                      'NPC pauses for half of its pause time + random of half its pause time.',
-                    ],
-                    [1, 'Full', 'NPC pauses for full pause time.'],
-                    [2, 'Random', 'NPC pauses for random of its pause time.'],
-                  ].map(([val, short, long], idx) => (
-                    <Tooltip
-                      key={idx}
-                      value={val}
-                      placement="left"
-                      title={long}
-                    >
-                      <MenuItem>
-                        [{val}] {short}
-                      </MenuItem>
-                    </Tooltip>
-                  ))}
-                </Select>
-              </FormControl>
-            </>
-          )}
-        </Box>
+          <Divider />
+          <SpawnGrid spawn={spawn} index={index} setIndex={setIndex} busy={locked} setBusy={setBusy} pickLocation={pickLocation} />
+        </Stack>
       </Box>
     </>
-  ) : null;
+  );
 }
-
-export default SpawnNavBar;

@@ -50,7 +50,7 @@ export const toDoorPayload = (doorEntry, zone, mesh = null) => {
   return {
     ...doorEntry,
     heading: degreesToEqHeading(
-      rotation?.y != null
+      Number.isFinite(rotation?.y)
         ? radiansToDegrees(rotation.y)
         : doorEntry.rotateY ?? eqHeadingToDegrees(doorEntry.heading)
     ),
@@ -87,5 +87,6 @@ export const stripDoorEditorFields = (doorEntry) => {
   delete payload.z;
   delete payload.dataContainerReference;
   delete payload.dataReference;
+  delete payload.item;
   return payload;
 };

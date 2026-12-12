@@ -1,0 +1,156 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useConfirm } from 'material-ui-confirm';
+import BABYLON from '@bjs';
+import { useAlertContext } from '../../../context/alerts';
+import { gameController } from '../../../viewer/controllers/GameController';
+import { useMainContext } from '../../main/context';
+import { useZoneContext } from '../../zone/zone-context';
+import { RecordConflict } from '../record-edit';
+import { degreesToEqHeading } from '../door-placement';
+import { useDiscardGuard } from '../provider';
+import { locationApi, locationError, locations, placeAt, positionOf } from './location-data';
+
+export function usePlacedRecords(kind) {
+  const { selectedZone, Spire } = useMainContext();
+  const { trackEdit } = useZoneContext();
+  const { openAlert } = useAlertContext();
+  const confirm = useConfirm();
+  const [rows, setRows] = useState([]);
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [status, setStatus] = useState('loading');
+  const [attempt, setAttempt] = useState(0);
+  const [conflict, setConflict] = useState(false);
+  const cancel = useRef(null);
+  const { name } = locations[kind];
+  const label = name.toLowerCase();
+  const api = useMemo(() => locationApi(Spire, kind, selectedZone), [Spire, kind, selectedZone]);
+
+  useEffect(() => {
+    let current = true;
+    setStatus('loading');
+    api.load().then((data) => {
+      if (!current) {
+        return;
+      }
+      setRows(data);
+      setStatus('ready');
+    }).catch(() => {
+      if (current) {
+        setStatus('error');
+      }
+    });
+    return () => {
+      current = false;
+      cancel.current?.(null);
+    };
+  }, [api, attempt]);
+
+  const saved = rows.find((row) => row.id === draft?.id);
+  const dirty = Boolean(draft && (!saved || Object.keys(draft).some((key) => draft[key] !== saved[key])));
+  const canLeave = useDiscardGuard(label, dirty, busy);
+  const select = useCallback(async (row) => {
+    if (picking || !await canLeave()) {
+      return;
+    }
+    setConflict(false);
+    setDraft(row);
+  }, [canLeave, picking]);
+  const retry = async () => {
+    if (!await canLeave()) {
+      return;
+    }
+    setConflict(false);
+    setDraft(null);
+    setRows([]);
+    setAttempt((n) => n + 1);
+  };
+  const locked = busy || picking;
+  const change = (fields) => setDraft((prev) => ({ ...prev, ...fields }));
+  const position = positionOf(kind, draft);
+  const invalid = draft && locationError(kind, draft, rows);
+
+  const move = (destination = false) => {
+    const zone = gameController.ZoneController;
+    if (!zone.scene || zone.pickingRaycast) {
+      return;
+    }
+    setPicking(true);
+    zone.pickRaycastForLoc((point) => {
+      cancel.current = null;
+      setPicking(false);
+      if (point) {
+        change(destination
+          ? { target_x: point.z, target_y: point.x, target_z: point.y }
+          : placeAt(kind, draft, point));
+      }
+    });
+    cancel.current = zone.activeRaycastCleanup;
+  };
+  const transform = (mesh) => {
+    const zone = gameController.ZoneController;
+    if (!mesh || zone.pickingRaycast || !zone.scene) {
+      return;
+    }
+    setPicking(true);
+    zone.editMesh(mesh, (commit) => {
+      cancel.current = null;
+      setPicking(false);
+      if (commit) {
+        change({
+          ...placeAt('object', draft, mesh.position),
+          heading: degreesToEqHeading(mesh.rotation.y * 180 / Math.PI),
+          ...(draft.type === 0 ? { size_percentage: mesh.scaling.y * 100 } : { size: mesh.scaling.y }),
+        });
+      }
+    }, 'apply');
+    cancel.current = zone.activeMeshEditCleanup;
+  };
+  const focus = () => {
+    const { x, y, z } = position;
+    const distance = Math.max(7, (draft.radius || draft.width || 0) * 1.3);
+    gameController.CameraController.goTo(
+      new BABYLON.Vector3(x + distance, y + distance, z + distance), new BABYLON.Vector3(x, y + 1, z), 350
+    );
+  };
+  const write = async (deleting) => {
+    if (locked || conflict || (deleting ? !saved : invalid || !dirty)) {
+      return;
+    }
+    if (deleting) {
+      try {
+        await confirm({ title: `Delete ${ name}`, description: `Delete ${ label } #${ saved.id }?` });
+      } catch {
+        return;
+      }
+    }
+    setBusy(true);
+    try {
+      if (deleting) {
+        await trackEdit(api.remove(saved));
+        setRows((prev) => prev.filter((row) => row.id !== saved.id));
+        setDraft(null);
+        openAlert(`Deleted ${ label } #${ saved.id}`);
+      } else {
+        const data = await trackEdit(api.save(saved, draft));
+        setRows((prev) => saved ? prev.map((row) => row.id === data.id ? data : row) : [...prev, data]);
+        setDraft(data);
+        openAlert(`Saved ${ label } #${ data.id}`);
+      }
+    } catch (error) {
+      if (error instanceof RecordConflict) {
+        setConflict(true);
+      } else {
+        openAlert(`Could not ${ deleting ? 'delete ' : 'save ' }${label}`, 'warning');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return {
+    name, rows, status, locked, saved, draft, invalid, dirty, conflict, position, select, change, canLeave,
+    transform, move           : () => move(), moveDestination: () => move(true), focus, retry,
+    save           : () => write(false), remove         : () => write(true), reset          : () => setDraft(saved ?? null),
+  };
+}

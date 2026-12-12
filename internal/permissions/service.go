@@ -48,6 +48,7 @@ func NewService(
 func (s *Service) RegisterManualResources() map[string][]string {
 	return map[string][]string{
 		"Client Files":              {"client-file"},
+		"Zone Duplication":          {"zone-editor"},
 		"Faction Editor":            {"faction-editor"},
 		"Content Flag Editor":       {"content-flag-editor"},
 		"Alternate Currency Editor": {"alternate-currency-editor"},

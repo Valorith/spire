@@ -331,6 +331,40 @@ export const selectPreferredVisualAnimationGroup = (
   );
 };
 
+// A zone instance only plays its chosen idle. Clone that clip, the authored
+// pose and the neutral fallback used by applyNeutralSkeletonPose. Keep all
+// idle candidates for the animation checks. The source container stays intact
+// for model review, animation donors and selection-time promotion.
+const zoneCloneOptions = new WeakMap();
+
+export function zoneSpawnCloneOptions(container) {
+  const groups = container.animationGroups;
+  if (!groups?.length || container.__spirePreviewAnimationDonor?.donorContainer) {
+    return undefined;
+  }
+  if (zoneCloneOptions.has(groups)) {
+    return zoneCloneOptions.get(groups);
+  }
+  const preferred = selectPreferredVisualAnimationGroup(groups);
+  if (!preferred) {
+    // Leave unfamiliar or pose-only rigs to the existing full pose checks.
+    zoneCloneOptions.set(groups, undefined);
+    return undefined;
+  }
+  const playable = groups.filter((group) =>
+    !POSE_ANIMATION_PATTERN.test(group.name) && group.targetedAnimations?.length
+  );
+  const fallback = playable.find((group) => normalizeVisualAnimationName(group.name) === 'p04') ?? playable[0];
+  const omitted = new Set(playable.filter((group) =>
+    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name)
+  ));
+  // Babylon applies this predicate to meshes and skeletons too. Exclude
+  // only animation group objects from this exact asset.
+  const options = omitted.size ? { predicate: (asset) => !omitted.has(asset) } : undefined;
+  zoneCloneOptions.set(groups, options);
+  return options;
+}
+
 const normalizeAnimationTargetName = (value) =>
   `${value ?? ''}`.replace(/^Clone of /, '').trim().toLowerCase();
 

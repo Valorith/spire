@@ -1,9 +1,11 @@
-import React, { Suspense, useEffect, useMemo } from 'react';
+import React, { Suspense, useEffect } from 'react';
 
-import { Box, Button, Divider, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import HomeIcon from '@mui/icons-material/Home';
+import PlaceIcon from '@mui/icons-material/Place';
+import ExploreIcon from '@mui/icons-material/Explore';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 
@@ -13,10 +15,12 @@ import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { OverlayDialogs } from './dialogs/dialogs';
+import SpawnNavBar from './nav-bar/spawn-nav/spawn-nav';
 import { useSettingsHook } from './hooks';
 import { NavLeft } from '../common/nav/nav-left';
 import { DrawerButton } from '../common/nav/drawer-button';
 import { NavHeader } from '../common/nav/nav-header';
+import { useZoneContext } from '../zone/zone-context';
 import { useMainContext } from '../main/context';
 import { assetUrl } from '../../embed-config';
 
@@ -29,15 +33,16 @@ const Compass = React.lazy(() =>
 const Drawer = React.lazy(() =>
   import('./drawer').then((module) => ({ default: module.Drawer }))
 );
-const SpawnNavBar = React.lazy(() =>
-  import('./nav-bar/spawn-nav/spawn-nav').then((module) => ({ default: module.default }))
-);
 
 export const SpireOverlay = ({ inZone }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
-  const { selectedZone, setZoneDialogOpen, setSelectedZone } = useMainContext();
+  const { selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen } = useMainContext();
+  const { flushEdits, recordLoad, retryRecords } = useZoneContext();
+  // A new scene can render before its asynchronous record callback has started.
+  const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
+  const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
   useEffect(() => {
@@ -49,9 +54,13 @@ export const SpireOverlay = ({ inZone }) => {
   }, [dialogState, inZone, selectedZone]);
 
   useEffect(() => {
+    if (!Object.values(dialogState).some(Boolean)) {
+      return;
+    }
     const keyHandler = (e) => {
       if (
-        e.key === 'Escape' &&
+        e.key === 'Escape' && !e.defaultPrevented &&
+        !document.querySelector('[role="listbox"]') &&
         !window.gameController?.ZoneController?.pickingRaycast
       ) {
         closeDialogs();
@@ -59,20 +68,60 @@ export const SpireOverlay = ({ inZone }) => {
     };
     window.addEventListener('keydown', keyHandler);
     return () => window.removeEventListener('keydown', keyHandler);
-  }, [closeDialogs]);
+  }, [closeDialogs, dialogState]);
 
-  const drawerOpen = useMemo(() => dialogState['doors'], [dialogState]);
-  const goHome = () => {
+  useEffect(() => {
+    const zone = window.gameController?.ZoneController;
+    if (!zone || !inZone || dialogState.doors) {
+      return;
+    }
+    const openDoor = (mesh) => {
+      if (mesh?.parent !== zone.doorNode || !mesh.dataReference?.id ||
+          document.querySelector('[role="dialog"]')) {
+        return;
+      }
+      toggleDialog('doors', { id: mesh.dataReference.id });
+    };
+    zone.addClickCallback(openDoor);
+    return () => zone.removeClickCallback(openDoor);
+  }, [inZone, dialogState.doors, toggleDialog]);
+
+  const panelOpen = Boolean(dialogState.doors || rightDrawerOpen || dialogState.items || dialogState.locations);
+  const leaveEditor = async () => {
+    const zone = window.gameController?.ZoneController;
+    zone?.activeRaycastCleanup?.(null);
+    zone?.activeMeshEditCleanup?.(false);
+    if (!await closeDialogs()) {
+      return false;
+    }
+    return flushEdits();
+  };
+  const goHome = async () => {
+    if (!await leaveEditor()) {
+      return;
+    }
     window.location.assign('/');
   };
 
-  const headerText = selectedZone?.long_name
-    ? `${selectedZone.long_name} - ${selectedZone?.short_name}`
+  const current = zones.find((zone) => zone.id === selectedZone?.id) ?? selectedZone;
+  const reload = async () => {
+    if (await leaveEditor()) {
+      setSelectedZone({ ...current });
+    }
+  };
+  const retry = async () => {
+    if (await leaveEditor()) {
+      await retryRecords();
+    }
+  };
+  const headerText = current?.long_name
+    ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
     : 'Select a Zone';
   return (
     <>
       <img
-        alt="ModelViewer"
+        alt=""
+        className={panelOpen ? 'spire-editor-logo has-editor' : 'spire-editor-logo'}
         src={assetUrl('static/zone-editor.png')}
         width="155"
         height="155"
@@ -84,21 +133,21 @@ export const SpireOverlay = ({ inZone }) => {
           pointerEvents: 'none',
         }}
       />
-      <Box 
-        className="spire-left-nav"
+      <Box
+        className={`spire-left-nav spire-editor-header${panelOpen ? ' has-editor' : ''}`}
         sx={{
           width        : '100vw',
           pointerEvents: 'none',
         }}>
         {/** Compass */}
-        {inZone && <Compass />}
+        {inZone && !panelOpen && <Compass />}
         <NavHeader
           width={45}
-          offset={drawerOpen}
+          offset={panelOpen}
           offsetPx={120}
           minWidth={'500px'}
           height={inZone ? 80 : 50}
-          sx={{ padding: '5px 5vw', height: '100%' }}
+          sx={{ padding: '5px 10%', height: '100%' }}
         >
           <Stack
             sx={{
@@ -113,6 +162,8 @@ export const SpireOverlay = ({ inZone }) => {
             alignItems={'space-around'}
           >
             <Typography
+              title={headerText}
+              noWrap
               sx={{
                 fontSize : '17px',
                 textAlign: 'center',
@@ -132,20 +183,15 @@ export const SpireOverlay = ({ inZone }) => {
                 justifyContent={'space-evenly'}
                 direction="row"
               >
-                <Button onClick={() => setZoneDialogOpen(true)} size="small">
+                <Button title="Main Menu" aria-label="Main Menu" onClick={async () => {
+                  if (await leaveEditor()) {
+                    setZoneDialogOpen(true);
+                  }
+                }} size="small">
                   <HomeIcon />
                   <Typography>Main Menu</Typography>
                 </Button>
-                <Button
-                  onClick={() => {
-                    setSelectedZone('');
-                    setTimeout(() => {
-                      setZoneDialogOpen(false);
-                      setSelectedZone(selectedZone);
-                    }, 1);
-                  }}
-                  size="small"
-                >
+                <Button title="Reload" aria-label="Reload" onClick={reload} size="small">
                   <RefreshIcon />
                   <Typography>Reload</Typography>
                 </Button>
@@ -184,7 +230,7 @@ export const SpireOverlay = ({ inZone }) => {
         }}
       >
 
-        <NavLeft height={'80%'}>
+        <NavLeft height="100%">
           <DrawerButton
             drawerState={{ back: false }}
             drawer="back"
@@ -201,6 +247,14 @@ export const SpireOverlay = ({ inZone }) => {
           />
           <DrawerButton
             drawerState={dialogState}
+            drawer="view"
+            disabled={!inZone}
+            text="View"
+            Icon={ExploreIcon}
+            toggleDrawer={toggleDialog}
+          />
+          <DrawerButton
+            drawerState={dialogState}
             drawer="zone"
             disabled={!inZone}
             text={'Zone'}
@@ -210,7 +264,7 @@ export const SpireOverlay = ({ inZone }) => {
           <DrawerButton
             drawerState={dialogState}
             drawer="npc"
-            disabled={!inZone}
+            disabled={!inZone || loadingRecords || loadFailures.includes('spawns')}
             text={'Spawns'}
             Icon={SpawnIcon}
             toggleDrawer={toggleDialog}
@@ -218,7 +272,7 @@ export const SpireOverlay = ({ inZone }) => {
           <DrawerButton
             drawerState={dialogState}
             drawer="doors"
-            disabled={!inZone}
+            disabled={!inZone || loadingRecords || loadFailures.includes('doors')}
             text={'Doors'}
             Icon={DoorIcon}
             toggleDrawer={toggleDialog}
@@ -231,14 +285,27 @@ export const SpireOverlay = ({ inZone }) => {
             Icon={ItemIcon}
             toggleDrawer={toggleDialog}
           />
-
+          <DrawerButton
+            drawerState={dialogState}
+            drawer="locations"
+            disabled={!inZone || !selectedZone?.zoneidnumber}
+            text="Locations"
+            Icon={PlaceIcon}
+            toggleDrawer={toggleDialog}
+          />
         </NavLeft>
       </Box>
+      {inZone && loadFailures.length > 0 && (
+        <Alert severity="warning" action={<Button color="inherit" onClick={retry}>Retry</Button>}
+          sx={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto' }}>
+          Could not load {loadFailures.join(', ')}
+        </Alert>
+      )}
       <Suspense fallback={null}>
         <OverlayDialogs />
         <Drawer />
-        <SpawnNavBar />
       </Suspense>
+      {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
     </>
   );
 };
