@@ -244,13 +244,30 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 // Creation and renumbering always lock the source zones before any points.
 // Opposing moves between zones must acquire the same locks in the same order.
 func lockPointZones(tx *gorm.DB, zones ...string) error {
-	sort.Slice(zones, func(i, j int) bool { return strings.ToLower(zones[i]) < strings.ToLower(zones[j]) })
-	for _, zone := range zones {
-		var zoneID int
-		if err := tx.Raw("SELECT id FROM zone WHERE short_name=? ORDER BY id LIMIT 1 FOR UPDATE", zone).Scan(&zoneID).Error; err != nil {
+	// Resolve names using the table's collation. Case variants may refer
+	// to the same zone or to distinct zones. Lock by the actual primary
+	// keys, then recheck each name to catch a concurrent rename or delete.
+	type zoneKey struct {
+		id   int
+		name string
+	}
+	keys := make([]zoneKey, len(zones))
+	for i, zone := range zones {
+		keys[i].name = zone
+		if err := tx.Raw("SELECT id FROM zone WHERE short_name=? ORDER BY id LIMIT 1", zone).Scan(&keys[i].id).Error; err != nil {
 			return err
 		}
-		if zoneID == 0 {
+		if keys[i].id == 0 {
+			return operationalEditorConflict("Zone no longer exists")
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].id < keys[j].id })
+	for _, key := range keys {
+		var locked int
+		if err := tx.Raw("SELECT id FROM zone WHERE id=? AND short_name=? FOR UPDATE", key.id, key.name).Scan(&locked).Error; err != nil {
+			return err
+		}
+		if locked != key.id {
 			return operationalEditorConflict("Zone no longer exists")
 		}
 	}

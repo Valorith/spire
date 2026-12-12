@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -251,6 +252,38 @@ func TestZoneEditorGridIDsSkipOrphanedWaypoints(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestZoneEditorPointLocksAcrossCaseVariants(t *testing.T) {
+	db := zoneTestDatabase(t)
+	if err := db.Exec("CREATE TABLE zone (id INT PRIMARY KEY, short_name VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, KEY(short_name)) ENGINE=InnoDB").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO zone VALUES (7,'test'),(3,'Test'),(9,'test')").Error; err != nil {
+		t.Fatal(err)
+	}
+	// Observe the actual lock statements. A deadlock retry could otherwise
+	// hide an inconsistent order in a concurrent HTTP test.
+	var locks [][]any
+	if err := db.Callback().Row().Before("gorm:row").Register("test:record_zone_locks", func(q *gorm.DB) {
+		if strings.Contains(q.Statement.SQL.String(), "FOR UPDATE") {
+			locks = append(locks, append([]any(nil), q.Statement.Vars...))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	order := func(from, to string) [][]any {
+		t.Helper()
+		locks = nil
+		if err := db.Transaction(func(tx *gorm.DB) error { return lockPointZones(tx, from, to) }); err != nil {
+			t.Fatal(err)
+		}
+		return locks
+	}
+	forward, reverse := order("test", "Test"), order("Test", "test")
+	if len(forward) != 2 || !reflect.DeepEqual(forward, reverse) {
+		t.Fatalf("opposing transfers locked different zones: %v and %v", forward, reverse)
 	}
 }
 
