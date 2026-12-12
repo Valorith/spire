@@ -34,8 +34,8 @@ export function gridEditor(Spire, zoneid) {
     saveGrid(saved, changes) {
       return patchRecord(Spire, 'grid', saved.id, saved, changes, ['zoneid']);
     },
-    update(point, changes) {
-      return patchRecord(Spire, 'grid_entry', point.gridid, point, changes, ['zoneid', 'number']);
+    update(point, changes, points) {
+      return patchRecord(Spire, 'grid_entry', point.gridid, point, changes, ['zoneid', 'number'], points);
     },
     link(spawn, pathgrid) {
       return patchRecord(Spire, 'spawn_2', spawn.id, spawn, { pathgrid }, ['zone', 'version', 'spawngroup_id']);

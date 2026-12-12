@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
@@ -90,18 +91,9 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 		return nil, err
 	}
 
-	points := func() *gorm.DB { return tx.Where("gridid=? AND zoneid=?", in.GridID, in.ZoneID).Order("number") }
-	var saved []models.GridEntry
-	if err := points().Clauses(lockRow).Find(&saved).Error; err != nil {
+	saved, err := lockPath(tx, in.GridID, in.ZoneID, in.Expected, nil)
+	if err != nil {
 		return nil, err
-	}
-	if len(saved) != len(in.Expected) {
-		return nil, operationalEditorConflict("The path changed. Reload the grid.")
-	}
-	for i, point := range saved {
-		if point != in.Expected[i] {
-			return nil, operationalEditorConflict("The path changed. Reload the grid.")
-		}
 	}
 	result := echo.Map{}
 	if in.Action == "add" {
@@ -141,11 +133,35 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 		}
 	}
 	var updated []models.GridEntry
-	if err := points().Find(&updated).Error; err != nil {
+	if err := tx.Where("gridid=? AND zoneid=?", in.GridID, in.ZoneID).Order("number").Find(&updated).Error; err != nil {
 		return nil, err
 	}
 	result["points"] = updated
 	return result, nil
+}
+
+// Waypoint numbers are reused after deletion. Check the ordered path under
+// the grid lock, not just the number and the field being edited. A partial
+// edit checks the selected row's changed fields separately, so another
+// editor can still adjust its pause while we move it.
+func lockPath(tx *gorm.DB, gridID, zoneID int, expected []models.GridEntry, editing *int) ([]models.GridEntry, error) {
+	var saved []models.GridEntry
+	if err := tx.Clauses(lockRow).Where("gridid=? AND zoneid=?", gridID, zoneID).Order("number").Find(&saved).Error; err != nil {
+		return nil, err
+	}
+	if len(saved) != len(expected) {
+		return nil, operationalEditorConflict("The path changed. Reload the grid.")
+	}
+	for i, point := range saved {
+		old := expected[i]
+		if editing != nil && point.Number == *editing && old.Gridid == gridID && old.Zoneid == zoneID && old.Number == point.Number {
+			continue
+		}
+		if point != old {
+			return nil, operationalEditorConflict("The path changed. Reload the grid.")
+		}
+	}
+	return saved, nil
 }
 
 func freeGridID(tx *gorm.DB, zoneID int) (int, error) {
@@ -153,22 +169,41 @@ func freeGridID(tx *gorm.DB, zoneID int) (int, error) {
 	if err := tx.Raw("SELECT id FROM grid WHERE zoneid=? AND id>0 ORDER BY id DESC LIMIT 1 FOR UPDATE", zoneID).Scan(&last).Error; err != nil {
 		return 0, err
 	}
+	// The CRUD grid delete can leave its waypoints behind. Never attach
+	// those rows to a new spawn, including when looking for gaps at INT_MAX.
+	find := func(candidate int, ids []int) (int, error) {
+		var occupied []int
+		if err := tx.Table("grid_entries").Where("zoneid=? AND gridid>=?", zoneID, candidate).
+			Distinct("gridid").Pluck("gridid", &occupied).Error; err != nil {
+			return 0, err
+		}
+		ids = append(ids, occupied...)
+		sort.Ints(ids)
+		for _, id := range ids {
+			if id > candidate {
+				break
+			}
+			if id == candidate {
+				if candidate == math.MaxInt32 {
+					return 0, nil
+				}
+				candidate++
+			}
+		}
+		return candidate, nil
+	}
 	if last < math.MaxInt32 {
-		return last + 1, nil
+		if id, err := find(last+1, nil); err != nil || id != 0 {
+			return id, err
+		}
 	}
 	var ids []int
-	if err := tx.Table("grid").Where("zoneid=? AND id>0", zoneID).Order("id").Clauses(lockRow).Pluck("id", &ids).Error; err != nil {
+	if err := tx.Table("grid").Where("zoneid=? AND id>0", zoneID).Clauses(lockRow).Pluck("id", &ids).Error; err != nil {
 		return 0, err
 	}
-	candidate := 1
-	for _, id := range ids {
-		if candidate != id {
-			break
-		}
-		candidate++
-	}
-	if candidate > math.MaxInt32 {
+	candidate, err := find(1, ids)
+	if err == nil && candidate == 0 {
 		return 0, operationalEditorConflict("No free grid ID")
 	}
-	return candidate, nil
+	return candidate, err
 }

@@ -13,13 +13,15 @@ import (
 
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
+	"github.com/volatiletech/null/v8"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 type rowEdit struct {
-	Expected map[string]json.RawMessage `json:"expected"`
-	Changes  map[string]json.RawMessage `json:"changes"`
+	Expected     map[string]json.RawMessage `json:"expected"`
+	Changes      map[string]json.RawMessage `json:"changes"`
+	ExpectedPath []models.GridEntry         `json:"expected_path"`
 }
 
 // Decode each value using the generated model's own JSON type and database
@@ -100,8 +102,8 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 		keyFields["zoneid"] = zoneID
 		if resource == "grid_entry" {
 			number, ok := expected["number"].(int)
-			if !ok {
-				return zoneEdit{}, errors.New("Missing waypoint number")
+			if !ok || len(in.ExpectedPath) == 0 {
+				return zoneEdit{}, errors.New("Missing waypoint number or original path")
 			}
 			keyFields = map[string]any{"zoneid": zoneID, "gridid": id, "number": number}
 		}
@@ -122,6 +124,9 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 		fields = append(fields, key)
 	}
 	var readOnly []string
+	if resource == "grid_entry" {
+		readOnly = []string{"grid"}
+	}
 	gridID, linking := changes["pathgrid"].(int)
 	if linking {
 		if gridID < 0 || resource != "spawn_2" || in.Changes["zone"] != nil {
@@ -131,7 +136,11 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 			readOnly = []string{"zone", "grid"}
 		}
 	}
-	if resource == "zone_point" && (in.Changes["number"] != nil || in.Changes["version"] != nil || in.Changes["zone"] != nil) {
+	if resource == "zone_point" && changes["target_zone_id"] == uint(0) {
+		return zoneEdit{}, errors.New("Missing destination zone")
+	}
+	checkNumber := resource == "zone_point" && (in.Changes["number"] != nil || in.Changes["version"] != nil || in.Changes["zone"] != nil)
+	if checkNumber {
 		readOnly = []string{"zone"}
 	}
 	sort.Strings(fields)
@@ -142,7 +151,38 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 	return zoneEdit{
 		resources: []string{resource}, readOnly: readOnly, description: description,
 		apply: func(tx *gorm.DB) (any, error) {
+			model := editorTable(resource)
 			query := func() *gorm.DB { return tx.Table(model.TableName()).Where(keyFields) }
+			if resource == "grid_entry" {
+				zoneID, number := keyFields["zoneid"].(int), keyFields["number"].(int)
+				if err := tx.Clauses(lockRow).Where("id=? AND zoneid=?", id, zoneID).Take(&models.Grid{}).Error; err != nil {
+					return nil, err
+				}
+				if _, err := lockPath(tx, id, zoneID, in.ExpectedPath, &number); err != nil {
+					return nil, err
+				}
+			}
+			var source null.String
+			if checkNumber {
+				// Discover the source without locking the point first. Check it
+				// again once both the zone locks and the row lock are ours.
+				var known bool
+				source, known = expected["zone"].(null.String)
+				if !known {
+					var original models.ZonePoint
+					if err := query().Select("zone").Take(&original).Error; err != nil {
+						return nil, err
+					}
+					source = original.Zone
+				}
+				zones := []string{source.String}
+				if target, moving := changes["zone"].(null.String); moving && target.String != source.String {
+					zones = append(zones, target.String)
+				}
+				if err := lockPointZones(tx, zones...); err != nil {
+					return nil, err
+				}
+			}
 			if err := query().Clauses(lockRow).Take(model).Error; err != nil {
 				return nil, err
 			}
@@ -174,7 +214,10 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 					return nil, operationalEditorConflict("Grid no longer exists in this zone")
 				}
 			}
-			if point, ok := model.(*models.ZonePoint); ok && len(readOnly) > 0 {
+			if point, ok := model.(*models.ZonePoint); ok && checkNumber {
+				if point.Zone != source {
+					return nil, operationalEditorConflict("The source zone changed. Reload the record.")
+				}
 				proposed := *point
 				for key := range in.Changes {
 					col := columns[key]
@@ -190,7 +233,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 			// A zero affected-row count can mean the value was already set.
 			// Return the row that actually exists, including DB rounding.
 			saved := editorTable(resource)
-			if err := query().Take(saved).Error; err != nil {
+			if err := query().Clauses(lockRow).Take(saved).Error; err != nil {
 				return nil, err
 			}
 			return saved, nil
@@ -198,16 +241,24 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 	}, nil
 }
 
-// Serialize number allocation on the zone row, even for an empty point list.
+// Creation and renumbering always lock the source zones before any points.
+// Opposing moves between zones must acquire the same locks in the same order.
+func lockPointZones(tx *gorm.DB, zones ...string) error {
+	sort.Slice(zones, func(i, j int) bool { return strings.ToLower(zones[i]) < strings.ToLower(zones[j]) })
+	for _, zone := range zones {
+		var zoneID int
+		if err := tx.Raw("SELECT id FROM zone WHERE short_name=? ORDER BY id LIMIT 1 FOR UPDATE", zone).Scan(&zoneID).Error; err != nil {
+			return err
+		}
+		if zoneID == 0 {
+			return operationalEditorConflict("Zone no longer exists")
+		}
+	}
+	return nil
+}
+
 // All-version points overlap every instance version of their source zone.
 func checkPointNumber(tx *gorm.DB, point *models.ZonePoint) error {
-	var zoneID int
-	if err := tx.Raw("SELECT id FROM zone WHERE short_name=? ORDER BY id LIMIT 1 FOR UPDATE", point.Zone.String).Scan(&zoneID).Error; err != nil {
-		return err
-	}
-	if zoneID == 0 {
-		return operationalEditorConflict("Zone no longer exists")
-	}
 	var duplicate int
 	if err := tx.Raw("SELECT id FROM zone_points WHERE zone=? AND number=? AND id<>? AND (version=? OR version=-1 OR ?=-1) LIMIT 1 FOR UPDATE",
 		point.Zone.String, point.Number, point.ID, point.Version, point.Version).Scan(&duplicate).Error; err != nil {
@@ -220,12 +271,16 @@ func checkPointNumber(tx *gorm.DB, point *models.ZonePoint) error {
 }
 
 func parseZonePointCreation(c echo.Context) (zoneEdit, error) {
-	var point models.ZonePoint
-	if c.Bind(&point) != nil || point.ID != 0 || point.Zone.String == "" || point.TargetZoneId == 0 {
+	var draft models.ZonePoint
+	if c.Bind(&draft) != nil || draft.ID != 0 || draft.Zone.String == "" || draft.TargetZoneId == 0 {
 		return zoneEdit{}, errors.New("Invalid zone point")
 	}
-	return zoneEdit{resources: []string{"zone_point"}, readOnly: []string{"zone"}, description: fmt.Sprintf("Created zone point %s #%d", point.Zone.String, point.Number),
+	return zoneEdit{resources: []string{"zone_point"}, readOnly: []string{"zone"}, description: fmt.Sprintf("Created zone point %s #%d", draft.Zone.String, draft.Number),
 		apply: func(tx *gorm.DB) (any, error) {
+			point := draft
+			if err := lockPointZones(tx, point.Zone.String); err != nil {
+				return nil, err
+			}
 			if err := checkPointNumber(tx, &point); err != nil {
 				return nil, err
 			}

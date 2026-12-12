@@ -25,7 +25,15 @@ const hasPointNumber = (rows, point) => rows.some((row) =>
   row.id !== point.id && row.zone === point.zone && row.number === point.number &&
   (row.version === point.version || row.version === -1 || point.version === -1));
 
-function editRow(state, resource, id, { expected, changes }, remove) {
+const pointKeys = ['gridid', 'zoneid', 'number'];
+const pointFields = [...pointKeys, 'x', 'y', 'z', 'pause', 'heading', 'centerpoint'];
+const pathPoints = (state, zoneid, gridid) => state.gridEntries
+  .filter((row) => row.zoneid === zoneid && row.gridid === gridid)
+  .sort((a, b) => a.number - b.number);
+const samePath = (points, expected, editing) => points.length === expected.length &&
+  points.every((row, i) => expected[i] && same(row, expected[i], row === editing ? pointKeys : pointFields));
+
+function editRow(state, resource, id, { expected, changes, expected_path }, remove) {
   const collections = {
     spawn_2: state.spawns, spawngroup: state.spawngroups, npc_type: state.npcTypes,
     object: state.objects, trap: state.traps, ground_spawn: state.groundSpawns, zone_point: state.zonePoints,
@@ -47,12 +55,17 @@ function editRow(state, resource, id, { expected, changes }, remove) {
     return ok({ id });
   }
   if (!changes || !Object.keys(changes).length) return invalid();
+  if (resource === 'grid_entry' && (!Array.isArray(expected_path) || !expected_path.length)) return invalid();
+  if (resource === 'zone_point' && Object.hasOwn(changes, 'target_zone_id') &&
+      (!Number.isInteger(changes.target_zone_id) || changes.target_zone_id <= 0)) return invalid();
   const keys = resource === 'grid_entry' ? ['zoneid', 'number', 'gridid'] : resource === 'grid' ? ['zoneid', 'id'] : ['id'];
   if (!Object.keys(changes).every((key) => !keys.includes(key) && Object.hasOwn(expected, key) &&
       /^[a-z_][a-z0-9_]*$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key))) return invalid();
   const row = rows.find((row) => (resource === 'grid_entry' ? row.gridid : row.id) === id &&
     same(row, expected, keys.slice(0, -1)));
   if (!row || !same(row, expected, Object.keys(expected))) return conflict();
+  if (resource === 'grid_entry' && (!state.grids.some((g) => g.id === id && g.zoneid === row.zoneid) ||
+      !samePath(pathPoints(state, row.zoneid, id), expected_path, row))) return conflict('The path changed');
   if (resource === 'spawn_2' && Object.hasOwn(changes, 'pathgrid')) {
     if (!Number.isInteger(changes.pathgrid) || changes.pathgrid < 0 || Object.hasOwn(changes, 'zone')) return invalid();
     if (changes.pathgrid && !state.grids.some((grid) => grid.id === changes.pathgrid &&
@@ -60,8 +73,12 @@ function editRow(state, resource, id, { expected, changes }, remove) {
       return conflict('Grid no longer exists in this zone');
     }
   }
-  if (resource === 'zone_point' && hasPointNumber(rows, { ...row, ...changes })) {
-    return conflict('Zone point number is already in use');
+  if (resource === 'zone_point' && ['zone', 'version', 'number'].some((key) => Object.hasOwn(changes, key))) {
+    const next = { ...row, ...changes };
+    if (![row.zone, next.zone].every((name) => state.zoneData.some((zone) => zone.short_name === name))) {
+      return conflict('Zone no longer exists');
+    }
+    if (hasPointNumber(rows, next)) return conflict('Zone point number is already in use');
   }
   return ok(Object.assign(row, changes));
 }
@@ -83,10 +100,14 @@ function editEntries(state, { group_id, expected, entries }) {
   return ok({ group_id });
 }
 
-function nextGridId(grids, zoneid) {
-  const used = new Set(grids.filter((g) => g.zoneid === zoneid).map((g) => g.id));
+function nextGridId(state, zoneid) {
+  const used = new Set(state.grids.filter((g) => g.zoneid === zoneid).map((g) => g.id));
   let last = 0;
   for (const id of used) last = Math.max(last, id);
+  for (const entry of state.gridEntries) {
+    if (entry.zoneid === zoneid) used.add(entry.gridid);
+  }
+  while (last < 2147483647 && used.has(last + 1)) last++;
   if (last < 2147483647) return last + 1;
   let free = 1;
   while (used.has(free)) free++;
@@ -98,12 +119,10 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
       !Number.isInteger(gridid) || gridid < 0 || (action === 'add' && !point)) return invalid();
   const creating = gridid === 0;
   if (creating && (action !== 'add' || expected.length)) return invalid();
-  if (creating) gridid = nextGridId(state.grids, zoneid);
+  if (creating) gridid = nextGridId(state, zoneid);
   else if (!state.grids.some((grid) => grid.zoneid === zoneid && grid.id === gridid)) return conflict();
-  const matches = (row) => row.zoneid === zoneid && row.gridid === gridid;
-  const points = state.gridEntries.filter(matches).sort((a, b) => a.number - b.number);
-  const fields = ['gridid', 'zoneid', 'number', 'x', 'y', 'z', 'pause', 'heading', 'centerpoint'];
-  if (points.length !== expected.length || points.some((row, i) => !same(row, expected[i], fields))) return conflict();
+  const points = pathPoints(state, zoneid, gridid);
+  if (!samePath(points, expected)) return conflict();
   if (action === 'delete') {
     const index = points.findIndex((p) => p.number === number);
     if (index < 0) return conflict();

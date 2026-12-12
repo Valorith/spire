@@ -157,12 +157,17 @@ const getTextureCandidates = (rawName) => {
   ].filter((candidate, index, candidates) => candidate && candidates.indexOf(candidate) === index);
 };
 
-const readPreviewTexture = async (root, rawName) => {
+const readPreviewTexture = async (root, rawName, cache) => {
   const textureRoot = path.join(root, 'eqsage', 'textures');
   for (const candidate of getTextureCandidates(rawName)) {
     for (const extension of ['png', 'jpg', 'jpeg']) {
       const fileName = `${candidate}.${extension}`;
       const filePath = path.join(textureRoot, fileName);
+      const cached = cache?.read(filePath);
+      if (cached !== undefined) {
+        if (Buffer.isBuffer(cached)) return { data: cached, fileName };
+        continue;
+      }
       const data = await fs.promises.readFile(filePath).catch((error) => {
         if (error.code === 'ENOENT') {
           return null;
@@ -182,7 +187,7 @@ const readPreviewTexture = async (root, rawName) => {
   return null;
 };
 
-const hydratePreviewGlbImages = async (root, data) => {
+const hydratePreviewGlbImages = async (root, data, cache) => {
   if (
     data.length < 20 ||
     data[0] !== 0x67 ||
@@ -238,7 +243,7 @@ const hydratePreviewGlbImages = async (root, data) => {
     const textureName = image.name ?? image.extras?.name;
     const texture = usePreviewPlaceholderTextures
       ? { data: fallbackPngBuffer, fileName: `${textureName ?? 'texture'}.png` }
-      : await readPreviewTexture(root, textureName);
+      : await readPreviewTexture(root, textureName, cache);
     if (!texture) {
       continue;
     }
@@ -1184,7 +1189,7 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
         /\.glb$/i.test(target) &&
         /(^|[\\/])eqsage[\\/]zones[\\/]/i.test(relativeTarget)
       ) {
-        data = await hydratePreviewGlbImages(path.resolve(root), data);
+        data = await hydratePreviewGlbImages(path.resolve(root), data, cache);
       }
       res.writeHead(200, {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -2017,8 +2022,11 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     }
     if (req.method === 'PUT' && !placed[2]) {
       const body = await readJsonBody(req);
-      if (placed[1] === 'zone_point' && hasPointNumber(rows, body)) {
-        return json(res, 409, { error: 'Zone point number is already in use' });
+      if (placed[1] === 'zone_point') {
+        if (body.id) return json(res, 400, { error: 'New zone points cannot have an ID' });
+        if (hasPointNumber(rows, body)) {
+          return json(res, 409, { error: 'Zone point number is already in use' });
+        }
       }
       const row = { ...body, id: state[nextId]++ };
       rows.push(row);

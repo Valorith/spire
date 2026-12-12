@@ -19,9 +19,22 @@ async function editResult(request) {
 export const postEdit = (Spire, resource, body) =>
   editResult(Spire.SpireApi.v1().post(`sage-edit/${resource}`, body));
 
+// A conflict has already been normalized by editResult. A timeout, server
+// error or lost response cannot tell us whether the transaction committed.
+export function editRejectionMessage(error, fallback) {
+  if (error instanceof RecordConflict) {
+    return error.message || fallback;
+  }
+  const { status, data } = error.response ?? {};
+  if (status >= 400 && status < 500 && status !== 408) {
+    return (typeof data?.error === 'string' && data.error.trim()) || fallback;
+  }
+  return null;
+}
+
 // The server locks the row and checks the original values in the same
 // transaction as the write. Guard related values used for validation too.
-export async function patchRecord(Spire, resource, id, current, changes, guard = []) {
+export async function patchRecord(Spire, resource, id, current, changes, guard = [], expectedPath) {
   const keys = Object.keys(changes);
   if (!keys.length) {
     return current;
@@ -29,8 +42,15 @@ export async function patchRecord(Spire, resource, id, current, changes, guard =
   const expected = Object.fromEntries([...new Set([...keys, ...guard])]
     .filter((key) => Object.hasOwn(current, key) || Object.hasOwn(changes, key))
     .map((key) => [key, current[key] ?? null]));
-  const data = await editResult(Spire.SpireApi.v1().patch(`sage-edit/${resource}/${id}`, { expected, changes }));
-  if ((resource === 'grid_entry' ? data?.gridid : data?.id) !== id) {
+  const body = { expected, changes };
+  if (resource === 'grid_entry') {
+    body.expected_path = expectedPath;
+  }
+  const data = await editResult(Spire.SpireApi.v1().patch(`sage-edit/${resource}/${id}`, body));
+  const matched = resource === 'grid_entry'
+    ? data?.gridid === id && data.zoneid === current.zoneid && data.number === current.number
+    : data?.id === id && (resource !== 'grid' || data.zoneid === current.zoneid);
+  if (!matched) {
     throw new Error('Unexpected edit response');
   }
   return data;

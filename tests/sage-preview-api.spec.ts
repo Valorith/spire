@@ -347,10 +347,68 @@ test.describe('Sage preview API', () => {
     const second = await (await create(2)).json()
     expect(second.id).toBeGreaterThan(first.id)
     expect((await create(-1)).status()).toBe(409)
+    expect((await api.put('/api/v1/zone_point', { data: first })).status()).toBe(400)
+    const points = await (await api.get('/api/v1/zone_points?where=zone__tutorial.number__311')).json()
+    expect(points.map((point: any) => point.id).sort()).toEqual([first.id, second.id].sort())
+    expect((await api.patch(endpoint + 'zone_point/' + first.id, {
+      data: { expected: { target_zone_id: 36 }, changes: { target_zone_id: 0 } },
+    })).status()).toBe(400)
+    expect((await api.patch(endpoint + 'zone_point/' + first.id, {
+      data: { expected: { zone: 'tutorial' }, changes: { zone: 'missing-zone' } },
+    })).status()).toBe(409)
+    expect(await (await api.get('/api/v1/zone_point/' + first.id)).json()).toMatchObject({
+      zone: 'tutorial', target_zone_id: 36,
+    })
     expect((await api.patch(endpoint + 'zone_point/' + first.id, {
       data: { expected: { version: 0 }, changes: { version: -1 } },
     })).status()).toBe(409)
     for (const { id } of [first, second]) expect((await api.delete('/api/v1/zone_point/' + id)).ok()).toBeTruthy()
+  })
+
+  test('protects a reused waypoint number and skips orphaned grid IDs in both allocation paths', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/grid_entry'
+      const state = preview.state
+      const zoneid = 183
+      const spawn = state.spawns.find((row: any) => row.zone === 'tutorial')
+      const gridid = spawn.pathgrid
+      const points = state.gridEntries.filter((row: any) => row.zoneid === zoneid && row.gridid === gridid)
+      expect(points).toHaveLength(2)
+      const third = { ...points[1], number: 3, y: 87 }
+      state.gridEntries.push(third)
+      const snapshot = structuredClone([...points, third])
+      const patch = (expected_path?: any[]) => request.patch(url + '/' + gridid, { data: {
+        expected: { zoneid, number: 2, x: snapshot[1].x }, changes: { x: -101 }, expected_path,
+      } })
+      expect((await patch()).status()).toBe(400)
+      const deletion = await request.post(url, { data: {
+        action: 'delete', zoneid, gridid, number: 2, expected: snapshot,
+      } })
+      expect(deletion.ok()).toBeTruthy()
+      const current = (await deletion.json()).points
+      expect((await patch(snapshot)).status()).toBe(409)
+      expect(third).toMatchObject({ number: 2, x: snapshot[1].x, y: 87 })
+      third.pause = 12
+      expect(await (await patch(current)).json()).toMatchObject({ number: 2, x: -101, y: 87, pause: 12 })
+
+      for (const max of [1, 2147483647, 2147483646]) {
+        spawn.pathgrid = 0
+        state.grids = [{ id: 1, zoneid }, { id: 3, zoneid: 99 }]
+        if (max > 1) state.grids.push({ id: max, zoneid })
+        state.gridEntries = [{ gridid: 2, zoneid, number: 1 }, { gridid: 3, zoneid: 99, number: 1 },
+          { gridid: 2147483647, zoneid, number: 1 }]
+        const added = await request.post(url, { data: {
+          action: 'add', zoneid, gridid: 0, spawn_id: spawn.id, expected: [], point: { x: 12, y: 13, z: 14 },
+        } })
+        expect(await added.json()).toMatchObject({ point: { gridid: 3, zoneid, x: 12 } })
+        expect(spawn.pathgrid).toBe(3)
+        expect(state.gridEntries).toHaveLength(4)
+      }
+    } finally {
+      await preview.close()
+    }
   })
 
   test('validates the complete copy plan before allocating IDs or creating any preview rows', async ({ request }) => {
@@ -443,6 +501,36 @@ test.describe('Sage preview API', () => {
       expect(await names()).toEqual(['nested'])
       expect(await fs.promises.readdir(cache)).toEqual(['version.json'])
       expect(await fs.promises.readFile(original, 'utf8')).toBe('original')
+
+      // The zone loader embeds missing textures in GLBs before the viewer
+      // sees them. It must see exactly the same files as a direct cache read.
+      if (process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES !== '1' && process.env.SAGE_PREVIEW_FULL_TEXTURES !== '0') {
+        const texture = path.join(root, 'eqsage', 'textures', 'wall.png')
+        const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
+        await fs.promises.mkdir(path.dirname(texture), { recursive: true })
+        await fs.promises.writeFile(texture, 'disk pixels')
+        const json = JSON.stringify({ asset: { version: '2.0' }, images: [{ name: 'Wall' }] })
+        const size = Math.ceil(json.length / 4) * 4
+        const glb = Buffer.alloc(20 + size, 32)
+        for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
+        glb.write(json, 20)
+        expect((await request.post(url('write-file', zone), { data: glb })).ok()).toBe(true)
+        const embedded = async () => {
+          const bytes = await (await request.get(url('read-file', zone))).body()
+          const end = 20 + bytes.readUInt32LE(12)
+          const doc = JSON.parse(bytes.toString('utf8', 20, end))
+          if (doc.images[0].bufferView === undefined) return null
+          const view = doc.bufferViews[doc.images[0].bufferView]
+          const start = end + 8 + view.byteOffset
+          return bytes.toString('utf8', start, start + view.byteLength)
+        }
+        expect(await embedded()).toBe('disk pixels')
+        expect((await request.post(url('write-file', texture), { data: 'new pixels' })).ok()).toBe(true)
+        expect(await embedded()).toBe('new pixels')
+        expect((await request.delete(url('delete-file', texture))).ok()).toBe(true)
+        expect(await embedded()).toBeNull()
+        expect(await fs.promises.readFile(texture, 'utf8')).toBe('disk pixels')
+      }
     } finally {
       await preview.close()
       await fs.promises.rm(root, { force: true, recursive: true })

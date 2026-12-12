@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/EQEmuTools/spire/internal/models"
@@ -91,24 +92,36 @@ func parseEntryEdit(c echo.Context) (zoneEdit, error) {
 		return zoneEdit{}, err
 	}
 	hasWeight := false
-	var readOnly = []string{"spawngroup"}
+	var added []int
 	for id, row := range next {
 		if row.Chance < 0 || row.ConditionValueFilter < 0 || row.ConditionValueFilter > 65535 ||
 			row.MinTime < 0 || row.MinTime > 24 || row.MaxTime < 0 || row.MaxTime > 24 ||
 			row.MinExpansion < -1 || row.MaxExpansion < -1 || (row.MaxExpansion >= 0 && row.MinExpansion > row.MaxExpansion) {
 			return zoneEdit{}, errors.New("Invalid entry weight, time, condition or expansion")
 		}
-		if _, ok := original[id]; !ok && len(readOnly) == 1 {
-			readOnly = append(readOnly, "npc_type")
+		if _, ok := original[id]; !ok {
+			added = append(added, id)
 		}
 		hasWeight = hasWeight || row.Chance > 0
 	}
 	if !hasWeight {
 		return zoneEdit{}, errors.New("A spawn group needs a positive entry weight")
 	}
+	readOnly := []string{"spawngroup"}
+	if len(added) > 0 {
+		readOnly = append(readOnly, "npc_type")
+		sort.Ints(added)
+	}
 	return zoneEdit{
 		resources: []string{"spawnentry"}, readOnly: readOnly, description: fmt.Sprintf("Edited entries in spawn group %d", in.GroupID),
 		apply: func(tx *gorm.DB) (any, error) {
+			// Lock shared NPCs in the same order as spawn creation and before
+			// taking any entry range locks, even for an empty group.
+			for _, id := range added {
+				if err := requireNPC(tx, id); err != nil {
+					return nil, err
+				}
+			}
 			var group models.Spawngroup
 			if err := tx.Clauses(lockRow).Select("id").Take(&group, in.GroupID).Error; err != nil {
 				return nil, err
@@ -129,9 +142,6 @@ func parseEntryEdit(c echo.Context) (zoneEdit, error) {
 				row := next[change.NpcID]
 				previous, ok := original[row.NpcID]
 				if !ok {
-					if err := requireNPC(tx, row.NpcID); err != nil {
-						return nil, err
-					}
 					if err := tx.Omit(clause.Associations).Create(&row).Error; err != nil {
 						return nil, err
 					}

@@ -3,17 +3,25 @@ package controllers
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/EQEmuTools/spire/internal/auditlog"
 	"github.com/EQEmuTools/spire/internal/database"
+	"github.com/EQEmuTools/spire/internal/encryption"
 	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
+	"github.com/EQEmuTools/spire/internal/permissions"
+	"github.com/gertd/go-pluralize"
+	"github.com/go-sql-driver/mysql"
 	"github.com/labstack/echo/v4"
 	gocache "github.com/patrickmn/go-cache"
+	"gorm.io/gorm"
 )
 
 func editorServer(db *database.Resolver) *echo.Echo {
@@ -51,6 +59,8 @@ func TestZoneEditorRejectsInvalidRequests(t *testing.T) {
 		{"/spawn_2/1", `{"expected":{"spawnentries":[]},"changes":{"spawnentries":[]}}`},
 		{"/grid_entry/1", `{"expected":{"x":2},"changes":{"x":5}}`},
 		{"/grid_entry/1", `{"expected":{"zoneid":5,"number":2},"changes":{"number":5}}`},
+		{"/grid_entry/1", `{"expected":{"zoneid":5,"number":2,"x":1},"changes":{"x":5}}`},
+		{"/zone_point/1", `{"expected":{"target_zone_id":36},"changes":{"target_zone_id":0}}`},
 	} {
 		if rec := sendEditorRequest(e, http.MethodPatch, tc.path, []byte(tc.body)); rec.Code != 400 {
 			t.Errorf("accepted %s %s", tc.path, tc.body)
@@ -95,6 +105,151 @@ func TestZoneEditorAuditUsesTheCommittedConnection(t *testing.T) {
 	for _, row := range rows {
 		if row.ServerDatabaseConnectionId != 17 || row.UserId != 2 {
 			t.Fatalf("misdirected audit row: %+v", row)
+		}
+	}
+}
+
+func TestZoneEditorHandlerKeepsAuditWithBoundWrite(t *testing.T) {
+	t.Setenv("DISCORD_MONITOR_URL", "")
+	spire, content := zoneTestDatabase(t), zoneTestDatabase(t)
+	cfg, err := mysql.ParseDSN(os.Getenv("SPIRE_ZONE_COPY_TEST_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Net != "tcp" {
+		t.Skip("the server connection resolver uses TCP")
+	}
+	host, port, err := net.SplitHostPort(cfg.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spire.Config.DisableForeignKeyConstraintWhenMigrating = true
+	if err := spire.Migrator().CreateTable(&models.UserEventLog{}, &models.ServerDatabaseConnection{}, &models.UserServerResourcePermission{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, db := range []*gorm.DB{spire, content} {
+		if err := db.Exec("CREATE TABLE zone (id INT PRIMARY KEY, safe_x FLOAT) ENGINE=InnoDB").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO zone VALUES (1,10)").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := spire.Exec("INSERT INTO spire_server_database_connections (id, created_by) VALUES (17,2),(18,2)").Error; err != nil {
+		t.Fatal(err)
+	}
+	cache := gocache.New(gocache.NoExpiration, 0)
+	crypt := &encryption.Encrypter{}
+	crypt.SetEncryptionKey(strings.Repeat("42", 32))
+	resolver := database.NewResolver(database.NewConnections(spire, spire, nil), nil, crypt, cache)
+	user := models.User{ID: 2}
+	activate := func(id uint, schema string) models.UserServerDatabaseConnection {
+		conn := models.UserServerDatabaseConnection{
+			ID: id, Active: 1, UserId: user.ID, ServerDatabaseConnectionId: id,
+			ServerDatabaseConnection: models.ServerDatabaseConnection{
+				ID: id, DbHost: host, DbPort: port, DbName: schema, DbUsername: cfg.User,
+				DbPassword: crypt.Encrypt(cfg.Passwd, resolver.GetEncKey(user.ID)),
+			},
+		}
+		cache.Set("active-connection-2", id, gocache.NoExpiration)
+		cache.Set("active-user-db-connection-2", conn, gocache.NoExpiration)
+		return conn
+	}
+	bound := resolver.BoundDatabase(models.Zone{}, user, activate(17, content.Migrator().CurrentDatabase()))
+	if bound == nil {
+		t.Fatal("could not bind the test connection")
+	}
+	pool, err := bound.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	// Switch immediately after the real UPDATE, before mutate logs its event.
+	other := spire.Migrator().CurrentDatabase()
+	if err := bound.Callback().Update().After("gorm:update").Register("test:switch", func(*gorm.DB) {
+		activate(18, other)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := permissions.NewService(resolver, cache, nil, pluralize.NewClient())
+	z := NewZoneEditorController(resolver, service, auditlog.NewUserEvent(resolver, cache))
+	e := echo.New()
+	e.PATCH("/:resource/:id", func(c echo.Context) error {
+		c.Set("user", user)
+		request.SetAuthorizedConnectionID(c, 17)
+		return z.mutate(c)
+	})
+	rec := sendEditorRequest(e, http.MethodPatch, "/zone/1", []byte(`{"expected":{"safe_x":10},"changes":{"safe_x":42}}`))
+	if rec.Code != 200 || resolver.GetUserConnection(user).ServerDatabaseConnectionId != 18 {
+		t.Fatalf("edit failed or connection did not switch: %d %s", rec.Code, rec.Body)
+	}
+	for db, want := range map[*gorm.DB]int{content: 42, spire: 10} {
+		var x int
+		if err := db.Raw("SELECT safe_x FROM zone WHERE id=1").Scan(&x).Error; err != nil || x != want {
+			t.Fatalf("misdirected write: got %d, want %d, %v", x, want, err)
+		}
+	}
+	var logs []models.UserEventLog
+	if err := spire.Find(&logs).Error; err != nil || len(logs) != 1 || logs[0].ServerDatabaseConnectionId != 17 ||
+		logs[0].UserId != user.ID || logs[0].EventName != "ZONE_EDIT" || !strings.Contains(logs[0].Data, "safe_x") {
+		t.Fatalf("misdirected audit event: %+v, %v", logs, err)
+	}
+}
+
+func TestZoneEditorRetriesOnlyConfirmedDeadlocks(t *testing.T) {
+	db := zoneTestDatabase(t)
+	if err := db.Exec("CREATE TABLE zone (id INT PRIMARY KEY, safe_x FLOAT) ENGINE=InnoDB").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO zone VALUES (1,10)").Error; err != nil {
+		t.Fatal(err)
+	}
+	e := editorServer(database.NewResolver(database.NewConnections(nil, db, nil), nil, nil, nil))
+	var attempts int
+	var failure uint16
+	if err := db.Callback().Update().After("gorm:update").Register("test:reject", func(tx *gorm.DB) {
+		attempts++
+		tx.AddError(&mysql.MySQLError{Number: failure, Message: "test rollback"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		number        uint16
+		status, calls int
+	}{{1213, 409, 3}, {1062, 409, 1}, {2013, 500, 1}} {
+		failure, attempts = tc.number, 0
+		rec := sendEditorRequest(e, http.MethodPatch, "/zone/1", []byte(`{"expected":{"safe_x":10},"changes":{"safe_x":42}}`))
+		if rec.Code != tc.status || attempts != tc.calls {
+			t.Fatalf("MySQL error %d: got HTTP %d after %d attempts, wanted HTTP %d after %d", failure, rec.Code, attempts, tc.status, tc.calls)
+		}
+		var x int
+		if err := db.Raw("SELECT safe_x FROM zone WHERE id=1").Scan(&x).Error; err != nil || x != 10 {
+			t.Fatalf("unexpected change after rollback: %d, %v", x, err)
+		}
+	}
+}
+
+func TestZoneEditorGridIDsSkipOrphanedWaypoints(t *testing.T) {
+	db := zoneTestDatabase(t)
+	for _, stmt := range []string{
+		"CREATE TABLE grid (id INT, zoneid INT, PRIMARY KEY(id,zoneid)) ENGINE=InnoDB",
+		"CREATE TABLE grid_entries (gridid INT, zoneid INT, number INT, PRIMARY KEY(gridid,zoneid,number)) ENGINE=InnoDB",
+		"INSERT INTO grid VALUES (1,36),(4,37),(1,38),(2147483647,38),(2147483646,39)",
+		"INSERT INTO grid_entries VALUES (2,36,1),(2,36,2),(3,36,1),(4,37,1),(1,38,1),(2,38,1),(2147483647,39,1),(1,39,1)",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for zoneID, want := range map[int]int{36: 4, 37: 5, 38: 3, 39: 2, 40: 1} {
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			got, err := freeGridID(tx, zoneID)
+			if err == nil && got != want {
+				t.Errorf("zone %d: got grid %d, want %d", zoneID, got, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -209,6 +364,34 @@ func TestZoneEditorIntegration(t *testing.T) {
 	if (first != 200 || second != 409) && (second != 200 || first != 409) {
 		t.Fatalf("competing point inserts: %d %d", first, second)
 	}
+	patch("/zone_point/1", echo.Map{"target_zone_id": 36}, echo.Map{"target_zone_id": 0}, 400, nil)
+	check("SELECT target_zone_id FROM zone_points WHERE id=1", 36)
+	exec("UPDATE zone_points SET target_zone_id=0 WHERE id=1")
+	patch("/zone_point/1", echo.Map{"x": 0}, echo.Map{"x": 5}, 200, nil)
+	patch("/zone_point/1", echo.Map{"target_zone_id": 0}, echo.Map{"target_zone_id": 36}, 200, nil)
+	// Renumbering and creation compete for the same number. Either serial
+	// order is valid, but neither transaction should be a deadlock victim.
+	renumber := []byte(`{"expected":{"number":1},"changes":{"number":3}}`)
+	replace := []byte(`{"zone":"befallen","version":0,"number":1,"target_zone_id":36}`)
+	moved := make(chan int, 1)
+	go func() { moved <- sendEditorRequest(e, http.MethodPatch, "/zone_point/1", renumber).Code }()
+	posted := sendEditorRequest(e, http.MethodPost, "/zone_point", replace).Code
+	if code := <-moved; code != 200 || (posted != 200 && posted != 409) {
+		t.Fatalf("competing point update and insert: %d %d", code, posted)
+	}
+	check("SELECT number FROM zone_points WHERE id=1", 3)
+	exec("INSERT INTO zone(id,zoneidnumber,short_name) VALUES (2,37,'other')")
+	exec("INSERT INTO zone_points(id,zone,number,version,target_zone_id) VALUES (50,'other',9,0,36)")
+	go func() {
+		moved <- sendEditorRequest(e, http.MethodPatch, "/zone_point/1", []byte(`{"expected":{"zone":"befallen"},"changes":{"zone":"other"}}`)).Code
+	}()
+	patch("/zone_point/50", echo.Map{"zone": "other"}, echo.Map{"zone": "befallen"}, 200, nil)
+	if code := <-moved; code != 200 {
+		t.Fatalf("opposing zone transfer: %d", code)
+	}
+	patch("/zone_point/1", echo.Map{"zone": "befallen", "number": 3}, echo.Map{"number": 8}, 409, nil)
+	check("SELECT COUNT(*) FROM zone_points WHERE zone='other' AND number=3", 1)
+	check("SELECT COUNT(*) FROM zone_points WHERE zone='befallen' AND number=9", 1)
 
 	// A failure in the last statement must undo even the generated IDs' rows.
 	spawn := echo.Map{"zone": "befallen", "x": 17, "y": 8, "z": -2, "respawntime": 1200}
@@ -245,6 +428,36 @@ func TestZoneEditorIntegration(t *testing.T) {
 	post("/spawnentry", batch, 200, nil)
 	check("SELECT COUNT(*) FROM spawnentry", 1)
 
+	// Independent groups can select the same NPCs in reverse order.
+	exec("INSERT INTO spawngroup(id,name) VALUES (70,'left'),(80,'right')")
+	addMembers := func(group int, a, b int) []byte {
+		body, err := json.Marshal(spawnEntryEdit{GroupID: group, Expected: []models.Spawnentry{}, Entries: []models.Spawnentry{
+			{SpawngroupID: group, NpcID: a, Chance: 40}, {SpawngroupID: group, NpcID: b, Chance: 60},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	left, right := addMembers(70, 47, 51), addMembers(80, 51, 47)
+	go func() { codes <- sendEditorRequest(e, http.MethodPost, "/spawnentry", left).Code }()
+	go func() { codes <- sendEditorRequest(e, http.MethodPost, "/spawnentry", right).Code }()
+	if l, r := <-codes, <-codes; l != 200 || r != 200 {
+		t.Fatalf("opposing NPC selections: %d %d", l, r)
+	}
+	check("SELECT chance FROM spawnentry WHERE spawngroupID=70 AND npcID=47", 40)
+	check("SELECT chance FROM spawnentry WHERE spawngroupID=80 AND npcID=47", 60)
+	// Even disjoint selections can contend on the same empty index range.
+	exec("INSERT INTO spawngroup(id,name) VALUES (90,'low'),(100,'high')")
+	exec("INSERT INTO npc_types VALUES (61,'a_wolf',10),(65,'a_bat',8)")
+	low, high := addMembers(90, 47, 51), addMembers(100, 61, 65)
+	go func() { codes <- sendEditorRequest(e, http.MethodPost, "/spawnentry", low).Code }()
+	go func() { codes <- sendEditorRequest(e, http.MethodPost, "/spawnentry", high).Code }()
+	if l, r := <-codes, <-codes; l != 200 || r != 200 {
+		t.Fatalf("disjoint NPC selections: %d %d", l, r)
+	}
+	check("SELECT COUNT(*) FROM spawnentry WHERE spawngroupID IN (90,100)", 4)
+
 	exec("INSERT INTO grid(id,zoneid,type,type2) VALUES (1,36,0,0),(2147483647,37,0,1)")
 	route := "/spawn_2/" + strconv.Itoa(created.ID)
 	patch(route, echo.Map{"pathgrid": 0}, echo.Map{"pathgrid": 2147483647}, 409, nil)
@@ -275,17 +488,37 @@ func TestZoneEditorIntegration(t *testing.T) {
 	}
 	post("/grid_entry", add, 409, nil)
 	exec("INSERT INTO grid_entries(gridid,zoneid,number,x) VALUES (2,37,2,77)")
-	remove := pathEdit{Action: "delete", ZoneID: 36, GridID: 2, Number: 2, Expected: path.Points}
+	// Make #2 and #3 indistinguishable to an X-only field guard.
+	exec("UPDATE grid_entries SET x=3,y=99 WHERE zoneid=36 AND number=2")
+	path.Points[1].X, path.Points[1].Y = 3, 99
+	snapshot := append([]models.GridEntry(nil), path.Points...)
+	remove := pathEdit{Action: "delete", ZoneID: 36, GridID: 2, Number: 2, Expected: snapshot}
 	exec("CREATE TRIGGER fail_shift BEFORE UPDATE ON grid_entries FOR EACH ROW IF OLD.number=4 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cannot shift'; END IF")
 	post("/grid_entry", remove, 500, nil)
-	check("SELECT COUNT(*) FROM grid_entries WHERE zoneid=36 AND number=x", 3)
+	check("SELECT COUNT(*) FROM grid_entries WHERE zoneid=36 AND number=x", 2)
+	check("SELECT y FROM grid_entries WHERE zoneid=36 AND number=2", 99)
 	exec("DROP TRIGGER fail_shift")
 	post("/grid_entry", remove, 200, &path)
 	if len(path.Points) != 3 || path.Points[1].X != 3 || path.Points[2].Number != 3 {
 		t.Fatalf("wrong renumber %+v", path.Points)
 	}
 	check("SELECT x FROM grid_entries WHERE zoneid=37 AND number=2", 77)
-	patch("/grid_entry/2", echo.Map{"zoneid": 36, "number": 2, "x": 3}, echo.Map{"x": 9}, 200, nil)
+	editX := func(points []models.GridEntry, status int) {
+		t.Helper()
+		send(http.MethodPatch, "/grid_entry/2", echo.Map{
+			"expected":      echo.Map{"zoneid": 36, "number": 2, "x": 3},
+			"expected_path": points, "changes": echo.Map{"x": 9},
+		}, status, nil)
+	}
+	editX(snapshot, 409)
+	check("SELECT x FROM grid_entries WHERE zoneid=36 AND number=2", 3)
+	// A subsequent append can restore the old length and number sequence.
+	add.Expected, add.Point.X = path.Points, 25
+	post("/grid_entry", add, 200, &path)
+	editX(snapshot, 409)
+	exec("UPDATE grid_entries SET pause=31 WHERE zoneid=36 AND number=2")
+	editX(path.Points, 200)
+	check("SELECT pause FROM grid_entries WHERE zoneid=36 AND number=2", 31)
 	patch("/grid/2", echo.Map{"zoneid": 36, "type_2": 1}, echo.Map{"type_2": 0}, 200, nil)
 	check("SELECT x FROM grid_entries WHERE zoneid=36 AND number=2", 9)
 	check("SELECT type2 FROM grid WHERE zoneid=36 AND id=2", 0)

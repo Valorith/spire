@@ -125,7 +125,7 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 		return c.JSON(problem.Code, echo.Map{"error": problem.Message})
 	}
 	var result any
-	err = db.Transaction(func(tx *gorm.DB) error {
+	apply := func(tx *gorm.DB) error {
 		tables := make([]string, 0, len(edit.resources)+len(edit.readOnly))
 		for _, resource := range append(edit.resources, edit.readOnly...) {
 			model := editorTable(resource)
@@ -148,7 +148,20 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 		var editErr error
 		result, editErr = edit.apply(tx)
 		return editErr
-	})
+	}
+	// Two different empty groups may occupy the same InnoDB index gap.
+	// Retry only a confirmed deadlock rollback, with fresh locks and all
+	// snapshot checks. A lost commit response must never replay the edit.
+	for attempt := 1; ; attempt++ {
+		err = db.Transaction(apply)
+		var deadlock *mysql.MySQLError
+		if !errors.As(err, &deadlock) || deadlock.Number != 1213 {
+			break
+		}
+		if attempt >= 3 || c.Request().Context().Err() != nil {
+			return c.JSON(http.StatusConflict, echo.Map{"error": "Another edit is in progress. Reload and retry."})
+		}
+	}
 	if err != nil {
 		var conflict operationalEditorConflictError
 		var mysqlErr *mysql.MySQLError

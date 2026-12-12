@@ -157,7 +157,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
     }
     savingPoint.current = true;
     run('save waypoint', async () => {
-      const saved = await editor.update(entry, changes);
+      const saved = await editor.update(entry, changes, points);
       publish(pathgrid, points.map((p) => p === entry ? saved : p));
     });
     return true;
