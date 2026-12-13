@@ -3878,6 +3878,69 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('previews the selected ground model and keeps markers for areas and missing models', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'gequip.s3d')), 'requires the local equipment archive')
+    const errors = await openBefallen(page)
+    const conversions: string[] = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      const file = url.searchParams.get('path')?.replaceAll('\\', '/').toLowerCase()
+      if (url.pathname.endsWith('/write-file') && file?.includes('/eqsage/items/')) {
+        conversions.push(file.split('/').pop()!)
+      }
+    })
+    const inspect = () => page.evaluate(() => {
+      const scene = (window as any).gameController.currentScene
+      const matches = (name: string) => scene.meshes.filter((mesh: any) => mesh.name === name)
+      const models = matches('ground-item-preview')
+      const mesh = models[0]
+      return {
+        models: models.length, markers: matches('ground-item').length, bounds: matches('ground-bounds').length,
+        ready: !!mesh?.isReady(true) && mesh.getTotalVertices() > 0 &&
+          mesh.material.getActiveTextures().some((texture: any) => texture.isReady()),
+        position: mesh?.position.asArray(), heading: mesh?.rotation.y,
+      }
+    })
+    await page.getByText('Items', { exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'Ground Items' })
+    const number = (name: string) => panel.getByRole('spinbutton', { name, exact: true })
+    await panel.getByRole('button', { name: 'New Ground Item' }).click()
+    await panel.getByRole('combobox', { name: 'Item', exact: true }).fill('ruby')
+    await page.getByRole('option', { name: 'Preview Ruby (#8001)' }).click()
+    await number('X').fill('-194')
+    await number('Y').fill('-812')
+    await number('Z').fill('-68')
+    const bag = { models: 1, markers: 0, ready: true, position: [-812, -68, -194] }
+    await expect.poll(inspect, { timeout: 12000 }).toMatchObject(bag)
+    await number('Heading').fill('128')
+    await expect.poll(async () => (await inspect()).heading).toBeCloseTo(3 * Math.PI / 2, 5)
+    await panel.getByRole('button', { name: 'Teleport' }).click()
+    await expect.poll(() => page.evaluate(() => {
+      const scene = (window as any).gameController.currentScene
+      const mesh = scene.getMeshByName('ground-item-preview')
+      const box = mesh.getBoundingInfo().boundingBox
+      const y = box.vectorsWorld.map((v: any) =>
+        v.constructor.TransformCoordinates(v, scene.getTransformMatrix()).y)
+      return (Math.max(...y) - Math.min(...y)) / 2
+    })).toBeGreaterThan(0.2)
+    await panel.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(panel.getByRole('button', { name: 'Delete' })).toBeVisible()
+    await expect.poll(inspect).toMatchObject(bag)
+    await panel.getByLabel('Area', { exact: true }).check()
+    await number('Min X').fill('-200')
+    await expect.poll(inspect).toMatchObject({ markers: 1, bounds: 1, models: 0 })
+    await panel.getByLabel('Area', { exact: true }).uncheck()
+    await expect.poll(inspect).toMatchObject(bag)
+    await panel.getByLabel('Model').fill('MISSING_ACTORDEF')
+    await expect.poll(inspect).toMatchObject({ markers: 1, bounds: 0, models: 0 })
+    await panel.getByRole('button', { name: 'Reset' }).click()
+    await expect.poll(inspect).toMatchObject(bag)
+    await panel.getByRole('button', { name: 'Close Ground Items' }).click()
+    await expect.poll(inspect).toMatchObject({ markers: 0, bounds: 0, models: 0 })
+    expect(conversions).toEqual(fs.existsSync(path.join(clientFixture, 'eqsage/items/it63.glb')) ? [] : ['it63.glb'])
+    expect(errors).toEqual([])
+  })
+
   test('keeps the zone actions clear of the compass and tool rail on short and narrow screens', async ({ page }) => {
     const errors = await openBefallen(page)
     const buttons = page.locator('.zone-buttons button')

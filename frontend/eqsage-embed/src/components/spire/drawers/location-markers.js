@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import BABYLON from '@bjs';
 import { gameController } from '../../../viewer/controllers/GameController';
+import { prepareGroundItem } from '../../zone/processZone';
+import { eqHeadingToDegrees } from '../door-placement';
 import { objectPlacement, positionOf } from './location-data';
 
 const { Color3, MeshBuilder, StandardMaterial, Vector3 } = BABYLON;
@@ -117,15 +119,19 @@ export function useLocationMarkers(kind, rows, draft, select, preview = null) {
     min_x, min_y, max_x, max_y, is_virtual, width, height, maxzdiff, radius]);
 }
 
-// Load a detailed model only for the selected object. Keep it separate from
+// Load a detailed model only for the selected placement. Keep it separate from
 // static zone geometry and live door meshes so it can't be exported or saved as either.
-export function useObjectPreview(model, row) {
+export function useObjectPreview(model, row, folder = 'objects') {
   const zone = gameController.ZoneController;
   const scene = zone.scene;
   const [mesh, setMesh] = useState(null);
-  const placed = !!positionOf('object', row);
-  const latestRow = useRef(row);
-  latestRow.current = row;
+  const item = folder === 'items';
+  const point = positionOf(item ? 'groundSpawn' : 'object', row);
+  const placed = !!point;
+  const latestPlacement = useRef(null);
+  latestPlacement.current = !placed ? null : item
+    ? { ...point, rotateX: 0, rotateY: eqHeadingToDegrees(row.heading), rotateZ: 0, scale: 1 }
+    : objectPlacement(row);
   useEffect(() => {
     setMesh(null);
     if (!model || !placed || !scene || scene.isDisposed) {
@@ -134,30 +140,35 @@ export function useObjectPreview(model, row) {
     let cancelled = false;
     let current;
     const isCancelled = () => cancelled || zone.scene !== scene || scene.isDisposed;
-    zone.instantiateObjects(model, [objectPlacement(latestRow.current)], { scene, editable: true, isCancelled })
-      .then(([result]) => {
-        if (!result) {
-          return;
-        }
-        if (isCancelled()) {
-          return result.dispose();
-        }
-        current = result;
-        current.isPickable = false;
-        current.checkCollisions = false;
-        current.name = 'location-object-preview';
-        setMesh(current);
-      }).catch(() => { /* Keep the marker for unreadable or missing local models. */ });
+    const load = async () => {
+      if (item && !await prepareGroundItem(model, gameController.rootFileSystemHandle, isCancelled)) return;
+      if (isCancelled() || !latestPlacement.current) return;
+      const [result] = await zone.instantiateObjects(model, [latestPlacement.current], {
+        folder, scene, editable: true, isCancelled,
+      });
+      if (!result) return;
+      if (isCancelled()) return result.dispose();
+      current = result;
+      current.isPickable = false;
+      current.checkCollisions = false;
+      current.name = item ? 'ground-item-preview' : 'location-object-preview';
+      setMesh(current);
+    };
+    const preview = () => load().catch(() => { /* Keep the marker for unreadable or missing local models. */ });
+    // Let the user finish typing a model number before opening an archive.
+    const timer = item ? setTimeout(preview, 200) : null;
+    if (!item) preview();
     return () => {
+      clearTimeout(timer);
       cancelled = true;
       current?.dispose();
     };
-  }, [zone, scene, model, placed]);
+  }, [zone, scene, model, placed, folder, item]);
   useEffect(() => {
     if (!mesh || mesh.isDisposed() || !placed) {
       return;
     }
-    const { x, y, z, rotateX, rotateY, rotateZ, scale } = objectPlacement(row);
+    const { x, y, z, rotateX, rotateY, rotateZ, scale } = latestPlacement.current;
     mesh.position.set(x, y, z);
     mesh.rotation.set(...[rotateX, rotateY, rotateZ].map((v) => v * Math.PI / 180));
     mesh.scaling.setAll(scale);

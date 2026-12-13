@@ -179,6 +179,7 @@ export class S3DDecoder {
     // These bitmaps have different content under identical filenames in
     // neighboring archives. Preserve the archive's texture and UV pairing.
     const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
+    if (this.options.targetItem && source) return `${source}__`;
     // Acrylia's two Grimling sets also share names. The gargoyle eye
     // bitmap is identical but uses different alpha in Kael and Befallen.
     const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml|gm[fmn]|gol)[a-z]{2,3}\d{4}|garhe0004|chr_eye\d+)$/i;
@@ -192,6 +193,8 @@ export class S3DDecoder {
   }
 
   requestedMesh(name) {
+    // Item numbers share prefixes. IT6 must never import IT60 through IT69.
+    if (this.options.targetItem) return name.toLowerCase() === `${this.options.targetItem}_actordef`;
     if (this.options.classicVariantsOnly) {
       return this.options.classicFaceModels.includes(name.slice(0, 3).toLowerCase()) &&
         /^[a-z0-9]{3}(?:01|he\d\d)(?:_|$)/i.test(name);
@@ -216,7 +219,7 @@ export class S3DDecoder {
     this.files = {};
     const images = [];
     const requestedImages = new Map();
-    const selective = this.options.classicVariantsOnly || this.options.targetCharacter;
+    const selective = this.options.classicVariantsOnly || this.options.targetCharacter || this.options.targetItem;
     // Preprocess images
     this.shaderMap = {};
     // Read the material lists before inflating any bitmaps. A single model
@@ -224,13 +227,15 @@ export class S3DDecoder {
     const names = Array.from(this.pfsArchive.files.keys());
     if (selective) names.sort((a, b) => Number(b.endsWith('.wld')) - Number(a.endsWith('.wld')));
     for (const fileName of names) {
-      if (selective && !fileName.endsWith('.wld') &&
-          !requestedImages.has(fileName.split('.')[0]) &&
-          !(this.options.classicVariantsOnly
-            ? /^(?:clk|[a-z0-9]{3}he)/i.test(fileName)
-            : fileName.startsWith(this.options.targetCharacter) ||
-              (this.options.targetCharacter === 'wolmesh' && fileName.startsWith('wol')) ||
-              (this.options.targetCharacter === 'gom' && fileName.startsWith('gol')))) continue;
+      if (selective && !fileName.endsWith('.wld') && !requestedImages.has(fileName.split('.')[0])) {
+        if (this.options.targetItem) continue;
+        const variant = this.options.classicVariantsOnly
+          ? /^(?:clk|[a-z0-9]{3}he)/i.test(fileName)
+          : fileName.startsWith(this.options.targetCharacter) ||
+            (this.options.targetCharacter === 'wolmesh' && fileName.startsWith('wol')) ||
+            (this.options.targetCharacter === 'gom' && fileName.startsWith('gol'));
+        if (!variant) continue;
+      }
       this.files[fileName] = this.pfsArchive.getFile(fileName);
 
       if (fileName.endsWith('.wld')) {
@@ -1113,7 +1118,9 @@ export class S3DDecoder {
     const scrubbedName = name.split('_')[0].toLowerCase();
     const diskFileName = `${name.split('_')[0].toLowerCase()}.glb`;
 
-    await this.assetWriter.appendObjectMetadata(scrubbedName, wld.name.replace('.wld', ''));
+    if (!this.options.targetItem) {
+      await this.assetWriter.appendObjectMetadata(scrubbedName, wld.name.replace('.wld', ''));
+    }
 
     const document = new Document(scrubbedName);
     const scene = document.createScene(scrubbedName);
@@ -1367,6 +1374,19 @@ export class S3DDecoder {
     if (path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
       this.targetExported = true;
     }
+  }
+
+  async exportGroundItem(file, isCancelled) {
+    await this.processS3D(file);
+    for (const wld of this.wldFiles) {
+      if (isCancelled()) return false;
+      const actor = wld.objects.find(obj => obj.actorType === ActorType.STATIC && this.requestedMesh(obj.name));
+      const mesh = actor?.fragments[0]?.reference;
+      if (!mesh) continue;
+      await this.exportStaticActor(wld, mesh, actor.name, 'items');
+      return true;
+    }
+    return false;
   }
 
   /**

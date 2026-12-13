@@ -1171,9 +1171,10 @@ class ZoneController extends GameControllerChild {
   async instantiateObjects(modelName, model, options = {}) {
     const targetScene = options.scene ?? this.scene;
     const isCancelled = options.isCancelled ?? (() => false);
+    const folder = options.folder ?? 'objects';
     const objectBuffer =
-      (await this.gc.loadEQGltfFile?.('objects', `${modelName}.glb`)) ||
-      (await getEQFile('objects', `${modelName}.glb`));
+      (await this.gc.loadEQGltfFile?.(folder, `${modelName}.glb`)) ||
+      (await getEQFile(folder, `${modelName}.glb`));
     if (!objectBuffer || isCancelled() || !targetScene || isSceneDisposed(targetScene)) {
       return [];
     }

@@ -127,7 +127,10 @@ export function usePlacedRecords(kind) {
     const span = kind === 'groundSpawn'
       ? Math.max(draft.max_x - draft.min_x, draft.max_y - draft.min_y)
       : (draft.radius * 2 || draft.width || 0);
-    gameController.CameraController.focusPlacement(position, { mesh, span });
+    // A bag is about one unit tall. The normal clearance for a doorway
+    // leaves it too small to inspect, even with the item selected.
+    const minDistance = kind === 'groundSpawn' && mesh ? 3 : undefined;
+    gameController.CameraController.focusPlacement(position, { mesh, span, minDistance });
   };
   const write = async (deleting) => {
     if (locked || conflict || (deleting ? !saved : invalid || !dirty)) {

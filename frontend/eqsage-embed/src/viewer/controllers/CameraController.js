@@ -93,7 +93,7 @@ class CameraController extends GameControllerChild {
     }
   }
 
-  focusPlacement(position, { mesh, span = 0, panelWidth = 350 } = {}) {
+  focusPlacement(position, { mesh, span = 0, panelWidth = 350, minDistance = 8 } = {}) {
     if (!this.camera || !position) return;
     // A door's coordinates often describe its hinge. Use the world bounds
     // after rotation and scale, with the editable marker as a fallback.
@@ -109,7 +109,7 @@ class CameraController extends GameControllerChild {
       }
     }
     this.frameSelection({
-      target, heading: Math.PI / 4, height, panelWidth, subject: mesh,
+      target, heading: Math.PI / 4, height, panelWidth, subject: mesh, minDistance,
       placementSpan: Number.isFinite(span) ? span : 0,
     });
   }
@@ -153,8 +153,8 @@ class CameraController extends GameControllerChild {
     const tangent = Math.tan(this.camera.fov / 2);
     let minReach;
     if (placementSpan !== undefined) {
-      distance = Math.max(8, placementSpan * 0.78 / (aspect * tangent));
-      rise = Math.max(4, Math.min(distance * 0.45, height * 0.5));
+      distance = Math.max(selection.minDistance, placementSpan * 0.78 / (aspect * tangent));
+      rise = Math.max(selection.minDistance / 2, Math.min(distance * 0.45, height * 0.5));
       // Keep at least half the span on each side of the center. For a
       // region larger than the room, prioritize the marker itself.
       minReach = subject ? 0.5 / 0.78 : Math.min(0.72, 6 / distance);

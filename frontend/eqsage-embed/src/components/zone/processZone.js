@@ -555,6 +555,22 @@ export async function processCharacterModelArchive(
   return processingPromise;
 }
 
+// A ground placement needs just one actor. Leave the bulk equipment
+// importer's completion marker and the zone object catalog alone.
+export async function prepareGroundItem(model, root, isCancelled) {
+  if (!root || !/^it\d+$/.test(model)) return false;
+  const { getEQFileExists } = await getFileHandlerDeps();
+  if (await getEQFileExists('items', `${model}.glb`)) return true;
+  const { S3DDecoder } = await import('sage-core/s3d/s3d-decoder');
+  const files = await collectMatchingRootFiles(root, /^gequip\d*\.s3d$/i);
+  for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (isCancelled()) return false;
+    const decoder = new S3DDecoder({ rootFileHandle: root }, { targetItem: model });
+    if (await decoder.exportGroundItem(file, isCancelled)) return true;
+  }
+  return false;
+}
+
 export async function processEquip(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {
   const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
