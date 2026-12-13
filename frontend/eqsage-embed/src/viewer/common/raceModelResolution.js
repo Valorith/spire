@@ -249,7 +249,7 @@ export const PREVIEW_MODEL_SOURCE_FILES = {
   spr: ['griegsend_chr.s3d'],
   srg: ['pofire_chr.s3d'],
   sro: ['solrotower_chr.s3d'],
-  srv: ['pofire_chr.s3d', 'solrotower_chr.s3d'],
+  srv: ['acrylia_chr.s3d', 'pofire_chr.s3d', 'solrotower_chr.s3d'],
   ssa: ['bothunder_chr.s3d'],
   ssk: ['burningwood_chr.s3d'],
   ssn: ['cabeast_chr.s3d'],

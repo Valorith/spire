@@ -161,6 +161,16 @@ export class MDS {
       this.models.find(({ model }) => model.header.mainPiece === 1) ??
       this.models.find(({ name }) => /00$/.test(name)) ??
       (modelCount === 1 ? this.models[0] : null);
+    // Some archives (DVS) contain only complete bodies with HE names.
+    // Treat their alternatives as skins, never as a second copy of the
+    // character attached to the first one.
+    if (main?.name === `${archiveName}he00`) {
+      for (const piece of this.models) {
+        if (!piece.name.startsWith(`${archiveName}he`)) continue;
+        piece.name = archiveName + piece.name.slice(archiveName.length + 2);
+        piece.model.fullBody = true;
+      }
+    }
     if (main) main.name = archiveName;
   }
 }

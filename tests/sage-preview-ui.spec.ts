@@ -1537,7 +1537,8 @@ test.describe('Sage preview UI', () => {
     test.setTimeout(300000)
     const archives = ['hohonorb_chr.s3d', 'globalpcfroglok_chr.s3d', 'griegsend_chr.s3d', 'shm_chr.s3d',
       'global6_chr.s3d', 'solrotower_chr.s3d', 'potimeb_chr2.s3d', 'ponightmare_chr.s3d', 'lee_chr.s3d',
-      'mdr.eqg', 'frozenshadow_chr.s3d', 'pofire_chr.s3d', 'befallen_chr.s3d']
+      'mdr.eqg', 'frozenshadow_chr.s3d', 'pofire_chr.s3d', 'befallen_chr.s3d',
+      'global2_chr.s3d', 'acrylia_chr.s3d', 'dvs.eqg']
     await withArchiveFixture(page, archives, async root => {
       await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=frm`)
       const sample = async (model: string, texture = 0) => {
@@ -1569,15 +1570,16 @@ test.describe('Sage preview UI', () => {
             clip: review.animationSafety?.clip,
           }
         })
-        expect(state, model).toMatchObject({
-          asset: model === 'skl' ? 'lskmesh' : model, passed: true, animated: true, safe: true,
-        })
+        const asset = model === 'dvs' && texture ? 'dvs0' + texture : model === 'skl' ? 'lskmesh' : model
+        expect(state, model).toMatchObject({ asset, passed: true, animated: true, safe: true })
         expect(state.clip, model).toMatch(/o01|idle_ba/i)
         return state
       }
-      for (const model of ['frm', 'frf', 'shm', 'shf', 'mar', 'sro', 'zeb', 'lee', 'nbt', 'mdr']) {
+      for (const model of ['frm', 'imp', 'srv', 'frf', 'shm', 'shf', 'mar', 'sro', 'zeb', 'lee', 'nbt', 'mdr']) {
         await sample(model)
       }
+      for (let texture = 0; texture < 3; texture++) await sample('dvs', texture)
+      expect(await previewCacheFile(page, root, 'models', 'dvshe00.glb')).toBeNull()
       expect((await sample('skl')).maxRed).toBeGreaterThan(128)
       for (let texture = 0; texture <= 5; texture++) {
         const golem = await sample('gom', texture)
@@ -3936,6 +3938,71 @@ test.describe('Sage preview UI', () => {
     expect(scene).toEqual({ hasGeometry: true, doors: 0, spawns: Array(3).fill(['copyzone', 0]) })
     expect(errors).toEqual([])
   })
+
+  for (const zone of ['oldcommons', 'convorteum']) {
+    test(`converts ${zone} with its scenery, non-solid layers and a reusable terrain cache`, async ({ page }) => {
+      test.setTimeout(300000)
+      const archive = zone + '.eqg'
+      await withArchiveFixture(page, [archive, zone + '.zon'], async root => {
+        const errors: string[] = []
+        let reads = 0
+        page.on('pageerror', error => errors.push(error.message))
+        page.on('request', request => {
+          const url = new URL(request.url())
+          if (url.pathname.endsWith('/read-file') && url.searchParams.get('path')?.endsWith(archive)) reads++
+        })
+        await page.addInitScript(() => {
+          localStorage.setItem('eqsage-embed-options', JSON.stringify({ loadStaticObjects: true }))
+        })
+        const enter = async () => {
+          await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+          await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(zone)
+          await page.getByRole('option', { name: new RegExp(' - ' + zone + '$') }).click()
+          await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+          await waitForRealZoneReadiness(page)
+          await expect(page.getByRole('dialog')).toHaveCount(0)
+          return page.evaluate(() => {
+            const editor = (window as any).gameController.ZoneController
+            const props: any[] = editor.objectContainer.getChildMeshes(true)
+            const overlays = [...editor.boundaryMeshes, ...editor.effectMeshes]
+            const surfaces = new Set(editor.getSurfaceMeshes())
+            const camera = editor.scene.activeCamera
+            return {
+              props: props.length,
+              instances: props.filter(m => m.isAnInstance).length,
+              outside: props.filter(m => m.isEnabled() && m.isVisible && !camera.isInFrustum(m)).length,
+              pickable: overlays.filter(m => m.isPickable || surfaces.has(m)).length,
+              sheets: Array.from<any>(editor.effectMeshes).filter(m => m.isEnabled() && m.visibility > 0).length,
+              barriers: Array.from<any>(editor.boundaryMeshes).filter(m => !m.isEnabled()).length,
+              untextured: Array.from<any>(editor.terrainMeshes)
+                .flatMap(m => m.material?.subMaterials ?? [m.material])
+                .filter(material => !material?.albedoTexture?.isReady()).length,
+            }
+          })
+        }
+        const first = await enter()
+        expect(first).toMatchObject({ outside: 0, pickable: 0, untextured: 0 })
+        expect(first.props).toBeGreaterThan(zone === 'oldcommons' ? 3000 : 900)
+        expect(first.instances).toBeGreaterThan(first.props * 0.7)
+        expect(first.sheets).toBeGreaterThan(0)
+        if (zone === 'oldcommons') {
+          expect(first.barriers).toBeGreaterThan(0)
+        } else {
+          // Thousands of unused materials used to expand to over 2 GB of
+          // repeated image data when the loader resolved external textures.
+          const bytes = await previewCacheFile(page, root, 'zones', zone + '.glb')
+          expect(bytes!.length).toBeLessThan(10 * 1024 * 1024)
+          const gltf = JSON.parse(bytes!.subarray(20, 20 + bytes!.readUInt32LE(12)).toString())
+          expect(gltf.materials.length).toBeLessThan(20)
+        }
+        const initialReads = reads
+        expect(initialReads).toBeGreaterThan(0)
+        expect(await enter()).toEqual(first)
+        expect(reads).toBe(initialReads)
+        expect(errors).toEqual([])
+      })
+    })
+  }
 
   test('shows the ocean above the seabed without intercepting terrain picks', async ({ page }) => {
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'erudsxing.glb')),

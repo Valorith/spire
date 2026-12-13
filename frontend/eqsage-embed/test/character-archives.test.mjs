@@ -185,9 +185,10 @@ test('loads the matching shared skeleton without depending on an earlier export'
   assert.equal(sharedAnimationArchive('ikm', 105), 'globalikm_chr');
   assert.equal(sharedAnimationArchive('gnn', 26), 'blackburrow_chr');
   assert.equal(sharedAnimationArchive('dra', 70), 'dra_chr');
+  assert.equal(sharedAnimationArchive('gar', 36), 'befallen_chr');
 });
 
-function readPieces(names) {
+function readPieces(names, archive = 'fgt') {
   const strings = Buffer.from(names.join('\0') + '\0');
   const buffer = new Uint8Array(24 + strings.length + 20 * names.length);
   const view = new DataView(buffer.buffer);
@@ -201,9 +202,15 @@ function readPieces(names) {
     view.setUint32(start, Number(name.endsWith('00')), true);
     view.setUint32(start + 4, strings.indexOf(name), true);
   }
-  return Object.fromEntries(new MDS(buffer, {}, 'fgt.mds').models
+  return Object.fromEntries(new MDS(buffer, {}, `${archive}.mds`).models
     .map(({ name, model }) => [name, model.name]));
 }
+
+test('MDS exposes complete HE bodies as skin alternatives when there is no separate torso', () => {
+  assert.deepEqual(readPieces(['dvshe01', 'dvshe00', 'dvshe02'], 'dvs'), {
+    dvs: 'dvshe00', dvs01: 'dvshe01', dvs02: 'dvshe02',
+  });
+});
 
 test('MDS keeps both main pieces when the body and the attachment are flagged', () => {
   const pieces = ['fgt00', 'fgthe00', 'fgthe01'];

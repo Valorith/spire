@@ -370,8 +370,10 @@ export class S3DDecoder {
       const rigName = baseName === `${skeleton.modelBase}01` ? skeleton.modelBase : baseName;
       const animationSource = animationMap[rigName];
       if (animationSource) {
-        const needsSharedTracks = !nativePoseOnly &&
-          Object.keys(skeleton.animations).every((key) => key === 'pos');
+        // IMP has a death track but no idle or movement. Resolve the shared
+        // rig even when no other zone has exported the donor's animations.
+        const needsSharedTracks = !secondary && !nativePoseOnly &&
+          Object.keys(skeleton.animations).every((key) => key === 'pos' || key === 'd05');
         const existingSkeleton = wld.skeletons.find((s) => s.modelBase === animationSource) ??
           (needsSharedTracks ? await getSharedRig(animationSource, skeleton.skeleton.length) : null);
         const existingAnimations =
@@ -420,6 +422,8 @@ export class S3DDecoder {
         // In WLD, HE00 may contain a robe, wings or most of the body.
         // Head materials on the main mesh do not make this part optional.
         spireFixedAttachments: mesh.fixed === true,
+        spireCharacterSource: wld.name.toLowerCase().replace(/\.wld$/, '.s3d'),
+        spireTargetedCharacter: !!this.options.targetCharacter,
         spireHasSplitMesh: path === 'models' && !fish && !mesh.fixed && !secondary && skeleton.meshes.some((part) =>
           part.name.split('_')[0].toLowerCase() === `${baseName.slice(0, 3)}he00`
         ),

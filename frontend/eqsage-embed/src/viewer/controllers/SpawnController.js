@@ -17,6 +17,7 @@ import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
 import {
   GLOBAL_VERSION,
   PREVIEW_CHARACTER_CACHE_VERSION,
+  characterModelSources,
   processCharacterModelArchive,
   processGlobal,
 } from '../../components/zone/processZone';
@@ -952,6 +953,15 @@ class SpawnController extends GameControllerChild {
         PREVIEW_CHARACTER_MODEL_CACHE_VERSION
     ) {
       return 'stale-character-model-cache-version';
+    }
+    // A zone can bundle an older copy of a rig with the same model code.
+    // Retry the preferred source once. Keep a targeted fallback when the
+    // preferred archive is absent from this client.
+    if (policyExtras.spireCharacterSource && !policyExtras.spireTargetedCharacter) {
+      const [preferred] = characterModelSources(modelName);
+      if (preferred && preferred !== policyExtras.spireCharacterSource) {
+        return 'non-preferred-character-source';
+      }
     }
     return null;
   }

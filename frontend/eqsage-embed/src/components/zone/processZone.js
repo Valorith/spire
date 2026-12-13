@@ -277,6 +277,13 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
   }
 }
 
+export const characterModelSources = (name, sources = []) =>
+  orderCharacterModelSourceFiles(name, [
+    ...sources,
+    ...(raceModelMetadata[name]?.sourceFiles ?? []),
+    ...(PREVIEW_MODEL_SOURCE_FILES[name] ?? []),
+  ]);
+
 export async function processCharacterModelArchive(
   modelName,
   settings,
@@ -295,11 +302,7 @@ export async function processCharacterModelArchive(
   const normalizedModelName = eqgSkinModel ?? (classicArchive ? requestedModel : baseModel);
   const zoneObjectSources = PREVIEW_ZONE_OBJECT_SOURCES[normalizedModelName];
   const requestedSourceFiles = zoneObjectSources ?? (eqgSkinModel ? [`${baseModel}.eqg`] :
-    classicArchive ? [classicArchive] : orderCharacterModelSourceFiles(normalizedModelName, [
-    ...sourceFiles,
-    ...(raceModelMetadata[normalizedModelName]?.sourceFiles ?? []),
-    ...(PREVIEW_MODEL_SOURCE_FILES[normalizedModelName] ?? []),
-  ]));
+    classicArchive ? [classicArchive] : characterModelSources(normalizedModelName, sourceFiles));
   emitStage(
     reportStage,
     'Character model archive request',
