@@ -1438,6 +1438,42 @@ test.describe('Sage preview UI', () => {
     expect(fish.height).toBeLessThan(0.95)
   })
 
+  test('uses the crystal reflection map and its intensity without changing other models', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['i14.eqg', 'gnl.eqg'], async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=i14`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      const material = (name: string) => page.evaluate(async name => {
+        const scene = (window as any).gameController.currentScene
+        const mesh = scene.meshes.find((m: any) => m.isEnabled() && m.isVisible && m.material?.name === name)
+        const mat = mesh.material
+        const map = mat.reflectionTexture
+        const pixels = await map?.readPixels()
+        return {
+          reflection: !!map,
+          sceneIntensity: scene.environmentIntensity,
+          intensity: mat.environmentIntensity,
+          roughness: mat.roughness,
+          width: map?.getSize().width,
+          highlights: pixels?.some((channel: number, i: number) => i % 4 !== 3 && channel > 200),
+        }
+      }, name)
+      expect(await material('crystal')).toMatchObject({
+        reflection: true, sceneIntensity: 1, intensity: 2, roughness: 0.25, width: 128, highlights: true,
+      })
+      for (const [model, texture] of [['gnl', 0], ['i14', 3]] as const) {
+        const selection = { model, texture }
+        expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+        await page.waitForFunction(s => {
+          const r = (window as any).__spireSageModelReview
+          return r?.ready && r.model === s.model && r.selection.texture === s.texture && r.diagnostics?.pass
+        }, selection)
+        if (model === 'gnl') expect((await material('GNL_m00')).reflection).toBe(false)
+        else expect(await material('crystal')).toMatchObject({ reflection: true, intensity: 2, highlights: true })
+      }
+    })
+  })
+
   test('changes the rendered gnoll skin even with an unused leading material', async ({ page }) => {
     test.setTimeout(120000)
     await withArchiveFixture(page, ['gnl.eqg'], async root => {

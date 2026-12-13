@@ -856,8 +856,32 @@ class SpawnController extends GameControllerChild {
     for (const group of container.animationGroups) {
       if (group.isStarted) group.stop();
     }
-    if (folder === 'models') repairCachedHipScale(container.animationGroups);
+    if (folder === 'models') {
+      repairCachedHipScale(container.animationGroups);
+      await this.loadModelReflections(container, scene);
+    }
     return container;
+  }
+
+  async loadModelReflections(container, scene) {
+    const textures = new Map();
+    for (const material of container.materials) {
+      const { name, intensity } = material.metadata?.gltf?.extras?.spireSphereMap ?? {};
+      if (!name) continue;
+      if (!textures.has(name)) {
+        const bytes = await getEQFile('textures', `${name}.png`).catch(() => null);
+        if (scene.isDisposed || this.currentScene !== scene) return;
+        if (!bytes?.byteLength) continue;
+        // EQG provides a two-dimensional reflection image. Keep its
+        // lifetime tied to the container, including shared material slots.
+        const map = Texture.LoadFromDataString(`${name}.png`, new Uint8Array(bytes), scene, true);
+        map.coordinatesMode = Texture.SPHERICAL_MODE;
+        container.textures.push(map);
+        textures.set(name, map);
+      }
+      material.reflectionTexture = textures.get(name);
+      material.environmentIntensity = intensity;
+    }
   }
 
   getCachedAssetContainer(folder, file, skin) {

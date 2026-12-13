@@ -169,6 +169,21 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       gltfMaterial.setExtras({ spireVertexColorOnly: true });
     }
     const properties = [...mat.properties];
+    if (destination === 'models' && /^(?:Alpha|Opaque)_MaxCBSGE1\.fx$/i.test(mat.shader)) {
+      const property = key => properties.find(prop => prop.name === key);
+      const name = property('e_TextureEnvironment0')?.valueS?.toLowerCase().split('.')[0];
+      if (name && name !== 'none') {
+        const intensity = property('e_fEnvMapStrength0')?.valueF ?? 1;
+        const shininess = property('e_fShininess0')?.valueF ?? 0;
+        // Approximate the legacy specular exponent with PBR roughness.
+        gltfMaterial.setRoughnessFactor(Math.sqrt(2 / (Math.max(0, shininess) + 2)));
+        specular.setSpecularFactor(1).setSpecularColorFactor([1, 1, 1]);
+        gltfMaterial.setExtras({
+          ...gltfMaterial.getExtras(),
+          spireSphereMap: { name: this.modelImages.get(name) ?? name, intensity },
+        });
+      }
+    }
     // These two parts lack a diffuse map. Reuse the matching finish from
     // the same mesh. The ghost ship collision mast points into another zone.
     const finish = modelFile === 'i28' && mat.name === 'marbleblock' ? 'marbleplain'

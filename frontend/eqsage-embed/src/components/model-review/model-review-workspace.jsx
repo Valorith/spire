@@ -607,7 +607,8 @@ export const ModelReviewWorkspace = () => {
         scene.skipFrustumClipping = true;
         scene.environmentTexture?.dispose?.();
         scene.environmentTexture = null;
-        scene.environmentIntensity = 0;
+        // Individual EQG materials can still supply their own reflection.
+        scene.environmentIntensity = 1;
         // Keep the outlines of black cloth and translucent effects visible.
         scene.clearColor = new Color4(0.135, 0.165, 0.195, 1);
         const fillLight = new HemisphericLight(
