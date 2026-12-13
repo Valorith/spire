@@ -5854,6 +5854,58 @@ test.describe('Sage preview UI', () => {
     }
     expect(errors).toEqual([])
   })
+
+  test('keeps terrain jumps clear of dungeon walls and approaches distant islands in stages', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'erudsxing.glb')),
+      'requires Erud’s Crossing')
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const errors = await openBefallen(page)
+    const jump = async (x: number, y: number) => {
+      const point = await page.evaluate(({ x, y }) => (window as any).gameController.ZoneController
+        .pickZonePoint({ clientX: x, clientY: y }).asArray(), { x, y })
+      await page.getByRole('button', { name: 'View', exact: true }).click()
+      await page.getByRole('button', { name: 'Pick terrain' }).click()
+      await page.mouse.click(x, y)
+      await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
+      return page.evaluate(point => {
+        const { ZoneController: zone, CameraController: { camera } } = (window as any).gameController
+        const target = camera.position.constructor.FromArray(point)
+        const distance = target.subtract(camera.position).length()
+        camera.getViewMatrix(true)
+        const forward = camera.getForwardRay(distance)
+        const [hit] = zone.surfaceIntersections(forward)
+        const center = zone.pickZonePoint({ clientX: innerWidth / 2, clientY: innerHeight / 2 })
+        return {
+          distance,
+          centered: center && center.subtract(target).length() < 0.2,
+          blocked: hit?.hit && hit.distance < distance - 0.2,
+        }
+      }, point)
+    }
+    const dungeon = await jump(640, 400)
+    expect(dungeon.centered).toBe(true)
+    expect(dungeon.blocked).toBeFalsy()
+    expect(dungeon.distance).toBeGreaterThan(6)
+    expect(dungeon.distance).toBeLessThanOrEqual(12.1)
+
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
+    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
+    await page.getByRole('option', { name: / - erudsxing$/ }).click()
+    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const island = await jump(664, 394)
+    expect(island.centered).toBe(true)
+    expect(island.blocked).toBeFalsy()
+    expect(island.distance).toBeGreaterThan(150)
+    expect(island.distance).toBeLessThan(800)
+    const close = await jump(640, 400)
+    expect(close.centered).toBe(true)
+    expect(close.blocked).toBeFalsy()
+    expect(close.distance).toBeCloseTo(12, 1)
+    expect(errors).toEqual([])
+  })
+
   test('zooms toward the pointer and jumps to terrain with cancel and previous view support', async ({ page }) => {
     const errors = await openBefallen(page)
     const point = await visibleTerrain(page)

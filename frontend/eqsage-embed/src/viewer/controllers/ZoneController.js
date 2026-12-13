@@ -596,7 +596,11 @@ class ZoneController extends GameControllerChild {
     }
   }
 
-  pickZonePoint(event, { objects = false, actors = false } = {}) {
+  pickZonePoint(event, options) {
+    return this.pickZoneSurface(event, options)?.pickedPoint ?? null;
+  }
+
+  pickZoneSurface(event, { objects = false, actors = false } = {}) {
     if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       return null;
     }
@@ -614,7 +618,7 @@ class ZoneController extends GameControllerChild {
       const normal = Vector3.Cross(p0.subtract(p1), p2.subtract(p1));
       return Vector3.Dot(ray.direction, normal) > 0;
     });
-    return result?.hit ? result.pickedPoint : null;
+    return result?.hit ? result : null;
   }
 
   editMesh(mesh, callback, { action = 'save', move = true } = {}) {
@@ -712,6 +716,7 @@ class ZoneController extends GameControllerChild {
     marker.material = new StandardMaterial('raycast-sphere', this.scene);
     marker.material.emissiveColor = new Color3(1, 0.8, 0);
     let location = null;
+    let surface = null;
     const finish = (point) => {
       if (controls.signal.aborted) {
         return;
@@ -720,7 +725,7 @@ class ZoneController extends GameControllerChild {
       marker.dispose(false, true);
       this.activeRaycastCleanup = null;
       this.pickingRaycast = false;
-      return callback(point);
+      return callback(point, point ? surface : null);
     };
     const controls = placementControls(this.canvas, `Click / T ${action} · Esc cancel`, (commit) => {
       if (!commit || location) {
@@ -730,7 +735,8 @@ class ZoneController extends GameControllerChild {
     this.activeRaycastCleanup = finish;
     const { signal } = controls;
     const preview = (event) => {
-      const point = this.pickZonePoint(event);
+      surface = this.pickZoneSurface(event);
+      const point = surface?.pickedPoint;
       location = point ? { x: point.x, y: point.y, z: point.z } : null;
       marker.isVisible = !!point;
       if (point) {

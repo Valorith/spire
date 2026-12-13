@@ -300,16 +300,50 @@ class CameraController extends GameControllerChild {
     this.safePointClip = null;
   }
 
-  focusTerrain({ x, y, z }) {
+  focusTerrain({ x, y, z }, normal) {
     if (!this.camera) {
       return;
     }
     const target = new Vector3(x, y, z);
     const offset = this.camera.position.subtract(target);
-    const range = Math.min(12, Math.max(3, offset.length() / 2));
+    const distance = offset.length();
+    // From a large outdoor overview show the surrounding terrain first.
+    // A second pick, or a pick in a small room, gives the close editing view.
+    const context = Math.max(0, distance - 1800) / 24;
+    const range = Math.min(512, 12 + context, Math.max(3, distance / 2));
     offset.normalize();
-    offset.y = Math.max(0.4, offset.y);
-    this.goTo(target.add(offset.normalize().scale(range)), target);
+    const raised = offset.clone();
+    raised.y = Math.max(0.4, raised.y);
+    raised.normalize();
+    if (!normal || Vector3.Dot(raised, normal) > 0) offset.copyFrom(raised);
+
+    // A floor picked from above can be visible through the back of a wall.
+    // Keep the approach if it fits, otherwise look along the room.
+    const surfaces = this.ZoneController.getSurfaceMeshes();
+    const ray = this.camera.getForwardRay(range);
+    const heading = Math.atan2(offset.x, offset.z);
+    // A level approach to a wall fits under low ceilings. Approach floors
+    // from above and ceilings from below.
+    const slope = 0.4 * (normal?.y ?? 1);
+    let best = 0;
+    let position;
+    for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+      const yaw = heading + turn * Math.PI / 4;
+      if (turn === 0) ray.direction.copyFrom(offset);
+      else ray.direction.set(Math.sin(yaw), slope, Math.cos(yaw)).normalize();
+      // Keep the selected side of a one-sided wall or ceiling in view.
+      if (turn && normal && Vector3.Dot(ray.direction, normal) <= 0.05) continue;
+      // Start just clear of the triangle we picked.
+      ray.origin.copyFrom(target).addInPlace(ray.direction.scale(0.05));
+      const [hit] = this.ZoneController.surfaceIntersections(ray, surfaces);
+      const reach = hit?.hit ? hit.distance - 0.4 : range;
+      if (reach > best) {
+        best = reach;
+        position = target.add(ray.direction.scale(reach));
+        if (reach >= range * 0.9) break;
+      }
+    }
+    this.goTo(position ?? target.add(offset.scale(range)), target);
   }
 
   restoreView() {

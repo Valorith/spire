@@ -59,9 +59,9 @@ export function ViewDialog({ onClose }) {
         }}>Safe point</Button>
         <Button onClick={() => {
           onClose();
-          gameController.ZoneController.pickRaycastForLoc((point) => {
+          gameController.ZoneController.pickRaycastForLoc((point, surface) => {
             if (point) {
-              controller.focusTerrain(point);
+              controller.focusTerrain(point, surface?.getNormal(true, false));
             }
           }, 'go to');
         }}>Pick terrain</Button>
