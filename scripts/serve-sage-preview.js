@@ -750,27 +750,35 @@ const readRawBody = (req) =>
     req.on('error', reject);
   });
 
+const staticReadError = (res, error) => {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  const missing = error.code === 'ENOENT';
+  res.writeHead(missing ? 503 : 500, {
+    'Cache-Control': 'no-store',
+    'Content-Type': 'text/plain; charset=utf-8',
+  });
+  res.end(missing ? 'Preview build unavailable' : 'Failed to read file');
+};
+
 const serveFile = (res, absolutePath) => {
   const ext = path.extname(absolutePath).toLowerCase();
   const contentType = mimeTypes[ext] || 'application/octet-stream';
   const stream = fs.createReadStream(absolutePath);
 
-  stream.on('error', () => {
-    if (res.destroyed || res.writableEnded || res.headersSent) {
-      return;
-    }
-    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Failed to read file');
-  });
+  stream.on('error', (error) => staticReadError(res, error));
 
   res.on('close', () => {
     stream.destroy();
   });
 
-  res.writeHead(200, {
-    'Cache-Control': 'no-store, no-cache, must-revalidate',
-    'Content-Type' : contentType,
-  });
+  // A rebuild can remove the file before the stream opens. Let the first
+  // chunk commit the status so an open failure can still end the request.
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', contentType);
   stream.pipe(res);
 };
 
@@ -1200,12 +1208,15 @@ const serveIndex = (res, indexPath, bootstrap = '') => {
     return;
   }
 
-  const html = fs.readFileSync(indexPath, 'utf8').replace('</head>', () => `${bootstrap}</head>`);
-  res.writeHead(200, {
-    'Cache-Control': 'no-store, no-cache, must-revalidate',
-    'Content-Type' : 'text/html; charset=utf-8',
+  fs.readFile(indexPath, 'utf8', (error, html) => {
+    if (error) return staticReadError(res, error);
+    if (res.destroyed) return;
+    res.writeHead(200, {
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'Content-Type' : 'text/html; charset=utf-8',
+    });
+    res.end(html.replace('</head>', () => `${bootstrap}</head>`));
   });
-  res.end(html);
 };
 
 const serveSpa = (res, reqUrl, distRoot, indexPath, zoneData) => {
@@ -1215,8 +1226,7 @@ const serveSpa = (res, reqUrl, distRoot, indexPath, zoneData) => {
 
   if (
     isSafePath(distRoot, absolutePath) &&
-    fs.existsSync(absolutePath) &&
-    fs.statSync(absolutePath).isFile()
+    fs.statSync(absolutePath, { throwIfNoEntry: false })?.isFile()
   ) {
     serveFile(res, absolutePath);
     return;

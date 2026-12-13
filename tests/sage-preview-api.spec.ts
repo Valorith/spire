@@ -41,6 +41,34 @@ test.describe('Sage preview API', () => {
     await closePreviewServer?.()
   })
 
+  test('responds during a frontend rebuild and serves the new index without restarting', async ({ request }, testInfo) => {
+    const distRoot = testInfo.outputPath('dist')
+    fs.mkdirSync(distRoot, { recursive: true })
+    const preview = createPreviewServer({ databaseBridge: null, distRoot })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const origin = 'http://127.0.0.1:' + preview.server.address().port
+      const get = (route: string) => request.get(origin + route, { timeout: 3000 })
+      const routes = ['/', '/sage', '/sage?sagePreviewEqDir=fixture']
+      for (const route of routes) {
+        const response = await get(route)
+        expect(response.status()).toBe(503)
+        expect(response.headers()['cache-control']).toContain('no-store')
+      }
+
+      fs.writeFileSync(path.join(distRoot, 'index.html'), '<html><head></head><body>Rebuilt</body></html>')
+      for (const route of routes) {
+        const response = await get(route)
+        expect(response.status()).toBe(200)
+        const html = await response.text()
+        expect(html).toContain('Rebuilt')
+        expect(html.includes('SagePreviewFileSystemHandle')).toBe(route.includes('sagePreviewEqDir'))
+      }
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('answers shell probes without advertising unavailable services', async () => {
     expect(await (await api.get('/api/v1/app/update-status')).json()).toMatchObject({
       data: { available: false, channel: 'stable' },
