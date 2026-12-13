@@ -441,12 +441,16 @@ const installSpireSageFileBridge = async () => {
   ) => {
     await waitForTransferSlot()
     try {
+      // Capturing successive large model and animation request bodies can
+      // stall an inspected browser. Reuse one binary upload across retries.
+      const size = typeof data === 'string' ? data.length : data.byteLength
+      const body = size >= 1024 * 1024
+        ? new Blob([data], { type: 'application/octet-stream' })
+        : data
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           await requestOk('write-file', filePath, {
-            body: data instanceof ArrayBuffer || ArrayBuffer.isView(data)
-              ? data
-              : String(data ?? ''),
+            body,
             method: 'POST',
           })
           return

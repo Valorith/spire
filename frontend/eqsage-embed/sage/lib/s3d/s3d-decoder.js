@@ -368,11 +368,15 @@ export class S3DDecoder {
         !secondary && STATIC_POSE_ONLY_CHARACTER_MODELS.has(baseName);
       let animationCompatibility = null;
 
-      // Write skeleton data to json if we're a supplier of animations for other models
+      // Spire reads shared tracks directly from the matching client archive.
+      // Serializing that rig again can upload over 70 MB for one character.
+      // Preserve the sidecar for standalone exports and nonstandard donors.
       if (!secondary && Object.values(animationMap).includes(baseName)) {
+        const source = sharedAnimationArchive(baseName, skeleton.skeleton.length);
+        const direct = isSpirePreview() && wld.name.toLowerCase() === `${source}.wld`;
         if (
-          this.options.forceWrite ||
-          !(await getEQFileExists('data', `${baseName}-animations.json`))
+          !direct && (this.options.forceWrite ||
+            !(await getEQFileExists('data', `${baseName}-animations.json`)))
         ) {
           globals.GlobalStore.actions.setLoadingText(
             `Writing shared animations for ${baseName}`

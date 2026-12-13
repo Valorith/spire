@@ -770,6 +770,35 @@ test.describe('Sage preview UI', () => {
     }
   })
 
+  test('sends exact binary model slices and animation text through the file bridge', async ({ page }) => {
+    await withArchiveFixture(page, [], async root => {
+      await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), new Uint8Array([1, 2, 3]))
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+      const model = path.join(root, 'eqsage', 'models', 'sample.glb').replace(/\\/g, '/')
+      const animations = path.join(root, 'eqsage', 'data', 'sample-animations.json').replace(/\\/g, '/')
+      const upload = (file: string) => page.waitForRequest(request =>
+        request.method() === 'POST' && new URL(request.url()).searchParams.get('path') === file)
+      const size = 1024 * 1024 + 3
+      const modelWrite = upload(model)
+      const animationWrite = upload(animations)
+      await page.evaluate(async ({ model, size, animations }) => {
+        const bytes = new Uint8Array(size + 16).fill(255).subarray(8, 8 + size)
+        for (let i = 0; i < size; i++) bytes[i] = i % 251
+        await (window as any).electronFS.writeFile(model, bytes)
+        await (window as any).electronFS.writeFile(animations, JSON.stringify({ name: 'é'.repeat(size) }))
+      }, { model, size, animations })
+      for (const request of await Promise.all([modelWrite, animationWrite])) {
+        expect(request.headers()['content-type']).toBe('application/octet-stream')
+      }
+      const saved = await previewCacheFile(page, root, 'models', 'sample.glb')
+      expect(saved?.length).toBe(size)
+      expect(saved?.every((value, i) => value === i % 251)).toBe(true)
+      const text = await previewCacheFile(page, root, 'data', 'sample-animations.json')
+      expect(text?.toString()).toBe(JSON.stringify({ name: 'é'.repeat(size) }))
+    })
+  })
+
   test('keeps zone chooser popups clickable above the Sage dialog', async ({ page }) => {
     const eqRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
 
@@ -1688,8 +1717,14 @@ test.describe('Sage preview UI', () => {
       'mansion.eqg', 'eastkarana_chr.s3d', 'global6_chr.s3d', 'eastwastes_chr.s3d',
       'acrylia_chr.s3d', 'acrylia_chr2.s3d', 'kael_chr.s3d', 'befallen_chr.s3d']
     await withArchiveFixture(page, archives, async root => {
+      const donorWrites: string[] = []
+      page.on('request', request => {
+        const file = new URL(request.url()).searchParams.get('path')
+        if (request.method() === 'POST' && file?.endsWith('elm-animations.json')) donorWrites.push(file)
+      })
       await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=elm`)
       await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
+      expect(donorWrites).toEqual([])
       const load = async (model: string, asset = model) => {
         const selection = { model, helmTexture: 0, texture: 0, face: 0, view: 'front' }
         expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
@@ -1701,7 +1736,7 @@ test.describe('Sage preview UI', () => {
         expect(bytes, model).toBeTruthy()
         return JSON.parse(bytes!.subarray(20, 20 + bytes!.readUInt32LE(12)).toString())
       }
-      // The newer ELM also exports a donor under the same animation cache key.
+      // The beggar needs the classic ELM tracks even after opening the newer rig.
       const beggar = await load('bgm')
       const policy = beggar.nodes.find((node: any) => node.extras?.spireCharacterSource).extras
       expect(policy.spireAnimationExactBoneCoverage).toBe(1)
