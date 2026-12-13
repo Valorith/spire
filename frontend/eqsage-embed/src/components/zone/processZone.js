@@ -660,6 +660,7 @@ export async function processZone(
     forceReload: !!settings?.forceReload,
     webgpu     : !!settings?.webgpu,
   });
+  GlobalStore.actions.setLoadingTitle(`Loading ${zoneName}`);
   GlobalStore.actions.setLoading(true);
   let watchdog = null;
   let match = false;

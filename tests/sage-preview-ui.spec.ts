@@ -5890,7 +5890,22 @@ test.describe('Sage preview UI', () => {
       if (index) await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
       await chooser.fill(zone)
       await page.getByRole('option', { name: new RegExp(' - ' + zone + '$', 'i') }).first().click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      // Slow down the cache check so the first dialog is visible before
+      // the renderer replaces it. It used to name the previous zone.
+      let resume: (() => void) | undefined
+      if (zone === 'arena') {
+        const held = new Promise<void>(resolve => { resume = resolve })
+        await page.route('**/sage-fs/read-file**arena.json*', async route => {
+          await held
+          await route.continue()
+        }, { times: 1 })
+      }
+      try {
+        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        if (zone === 'arena') await expect(page.getByRole('dialog', { name: 'Loading arena' })).toBeVisible()
+      } finally {
+        resume?.()
+      }
       await waitForRealZoneReadiness(page)
       await expect.poll(() => page.evaluate(() => (window as any).__spireSageLastZoneValidation?.zone)).toBe(zone)
       const state = await page.evaluate(() => {

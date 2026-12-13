@@ -33,6 +33,7 @@ export const reducer = createReducer(defaultState, builder => {
   builder.addCase(actions.setLoading, (state, action) => {
     state.ui.loading = action.payload;
     if (state.ui.loading === false) {
+      state.ui.loadingTitle = '';
       state.ui.loadingText = '';
     }
     return state;
