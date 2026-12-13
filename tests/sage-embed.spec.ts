@@ -119,12 +119,16 @@ test.describe('Sage native embed', () => {
     await expect(page.locator('.navbar')).toHaveCount(1);
     expect(bundleRequests).toHaveLength(0);
 
-    await page.goto(`${previewBaseUrl}/sage`);
+    await page.goto(`${previewBaseUrl}/sage?sageCacheBust=saved-link`);
 
     await expect(page.locator('iframe[title="EQSage"]')).toHaveCount(0);
     await expect(page.locator('#eqsage-native-root')).toHaveText('EQSage Embedded');
     await expect(page.locator('.navbar')).toHaveCount(0);
     expect(bundleRequests).toHaveLength(1);
+    const revision = new URL(bundleRequests[0]).searchParams.get('v');
+    expect(revision).toMatch(/^embed-saved-link-.+/);
+    const stylesheet = await page.locator('#eqsage-embed-style').evaluate((link: HTMLLinkElement) => link.href);
+    expect(new URL(stylesheet).searchParams.get('v')).toBe(revision);
 
     const bridgeKeys = await page.evaluate(() =>
       Object.keys((window as any).__sageBridge || {}).sort()
