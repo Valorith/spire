@@ -57,7 +57,7 @@ const shouldBuildRegionMetadata = () => {
     return true;
   }
   const settings = getActiveSettings();
-  return settings.showRegions === true || settings.importBoundary === true;
+  return settings.showRegions === true;
 };
 
 const isCharacterArchive = (fileName) =>
@@ -65,14 +65,40 @@ const isCharacterArchive = (fileName) =>
 
 const isZoneObjectArchive = (fileName) => /_obj\d*\.s3d$/i.test(fileName);
 
+const readWorld = async (handle, name) => {
+  const file = await handle.getFile();
+  const archive = new PFSArchive();
+  archive.openFromFile(await file.arrayBuffer());
+  return new Wld(archive.getFile(`${name}.wld`), `${name}.wld`);
+};
+
+const buildZoneRegions = async (wld, reportProgress) => {
+  const tree = wld.bspTree;
+  if (!tree?.nodes.some((node) => node.region?.regionType?.regionTypes?.length)) return [];
+  tree.constructRegions(wld);
+  const toScene = ([x, y, z]) => [x, z, y];
+  return optimizeBoundingBoxes(tree.leafNodes.map((leaf) => ({
+    region   : leaf.region.regionType,
+    minVertex: toScene(leaf.boundingBoxMin),
+    maxVertex: toScene(leaf.boundingBoxMax),
+    center   : toScene(leaf.center),
+  })), reportProgress);
+};
+
+// Zones converted with Show Regions off have no BSP boxes in their cache.
+// Read just the zone WLD on demand, without reconverting textures or models.
+export const readZoneRegions = async (name) => {
+  const root = getEQRootDir();
+  if (!root || !/^[a-z0-9_-]+$/i.test(name)) return [];
+  const handle = await root.getFileHandle(`${name}.s3d`).catch(() => null);
+  return handle ? buildZoneRegions(await readWorld(handle, name), false) : [];
+};
+
 // Resolve tracks directly when the donor has never been opened. Share just
 // the animation lookup across consumers of the same client and archive.
 const sharedTracksByRoot = new WeakMap();
 const loadSharedTracks = async (root, name) => {
-  const file = await (await root.getFileHandle(`${name}.s3d`)).getFile();
-  const archive = new PFSArchive();
-  archive.openFromFile(await file.arrayBuffer());
-  const wld = new Wld(archive.getFile(`${name}.wld`), `${name}.wld`);
+  const wld = await readWorld(await root.getFileHandle(`${name}.s3d`), name);
   const rigs = new Map(wld.skeletons
     .filter((rig) => Object.values(animationMap).includes(rig?.modelBase))
     .map((rig) => [rig.modelBase, rig]));
@@ -1375,12 +1401,12 @@ export class S3DDecoder {
       regions: [],
     };
 
-    const buildRegionMetadata = shouldBuildRegionMetadata();
-    if (buildRegionMetadata) {
+    if (shouldBuildRegionMetadata()) {
       globals.GlobalStore.actions.setLoadingTitle('Preparing zone regions');
       globals.GlobalStore.actions.setLoadingText('Building BSP region metadata...');
       await yieldToBrowser();
-      wld.bspTree?.constructRegions(wld);
+      zoneMetadata.regions = await buildZoneRegions(wld, true);
+      zoneMetadata.spireRegionsBuilt = true;
       await yieldToBrowser();
     }
 
@@ -1399,31 +1425,6 @@ export class S3DDecoder {
     }
     if (this.sound) {
       zoneMetadata.sounds = this.sound.sounds;
-    }
-
-    if (buildRegionMetadata) {
-      // BSP regions.
-      const regions = [];
-      for (const leafNode of wld.bspTree?.leafNodes ?? []) {
-        regions.push({
-          region   : leafNode.region.regionType,
-          minVertex: [
-            leafNode.boundingBoxMin[0],
-            leafNode.boundingBoxMin[2],
-            leafNode.boundingBoxMin[1],
-          ],
-          maxVertex: [
-            leafNode.boundingBoxMax[0],
-            leafNode.boundingBoxMax[2],
-            leafNode.boundingBoxMax[1],
-          ],
-          center: [leafNode.center[0], leafNode.center[2], leafNode.center[1]],
-        });
-      }
-      zoneMetadata.regions = await optimizeBoundingBoxes(
-        regions
-      );
-      await yieldToBrowser();
     }
 
     // Process object instances.

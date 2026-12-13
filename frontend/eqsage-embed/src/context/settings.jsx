@@ -10,6 +10,7 @@ export const useSettingsContext = () => useContext(SettingsContext);
 export const globalSettings = {
   flySpeed         : CAMERA_FLY_SPEED_DEFAULT,
   showRegions      : false,
+  showWaterEffects : true,
   glow             : true,
   loadStaticObjects: false,
   webgpu           : false,

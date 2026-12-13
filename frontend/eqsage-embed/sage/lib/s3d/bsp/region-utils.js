@@ -1,8 +1,9 @@
 import { globals } from '../../globals';
 import { RegionType } from './bsp-tree';
+import { connectRegionBoxes } from './region-pairs.js';
 
 function getBoxDataKey(box) {
-  return `${box.regionType}|${box.zoneLineInfo ? JSON.stringify(box.zoneLineInfo) : 'null'}`;
+  return `${box.regionType}|${JSON.stringify(box.zoneLineInfo)}`;
 }
 
 function deduplicateBoxes(boxes) {
@@ -18,43 +19,6 @@ function deduplicateBoxes(boxes) {
   return unique;
 }
 
-const insideBuffer = 20;
-
-function isBoxInsideAnother(box1, box2) {
-  return (
-    box1.minVertex.every((value, index) => value + insideBuffer >= box2.minVertex[index]) &&
-    box1.maxVertex.every((value, index) => value <= box2.maxVertex[index] + insideBuffer)
-  );
-}
-  
-function areBoxesAdjacentAndEqualData(box1, box2) {
-  // First, compare the “data” properties
-  if (
-    JSON.stringify(box1.zoneLineInfo) !== JSON.stringify(box2.zoneLineInfo) ||
-    box1.regionType !== box2.regionType
-  ) {
-    return false;
-  }
-    
-  // Check geometric adjacency (or one box inside another)
-  const dx =
-    Math.min(box1.maxVertex[0], box2.maxVertex[0]) -
-    Math.max(box1.minVertex[0], box2.minVertex[0]);
-  const dy =
-    Math.min(box1.maxVertex[1], box2.maxVertex[1]) -
-    Math.max(box1.minVertex[1], box2.minVertex[1]);
-  const dz =
-    Math.min(box1.maxVertex[2], box2.maxVertex[2]) -
-    Math.max(box1.minVertex[2], box2.minVertex[2]);
-  
-  return (
-    isBoxInsideAnother(box1, box2) ||
-    (dx === 0 && dy > 0 && dz > 0) ||
-    (dy === 0 && dx > 0 && dz > 0) ||
-    (dz === 0 && dx > 0 && dy > 0)
-  );
-}
-  
 function mergeBoxes(box1, box2) {
   const mergedMinVertex = [
     Math.min(box1.minVertex[0], box2.minVertex[0]),
@@ -107,7 +71,7 @@ class UnionFind {
 
 // ----------------------------------------------------------------------------
 // Optimize bounding boxes using union-find to merge connected regions.
-export async function optimizeBoundingBoxes(boxes) {
+export async function optimizeBoundingBoxes(boxes, reportProgress = true) {
   // Preprocess: update boxes with region data. (This is similar to your code.)
   boxes = boxes.flatMap(b => {
     const region = b.region;
@@ -131,8 +95,10 @@ export async function optimizeBoundingBoxes(boxes) {
     });
   });
 
-  globals.GlobalStore.actions.setLoadingTitle('Optimizing Regions');
-  globals.GlobalStore.actions.setLoadingText('Running BSP region optimization algorithm...');
+  if (reportProgress) {
+    globals.GlobalStore.actions.setLoadingTitle('Optimizing Regions');
+    globals.GlobalStore.actions.setLoadingText('Running BSP region optimization algorithm...');
+  }
   const startTime = performance.now();
   await new Promise(res => setTimeout(res, 0));
 
@@ -155,18 +121,7 @@ export async function optimizeBoundingBoxes(boxes) {
     }
     const uf = new UnionFind(n);
 
-    // Check each pair (only one order is needed, but because
-    // isBoxInsideAnother isn’t symmetric we check both directions).
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        if (
-          areBoxesAdjacentAndEqualData(group[i], group[j]) ||
-          areBoxesAdjacentAndEqualData(group[j], group[i])
-        ) {
-          uf.union(i, j);
-        }
-      }
-    }
+    connectRegionBoxes(group, (i, j) => uf.union(i, j));
 
     // Gather boxes in each connected component.
     const compMap = new Map();

@@ -613,37 +613,8 @@ const normalizeMissingGlbImageUris = async (url, fileBuffer) => {
   const images = gltf.images ?? [];
   let normalized = false;
 
-  const materials = gltf.materials ?? [];
-  const hiddenMeshIndices = new Set();
-  (gltf.meshes ?? []).forEach((mesh, index) => {
-    const meshName = `${mesh.name ?? ''}`;
-    const hasHiddenName =
-      /^m000\d+/i.test(meshName) || /-passthrough(?:$|[._-])/i.test(meshName);
-    const hasHiddenMaterial = mesh.primitives?.some?.((primitive) => {
-      const material = materials[primitive.material];
-      const materialName = `${material?.name ?? ''}`;
-      return (
-        /^m000\d+/i.test(materialName) ||
-        material?.extras?.boundary === true ||
-        material?.extras?.passThrough === true
-      );
-    }) === true;
-
-    if (hasHiddenName || hasHiddenMaterial) {
-      hiddenMeshIndices.add(index);
-    }
-  });
-
-  let strippedHiddenMeshes = 0;
-  (gltf.nodes ?? []).forEach((node) => {
-    if (node.mesh === undefined || !hiddenMeshIndices.has(node.mesh)) {
-      return;
-    }
-    delete node.mesh;
-    strippedHiddenMeshes += 1;
-    normalized = true;
-  });
-
+  // Leave the mesh references intact. ZoneController needs the loaded
+  // material metadata to separate effects and collision geometry from terrain.
   for (const image of images) {
     if (image.uri || image.bufferView !== undefined) {
       continue;
@@ -701,15 +672,6 @@ const normalizeMissingGlbImageUris = async (url, fileBuffer) => {
     outputView.setUint32(writeOffset + 4, chunk.type, true);
     output.set(chunk.data, writeOffset + 8);
     writeOffset += 8 + chunk.length;
-  }
-
-  if (window.__spireSagePreview) {
-    window.__spireSageZoneTextureUriNormalization =
-      window.__spireSageZoneTextureUriNormalization || {};
-    window.__spireSageZoneTextureUriNormalization[url] = {
-      normalized,
-      strippedHiddenMeshes,
-    };
   }
 
   return output.buffer;

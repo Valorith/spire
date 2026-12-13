@@ -23,6 +23,21 @@ export const resolveTextureAnimationFrameUrl = (baseTexture, frameName) => {
   return `/eq/textures/${frame}`;
 };
 
+// Water sequences such as newwat1…24…2 play the same frames in reverse.
+// Reuse the in-flight loads and texture objects, preserving every time step.
+export const loadTextureAnimationFrames = (frames, base, loadFrame) => {
+  const textures = new Map();
+  return Promise.all(frames.map((frame, index) => {
+    const name = String(frame).toLowerCase().replace(/\.(bmp|dds|png)$/, '');
+    if (!index) textures.set(name, base);
+    if (!textures.has(name)) {
+      if (!/^[a-z0-9_-]+$/.test(name)) return null;
+      textures.set(name, loadFrame(name));
+    }
+    return textures.get(name);
+  }));
+};
+
 export const isTextureAnimationFrameReady = (texture) => {
   if (!texture) {
     return false;

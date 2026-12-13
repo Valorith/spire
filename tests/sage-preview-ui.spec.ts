@@ -3930,6 +3930,144 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('shows the ocean above the seabed without intercepting terrain picks', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'erudsxing.glb')),
+      'requires Erud’s Crossing and its animated water textures')
+    test.setTimeout(150000)
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
+    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
+    await page.getByRole('option', { name: / - erudsxing$/ }).click()
+    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const surface = () => page.evaluate(() => {
+      const zone = (window as any).gameController.ZoneController
+      const meshes = Array.from<any>(zone.effectMeshes)
+      const texture = meshes[0]?.material.albedoTexture
+      return {
+        visible: meshes.filter(m => m.isEnabled() && m.isVisible && m.visibility).length,
+        solid: meshes.some(m => m.isPickable || zone.getSurfaceMeshes().includes(m)),
+        frame: texture?.uniqueId, ready: texture?.isReady(),
+      }
+    })
+    const first = await surface()
+    expect(first.visible).toBeGreaterThan(0)
+    expect(first.solid).toBe(false)
+    await expect.poll(async () => (await surface()).frame).not.toBe(first.frame)
+    const terrain = await visibleTerrain(page)
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    const open = () => page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const water = settings.getByRole('checkbox', { name: 'Water and Effects' })
+    const done = () => settings.getByRole('button', { name: 'Done' }).click()
+    await open()
+    await water.uncheck()
+    await done()
+    await expect.poll(async () => (await surface()).visible).toBe(0)
+    expect(await visibleTerrain(page)).toEqual(terrain)
+    await open()
+    await settings.getByRole('checkbox', { name: 'Disable Animations' }).check()
+    await water.check()
+    await done()
+    const paused = await surface()
+    expect(paused).toMatchObject({ ready: true, visible: first.visible, solid: false })
+    await page.waitForTimeout(350)
+    expect(await surface()).toEqual(paused)
+    const layers = () => page.evaluate(() => {
+      const zone = (window as any).gameController.ZoneController
+      const boundaries = Array.from<any>(zone.boundaryMeshes)
+      const boxes = zone.regionNode.getChildMeshes()
+      const enabled = (mesh: any) => mesh.isEnabled() && mesh.isVisible
+      return {
+        boundaries: boundaries.filter(enabled).length,
+        regions: boxes.filter(enabled).reduce((sum: number, mesh: any) =>
+          sum + (mesh.thinInstanceCount || 1), 0),
+        sourceCount: zone.metadata.regions.length,
+        meshes: boxes.filter(enabled).length,
+        wireframe: boundaries.every(mesh => mesh.material.wireframe && mesh.material.alpha > 0),
+        solid: [...boxes, ...boundaries].some(mesh => mesh.isPickable || zone.getSurfaceMeshes().includes(mesh)),
+        camera: zone.scene.activeCamera.position.asArray(),
+      }
+    })
+    const initial = await layers()
+    expect(initial).toMatchObject({ boundaries: 0, regions: 0 })
+    await open()
+    const regions = settings.getByRole('checkbox', { name: 'Show Regions' })
+    const boundaries = settings.getByRole('checkbox', { name: 'Collision Boundaries' })
+    await boundaries.check()
+    await regions.check()
+    await expect.poll(async () => (await layers()).regions, { timeout: 30000 }).toBeGreaterThan(0)
+    const shown = await layers()
+    expect(shown.boundaries).toBeGreaterThan(0)
+    expect(shown).toMatchObject({
+      wireframe: true, solid: false, camera: initial.camera, regions: shown.sourceCount, meshes: 1,
+    })
+    await regions.uncheck()
+    await boundaries.uncheck()
+    await done()
+    await expect.poll(layers).toEqual({ ...initial, sourceCount: shown.sourceCount })
+    expect(errors).toEqual([])
+  })
+
+  test('keeps material-only collision meshes out of the merged terrain in Crushbone', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'crushbone.glb')),
+      'requires Crushbone with its sky collision mesh')
+    test.setTimeout(120000)
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
+    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('crushbone')
+    await page.getByRole('option', { name: / - crushbone$/ }).click()
+    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const state = await page.evaluate(() => {
+      const zone = (window as any).gameController.ZoneController
+      const boundaries = Array.from<any>(zone.boundaryMeshes)
+      const terrain = Array.from<any>(zone.terrainMeshes)
+      return {
+        count: boundaries.length,
+        hidden: boundaries.every(mesh => !mesh.isEnabled()),
+        merged: terrain.flatMap(mesh => mesh.material?.subMaterials ?? [mesh.material])
+          .filter(material => material?.wireframe).map(material => material.name),
+        disposed: boundaries.filter(mesh => mesh.isDisposed()).map(mesh => mesh.name),
+      }
+    })
+    expect(state.count).toBeGreaterThan(0)
+    expect(state).toMatchObject({ hidden: true, merged: [], disposed: [] })
+  })
+
+  test('preserves the distant NPC glow without washing out a focused character', async ({ page }) => {
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.getByRole('checkbox', { name: 'NPC Glow' }).check()
+    await settings.getByRole('button', { name: 'Done' }).click()
+    const brightness = () => page.evaluate(() => {
+      const { currentScene: scene, SpawnController: actors } = (window as any).gameController
+      const glow = scene.effectLayers.find((layer: any) => layer.name === 'glow')
+      const actor = Object.values(actors.spawns).find((row: any) => /^dw[fm]$/i.test(row.modelName))
+      if (!glow || !actor) return []
+      const body = scene.meshes.filter((mesh: any) => mesh.babylonSpawn === actor &&
+        mesh.isEnabled() && mesh.isVisible && mesh.getTotalVertices())
+      return body.map((mesh: any) => {
+        const rgb = mesh.position.clone()
+        glow.customEmissiveColorSelector(mesh, null, null, rgb)
+        return Math.max(...rgb.asArray())
+      })
+    })
+    await expect.poll(async () => (await brightness()).length).toBeGreaterThan(1)
+    expect(new Set(await brightness())).toEqual(new Set([1]))
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await page.getByRole('row').filter({ hasText: 'Dwarf' }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+    await expect.poll(async () => Math.max(...await brightness())).toBeLessThan(0.25)
+    const close = await brightness()
+    expect(close.length).toBeGreaterThan(1)
+    expect(Math.min(...close)).toBeGreaterThan(0)
+    expect(new Set(close).size).toBe(1)
+    expect(errors).toEqual([])
+  })
+
   test('applies live scene settings, remembers distances and stops the renderer on exit', async ({ page }) => {
     await page.addInitScript(() => {
       if (!sessionStorage.getItem('corrupt-once')) {

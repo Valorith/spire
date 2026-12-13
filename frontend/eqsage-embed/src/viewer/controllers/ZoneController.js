@@ -1,6 +1,7 @@
 import BABYLON from '@bjs';
 import { GameControllerChild } from './GameControllerChild';
 import { optimizeBoundingBoxes } from 'sage-core/s3d/bsp/region-utils';
+import { readZoneRegions } from 'sage-core/s3d/s3d-decoder';
 import { getEQFile, writeEQFile } from 'sage-core/util/fileHandler';
 import { GlobalStore } from '../../state';
 import { assetUrl } from '../../embed-config';
@@ -11,6 +12,8 @@ import { clampFlySpeed } from '../common/cameraSettings';
 import {
   applyTextureAnimationFrame,
   getMaterialBaseColorTexture,
+  isTextureAnimationFrameReady,
+  loadTextureAnimationFrames,
   resolveTextureAnimationFrameUrl,
 } from '../helpers/textureAnimation';
 
@@ -223,6 +226,8 @@ class ZoneController extends GameControllerChild {
   activeRaycastCleanup = null;
   pickingRaycast = false;
   terrainMeshes = new Set();
+  effectMeshes = new Set();
+  boundaryMeshes = new Set();
   exportJob = null;
 
   loadCallbacks = [];
@@ -258,6 +263,8 @@ class ZoneController extends GameControllerChild {
   dispose() {
     this.exportJob = null;
     this.terrainMeshes.clear();
+    this.effectMeshes.clear();
+    this.boundaryMeshes.clear();
     this.activeMeshEditCleanup?.(false);
     this.activeMeshEditCleanup = null;
     this.activeRaycastCleanup?.(null);
@@ -474,7 +481,59 @@ class ZoneController extends GameControllerChild {
 
   showRegions(value) {
     this.regionsShown = value;
-    this.scene?.getNodeById('regions')?.setEnabled(value);
+    const node = this.regionNode;
+    node?.setEnabled(value);
+    const archive = node?.metadata?.archive;
+    if (!value || !archive) return;
+    // A second toggle while the file is loading should only change visibility.
+    delete node.metadata.archive;
+    readZoneRegions(archive).then((regions) => {
+      if (node !== this.regionNode || node.isDisposed()) return;
+      this.metadata.regions = regions;
+      this.metadata.spireRegionsBuilt = true;
+      this.addRegionBoxes(regions);
+    }).catch(() => {
+      if (node !== this.regionNode || node.isDisposed()) return;
+      node.metadata.archive = archive;
+      this.gc.openAlert?.('Unable to load zone regions', 'warning');
+    });
+  }
+
+  addRegionBoxes(regions) {
+    if (!regions.length) return;
+    // Iceclad has thousands of non-interactive boxes with the same material.
+    // Use one cube and a scale/translation per region where instancing is available.
+    const cube = MeshBuilder.CreateBox('region-boxes', { size: 1 }, this.scene);
+    cube.isPickable = false;
+    cube.material = this.regionMaterial;
+    cube.alphaIndex = 1;
+    cube.parent = this.regionNode;
+    const transforms = this.scene.getEngine().getCaps().instancedArrays
+      ? new Float32Array(regions.length * 16) : null;
+    const matrix = BABYLON.Matrix.Identity();
+    for (const [index, region] of regions.entries()) {
+      // Preserve CreateBox's one-unit thickness for planar water regions.
+      // A zero scale produces a singular normal matrix on an instance.
+      const [width, height, depth] = region.maxVertex.map((max, i) => (max - region.minVertex[i]) || 1);
+      if (transforms) {
+        BABYLON.Matrix.ScalingToRef(width, height, depth, matrix);
+        matrix.setTranslationFromFloats(...region.center);
+        matrix.copyToArray(transforms, index * 16);
+      } else {
+        const box = index ? cube.clone(region.name || `Region-${index}`, this.regionNode) : cube;
+        box.scaling.set(width, height, depth);
+        box.position.set(...region.center);
+      }
+    }
+    if (transforms) cube.thinInstanceSetBuffer('matrix', transforms);
+  }
+
+  showBoundaries(value) {
+    for (const mesh of this.boundaryMeshes) mesh.setEnabled(value);
+  }
+
+  showWaterEffects(value) {
+    for (const mesh of this.effectMeshes) mesh.setEnabled(value);
   }
 
   moveSpawn(spawn) {
@@ -934,11 +993,46 @@ class ZoneController extends GameControllerChild {
       meshCount: zone.meshes.length,
       metadata : !!metadata,
     });
-    const shouldImportBoundary = this.gc.settings.importBoundary === true;
-
-    const skipMesh = (mesh) => (!shouldImportBoundary && isBoundaryMesh(mesh)) || isPassThroughMesh(mesh);
+    // Classify before replacing any materials. A mesh such as CRUSHSKY_MDF
+    // carries its collision flag only on its original material.
+    const nonTerrain = new Set(zone.meshes.filter(mesh => isBoundaryMesh(mesh) || isPassThroughMesh(mesh)));
     {
-      const hiddenZoneMeshes = zone.meshes.filter(skipMesh);
+      // The client marks oceans, waterfalls and other moving surfaces as
+      // non-solid too. Keep them separate from terrain so they never catch a
+      // placement ray, obstruct camera framing or become the floor of a zone.
+      const hiddenZoneMeshes = [];
+      let boundaryMaterial;
+      for (const mesh of nonTerrain) {
+        const frames = mesh.material?.metadata?.gltf?.extras?.frames;
+        if (isBoundaryMesh(mesh) && !isPassThroughMesh(mesh)) {
+          // Collision materials have zero alpha in the client. Display their
+          // edges without filling the view or adding them to the terrain.
+          if (!boundaryMaterial) {
+            boundaryMaterial = new StandardMaterial('collision-boundary', this.scene);
+            boundaryMaterial.emissiveColor = new Color3(1, 0.55, 0.08);
+            boundaryMaterial.disableLighting = true;
+            boundaryMaterial.wireframe = true;
+            boundaryMaterial.backFaceCulling = false;
+            boundaryMaterial.alpha = 0.55;
+          }
+          mesh.material = boundaryMaterial;
+          mesh.isPickable = false;
+          mesh.alphaIndex = 2;
+          this.boundaryMeshes.add(mesh);
+        } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) &&
+            Array.isArray(frames) && frames.length > 1 && mesh.getTotalVertices()) {
+          mesh.isPickable = false;
+          // Draw translucent water before the region and collision overlays,
+          // independent of how the camera sorts the centers of split meshes.
+          mesh.alphaIndex = 0;
+          mesh.visibility = 0.65;
+          this.effectMeshes.add(mesh);
+        } else {
+          hiddenZoneMeshes.push(mesh);
+        }
+      }
+      this.showBoundaries(this.gc.settings.importBoundary === true);
+      this.showWaterEffects(this.gc.settings.showWaterEffects !== false);
       logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
         count : hiddenZoneMeshes.length,
         meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
@@ -947,14 +1041,16 @@ class ZoneController extends GameControllerChild {
         m.setEnabled?.(false);
         m.isVisible = false;
         m.visibility = 0;
-        m.dispose(false, true);
+        // A collision-only face can share its material or base texture with
+        // a visible mesh. The scene owns and releases these on teardown.
+        m.dispose();
       });
     }
 
     // Keep the imported terrain separate from markers, models and helpers
     // even when local development disables the mesh merge.
     const renderMeshes = zone.meshes.filter((mesh) =>
-      !skipMesh(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
+      !nonTerrain.has(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
     const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
       : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
     if (merged) {
@@ -1004,7 +1100,6 @@ class ZoneController extends GameControllerChild {
       const doorNode = new TransformNode('doors', this.scene);
       this.doorNode = doorNode;
 
-      regionNode.setEnabled(!!this.regionsShown);
       if (!metadata.regions?.length && metadata.unoptimizedRegions?.length) {
         metadata.regions = await optimizeBoundingBoxes(
           metadata.unoptimizedRegions
@@ -1014,54 +1109,17 @@ class ZoneController extends GameControllerChild {
         await writeEQFile('zones', `${assetName}.json`, JSON.stringify(metadata));
         assertCurrentLoad();
       }
-      let idx = 0;
-
-      // Build out geometry, will have an option to toggle this on or off in the gui
-      for (const region of metadata.regions ?? []) {
-        const minVertex = new Vector3(
-          region.minVertex[0],
-          region.minVertex[1],
-          region.minVertex[2]
-        );
-        const maxVertex = new Vector3(
-          region.maxVertex[0],
-          region.maxVertex[1],
-          region.maxVertex[2]
-        );
-
-        // Calculate the dimensions of the box
-        const width = maxVertex.x - minVertex.x;
-        const height = maxVertex.y - minVertex.y;
-        const depth = maxVertex.z - minVertex.z;
-
-        // Create the box mesh
-        const box = MeshBuilder.CreateBox(
-          'box',
-          {
-            width : width,
-            height: height,
-            depth : depth,
-          },
-          this.scene
-        );
-
-        box.metadata = region.region;
-        box.name = region.name || `Region-${idx++}`;
-        // Set the position of the box to the center
-        box.position = new Vector3(
-          region.center[0],
-          region.center[1],
-          region.center[2]
-        );
-
-        box.isPickable = false;
-        box.material = this.regionMaterial;
-        box.parent = regionNode;
+      this.addRegionBoxes(metadata.regions ?? []);
+      if (!metadata.regions?.length && !metadata.spireRegionsBuilt && window.__spireSagePreview) {
+        regionNode.metadata = { archive: assetName };
       }
+      this.showRegions(!!this.regionsShown);
     }
     await yieldToBrowser();
     assertCurrentLoad();
-    if (!window.__spireSagePreview) {
+    if (this.effectMeshes.size) {
+      await this.animateWaterEffects();
+    } else if (!window.__spireSagePreview) {
       await this.addTextureAnimations();
       assertCurrentLoad();
     }
@@ -1233,6 +1291,41 @@ class ZoneController extends GameControllerChild {
       return [];
     }
     return mergedMeshes;
+  }
+
+  async animateWaterEffects() {
+    const scene = this.scene;
+    // A large water plane can be split across many meshes. Load each set
+    // of frames once and retain the imported texture as its first frame.
+    const materials = new Set([...this.effectMeshes].map((mesh) => mesh.material));
+    await Promise.all([...materials].map(async (material) => {
+      const base = material.albedoTexture;
+      const { frames, animationDelay } = material.metadata.gltf.extras;
+      if (!base || !(animationDelay > 0)) return;
+      const textures = await loadTextureAnimationFrames(frames, base, async (name) => {
+        const buffer = await getEQFile('textures', `${name}.png`).catch(() => null);
+        if (!buffer || isSceneDisposed(scene)) return null;
+        const texture = new Texture(`data:${name}.png`, scene, {
+          buffer, mimeType: 'image/png', noMipmap: base.noMipMap,
+          invertY: base.getInternalTexture()?._spireSageUploadInvertY ?? base.invertY,
+          useSRGBBuffer: base._useSRGBBuffer, samplingMode: base.samplingMode,
+        });
+        texture.hasAlpha = base.hasAlpha;
+        return texture;
+      });
+      if (isSceneDisposed(scene)) return;
+      let last = performance.now();
+      let index = 0;
+      scene.onBeforeRenderObservable.add(() => {
+        if (!scene.animationsEnabled || this.gc.settings.showWaterEffects === false) return;
+        const now = performance.now();
+        if (now - last < animationDelay) return;
+        last = now;
+        index = (index + 1) % textures.length;
+        const frame = textures[index];
+        if (isTextureAnimationFrameReady(frame)) material.albedoTexture = frame;
+      });
+    }));
   }
 
   async addTextureAnimations() {

@@ -9,7 +9,7 @@ import {
   CAMERA_FLY_SPEED_MAX, CAMERA_FLY_SPEED_MIN, CAMERA_FLY_SPEED_STEP,
 } from '../../../viewer/common/cameraSettings';
 
-const rebuild = ['webgpu', 'forceReload', 'loadStaticObjects', 'importBoundary'];
+const rebuild = ['webgpu', 'forceReload', 'loadStaticObjects'];
 
 export function SettingsDialog({ onClose }) {
   const settings = useSettingsContext();
@@ -81,6 +81,7 @@ export function SettingsDialog({ onClose }) {
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))' }}>
           {toggle('showSpawns', 'Show Spawns')}
           {toggle('showRegions', 'Show Regions')}
+          {toggle('showWaterEffects', 'Water and Effects')}
           {toggle('glow', 'NPC Glow')}
           {toggle('disableAnimations', 'Disable Animations')}
           {toggle('loadStaticObjects', 'Static Objects')}

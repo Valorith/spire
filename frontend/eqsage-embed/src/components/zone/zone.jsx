@@ -215,7 +215,6 @@ export const BabylonZone = () => {
     settings?.webgpu,
     settings?.forceReload,
     settings?.loadStaticObjects,
-    settings?.importBoundary,
   ]);
 
   useEffect(() => {
