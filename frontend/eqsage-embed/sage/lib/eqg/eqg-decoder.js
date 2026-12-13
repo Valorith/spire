@@ -24,6 +24,8 @@ const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 const sharedTextures = new Map([
   ['alg.eqg', ['ala.eqg', 'c_ala_bd_s24_c.dds', 'c_ala_bd_s24_n.dds']],
   ['g05.eqg', ['globalgdb.eqg', 'c_gdb_flag1_s00_m00_n.dds']],
+  ['lu2.eqg', ['luc.eqg', 'shadow-luclin4.dds']],
+  ['lu3.eqg', ['luc.eqg', 'shadow-luclin4.dds']],
   ['cryptofshade.eqg', ['hillsofshade.eqg', 'di_hill_grass_muddy.dds']],
   ['valdeholm.eqg', ['icefall.eqg', 'di_sotg_ground_smooth.dds']],
 ]);
@@ -306,6 +308,11 @@ export class EQGDecoder {
         const archive = this.name.toLowerCase();
         this.skinLayout = readSkinLayout(this.files, archive);
         this.skinModels = skinModels(this.skinLayout, this.models, archive);
+        const prefix = `${archive}he`;
+        const helms = Object.keys(this.models)
+          .filter(name => name.startsWith(prefix) && /^\d{2}$/.test(name.slice(prefix.length)))
+          .map(name => Number(name.slice(prefix.length)));
+        this.helmOptions = helms.length ? helms : undefined;
         // Each MDS body carries a complete copy of the animation set. For
         // individual character requests, compile other bodies on first use.
         const skin = this.#options.eqgSkinModel;

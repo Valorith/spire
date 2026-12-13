@@ -1,5 +1,6 @@
 import BABYLON from '@bjs';
 import { AnimationGroup } from '@babylonjs/core/Animations/animationGroup';
+import { Constants } from '@babylonjs/core/Engines/constants';
 import { repairCachedHipScale } from 'sage-core/util/character-geometry';
 import assimpjs from '../../modules/assimp';
 import raceData from '../common/raceData.json';
@@ -858,15 +859,17 @@ class SpawnController extends GameControllerChild {
     }
     if (folder === 'models') {
       repairCachedHipScale(container.animationGroups);
-      await this.loadModelReflections(container, scene);
+      await this.applyModelMaterials(container, scene);
     }
     return container;
   }
 
-  async loadModelReflections(container, scene) {
+  async applyModelMaterials(container, scene) {
     const textures = new Map();
     for (const material of container.materials) {
-      const { name, intensity } = material.metadata?.gltf?.extras?.spireSphereMap ?? {};
+      const extras = material.metadata?.gltf?.extras;
+      if (extras?.spireAdditive) material.alphaMode = Constants.ALPHA_ADD;
+      const { name, intensity } = extras?.spireSphereMap ?? {};
       if (!name) continue;
       if (!textures.has(name)) {
         const bytes = await getEQFile('textures', `${name}.png`).catch(() => null);
@@ -1248,6 +1251,7 @@ class SpawnController extends GameControllerChild {
       typeof entry.spireHasSplitMesh === 'boolean')?.spireHasSplitMesh;
     instanceContainer.__spireFixedAttachments = extras.some((entry) => entry.spireFixedAttachments === true);
     instanceContainer.__spireEqgSkinModels = extras.find((entry) => entry.spireEqgSkinModels)?.spireEqgSkinModels;
+    instanceContainer.__spireEqgHelms = extras.find((entry) => entry.spireEqgHelms)?.spireEqgHelms;
     const donor = modelContainer.__spirePreviewAnimationDonor ?? null;
     const donorDisabled = previewAnimationDonorDisabled();
     const donorExpected = !donorDisabled &&

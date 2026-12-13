@@ -27,9 +27,12 @@ export function readSkinLayout(files, archive) {
   };
   const materials = {};
   const skins = new Set();
+  // Some creatures explicitly name the body instead of using C_.
+  // Head, eye and equipment records have independent appearance indices.
+  const prefixes = new Set([`c_${archive}`, `${archive}_bd`]);
   for (let offset = start; offset < data.length; offset += stride) {
-    const slot = /^c_(\w+)_s(\d+)_m(\d+)$/.exec(read(offset));
-    if (!slot || slot[1] !== archive || !Number(slot[3])) continue;
+    const slot = /^(\w+)_s(\d+)_m(\d+)$/.exec(read(offset));
+    if (!slot || !prefixes.has(slot[1]) || !Number(slot[3])) continue;
     const index = Number(slot[3]) - 1;
     const skin = Number(slot[2]);
     let diffuse = image(offset + 4);
@@ -48,12 +51,25 @@ export function readSkinLayout(files, archive) {
   return skins.size ? { skins: [...skins], materials } : null;
 }
 
-// A skin may have a dedicated MDS mesh, or several skins may share one mesh.
-// Never infer a filename solely from the requested texture number.
+// These numbered pieces contain only part of the primary body.
+const partialMeshes = new Set(['hnf06', 'hnm07', 'tgm01']);
+
+// A LAY table can describe several skins for the same mesh. Other skins
+// are complete, individually textured MDS bodies without any LAY record.
 export function skinModels(layout, models, archive) {
-  if (!layout) return undefined;
-  return Object.fromEntries(layout.skins.map((index) => {
+  const skins = new Set(layout?.skins);
+  if (models[archive]) {
+    for (const [name, model] of Object.entries(models)) {
+      if (!name.startsWith(archive) || partialMeshes.has(name) || !model.geometry?.polys?.length) continue;
+      const suffix = name.slice(archive.length);
+      if (!/^\d{2}$/.test(suffix) || suffix === '00') continue;
+      skins.add(0);
+      skins.add(Number(suffix));
+    }
+  }
+  if (!skins.size) return undefined;
+  return Object.fromEntries([...skins].map((index) => {
     const key = archive + String(index).padStart(2, '0');
-    return [index, index && models[key] ? key : archive];
+    return [index, index && models[key] && !partialMeshes.has(key) ? key : archive];
   }));
 }

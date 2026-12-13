@@ -1302,6 +1302,57 @@ test.describe('Sage preview UI', () => {
     expect(writes).toHaveLength(count)
   })
 
+  test('lists the actual relics and shows them through the case glass', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['i29.eqg'], async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=i29`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      const helm = page.getByRole('combobox', { name: 'Helm', exact: true })
+      await expect(helm.locator('option')).toHaveCount(8)
+      await expect(page.getByRole('combobox', { name: 'Body', exact: true })).toBeDisabled()
+      await helm.selectOption('6')
+      await page.waitForFunction(() => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.selection.helmTexture === 6 && review.diagnostics?.pass
+      })
+      const rendered = await page.evaluate(() => {
+        const meshes = (window as any).gameController.currentScene.meshes
+          .filter((m: any) => m.isEnabled() && m.isVisible && m.visibility)
+        const glass = meshes.find((m: any) => m.material?.name === 'god_relics_glass')?.material
+        return {
+          additive: glass?.alphaMode === 1 && glass.needAlphaBlending(),
+          vertices: meshes.reduce((sum: number, mesh: any) => sum + mesh.getTotalVertices(), 0),
+        }
+      })
+      expect(rendered).toEqual({ additive: true, vertices: (244 + 857) * 3 })
+    })
+  })
+
+  test('switches complete Coldain and dragon egg bodies missing from the layout table', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['cdm.eqg', 'dre.eqg'], async root => {
+      const body = page.getByRole('combobox', { name: 'Body', exact: true })
+      for (const [model, counts] of [['cdm', [2454, 2496, 2098, 1824]], ['dre', [896, 576]]] as const) {
+        await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=${model}`)
+        await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+        const skins = model === 'cdm' ? [0, 1, 2, 3] : [0, 6]
+        for (const [i, index] of skins.entries()) {
+          if (index) await body.selectOption(String(index), { timeout: 5000 })
+          await page.waitForFunction(index => {
+            const review = (window as any).__spireSageModelReview
+            return review?.ready && review.selection.texture === index && review.diagnostics?.pass
+          }, index)
+          const asset = index ? model + String(index).padStart(2, '0') : model
+          await expect(page.locator('.model-review-facts dd').first()).toHaveText(asset.toUpperCase())
+          const vertices = await page.evaluate(() => (window as any).gameController.currentScene.meshes
+            .filter((m: any) => m.isEnabled() && m.isVisible && m.visibility)
+            .reduce((sum: number, mesh: any) => sum + mesh.getTotalVertices(), 0))
+          expect(vertices).toBe(counts[i] * 3)
+        }
+      }
+    })
+  })
+
   test('shows classic robes with their own heads, skin and motion and restores the base character', async ({ page }) => {
     test.setTimeout(240000)
     test.skip(!['global_chr.s3d', 'globalhum_chr.s3d'].every(file => fs.existsSync(path.join(clientFixture, file))),

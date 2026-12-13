@@ -214,7 +214,10 @@ export const ModelReviewWorkspace = () => {
   const bodies = skins?.length
     ? variantOptions(0, texture, skins)
     : variantOptions(maxTexture, texture, classicPlayer ? [10, 11, 12, 13, 14, 15, 16] : []);
-  const helms = variantOptions(maxHelmTexture, helmTexture);
+  const helmParts = diagnosticsByModel[selectedModel]?.eqgHelms;
+  const helms = helmParts?.length
+    ? variantOptions(0, helmTexture, helmParts)
+    : variantOptions(maxHelmTexture, helmTexture);
 
   const filteredInventory = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();

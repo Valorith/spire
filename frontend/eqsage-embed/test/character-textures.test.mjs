@@ -109,8 +109,8 @@ test('malformed DDS data cannot read beyond its archive entry', () => {
   assert.throws(() => convertDDS2Jimp(new Uint8Array(12)), /Invalid DDS header/);
 });
 
-function layout(version, stride) {
-  const names = ['C_ABC_S01_M02', 'Body.DDS', 'Normal.dds', 'C_ABC_S02_M02', 'other.dds'];
+function layout(version, stride, prefix = 'C_ABC') {
+  const names = [`${prefix}_S01_M02`, 'Body.DDS', 'Normal.dds', `${prefix}_S02_M02`, 'other.dds'];
   const strings = new TextEncoder().encode(names.join('\0') + '\0');
   const records = 16 + strings.length;
   const data = new Uint8Array(records + stride * 2 + 3).subarray(3);
@@ -152,6 +152,27 @@ for (const [version, size] of [[2, 64], [3, 28], [4, 32]]) {
     assert.deepEqual(readSkinLayout(files, 'abc').materials[1].diffuse, { 1: 'body' });
   });
 }
+
+test('body layouts can omit the character prefix without including equipment or other races', () => {
+  for (const prefix of ['C_ABC', 'ABC_BD']) {
+    assert.deepEqual(readSkinLayout(layout(4, 32, prefix), 'abc').skins, [1, 2]);
+  }
+  for (const prefix of ['ABC', 'ABC_HEAD', 'C_ABC_HEAD', 'A_ABC', 'C_DEF']) {
+    assert.equal(readSkinLayout(layout(4, 32, prefix), 'abc'), null);
+  }
+});
+
+test('dedicated MDS bodies supplement sparse or missing skin tables', () => {
+  const mesh = { geometry: { polys: [{}] } };
+  const models = { abc: mesh, abc01: mesh, abc03: mesh, abche02: mesh, abc04: {}, def05: mesh };
+  assert.deepEqual(skinModels(null, models, 'abc'), { 0: 'abc', 1: 'abc01', 3: 'abc03' });
+  assert.deepEqual(skinModels({ skins: [0, 2] }, models, 'abc'), {
+    0: 'abc', 1: 'abc01', 2: 'abc', 3: 'abc03',
+  });
+  // The human arms are only a few hundred triangles from the main body.
+  assert.equal(skinModels(null, { hnf: mesh, hnf06: mesh, hnfhe00: mesh }, 'hnf'), undefined);
+  assert.equal(skinModels(null, { hnm: mesh, hnm07: mesh }, 'hnm'), undefined);
+});
 
 test('absent or malformed layouts keep the base material', () => {
   assert.equal(readSkinLayout({}, 'abc'), null);

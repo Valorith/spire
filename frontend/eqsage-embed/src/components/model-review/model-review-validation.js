@@ -339,6 +339,7 @@ export const inspectModelReviewSpawn = (spawn) => {
     materialCount: materials.length,
     meshCount: meshes.length,
     eqgSkins: Object.keys(spawn?.instanceContainer?.__spireEqgSkinModels ?? {}).map(Number),
+    eqgHelms: spawn?.instanceContainer?.__spireEqgHelms,
     orientationPass,
     semanticHeadOrientation,
     nativePoseOnly: spawn?.nativePoseOnly === true,

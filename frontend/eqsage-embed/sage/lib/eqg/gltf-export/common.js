@@ -128,6 +128,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     spireEqgSkinningVersion: 1,
     spireEqgTextureVersion: EQG_TEXTURE_CACHE_VERSION,
     spireEqgSkinModels: this.skinModels,
+    spireEqgHelms: this.helmOptions,
     spireFixedAttachments: mod.fullBody === true,
     spireNativePoseOnly: false,
   });
@@ -246,6 +247,9 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       // Chroma-keyed cloth and foliage need depth writes. Alpha blending
       // the entire body lets the back of a collar draw over the face.
       gltfMaterial.setAlphaMode('MASK').setAlphaCutoff(destination === 'objects' ? 0.2 : 0.4);
+    } else if (mat.shader.startsWith('AddAlpha_') && destination === 'models') {
+      gltfMaterial.setAlphaMode('BLEND');
+      gltfMaterial.setExtras({ ...gltfMaterial.getExtras(), spireAdditive: true });
     } else if (mat.shader.startsWith('Alpha')) {
       gltfMaterial.setAlphaMode('BLEND');
     } else {
