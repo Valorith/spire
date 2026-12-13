@@ -2888,7 +2888,13 @@ export class BabylonSpawn {
     this.bodyCulled = culled;
     if (culled) {
       this.suspendedIdle = this.animationGroups.find(group => group.isPlaying);
-      this.suspendedIdle?.pause();
+      if (this.suspendedIdle) {
+        this.suspendedIdle.pause();
+        // Babylon skips skeleton preparation for meshes outside the view.
+        // Capture the last evaluated pose once, so a pick, label or floor
+        // check sees the paused actor instead of its packed bind pose.
+        this.synchronizeSkeletonPose({ refreshBounds: false });
+      }
     } else {
       // play resumes the existing animatables and clears the group's pause
       // state. restart alone leaves isPlaying false after an approach.

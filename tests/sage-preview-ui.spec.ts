@@ -3743,6 +3743,40 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('measures a new rat against the paused idle pose outside the camera view', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const status = await page.evaluate(async () => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      const source = (Object.values(actors.spawns)[0] as any).spawnEntry
+      const camera = scene.activeCamera
+      camera.position.y += 1000
+      camera.setTarget(camera.position.add(new camera.position.constructor(0, 1, 1)))
+      const rat = { name: 'a_rodent', id: 10001, race: 36, gender: 2, size: 2, level: 1 }
+      // Load two copies to cover both the measured and cached idle.
+      await actors.addSpawns([10001, 10002].map(id => ({
+        id, x: source.x, y: source.y, z: source.z, heading: source.heading, zone: 'befallen',
+        spawnentries: [{ chance: 100, npc_id: rat.id, npc_type: rat }],
+      })))
+      scene.render()
+      scene.render()
+      return Object.values(actors.spawns).map((actor: any) => {
+        const floor = actor.rootNode.metadata.spawnGroundY
+        const gap = actor.getGroundReferenceWorldY() - floor
+        return {
+          model: actor.modelName, suspended: !!actor.suspendedIdle, gap,
+          clear: actor.inspectNameplate().placement.pass,
+        }
+      })
+    })
+    expect(status).toHaveLength(2)
+    for (const spawn of status) {
+      expect(spawn).toMatchObject({ model: 'rat', suspended: true, clear: true })
+      expect(spawn.gap).toBeGreaterThanOrEqual(-0.02)
+      expect(spawn.gap).toBeLessThan(0.2)
+    }
+    expect(errors).toEqual([])
+  })
+
   test('resumes the same animated spawn when approaching or selecting it from the overview', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
