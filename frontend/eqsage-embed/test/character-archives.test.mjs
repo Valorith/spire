@@ -3,7 +3,7 @@ import test from 'node:test';
 import { PFSArchive } from '../sage/lib/pfs/pfs.js';
 import { MDS } from '../sage/lib/eqg/model/mds.js';
 import { triangleIndices } from '../sage/lib/eqg/gltf-export/triangle-indices.js';
-import { BoneAssignment, Lit } from '../sage/lib/eqg/model/model.js';
+import { BoneAssignment, Lit, Model } from '../sage/lib/eqg/model/model.js';
 import { TypedArrayReader } from '../sage/lib/util/typed-array-reader.js';
 import { Animation } from '../sage/lib/s3d/animation/animation.js';
 import { TrackFragment } from '../sage/lib/s3d/animation/track.js';
@@ -202,6 +202,34 @@ test('loads the matching shared skeleton without depending on an earlier export'
   assert.equal(sharedAnimationArchive('gnn', 26), 'blackburrow_chr');
   assert.equal(sharedAnimationArchive('dra', 70), 'dra_chr');
   assert.equal(sharedAnimationArchive('gar', 36), 'befallen_chr');
+});
+
+test('EQG materials keep missing shader references out of the binary records', () => {
+  for (const magic of ['EQGM', 'EQGT', 'EQGS']) {
+    // col_b04.mod has an unsigned -1 in the shader slot of "col".
+    const header = magic === 'EQGM' ? 28 : 24;
+    const strings = Buffer.from('col\0name\0shader.fx\0');
+    const bytes = new Uint8Array(header + strings.length + 44);
+    const view = new DataView(bytes.buffer);
+    bytes.set(Buffer.from(magic));
+    view.setUint32(4, 1, true);
+    view.setUint32(8, strings.length, true);
+    view.setUint32(12, 2, true);
+    bytes.set(strings, header);
+    const records = [
+      0, 0, -1, 1,
+      4, 2, strings.length + 4,
+      1, 4, 9, 0,
+    ];
+    records.forEach((v, i) => view.setInt32(header + strings.length + i * 4, v, true));
+    const materials = magic === 'EQGS'
+      ? new MDS(bytes, {}, 'sample.mds').materials
+      : new Model(bytes, {}, 'sample.mod').geometry.mats;
+    assert.equal(materials[0].name, 'col');
+    assert.equal(materials[0].shader, '');
+    assert.equal(materials[0].properties[0].valueS, '');
+    assert.equal(materials[1].shader, 'shader.fx');
+  }
 });
 
 function readPieces(names, archive = 'fgt') {

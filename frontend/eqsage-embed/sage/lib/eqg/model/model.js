@@ -2,6 +2,20 @@
 import { vec2, vec3 } from "gl-matrix";
 import { TypedArrayReader } from "../../util/typed-array-reader.js";
 
+// MOD, TER and MDS offsets are relative to the string section. A missing
+// shader can be encoded as -1 (0xffffffff). Never seek into the next record
+// to resolve a missing string or to find a terminator.
+export function readModelStrings(reader, length) {
+  const bytes = new Uint8Array(reader.buffer, reader.getCursor(), length);
+  reader.addCursor(length);
+  const decoder = new TextDecoder();
+  return (offset) => {
+    if (offset < 0 || offset >= length) return "";
+    const end = bytes.indexOf(0, offset);
+    return decoder.decode(bytes.subarray(offset, end < 0 ? length : end)).trim();
+  };
+}
+
 export class Weight {
   bone = 0;
   weight = 0.0;
@@ -323,24 +337,23 @@ export class Model {
       boneCount = reader.readUint32();
     }
 
-    const listIdx = reader.getCursor();
-    reader.addCursor(listLength);
+    const stringAt = readModelStrings(reader, listLength);
 
     // Materials
     for (let i = 0; i < materialCount; i++) {
       const mat = new Material();
       const [_idx, nameOffset, shaderOffset, propertyCount] =
         reader.readManyUint32(4);
-      mat.name = reader.readCStringFromIdx(listIdx + nameOffset);
-      mat.shader = reader.readCStringFromIdx(listIdx + shaderOffset);
+      mat.name = stringAt(nameOffset);
+      mat.shader = stringAt(shaderOffset);
       for (let j = 0; j < propertyCount; j++) {
         const [nameOffset, type] = reader.readManyUint32(2);
         const value = type === 0 ? reader.readFloat32() : reader.readUint32();
         const prop = new MaterialProperty();
-        prop.name = reader.readCStringFromIdx(listIdx + nameOffset);
+        prop.name = stringAt(nameOffset);
         prop.type = type;
         if (prop.type === 2) {
-          prop.valueS = reader.readCStringFromIdx(listIdx + value);
+          prop.valueS = stringAt(value);
           prop.valueF = 0;
           prop.valueI = 0;
         } else if (prop.type === 0) {
@@ -394,7 +407,7 @@ export class Model {
     for (let i = 0; i < boneCount; i++) {
       const bone = new Bone();
       const nameIdx = reader.readInt32();
-      bone.name = reader.readCStringFromIdx(listIdx + nameIdx);
+      bone.name = stringAt(nameIdx);
       bone.next = reader.readInt32();
       bone.childrenCount = reader.readUint32();
       bone.childrenIndex = reader.readInt32();

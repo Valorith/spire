@@ -8,6 +8,7 @@ import {
   Material,
   MaterialProperty,
   Polygon,
+  readModelStrings,
   Vertex,
 } from './model.js';
 
@@ -45,25 +46,24 @@ export class MDS {
     const [version, listLength, materialCount, boneCount, modelCount] =
       reader.readManyUint32(5);
     this.version = version;
-    const listIdx = reader.getCursor();
-    reader.addCursor(listLength);
+    const stringAt = readModelStrings(reader, listLength);
 
     for (let i = 0; i < materialCount; i++) {
       const material = new Material();
       reader.readInt32();
-      material.name = reader.readCStringFromIdx(listIdx + reader.readInt32());
-      material.shader = reader.readCStringFromIdx(listIdx + reader.readInt32());
+      material.name = stringAt(reader.readInt32());
+      material.shader = stringAt(reader.readInt32());
       const propertyCount = reader.readUint32();
       for (let j = 0; j < propertyCount; j++) {
         const property = new MaterialProperty();
-        property.name = reader.readCStringFromIdx(listIdx + reader.readInt32());
+        property.name = stringAt(reader.readInt32());
         property.type = reader.readUint32();
         if (property.type === 0) {
           property.valueF = reader.readFloat32();
         } else {
           const value = reader.readInt32();
           if (property.type === 2) {
-            property.valueS = reader.readCStringFromIdx(listIdx + value);
+            property.valueS = stringAt(value);
           } else {
             property.valueI = value;
           }
@@ -75,7 +75,7 @@ export class MDS {
 
     for (let i = 0; i < boneCount; i++) {
       const bone = new Bone();
-      bone.name = reader.readCStringFromIdx(listIdx + reader.readInt32());
+      bone.name = stringAt(reader.readInt32());
       bone.next = reader.readInt32();
       bone.childrenCount = reader.readUint32();
       bone.childrenIndex = reader.readInt32();
@@ -97,9 +97,7 @@ export class MDS {
     const archiveName = this.name.replace(/\.mds$/i, '').toLowerCase();
     for (let i = 0; i < modelCount; i++) {
       const mainPiece = reader.readUint32();
-      const sourceName = reader
-        .readCStringFromIdx(listIdx + reader.readInt32())
-        .toLowerCase();
+      const sourceName = stringAt(reader.readInt32()).toLowerCase();
       const vertexCount = reader.readUint32();
       const faceCount = reader.readUint32();
       const modelBoneCount = reader.readUint32();
