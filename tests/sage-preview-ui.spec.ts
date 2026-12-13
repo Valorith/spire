@@ -1315,10 +1315,18 @@ test.describe('Sage preview UI', () => {
     await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=ala`)
     const body = page.getByRole('combobox', { name: 'Body', exact: true })
     const check = async (index: number, asset: string) => {
-      await page.waitForFunction(index => {
+      // Inspect the first ready frame, before a later paint can hide a
+      // still-compiling material.
+      const frame = await page.waitForFunction(index => {
         const review = (window as any).__spireSageModelReview
-        return review?.ready && review.selection.texture === index
+        if (!review?.ready || review.selection.texture !== index) return false
+        const scene = (window as any).gameController.currentScene
+        const meshes = scene.meshes.filter((m: any) =>
+          m.isEnabled() && m.isVisible && m.visibility && m.getTotalVertices())
+        return { visible: meshes.length > 0, ready: meshes.every((m: any) => m.isReady(true)) }
       }, index, { timeout: 120000 })
+      expect(await frame.jsonValue()).toEqual({ visible: true, ready: true })
+      await frame.dispose()
       await expect(page.locator('.model-review-facts dd').first()).toHaveText(asset.toUpperCase())
       await expect(body).toHaveValue(String(index))
       await expect(body.locator('option')).toHaveCount(25)

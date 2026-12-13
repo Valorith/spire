@@ -26,6 +26,7 @@ import {
   createModelLoadFailureDiagnostics,
   getAutomatedReviewSuggestion,
   getReviewBounds,
+  getReviewMeshes,
   inspectModelReviewSpawn,
 } from './model-review-validation';
 
@@ -777,20 +778,30 @@ export const ModelReviewWorkspace = () => {
       // Validate this exact rig before publishing readiness, including when
       // two consecutive selections have the same clip name.
       startAnimation(nextAnimation?.name ?? '');
+      await new Promise(requestAnimationFrame);
+      if (loadToken !== loadTokenRef.current) return;
+      frameModel(viewRef.current, faceFocusRef.current);
+
+      // A decoded texture can precede its compiled shader by several frames.
+      // The scene also contains disabled templates from earlier selections.
+      const meshes = getReviewMeshes(createdPreview.rootNode);
+      const deadline = performance.now() + 15000;
+      while (meshes.some((mesh) => !mesh.isReady(true))) {
+        if (performance.now() >= deadline) {
+          throw new Error('Model materials did not finish loading');
+        }
+        await new Promise(requestAnimationFrame);
+        if (loadToken !== loadTokenRef.current) return;
+      }
+      renderFrame(scene);
       setModelStage(
         `${selectedEntry.model.toUpperCase()} ready · ${createdPreview.resolvedModelAsset ?? createdPreview.loadedModelVariation ?? selectedEntry.model}`
       );
-      requestAnimationFrame(() => {
-        if (loadToken !== loadTokenRef.current) return;
-        frameModel(
-          viewRef.current,
-          faceFocusRef.current
-        );
-        setLoadedSelectionKey(loadSelectionKey);
-      });
+      setLoadedSelectionKey(loadSelectionKey);
     })().catch((error) => {
       if (loadToken !== loadTokenRef.current) return;
       console.error('[SageModelReview] failed to load model', error);
+      if (previewRef.current?.preview === createdPreview) previewRef.current = null;
       createdPreview?.dispose?.();
       createdRoot?.dispose?.();
       setModelError(error?.message ?? String(error));
