@@ -489,8 +489,11 @@ function inspectZoneGlb(bytes: Buffer) {
   expect(JSON.stringify(json.nodes)).not.toMatch(/spawn[-_]|labelPlane|textPlane|waypoint|Sage Validation|door-/)
   // Repeated props share mesh data. Count each placement in the scene.
   const instances = json.nodes.filter((node: any) => node.mesh != null)
-  const triangles = instances.flatMap((node: any) => json.meshes[node.mesh].primitives)
-    .reduce((sum: number, p: any) => sum + json.accessors[p.indices].count / 3, 0)
+  const primitives = instances.flatMap((node: any) => json.meshes[node.mesh].primitives)
+  expect(primitives.every((p: any) => (p.mode ?? 4) === 4)).toBe(true)
+  // An unindexed triangle list stores three positions per face.
+  const triangles = primitives.reduce((sum: number, p: any) =>
+    sum + json.accessors[p.indices ?? p.attributes.POSITION].count / 3, 0)
   return { triangles, instances: instances.length, meshes: json.meshes.length }
 }
 
