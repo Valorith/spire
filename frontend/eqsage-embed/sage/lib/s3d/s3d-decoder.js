@@ -297,7 +297,7 @@ export class S3DDecoder {
       console.log('Using raw image write');
     } else if (!skipImages && images.length) {
       const imageProcessor = await getImageProcessor();
-      await imageProcessor.parseImages(images, { forceWrite: this.options.forceWrite });
+      await imageProcessor.parseImages(images, { forceWrite: this.options.forceWrite, archive: file.name });
       console.log(`Done processing images ${file.name} - ${images.length}`);
     }
   }

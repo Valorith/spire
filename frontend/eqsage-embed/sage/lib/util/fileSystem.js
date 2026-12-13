@@ -139,7 +139,9 @@ const getDirectoryCacheKey = (path) =>
   `${path}`.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
 
 const createDirectorySnapshot = (entries) => ({
-  entries,
+  // Snapshot only for iteration. A texture import can add thousands of
+  // files while the directory has tens of thousands of existing names.
+  get entries() { return Array.from(this.entriesByName.values()); },
   entriesByLowerName: new Map(entries.map((entry) => [entry.name.toLowerCase(), entry])),
   entriesByName     : new Map(entries.map((entry) => [entry.name, entry])),
   expiresAt         : Date.now() + DIRECTORY_CACHE_TTL_MS,
@@ -172,17 +174,20 @@ const readDirectoryEntries = async (path) => {
 
 const updateCachedDirectoryEntry = (directoryPath, entry) => {
   const key = getDirectoryCacheKey(directoryPath);
-  const cached = directoryEntryCache.get(key);
-  if (!cached) {
-    return;
-  }
-
-  const lowerName = entry.name.toLowerCase();
-  const previous = cached.entriesByLowerName.get(lowerName);
-  const entries = previous
-    ? cached.entries.map((candidate) => candidate === previous ? entry : candidate)
-    : [...cached.entries, entry];
-  directoryEntryCache.set(key, createDirectorySnapshot(entries));
+  const update = (cached) => {
+    if (!cached) return;
+    const lowerName = entry.name.toLowerCase();
+    const previous = cached.entriesByLowerName.get(lowerName);
+    if (previous && previous.name !== entry.name) cached.entriesByName.delete(previous.name);
+    cached.entriesByName.set(entry.name, entry);
+    cached.entriesByLowerName.set(lowerName, entry);
+    cached.expiresAt = Date.now() + DIRECTORY_CACHE_TTL_MS;
+  };
+  // If an earlier listing is still in flight, it may predate this write.
+  // Apply it to the arriving snapshot without starting a second listing.
+  const pending = directoryEntryRequests.get(key);
+  if (pending) pending.then(update, () => {});
+  else update(directoryEntryCache.get(key));
 };
 
 const removeCachedDirectoryEntry = (directoryPath, name) => {

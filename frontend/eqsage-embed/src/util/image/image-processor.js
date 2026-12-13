@@ -3,12 +3,12 @@ import { globals } from 'sage-core/globals';
 import { getEQDir, getFiles, writeEQFile } from 'sage-core/util/fileHandler';
 import { SageFileSystemDirectoryHandle } from 'sage-core/util/fileSystem';
 import { normalizeTextureName, parseTexture } from './shared';
+import { processImageBatches } from './image-batches';
 import ImageWorker from './worker?worker&inline';
 
 const isSpirePreview = () =>
   typeof window !== 'undefined' && !!window.__spireSagePreview;
 
-const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 const PREVIEW_IMAGE_TIMEOUT_MS = 180000;
 
 const getWorkerCount = () => {
@@ -71,7 +71,8 @@ class ImageProcessor {
   current = 0;
 
   constructor() {
-    this.initializeWorkers();
+    // Preview decodes use the browser bridge. Compression starts workers on demand.
+    if (!isSpirePreview()) this.initializeWorkers();
   }
 
   /**
@@ -127,7 +128,7 @@ class ImageProcessor {
    *
    * @param {[QueueItem]} images
    */
-  async parseImages(images, { forceWrite = false } = {}) {
+  async parseImages(images, { forceWrite = false, archive } = {}) {
     // Check if these exist before sending them over the wire.
     let unionImages = images;
     const modelDir = await getEQDir('textures');
@@ -145,7 +146,7 @@ class ImageProcessor {
     if (!unionImages.length) {
       return;
     }
-    globals.GlobalStore.actions.setLoadingTitle('Loading Images');
+    globals.GlobalStore.actions.setLoadingTitle(archive ? `Loading ${archive}` : 'Loading Images');
     let count = 0;
     const updateProgress = () => {
       count++;
@@ -160,7 +161,7 @@ class ImageProcessor {
       !(rootHandle instanceof SageFileSystemDirectoryHandle) ||
       !this.#workers.length
     ) {
-      for (const { name, data, shaderType } of unionImages) {
+      await processImageBatches(unionImages, normalizeTextureName, async ({ name, data, shaderType }) => {
         const normalizedName = normalizeTextureName(name);
         const parsedImage = await withPreviewTimeout(
           parseTexture(normalizedName, shaderType, data),
@@ -170,8 +171,7 @@ class ImageProcessor {
           await writeEQFile('textures', normalizedName, parsedImage);
         }
         updateProgress();
-        await yieldToBrowser();
-      }
+      }, isSpirePreview() ? 4 : 1);
       this.current++;
       return;
     }
