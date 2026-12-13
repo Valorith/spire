@@ -636,9 +636,15 @@ export async function processZone(
   controller = null,
   reportStage = null,
   signal = null,
-  { deferGlobalCharacters = false } = {}
+  { deferGlobalCharacters = false, refreshDirectory = false } = {}
 ) {
   throwIfZoneLoadAborted(signal);
+  if (refreshDirectory) {
+    // Retry also covers files restored outside the browser. Both the
+    // archive manifest and Spire's filesystem bridge cache directory reads.
+    rootFileManifestPromises.delete(rootFileSystemHandle);
+    rootFileSystemHandle.invalidateListing?.();
+  }
   const [{ getEQFile, getEQFileExists, writeEQFile }, GlobalStore] = await Promise.all([
     getFileHandlerDeps(),
     getGlobalStore(),
@@ -679,9 +685,10 @@ export async function processZone(
     // Spire can import each spawn from its own source archive. Keep the
     // scenery cache independent so an explicit bulk import still processes
     // every global character, even after the first zone has been visited.
-    const objectsOnly = deferGlobalCharacters && !_onlyChr;
-    const sharedObjects = !fullCacheReady && objectsOnly &&
-      await getEQFile('data', 'global-objects.json', 'json');
+    const interactiveZone = deferGlobalCharacters && !_onlyChr;
+    const sharedObjects = !fullCacheReady && interactiveZone
+      ? await getEQFile('data', 'global-objects.json', 'json')
+      : null;
     throwIfZoneLoadAborted(signal);
     if (!fullCacheReady && sharedObjects?.version !== GLOBAL_VERSION) {
       emitStage(reportStage, 'Refreshing global dependencies');
@@ -697,7 +704,7 @@ export async function processZone(
         false,
         activeGameController,
         reportStage,
-        { objectsOnly }
+        { objectsOnly: interactiveZone }
       );
       throwIfZoneLoadAborted(signal);
     }
@@ -775,6 +782,10 @@ export async function processZone(
       throw e;
     }
 
+    const maps = [`${zoneName}.s3d`, `${zoneName}.eqg`].map(name => name.toLowerCase());
+    if (interactiveZone && !exists && !handles.some(({ name }) => maps.includes(name.toLowerCase()))) {
+      throw new Error(`Missing zone map (${zoneName}.s3d or ${zoneName}.eqg)`);
+    }
     emitStage(reportStage, `Preparing ${zoneName} asset archive`, `${handles.length} matching files`);
     logZoneStep(zoneName, 'Zone archive scan complete', summarizeHandles(handles));
     // A character-only pass is an explicit cache refresh. The outer zone-cache

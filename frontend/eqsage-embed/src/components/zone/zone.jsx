@@ -90,7 +90,7 @@ export const BabylonZone = () => {
             setViewerDetail(detail);
           },
           abortController.signal,
-          { deferGlobalCharacters: !!window.__spireSagePreview }
+          { deferGlobalCharacters: !!window.__spireSagePreview, refreshDirectory: retry > 0 }
         );
         if (!isCurrent()) {
           return;
@@ -162,8 +162,9 @@ export const BabylonZone = () => {
           return;
         }
         setViewerError(e);
-        setViewerStage('Failed to load zone viewer');
         const errorDetail = e?.message || `${e}`;
+        setViewerStage(errorDetail);
+        setViewerDetail('');
         window.__spireSageViewerError = {
           message: errorDetail,
           stack  : e?.stack ?? null,
@@ -178,11 +179,6 @@ export const BabylonZone = () => {
               timestamp: new Date().toISOString(),
             },
           })
-        );
-        setViewerDetail(errorDetail);
-        gameController.openAlert?.(
-          'Error loading zone. Check console output.',
-          'warning'
         );
         console.log('Error loading zone', e);
         const { GlobalStore } = await import('../../state');
@@ -239,7 +235,11 @@ export const BabylonZone = () => {
         >
           <Box
             sx={{
-              minWidth     : 320,
+              minWidth     : 'min(320px, 92vw)',
+              maxWidth     : 'min(560px, 92vw)',
+              maxHeight    : '90vh',
+              overflow     : 'auto',
+              overflowWrap : 'anywhere',
               border       : '1px solid rgba(221, 208, 160, 0.7)',
               background   : 'linear-gradient(180deg, rgba(17, 24, 34, 0.98), rgba(9, 13, 19, 0.98))',
               boxShadow    : '0 18px 48px rgba(0, 0, 0, 0.55)',

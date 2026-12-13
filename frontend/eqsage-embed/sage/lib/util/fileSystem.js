@@ -162,11 +162,11 @@ const readDirectoryEntries = async (path) => {
   const request = fsInterface.readDir(path)
     .then((entries) => {
       const snapshot = createDirectorySnapshot(entries);
-      directoryEntryCache.set(key, snapshot);
+      if (directoryEntryRequests.get(key) === request) directoryEntryCache.set(key, snapshot);
       return snapshot;
     })
     .finally(() => {
-      directoryEntryRequests.delete(key);
+      if (directoryEntryRequests.get(key) === request) directoryEntryRequests.delete(key);
     });
   directoryEntryRequests.set(key, request);
   return request;
@@ -267,6 +267,11 @@ export class SageFileSystemDirectoryHandle {
   }
   get path() {
     return this.#path;
+  }
+  invalidateListing() {
+    const key = getDirectoryCacheKey(this.#path);
+    directoryEntryCache.delete(key);
+    directoryEntryRequests.delete(key);
   }
   async queryPermission() {
     return 'granted';

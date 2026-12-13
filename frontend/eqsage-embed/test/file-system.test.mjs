@@ -27,6 +27,23 @@ test('a completed write survives an older directory listing that is still in pro
   assert.equal((await dir.getFileHandle('B.png')).name, 'b.png');
 });
 
+test('retry ignores a stale directory listing that completes after the new one', async () => {
+  const dir = createDirectoryHandle(folder + '/retry');
+  let resolveOld;
+  let calls = 0;
+  bridge.readDir = () => ++calls === 1
+    ? new Promise(resolve => { resolveOld = resolve; })
+    : Promise.resolve([file('restored.s3d')]);
+
+  const old = dir.getFileHandle('original.s3d');
+  dir.invalidateListing();
+  const restored = await dir.getFileHandle('restored.s3d');
+  resolveOld([file('original.s3d')]);
+  await old;
+  assert.equal((await dir.getFileHandle('RESTORED.S3D')).name, restored.name);
+  assert.equal(calls, 2);
+});
+
 test('directory iteration stays stable across writes, case changes, failed writes and deletions', async () => {
   const dir = createDirectoryHandle(folder + '/batch');
   let reads = 0;

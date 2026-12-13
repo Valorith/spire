@@ -4456,6 +4456,24 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('rescans client archives on Retry after a missing map is restored', async ({ page }) => {
+    test.setTimeout(150000)
+    const map = path.join(clientFixture, 'tox.s3d')
+    test.skip(!fs.existsSync(map), 'requires the Toxxulia Forest archive')
+    await withArchiveFixture(page, ['tox_chr.s3d'], async root => {
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('tox')
+      await page.getByRole('option', { name: / - tox$/ }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await expect(page.getByText(/missing.*tox/i)).toBeVisible({ timeout: 60000 })
+      await fs.promises.copyFile(map, path.join(root, 'tox.s3d'))
+      await page.getByRole('button', { name: 'Retry', exact: true }).click()
+      await expect(page.getByRole('button', { name: 'Export GLB', exact: true })).toBeEnabled({ timeout: 30000 })
+      await waitForRealZoneReadiness(page)
+      expect(await visibleTerrain(page)).toBeTruthy()
+    })
+  })
+
   test('opens a cold zone with shared scenery and converts global characters only on demand', async ({ page }) => {
     test.setTimeout(180000)
     await withArchiveFixture(page, ['tox.s3d', 'global_obj.s3d', 'globalhum_chr.s3d'], async root => {
