@@ -7,6 +7,7 @@ import { GlobalStore } from '../../state';
 import { assetUrl } from '../../embed-config';
 import { optimizeGlb } from '../../util/gltf-transform';
 import { createZoneGlow } from '../helpers/zoneGlow';
+import { fitZoneOverview } from '../helpers/zoneOverview';
 import { placementControls } from '../helpers/scenePlacement';
 import { clampFlySpeed } from '../common/cameraSettings';
 import {
@@ -144,63 +145,17 @@ const reframePreviewCamera = (camera, terrain, objects) => {
   }
 
   try {
-    const minimum = new Vector3(Infinity, Infinity, Infinity);
-    const maximum = new Vector3(-Infinity, -Infinity, -Infinity);
-    const corners = [];
-    // Some EQG zones build entire towers out of placed objects. Their
-    // bounds can extend far above or beyond the ground plane.
-    for (const mesh of [...terrain, ...(objects?.getChildMeshes(true) ?? [])]) {
-      if (mesh.metadata?.zoneOverlay || !mesh.isVisible || !mesh.visibility || !mesh.isEnabled() || !mesh.getTotalVertices()) continue;
-      mesh.computeWorldMatrix(true);
-      const bounds = mesh.getBoundingInfo().boundingBox;
-      minimum.minimizeInPlace(bounds.minimumWorld);
-      maximum.maximizeInPlace(bounds.maximumWorld);
-      corners.push(...bounds.vectorsWorld);
-    }
-    if (!corners.length) return;
-    const center = minimum.add(maximum).scale(0.5);
-    const span = maximum.subtract(minimum);
-    const maxDimension = Math.max(span.x, span.y, span.z, 1);
-    const diagonal = Math.max(span.length(), maxDimension);
-    const distance = Math.max(diagonal * 0.42, maxDimension * 0.7, 125);
-    const verticalOffset = Math.max(span.y * 1.1, distance * 0.85, 60);
-    const eye = new Vector3(distance, verticalOffset, distance);
-    let range = eye.length();
-    eye.normalize();
-    const right = Vector3.Cross(Vector3.Up(), eye).normalize();
-    const up = Vector3.Cross(eye, right);
-    const engine = camera.getEngine();
-    const canvas = engine.getRenderingCanvas();
-    // Reserve space for the toolbar and header on both wide and narrow screens.
-    const inset = (pixels) => Math.max(0.5, 1 - 192 / Math.max(1, pixels));
-    const slope = Math.tan(camera.fov / 2);
-    const horizontal = slope * engine.getAspectRatio(camera) * inset(canvas.clientWidth);
-    const vertical = slope * inset(canvas.clientHeight);
-    for (const corner of corners) {
-      const offset = corner.subtract(center);
-      // The closest corners need more room than a flat projection of the center.
-      range = Math.max(range, Vector3.Dot(offset, eye) + Math.max(
-        Math.abs(Vector3.Dot(offset, right)) / horizontal,
-        Math.abs(Vector3.Dot(offset, up)) / vertical
-      ));
-    }
-    camera.position.copyFrom(center.add(eye.scale(range)));
-    camera.maxZ = Math.max(camera.maxZ ?? 10000, range * 2.5);
+    const frame = fitZoneOverview(terrain, objects, camera);
+    if (!frame) return;
+    const { center, span, target, position, maxZ } = frame;
+    camera.position.copyFrom(position);
+    camera.maxZ = Math.max(camera.maxZ ?? 10000, maxZ);
     camera.speed = clampFlySpeed(camera.speed);
-
-    camera.setTarget(center);
+    camera.setTarget(target);
     window.__spireSageCameraFraming = {
       mode: 'overview',
-      camera: {
-        x: camera.position.x,
-        y: camera.position.y,
-        z: camera.position.z,
-      },
-      target: {
-        x: center.x,
-        y: center.y,
-        z: center.z,
-      },
+      camera: { x: position.x, y: position.y, z: position.z },
+      target: { x: target.x, y: target.y, z: target.z },
       zoneCenter: {
         x: center.x,
         y: center.y,

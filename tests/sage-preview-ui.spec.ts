@@ -2599,10 +2599,31 @@ test.describe('Sage preview UI', () => {
 
     const readiness = await waitForRealZoneReadiness(page)
     expect((readiness.cameraFraming as { mode?: string })?.mode).toBe('overview')
-    expect(await page.evaluate(() => {
-      const zoneMesh = (window as any).gameController?.ZoneController?.scene?.getMeshByName?.('zone')
-      return zoneMesh?.getTotalVertices?.() ?? 0
-    })).toBeGreaterThan(0)
+    // A centered camera can still leave most of the canvas empty by
+    // fitting the unoccupied corners of the terrain's bounding box.
+    const overview = await page.evaluate(() => {
+      const { currentScene: scene, canvas } = (window as any).gameController
+      const mesh = scene.getMeshByName('zone')
+      const data = mesh.getVerticesData('position')
+      const matrix = mesh.getWorldMatrix().multiply(scene.getTransformMatrix())
+      const p = mesh.position.clone()
+      const low = p.clone().setAll(Infinity)
+      const high = p.clone().setAll(-Infinity)
+      for (let i = 0; i < data.length; i += 3) {
+        p.constructor.TransformCoordinatesFromFloatsToRef(data[i], data[i + 1], data[i + 2], matrix, p)
+        low.minimizeInPlace(p)
+        high.maximizeInPlace(p)
+      }
+      const width = canvas.clientWidth / 2, height = canvas.clientHeight / 2
+      return {
+        width: (high.x - low.x) / 2,
+        margins: [(1 + low.x) * width, (1 - high.x) * width, (1 + low.y) * height, (1 - high.y) * height],
+        far: high.z,
+      }
+    })
+    expect(overview.width).toBeGreaterThan(0.7)
+    expect(Math.min(...overview.margins)).toBeGreaterThanOrEqual(90)
+    expect(overview.far).toBeLessThan(1)
     await expect.poll(async () => (
       page.evaluate(() => (window as any).__spireSageLastZoneValidation?.zone ?? null)
     ), { timeout: 15000 }).toBe('befallen')
@@ -6650,9 +6671,22 @@ test.describe('Sage preview UI', () => {
       'requires Erud’s Crossing')
     await page.setViewportSize({ width: 1280, height: 800 })
     const errors = await openBefallen(page)
+    // Aim at the dungeon wall and the island ridge in EQ coordinates.
+    // The viewport center can be open space between rooms.
+    const project = (x: number, y: number, z: number) => page.evaluate(({ x, y, z }) => {
+      const { currentScene: scene, canvas } = (window as any).gameController
+      const Vector = scene.activeCamera.position.constructor
+      const p = Vector.TransformCoordinates(new Vector(y, z, x), scene.getTransformMatrix())
+      const rect = canvas.getBoundingClientRect()
+      return [
+        Math.round(rect.left + (1 + p.x) * rect.width / 2),
+        Math.round(rect.top + (1 - p.y) * rect.height / 2),
+      ] as [number, number]
+    }, { x, y, z })
     const jump = async (x: number, y: number) => {
       const point = await page.evaluate(({ x, y }) => (window as any).gameController.ZoneController
-        .pickZonePoint({ clientX: x, clientY: y }).asArray(), { x, y })
+        .pickZonePoint({ clientX: x, clientY: y })?.asArray(), { x, y })
+      expect(point, `Expected terrain at (${x}, ${y})`).toHaveLength(3)
       await page.getByRole('button', { name: 'View', exact: true }).click()
       await page.getByRole('button', { name: 'Pick terrain' }).click()
       await page.mouse.click(x, y)
@@ -6672,7 +6706,7 @@ test.describe('Sage preview UI', () => {
         }
       }, point)
     }
-    const dungeon = await jump(640, 400)
+    const dungeon = await jump(...await project(-64.544, -511.321, -51.305))
     expect(dungeon.centered).toBe(true)
     expect(dungeon.blocked).toBeFalsy()
     expect(dungeon.distance).toBeGreaterThan(6)
@@ -6684,7 +6718,7 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
     await waitForRealZoneReadiness(page)
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    const island = await jump(664, 394)
+    const island = await jump(...await project(1426.354, -1036.295, 115.278))
     expect(island.centered).toBe(true)
     expect(island.blocked).toBeFalsy()
     expect(island.distance).toBeGreaterThan(150)
