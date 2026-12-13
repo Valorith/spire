@@ -2030,6 +2030,31 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('validates idle motion without restarting an offscreen actor', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
+      'requires the Befallen zone')
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { name: 'a_rodent', race: 36, size: 2, gender: 2 })
+    row.x = 50000
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}` +
+      '&sageValidateZones=befallen&sageValidationCycles=1&sageValidationPersist=0')
+    await page.waitForFunction(() => (window as any).__spireSageValidationSummary?.finished)
+    const sampled = await page.evaluate(id => {
+      const actor = (window as any).gameController.SpawnController.spawns[id]
+      const { visuals } = (window as any).__spireSageValidationSummary.reports[0]
+      return {
+        moving: visuals.runtimeAnimation?.movingSpawnCount,
+        paused: actor.suspendedIdle?.isPlaying === false,
+        tracksPaused: actor.suspendedIdle?.animatables.every((track: any) => track.paused),
+        clear: actor.inspectNameplate().placement.pass,
+      }
+    }, row.id)
+    expect(sampled.moving).toBeGreaterThan(0)
+    expect(sampled).toMatchObject({ paused: true, tracksPaused: true, clear: true })
+  })
+
   test('keeps zone metadata through three rapid openings and flags a partial second visit', async ({ page }) => {
     test.setTimeout(180000)
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),

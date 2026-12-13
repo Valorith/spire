@@ -384,12 +384,21 @@ const collectRuntimeAnimationProbe = async (gameController) => {
       group?._animatables?.[0]?.currentFrame ??
       from
     );
-    const wasPlaying = gameController.SpawnController.isAnimationGroupPlaying(group);
     const poses = [];
-    group.pause?.();
-    for (const fraction of frameFractions) {
-      group.goToFrame?.(from + ((to - from) * fraction));
-      poses.push(captureSpawnAnimationPose(spawn, group));
+    // Seeking is synchronous and works on paused groups too. A group can
+    // be started but suspended because its actor is outside the viewport.
+    // Leave playback alone and restore the measured pose even on failure.
+    const seek = (frame) => {
+      group.goToFrame?.(frame);
+      spawn.synchronizeSkeletonPose?.({ refreshBounds: false });
+    };
+    try {
+      for (const fraction of frameFractions) {
+        seek(from + ((to - from) * fraction));
+        poses.push(captureSpawnAnimationPose(spawn, group));
+      }
+    } finally {
+      seek(previousFrame);
     }
     const baseline = poses[0]?.values ?? [];
     let maxMatrixDelta = 0;
@@ -405,10 +414,6 @@ const collectRuntimeAnimationProbe = async (gameController) => {
         maxMatrixDelta = Math.max(maxMatrixDelta, delta);
         changedValueCount += delta > 0.00001 ? 1 : 0;
       }
-    }
-    if (wasPlaying) {
-      group.play?.(true);
-      group.goToFrame?.(previousFrame);
     }
     const moving = maxMatrixDelta > 0.00001 && changedValueCount > 0;
     movingSpawnCount += moving ? 1 : 0;
