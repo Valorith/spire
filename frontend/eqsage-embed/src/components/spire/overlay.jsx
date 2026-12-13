@@ -21,6 +21,7 @@ import { NavLeft } from '../common/nav/nav-left';
 import { DrawerButton } from '../common/nav/drawer-button';
 import { NavHeader } from '../common/nav/nav-header';
 import { useZoneContext } from '../zone/zone-context';
+import { invalidateArchiveListing } from '../zone/processZone';
 import { useMainContext } from '../main/context';
 import { assetUrl } from '../../embed-config';
 
@@ -75,7 +76,9 @@ export const SpireOverlay = ({ inZone }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
-  const { Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen } = useMainContext();
+  const {
+    Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen, rootFileSystemHandle,
+  } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
   const [placement, setPlacement] = useState(null);
   useLayoutEffect(() => {
@@ -176,6 +179,7 @@ export const SpireOverlay = ({ inZone }) => {
   const current = zones.find((zone) => zone.id === selectedZone?.id) ?? selectedZone;
   const reload = async () => {
     if (await leaveEditor()) {
+      invalidateArchiveListing(rootFileSystemHandle);
       setSelectedZone({ ...current });
     }
   };

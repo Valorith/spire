@@ -203,6 +203,8 @@ class SpawnController extends GameControllerChild {
   pathPoints = [];
   spawnLoadToken = 0;
   spawnUpdates = new Map();
+  missingSpawnMarkers = new Map();
+  missingSpawnTemplate = null;
   lastDistanceCheck = 0;
   selectedSpawnId = null;
   targetRing = null;
@@ -236,6 +238,10 @@ class SpawnController extends GameControllerChild {
     }
     for (const spawn of spawns) spawn.dispose();
     this.spawns = {};
+    for (const marker of this.missingSpawnMarkers.values()) marker.dispose();
+    this.missingSpawnMarkers.clear();
+    this.missingSpawnTemplate?.dispose(false, true);
+    this.missingSpawnTemplate = null;
   }
 
   dispose() {
@@ -412,7 +418,7 @@ class SpawnController extends GameControllerChild {
       return;
     }
     const center = root?.position ?? new Vector3(spawn.y, spawn.z, spawn.x);
-    const radius = this.getSpawnSelectionRadius(babylonSpawn);
+    const radius = this.missingSpawnMarkers.has(spawn.id) ? 1.75 : this.getSpawnSelectionRadius(babylonSpawn);
     const groundY = root ? this.getSpawnGroundY(babylonSpawn) : center.y;
     const path = this.getTargetRingPath(center, radius, groundY + 0.08);
     const ringMaterial = this.getTargetRingMaterial();
@@ -455,6 +461,9 @@ class SpawnController extends GameControllerChild {
       null;
     if (this.selectedSpawnId !== nextSelectedSpawnId) {
       this.spawns[this.selectedSpawnId]?.demoteSelectedLiveAnimation?.();
+      if (this.missingSpawnMarkers.has(nextSelectedSpawnId)) {
+        this.gc.openAlert?.('NPC model unavailable', 'warning');
+      }
     }
     this.selectedSpawnId = nextSelectedSpawnId;
     const selectedVisual = this.getSpawnVisual(spawn);
@@ -2118,6 +2127,64 @@ class SpawnController extends GameControllerChild {
     return this.modelExport;
   }
 
+  // Keep missing client art pickable without reporting a successfully loaded
+  // actor or substituting a different NPC. All markers share one mesh and icon.
+  createMissingSpawnTemplate() {
+    const scene = this.currentScene;
+    const icon = new DynamicTexture('missing-spawn', { width: 192, height: 256 }, scene, false);
+    const ctx = icon.getContext();
+    ctx.beginPath();
+    ctx.arc(96, 95, 84, Math.PI * 5 / 6, Math.PI / 6);
+    ctx.lineTo(96, 242);
+    ctx.closePath();
+    ctx.fillStyle = '#291c12';
+    ctx.fill();
+    ctx.strokeStyle = '#ffc253';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.font = 'bold 132px Georgia, serif';
+    ctx.fillStyle = '#ffdc8c';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', 96, 141);
+    icon.hasAlpha = true;
+    icon.update();
+
+    const template = MeshBuilder.CreatePlane('missing-spawn', { width: 2.7, height: 3.6 }, scene);
+    const material = new StandardMaterial('missing-spawn', scene);
+    material.disableLighting = true;
+    material.emissiveColor = Color3.White();
+    material.diffuseTexture = icon;
+    material.backFaceCulling = false;
+    template.material = material;
+    template.isVisible = false;
+    template.isPickable = false;
+    return template;
+  }
+
+  removeMissingSpawnMarker(id) {
+    this.missingSpawnMarkers.get(id)?.dispose();
+    this.missingSpawnMarkers.delete(id);
+  }
+
+  syncMissingSpawnMarker(row) {
+    if (!spawnPreviewEntry(row.spawnentries) || ![row.x, row.y, row.z].every(Number.isFinite)) {
+      this.removeMissingSpawnMarker(row.id);
+      return;
+    }
+    let marker = this.missingSpawnMarkers.get(row.id);
+    if (!marker) {
+      this.missingSpawnTemplate ??= this.createMissingSpawnTemplate();
+      marker = this.missingSpawnTemplate.createInstance(`missing-spawn-${row.id}`);
+      marker.parent = this.zoneSpawnsNode;
+      marker.billboardMode = Mesh.BILLBOARDMODE_ALL;
+      marker.isPickable = true;
+      this.missingSpawnMarkers.set(row.id, marker);
+    }
+    marker.metadata = { spawn: row, missingSpawnModel: true };
+    marker.position.set(row.y, row.z + 1.8, row.x);
+    marker.computeWorldMatrix(true);
+  }
+
   async addSpawn(modelName, models, loadToken = this.spawnLoadToken, isCurrent = null, options = {}) {
     let loaded = 0;
     const spawnEntries = Object.values(models);
@@ -2153,6 +2220,7 @@ class SpawnController extends GameControllerChild {
           }
         }
         this.spawns[id]?.dispose();
+        this.removeMissingSpawnMarker(id);
         this.spawns[id] = babylonSpawn;
         if (previous) {
           this.moveSpawn(spawnEntry);
@@ -2208,6 +2276,7 @@ class SpawnController extends GameControllerChild {
   async deleteSpawn(spawn) {
     const spawnId = spawn?.__spireSpawnId ?? spawn?.id;
     this.spawnUpdates.delete(spawnId);
+    this.removeMissingSpawnMarker(spawnId);
     const existingSpawn = this.spawns[spawnId];
     existingSpawn?.dispose();
     delete this.spawns[spawnId];
@@ -2218,11 +2287,13 @@ class SpawnController extends GameControllerChild {
     if (window.__spireSagePreview && window.__spireSageSpawnStats) {
       const sceneChildren = this.zoneSpawnsNode?.getChildren?.() ?? [];
       const remainingSpawns = Object.values(this.spawns);
+      const requested = remainingSpawns.length + this.missingSpawnMarkers.size;
       window.__spireSageSpawnStats = {
         ...window.__spireSageSpawnStats,
-        requested    : remainingSpawns.length,
-        sourceCount  : remainingSpawns.length,
+        requested,
+        sourceCount  : requested,
         loaded       : remainingSpawns.length,
+        missingModelMarkerCount: this.missingSpawnMarkers.size,
         modelGroups  : new Set(remainingSpawns.map((entry) => entry.modelName)).size,
         rootNodeCount: sceneChildren.filter(
           (child) => child?.metadata?.spawnRoot === true
@@ -3203,10 +3274,12 @@ class SpawnController extends GameControllerChild {
   }
 
   syncPendingSpawns(rows) {
-    if (!this.spawnUpdates.size) {
+    if (!this.spawnUpdates.size && !this.missingSpawnMarkers.size) {
       return;
     }
     for (const row of rows) {
+      const marker = this.missingSpawnMarkers.get(row.id);
+      if (marker && marker.metadata.spawn !== row) this.syncMissingSpawnMarker(row);
       const update = this.spawnUpdates.get(row.id);
       // Once a pending row has changed, returning to its original object
       // is also an edit (for example, after a rejected move).
@@ -3368,6 +3441,13 @@ class SpawnController extends GameControllerChild {
             scene.animationsEnabled = animationsWereEnabled;
           }
         }
+        if (loadToken === this.spawnLoadToken && this.gc.settings.showSpawns) {
+          for (const row of spawns) {
+            if (current(row.id) && !this.spawns[row.id]) {
+              this.syncMissingSpawnMarker(this.spawnUpdates.get(row.id)?.latest ?? row);
+            }
+          }
+        }
       }
     } finally {
       if (loadToken === this.spawnLoadToken && window.__spireSagePreview) {
@@ -3376,13 +3456,15 @@ class SpawnController extends GameControllerChild {
         const currentSpawnCount = skipDispose
           ? loadedSpawns.length
           : loadedCount;
+        const requested = skipDispose ? currentSpawnCount + this.missingSpawnMarkers.size : count;
         const stats = {
-          requested: skipDispose ? currentSpawnCount : count,
-          sourceCount: skipDispose ? currentSpawnCount : spawns.length,
+          requested,
+          sourceCount: skipDispose ? requested : spawns.length,
           modelGroups: skipDispose
             ? new Set(loadedSpawns.map((entry) => entry.modelName)).size
             : Object.keys(spawnList).length,
           loaded: currentSpawnCount,
+          missingModelMarkerCount: this.missingSpawnMarkers.size,
           invisibleGuideCount: loadedSpawns.filter((entry) => entry.isInvisibleGuide).length,
           lodProxyCount: sceneChildren.filter(
             (child) => child?.metadata?.onlyOccluded === false

@@ -651,6 +651,13 @@ export async function processEquip(settings, rootFileSystemHandle, standalone = 
   }
 }
 
+// Both the converter and Spire's filesystem bridge remember the directory
+// listing. An explicit Reload or Retry must see newly restored client files.
+export function invalidateArchiveListing(root) {
+  rootFileManifestPromises.delete(root);
+  root?.invalidateListing?.();
+}
+
 export async function processZone(
   zoneName,
   settings,
@@ -662,12 +669,7 @@ export async function processZone(
   { deferGlobalCharacters = false, refreshDirectory = false } = {}
 ) {
   throwIfZoneLoadAborted(signal);
-  if (refreshDirectory) {
-    // Retry also covers files restored outside the browser. Both the
-    // archive manifest and Spire's filesystem bridge cache directory reads.
-    rootFileManifestPromises.delete(rootFileSystemHandle);
-    rootFileSystemHandle.invalidateListing?.();
-  }
+  if (refreshDirectory) invalidateArchiveListing(rootFileSystemHandle);
   const [{ getEQFile, getEQFileExists, createAssetWriter }, GlobalStore] = await Promise.all([
     getFileHandlerDeps(),
     getGlobalStore(),

@@ -7107,6 +7107,84 @@ test.describe('Sage preview UI', () => {
     expect(await (await page.request.get(pointUrl)).json()).toMatchObject(updated)
     expect(errors).toEqual([])
   })
+  test('keeps missing NPCs pickable without counting markers as loaded models', async ({ page }) => {
+    test.setTimeout(150000)
+    const characters = ['global_chr.s3d', 'globalerf_chr.s3d', 'globaldam_chr.s3d', 'globaldwf_chr.s3d']
+    test.skip(!characters.every(name => fs.existsSync(path.join(clientFixture, name))),
+      'requires the Befallen fixture character archives')
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    const api = previewBaseUrl + '/api/v1'
+    const [spawn] = await (await page.request.get(api + '/spawn_2s?where=zone__befallen')).json()
+    await withArchiveFixture(page, ['befallen.s3d'], async root => {
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      const markers = () => page.evaluate(() => {
+        const gc = (window as any).gameController
+        const pins = gc.currentScene.meshes.filter((m: any) => m.metadata?.missingSpawnModel && m.isEnabled())
+        const stats = (window as any).__spireSageSpawnStats
+        return {
+          models: Object.keys(gc.SpawnController.spawns).length,
+          loaded: stats.loaded,
+          requested: stats.requested,
+          missing: stats.missingModelMarkerCount,
+          ids: pins.map((m: any) => m.metadata.spawn.id),
+          textures: new Set(pins.map((m: any) => m.material.diffuseTexture)).size,
+        }
+      })
+      expect(await markers()).toMatchObject({
+        models: 0, loaded: 0, requested: 3, missing: 3, textures: 1, ids: expect.arrayContaining([spawn.id]),
+      })
+      expect((await markers()).ids).toHaveLength(3)
+      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await page.getByLabel('Spawn Filter', { exact: true }).fill(String(spawn.id))
+      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      const pin = () => page.evaluate(id => {
+        const gc = (window as any).gameController
+        const scene = gc.currentScene
+        const marker = scene.meshes.find((m: any) => m.metadata?.missingSpawnModel && m.metadata.spawn.id === id)
+        const rect = gc.canvas.getBoundingClientRect()
+        const viewport = scene.activeCamera.viewport.toGlobal(rect.width, rect.height)
+        const V = marker.position.constructor
+        const p = V.Project(V.Zero(), marker.computeWorldMatrix(true), scene.getTransformMatrix(), viewport)
+        return { x: rect.left + p.x, y: rect.top + p.y, serverX: marker.position.z,
+          picked: scene.pick(p.x, p.y)?.pickedMesh === marker }
+      }, spawn.id)
+      await expect.poll(async () => (await pin()).picked).toBe(true)
+      await page.getByRole('button', { name: 'Close spawn editor' }).click()
+      await expect.poll(async () => (await pin()).picked).toBe(true)
+      const point = await pin()
+      await page.mouse.click(point.x, point.y)
+      await expect(page.getByRole('heading', { name: 'Spawn #' + spawn.id })).toBeVisible()
+      await expect(page.getByText('NPC model unavailable', { exact: true })).toBeVisible()
+      const field = page.getByLabel('Spawn X', { exact: true })
+      await field.fill('14.625')
+      await field.press('Enter')
+      await expect.poll(async () => (await pin()).serverX).toBeCloseTo(14.625)
+      await expect.poll(async () => (await (await page.request.get(api + '/spawn_2/' + spawn.id)).json()).x)
+        .toBe(14.625)
+      await page.getByRole('button', { name: 'Delete spawn' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: /OK|Confirm/i }).click()
+      await expect.poll(async () => (await markers()).ids).toHaveLength(2)
+      expect(await markers()).toMatchObject({ requested: 2, loaded: 0, missing: 2 })
+      expect((await markers()).ids).not.toContain(spawn.id)
+
+      for (const file of characters) {
+        await fs.promises.copyFile(path.join(clientFixture, file), path.join(root, file))
+      }
+      const generation = await page.evaluate(() => (window as any).gameController.ZoneController.loadGeneration)
+      await page.getByRole('button', { name: 'Reload', exact: true }).click()
+      await expect.poll(() => page.evaluate(() => (window as any).gameController.ZoneController.loadGeneration),
+        { timeout: 30000 }).toBeGreaterThan(generation)
+      await waitForRealZoneReadiness(page)
+      expect(await markers()).toEqual({ models: 2, loaded: 2, requested: 2, missing: 0, textures: 0, ids: [] })
+      expect(errors).toEqual([])
+    })
+  })
+
   test('shares appearance materials across a crowd and keeps empty groups editable in place', async ({ page }) => {
     const base = previewBaseUrl + '/api/v1'
     const residents = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
