@@ -28,7 +28,8 @@ import { createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
 import {
   defaultSkinSlot,
   isCharacterAppearanceMaterialName,
-  isKnownEffectOnlyCharacterModel,
+  isInvisibleBoundaryMaterial,
+  usesEffectGuide,
 } from '../helpers/appearanceValidation';
 import {
   getEQFile,
@@ -687,20 +688,6 @@ export class BabylonSpawn {
     );
   }
 
-  isInvisibleBoundaryMaterial(material) {
-    if (!material) {
-      return false;
-    }
-
-    const materialName = `${material.name ?? ''}`;
-    const isBoundaryMaterial =
-      /^m000\d+$/i.test(materialName) ||
-      material.metadata?.gltf?.extras?.boundary === true ||
-      material.metadata?.extras?.boundary === true;
-
-    return isBoundaryMaterial || material.alpha === 0;
-  }
-
   isInvisibleBoundaryMesh(mesh) {
     if (!mesh) {
       return false;
@@ -710,13 +697,11 @@ export class BabylonSpawn {
       return true;
     }
 
-    if (this.isInvisibleBoundaryMaterial(mesh.material)) {
+    if (isInvisibleBoundaryMaterial(mesh.material)) {
       return true;
     }
 
-    return mesh.material?.subMaterials?.some?.((material) =>
-      this.isInvisibleBoundaryMaterial(material)
-    ) === true;
+    return mesh.material?.subMaterials?.some?.(isInvisibleBoundaryMaterial) === true;
   }
 
   hideInvisibleBoundaryMeshes() {
@@ -2516,9 +2501,7 @@ export class BabylonSpawn {
       this.modelName;
     // Only add a marker for a known effect with no visible character art.
     this.effectGuide = !!window.__spireSagePreview &&
-      isKnownEffectOnlyCharacterModel(this.resolvedModelAsset) &&
-      assetContainer.materials?.length > 0 &&
-      assetContainer.materials.every((material) => this.isInvisibleBoundaryMaterial(material));
+      usesEffectGuide(this.resolvedModelAsset, assetContainer);
     this.isInvisibleGuide ||= this.effectGuide;
     this.rootNode = this.instanceContainer.rootNodes[0];
 

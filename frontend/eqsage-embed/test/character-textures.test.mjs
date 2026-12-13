@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { additiveAlpha, convertDDS2Jimp, textureAlphaMode } from '../sage/lib/util/image-processing.js';
 import { readSkinLayout, skinModels } from '../sage/lib/eqg/model/skin-layout.js';
-import { evaluateAppearanceVariant, vertexColorMaterials } from '../src/viewer/helpers/appearanceValidation.js';
+import { evaluateAppearanceVariant, usesEffectGuide, vertexColorMaterials } from '../src/viewer/helpers/appearanceValidation.js';
+
+test('only known effects with entirely invisible materials use an editor guide', () => {
+  const emitter = { materials: [{ name: 'M00001' }, { alpha: 0 }] };
+  assert.equal(usesEffectGuide('gsf', emitter), true);
+  assert.equal(usesEffectGuide('gnl', emitter), false);
+  assert.equal(usesEffectGuide('gsf', { materials: [] }), false);
+  assert.equal(usesEffectGuide('gsf', { materials: [...emitter.materials, { name: 'body' }] }), false);
+});
 
 test('requires a complete vertex color buffer on explicitly color-only EQG materials', () => {
   const material = { metadata: { gltf: { extras: { spireVertexColorOnly: true } } } };

@@ -13,6 +13,7 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { influencingBoneNames } from '../helpers/headSkinning';
+import { usesEffectGuide } from '../helpers/appearanceValidation';
 import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
@@ -1007,6 +1008,7 @@ class SpawnController extends GameControllerChild {
       container?.skeletons?.length > 0 &&
       playableAnimationCount === 0 &&
       !isStaticProp(modelName, container) &&
+      !usesEffectGuide(modelName, container) &&
       !PREVIEW_ANIMATION_DONORS[modelName] &&
       policyExtras?.spireNativePoseOnly !== true
     ) {

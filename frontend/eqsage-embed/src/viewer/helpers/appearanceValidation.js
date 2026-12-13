@@ -134,6 +134,21 @@ export const isKnownEffectOnlyCharacterModel = (modelName) =>
     `${modelName ?? ''}`.trim().slice(0, 3).toLowerCase()
   );
 
+export const isInvisibleBoundaryMaterial = (material) =>
+  !!material && (
+    /^m000\d+$/i.test(material.name ?? '') ||
+    material.metadata?.gltf?.extras?.boundary === true ||
+    material.metadata?.extras?.boundary === true ||
+    material.alpha === 0
+  );
+
+// The original particle emitter has no visible animated body. A custom
+// replacement with real artwork must still pass the usual animation checks.
+export const usesEffectGuide = (modelName, container) =>
+  isKnownEffectOnlyCharacterModel(modelName) &&
+  container?.materials?.length > 0 &&
+  container.materials.every(isInvisibleBoundaryMaterial);
+
 // Character materials encode the appearance version in a four-character
 // suffix (for example HUMCH0001 or HUFUAsk01). Object materials such as
 // ERBEDSIDE can also be attached to race-coded spawns, but their trailing

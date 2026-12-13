@@ -1496,6 +1496,25 @@ test.describe('Sage preview UI', () => {
     expect(fish.height).toBeLessThan(0.95)
   })
 
+  test('converts the invisible Plane of Fire effect only once and shows its editor guide', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['pofire_chr.s3d'], async root => {
+      const exports: string[] = []
+      page.on('request', request => {
+        const file = new URL(request.url()).searchParams.get('path')?.split('/').pop()
+        if (request.method() === 'POST' && file === 'gsf.glb') exports.push(file)
+      })
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=gsf`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      const result = await page.evaluate(() => {
+        const { diagnostics } = (window as any).__spireSageModelReview
+        return { kind: diagnostics.resolutionKind, pass: diagnostics.pass }
+      })
+      expect(result).toEqual({ kind: 'editor-guide', pass: true })
+      expect(exports).toEqual(['gsf.glb'])
+    })
+  })
+
   test('uses the crystal reflection map and its intensity without changing other models', async ({ page }) => {
     test.setTimeout(120000)
     await withArchiveFixture(page, ['i14.eqg', 'gnl.eqg'], async root => {
