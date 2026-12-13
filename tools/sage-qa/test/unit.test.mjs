@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { aggregateRaceAudits, aggregateZoneValidation, analyzeSoak } from '../li
 import { createRunDirectory, pruneRuns, writeText } from '../lib/artifacts.mjs';
 import { buildCoverageManifest, resolveModelSelection } from '../lib/coverage.mjs';
 import { evaluateMemoryBudget } from '../lib/memory.mjs';
-import { getBrowserLaunchOptions, summarizeTelemetry } from '../lib/playwright-runner.mjs';
+import { createTelemetry, getBrowserLaunchOptions, runVisualSamples, summarizeTelemetry } from '../lib/playwright-runner.mjs';
 import {
   deepMerge,
   filterVisualSamples,
@@ -1742,6 +1743,48 @@ test('diagnostic summary separates recovered transfer retries from unresolved fa
     httpErrorCount: 1,
     recoveredHttpErrorCount: 1,
   });
+});
+
+test('a second view of the same model cannot hide a failed script request or its screenshot', async (t) => {
+  const runDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-views-'));
+  t.after(() => fs.rm(runDirectory, { recursive: true, force: true }));
+  const telemetry = createTelemetry();
+  const request = {
+    method: () => 'GET',
+    url: () => 'http://localhost/js/vendor.js?version=1',
+    failure: () => ({ errorText: 'net::ERR_CONNECTION_FAILED' }),
+  };
+  let views = 0;
+  const browser = {
+    async newContext() {
+      const front = ++views === 1;
+      const page = new EventEmitter();
+      page.goto = async () => {
+        if (front) page.emit('requestfailed', request);
+        else page.emit('response', { request: () => request, url: request.url, status: () => 200 });
+      };
+      page.waitForFunction = async () => { throw new Error('Timed out <waiting>'); };
+      page.screenshot = async ({ path }) => {
+        if (!front) throw new Error('Page closed');
+        await fs.writeFile(path, 'front');
+      };
+      return { newPage: () => page, addInitScript() {}, route() {}, close() {} };
+    },
+  };
+  const visualSamples = await runVisualSamples({
+    browser, telemetry, runDirectory, baseUrl: 'http://localhost', eqDirectory: '/fixture',
+    profile: { raceAudit: {}, visualSamples: [{ model: 'qcf' }, { model: 'qcf', heading: 180 }] },
+    onEvent() {},
+  });
+  assert.equal(summarizeTelemetry(telemetry).requestFailureCount, 1);
+  assert.equal(await fs.readFile(path.join(runDirectory, visualSamples[0].relativeScreenshot), 'utf8'), 'front');
+  assert.match(visualSamples[0].error, /vendor\.js/);
+  assert.doesNotMatch(visualSamples[1].error, /vendor\.js/);
+  assert.ok(!visualSamples[1].relativeScreenshot);
+  const html = renderHtmlReport({ visualSamples });
+  assert.match(html, /net::ERR_CONNECTION_FAILED/);
+  assert.match(html, /Timed out &lt;waiting&gt;/);
+  assert.equal((html.match(/<img /g) ?? []).length, 1);
 });
 
 test('browser launch enables precise heap measurements without changing headed behavior', () => {

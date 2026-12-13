@@ -1320,11 +1320,13 @@ export const runVisualSamples = async ({
     const auditPasses = [];
     let firstAudit = null;
     let firstUrl = null;
-    let sampleError = null;
+    let errorScreenshot = null;
     try {
       onEvent({ type: 'sample-start', phase: 'visual-samples', sample });
       for (let repetition = 0; repetition < repetitions; repetition += 1) {
-        const scope = `visual:${sample.model}:repeat-${repetition + 1}`;
+        // A later view of the same model opens a separate page. Its requests
+        // cannot recover a failed transfer in this sample.
+        const scope = `visual:${sample.model}:sample-${index + 1}:repeat-${repetition + 1}`;
         const context = await createContext({ browser, profile });
         const page = await context.newPage();
         attachTelemetry(page, telemetry, scope);
@@ -1477,15 +1479,16 @@ export const runVisualSamples = async ({
             : `${baseName}-repeat-${repetition + 1}.jpg`;
           await screenshot(page, path.join(runDirectory, 'screenshots', fileName));
         } catch (error) {
-          sampleError = error;
           const fileName = `${String(index + 1).padStart(2, '0')}-${sample.model}-repeat-${repetition + 1}-error.jpg`;
-          await screenshot(page, path.join(runDirectory, 'screenshots', fileName)).catch(() => {});
-          break;
+          errorScreenshot = await screenshot(page, path.join(runDirectory, 'screenshots', fileName))
+            .then(() => `screenshots/${fileName}`, () => null);
+          const failed = telemetry.requestFailures.find((entry) => entry.scope === scope && !entry.recovered);
+          if (!failed) throw error;
+          throw new Error(`${error.message} (${failed.method} ${failed.url.split('?')[0]} ${failed.failure})`, { cause: error });
         } finally {
           await context.close();
         }
       }
-      if (sampleError) throw sampleError;
       const repeatability = comparePreviewEvidence(
         observations,
         {
@@ -1523,8 +1526,7 @@ export const runVisualSamples = async ({
         sample: result,
       });
     } catch (error) {
-      const fileName = `${String(index + 1).padStart(2, '0')}-${sample.model}-error.jpg`;
-      results.push({ ...sample, pass: false, error: error.message, relativeScreenshot: `screenshots/${fileName}` });
+      results.push({ ...sample, pass: false, error: error.message, relativeScreenshot: errorScreenshot });
       onEvent({ type: 'sample-error', phase: 'visual-samples', sample, error: error.message });
     }
   }
