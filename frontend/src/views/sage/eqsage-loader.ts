@@ -336,6 +336,11 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
         `Sage filesystem ${operation} failed${detail ? `: ${detail}` : ''} (${response.status})`
       )
     }
+    // fetch resolves at the headers. Finish the small acknowledgement before
+    // releasing the transfer slot, even when the caller needs no payload.
+    if (init.method === 'POST' || init.method === 'DELETE') {
+      await response.arrayBuffer()
+    }
     return response
   }
 

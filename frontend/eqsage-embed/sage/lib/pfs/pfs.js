@@ -5,15 +5,49 @@ const polynomial = 0x04C11DB7;
 const MAX_BLOCK_SIZE = 8192; // the client will crash if you make this bigger, so don't.
 
 function readUInt32LE(buffer, offset) {
-  return (buffer[offset]) |
+  return (buffer[offset] |
          (buffer[offset + 1] << 8) |
          (buffer[offset + 2] << 16) |
-         (buffer[offset + 3] << 24);
+         (buffer[offset + 3] << 24)) >>> 0;
 }
 
 function readInt32LE(buffer, offset) {
-  const val = readUInt32LE(buffer, offset);
-  return val > 0x7FFFFFFF ? val - 0x100000000 : val;
+  return readUInt32LE(buffer, offset) | 0;
+}
+
+// Validate the block chain before storing it or allocating the decoded file.
+// An out-of-range typed-array read otherwise looks like a zero-length block
+// and the scan can run forever without reaching the declared size.
+function readBlocks(payload, offset, size) {
+  if (offset < 12 || offset > payload.length) return null;
+  const start = offset;
+  while (size > 0) {
+    if (offset + 8 > payload.length) return null;
+    const compressed = readUInt32LE(payload, offset);
+    const decoded = readUInt32LE(payload, offset + 4);
+    offset += 8 + compressed;
+    if (!compressed || offset > payload.length || !decoded || decoded > size || decoded > MAX_BLOCK_SIZE) {
+      return null;
+    }
+    size -= decoded;
+  }
+  return payload.subarray(start, offset);
+}
+
+function inflateBlocks(blocks, size) {
+  const output = new Uint8Array(size);
+  let written = 0;
+  for (let offset = 0; offset < blocks.length;) {
+    const compressed = readUInt32LE(blocks, offset);
+    const decoded = readUInt32LE(blocks, offset + 4);
+    const end = offset + 8 + compressed;
+    const bytes = inflate(blocks.subarray(offset + 8, end));
+    if (bytes?.length !== decoded) throw new Error('Incomplete PFS block');
+    output.set(bytes, written);
+    written += decoded;
+    offset = end;
+  }
+  return output;
 }
 
 function writeUInt32LE(buffer, value, offset) {
@@ -98,97 +132,65 @@ export class PFSArchive {
   openFromFile(arrayBuffer) {
     this.close();
     const buffer = new Uint8Array(arrayBuffer);
-
-    if (buffer.length < 12) {
-      console.error('File too small to be a valid PFS archive');
-      return false;
-    }
+    if (buffer.length < 12 || String.fromCharCode(...buffer.subarray(4, 8)) !== 'PFS ') return false;
 
     const dirOffset = readUInt32LE(buffer, 0);
-    const magic = String.fromCharCode(buffer[4], buffer[5], buffer[6], buffer[7]);
-    
-    if (magic !== 'PFS ') {
-      console.error('Magic word header mismatch');
-      return false;
-    }
-
+    if (dirOffset < 12 || dirOffset + 4 > buffer.length) return false;
     const dirCount = readUInt32LE(buffer, dirOffset);
-    const directoryEntries = [];
-    const filenameEntries = [];
+    const footerOffset = dirOffset + 4 + dirCount * 12;
+    if (footerOffset > buffer.length) return false;
 
-    for (let i = 0; i < dirCount; ++i) {
-      const entryOffset = dirOffset + 4 + i * 12;
-      const crc = readInt32LE(buffer, entryOffset);
-      const offset = readUInt32LE(buffer, entryOffset + 4);
-      const size = readUInt32LE(buffer, entryOffset + 8);
+    const payload = buffer.subarray(0, dirOffset);
+    const entries = [];
+    let filenames = null;
+    for (let pos = dirOffset + 4; pos < footerOffset; pos += 12) {
+      const crc = readInt32LE(buffer, pos);
+      const offset = readUInt32LE(buffer, pos + 4);
+      const size = readUInt32LE(buffer, pos + 8);
+      const blocks = readBlocks(payload, offset, size);
+      if (!blocks) return false;
 
-      // Some client archives (including global_chr and global4_chr) mark
-      // the filename table with 0xffffffff instead of the conventional CRC.
+      // Some clients use 0xffffffff for global_chr and global4_chr.
       if (crc !== 0x61580ac9 && crc !== -1) {
-        directoryEntries.push({ crc, offset, size });
+        entries.push({ crc, size, blocks });
         continue;
       }
-
-      // `size` is the uncompressed filename-table length, not the number of
-      // compressed bytes stored in the archive. Small tables can compress to
-      // a larger block, so slicing to `offset + size` truncates valid PFS
-      // archives such as the classic `global*_chr2.s3d` head archives.
-      const filenameBuffer = new Uint8Array(buffer.slice(offset, dirOffset));
-      let filenameInflated;
+      if (filenames || size < 4) return false;
       try {
-        filenameInflated = this.inflateByFileOffset(filenameBuffer, 0, size);
-      } catch (e) {
-      }
-
-      if (!filenameInflated) {
-        console.error('Inflate directory failed');
+        filenames = inflateBlocks(blocks, size);
+      } catch {
         return false;
       }
+    }
+    if (!filenames) return false;
 
-      let filenamePos = 0;
-      const filenameCount = readUInt32LE(filenameInflated, 0);
-      filenamePos += 4;
-
-      for (let j = 0; j < filenameCount; ++j) {
-        const filenameLength = readUInt32LE(filenameInflated, filenamePos);
-        filenamePos += 4;
-
-        const filename = String.fromCharCode.apply(null, filenameInflated.slice(filenamePos, filenamePos + filenameLength - 1));
-        filenamePos += filenameLength;
-
-        const filenameLower = filename.toLowerCase();
-        const crc = crcInstance.get(filenameLower);
-        filenameEntries.push({ crc, filename: filenameLower });
-      }
+    const count = readUInt32LE(filenames, 0);
+    const names = new Map();
+    let pos = 4;
+    for (let i = 0; i < count; i++) {
+      if (pos + 4 > filenames.length) return false;
+      const length = readUInt32LE(filenames, pos);
+      pos += 4;
+      const end = pos + length;
+      if (!length || end > filenames.length || filenames[end - 1] !== 0) return false;
+      const filename = Buffer.from(filenames.buffer, pos, length - 1).toString('latin1').toLowerCase();
+      const crc = crcInstance.get(filename);
+      if (!names.has(crc)) names.set(crc, filename);
+      pos = end;
     }
 
-    for (const entry of directoryEntries) {
-      const { crc, offset, size } = entry;
-
-      for (const { crc: f_crc, filename } of filenameEntries) {
-        if (crc === f_crc) {
-          if (!this.storeBlocksByFileOffset(buffer, offset, size, filename)) {
-            console.error('Store blocks by file offset failed');
-            return false;
-          }
-          break;
-        }
-      }
+    // Publish only a complete directory. Failed reads must leave no stale
+    // or partially indexed files for a subsequent conversion.
+    for (const { crc, blocks, size } of entries) {
+      const filename = names.get(crc);
+      if (!filename) continue;
+      this.files.set(filename, blocks);
+      this.filesUncompressedSize.set(filename, size);
     }
-
-    const footerOffset = dirOffset + 4 + dirCount * 12;
-    if (footerOffset >= buffer.length) {
-      this.footer = false;
-      return true;
-    }
-
-    try {
+    if (footerOffset + 9 <= buffer.length) {
       this.footerDate = readUInt32LE(buffer, footerOffset + 5);
       this.footer = true;
-    } catch (e) {
-      this.footer = false;
     }
-
     return true;
   }
 
@@ -332,7 +334,7 @@ export class PFSArchive {
 
     if (data) {
       const uncompressedSize = this.filesUncompressedSize.get(filenameLower);
-      return this.inflateByFileOffset(data, 0, uncompressedSize);
+      return inflateBlocks(data, uncompressedSize);
     }
 
     return null;
@@ -393,48 +395,6 @@ export class PFSArchive {
     }
 
     return outFiles;
-  }
-
-  storeBlocksByFileOffset(buffer, offset, size, filename) {
-    let position = offset;
-    let inflateSize = 0;
-
-    while (inflateSize < size) {
-      const deflateLength = readUInt32LE(buffer, position);
-      const inflateLength = readUInt32LE(buffer, position + 4);
-      inflateSize += inflateLength;
-      position += deflateLength + 8;
-    }
-
-    const blockSize = position - offset;
-    const tbuffer = buffer.slice(offset, offset + blockSize);
-
-    this.files.set(filename, tbuffer);
-    this.filesUncompressedSize.set(filename, size);
-    return true;
-  }
-
-  inflateByFileOffset(buffer, offset, size) {
-    const outBuffer = new Uint8Array(size);
-    let position = offset;
-    let inflateSize = 0;
-
-    while (inflateSize < size) {
-      const deflateLength = readUInt32LE(buffer, position);
-      const inflateLength = readUInt32LE(buffer, position + 4);
-      const tempBuffer = buffer.slice(position + 8, position + 8 + deflateLength);
-
-      const inflatedData = inflate(tempBuffer);
-      if (inflatedData.length !== inflateLength) {
-        throw new Error('ZLib Decompression failed');
-      }
-
-      outBuffer.set(inflatedData, inflateSize);
-      inflateSize += inflateLength;
-      position += deflateLength + 8;
-    }
-
-    return outBuffer;
   }
 
   writeDeflatedFileBlock(fileBuffer) {

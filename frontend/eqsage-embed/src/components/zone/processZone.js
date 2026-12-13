@@ -156,19 +156,6 @@ const collectMatchingRootFiles = async (
   return handles;
 };
 
-const primeCachedZoneAssets = async (zoneName, metadata, getEQFile, reportStage) => {
-  if (!isPreviewBridge()) {
-    return;
-  }
-
-  emitStage(reportStage, `Loading cached ${zoneName} geometry`);
-  await getEQFile('zones', `${zoneName}.glb`);
-
-  // Static object models are loaded by the viewer after the zone is ready.
-  // The preview bridge only needs the primary zone geometry primed before
-  // Babylon starts its render loop.
-};
-
 const summarizeHandles = (handles) => ({
   count  : handles.length,
   sample : handles.slice(0, 12).map((handle) => handle.name),
@@ -765,6 +752,7 @@ export async function processZone(
     const previewZoneObjectCacheReady =
       !isPreviewBridge() ||
       existingMetadata?.spireZoneObjectCacheVersion === PREVIEW_ZONE_OBJECT_CACHE_VERSION;
+    let rebuildGeometry = false;
     if (
       exists &&
       existingMetadata?.version === ZONE_VERSION &&
@@ -773,11 +761,19 @@ export async function processZone(
       !settings?.forceReload &&
       !_onlyChr
     ) {
-      emitStage(reportStage, `Using cached ${zoneName} zone assets`);
-      logZoneStep(zoneName, 'Zone cache hit, skipping archive scan');
-      await primeCachedZoneAssets(zoneName, existingMetadata, getEQFile, reportStage);
+      // GLBs are excluded from the read cache. Pass the checked bytes to
+      // Babylon instead of fetching the whole file a second time.
+      emitStage(reportStage, `Loading cached ${zoneName} geometry`);
+      const geometry = interactiveZone
+        ? await activeGameController.loadEQGltfFile('zones', `${zoneName}.glb`)
+        : null;
       throwIfZoneLoadAborted(signal);
-      return existingMetadata;
+      if (!interactiveZone || geometry) {
+        logZoneStep(zoneName, 'Zone cache hit, skipping archive scan');
+        return { metadata: existingMetadata, geometry };
+      }
+      logZoneStep(zoneName, 'Incomplete zone geometry, rebuilding from the client');
+      rebuildGeometry = true;
     }
 
     const { EQFileHandle } = await getProcessingDeps();
@@ -818,23 +814,23 @@ export async function processZone(
     }
 
     const maps = [`${zoneName}.s3d`, `${zoneName}.eqg`].map(name => name.toLowerCase());
-    if (interactiveZone && !exists && !handles.some(({ name }) => maps.includes(name.toLowerCase()))) {
+    if (interactiveZone && (!exists || rebuildGeometry) &&
+        !handles.some(({ name }) => maps.includes(name.toLowerCase()))) {
       throw new Error(`Missing zone map (${zoneName}.s3d or ${zoneName}.eqg)`);
     }
     emitStage(reportStage, `Preparing ${zoneName} asset archive`, `${handles.length} matching files`);
     logZoneStep(zoneName, 'Zone archive scan complete', summarizeHandles(handles));
-    // A character-only pass is an explicit cache refresh. The outer zone-cache
-    // guard already bypasses cached data for this mode, so the nested archive
-    // handle must do the same or it will report success without translating
-    // any character models.
-    const processingSettings = _onlyChr
+    // The nested archive handle also checks the cache markers. Bypass them
+    // on a character refresh or a repair, even when the version is current.
+    const processingSettings = _onlyChr || rebuildGeometry
       ? { ...settings, forceReload: true }
       : settings;
     const obj = new EQFileHandle(
       zoneName,
       handles,
       rootFileSystemHandle,
-      processingSettings
+      processingSettings,
+      { requireZone: interactiveZone }
     );
     emitStage(reportStage, `Initializing ${zoneName} asset archive`);
     logZoneStep(zoneName, 'Initializing zone archive');
@@ -882,5 +878,5 @@ export async function processZone(
   throwIfZoneLoadAborted(signal);
   const result = (await getEQFile('zones', `${zoneName}.json`, 'json')) || match;
   throwIfZoneLoadAborted(signal);
-  return result;
+  return result && { metadata: typeof result === 'object' ? result : null, geometry: null };
 }

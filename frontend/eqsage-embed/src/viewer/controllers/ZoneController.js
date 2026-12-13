@@ -871,7 +871,7 @@ class ZoneController extends GameControllerChild {
     return newMergedMesh;
   };
 
-  async loadModel(name, cachedMetadata = null, signal = null, assetName = name) {
+  async loadModel(name, zoneAssets = null, signal = null, assetName = name) {
     const loadGeneration = ++this.loadGeneration;
     const isCurrentLoad = () =>
       loadGeneration === this.loadGeneration && !signal?.aborted;
@@ -942,18 +942,16 @@ class ZoneController extends GameControllerChild {
       previewLight.groundColor = new Color3(0.25, 0.23, 0.2);
     }
 
-    const metadata = cachedMetadata || (await getEQFile('zones', `${assetName}.json`, 'json')) || {};
+    const metadata = zoneAssets?.metadata || (await getEQFile('zones', `${assetName}.json`, 'json')) || {};
     assertCurrentLoad();
     let zoneRootUrl = '/eq/zones/';
     let zoneFileName = `${assetName}.glb`;
     let zoneObjectUrl = null;
     if (window.__spireSagePreview) {
-      const zoneBuffer =
-        (await this.gc.loadEQGltfFile?.('zones', `${assetName}.glb`)) ||
-        (await getEQFile('zones', `${assetName}.glb`));
+      const zoneBuffer = zoneAssets?.geometry || await this.gc.loadEQGltfFile('zones', `${assetName}.glb`);
       assertCurrentLoad();
       if (!zoneBuffer) {
-        throw new Error(`Generated zone geometry is missing for ${name}`);
+        throw new Error(`Missing or incomplete zone geometry ${assetName}.glb`);
       }
       logPreviewZoneLoad('import:buffer', name, {
         bytes: zoneBuffer.byteLength ?? zoneBuffer.length ?? 0,

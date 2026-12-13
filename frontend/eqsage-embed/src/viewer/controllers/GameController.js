@@ -345,6 +345,11 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     return fileBuffer;
   }
   const missingPreviewTextures = [];
+  const isZone = /\/eq\/zones\//i.test(url);
+  // The embedded editor can regenerate an interrupted zone conversion.
+  // Keep the original pass-through behavior for other loaders and models.
+  const canRebuild = isZone && window.__spireSagePreview;
+  const invalid = canRebuild ? null : fileBuffer;
 
   const source = toUint8Array(fileBuffer);
   if (
@@ -354,13 +359,13 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     source[2] !== 0x54 ||
     source[3] !== 0x46
   ) {
-    return fileBuffer;
+    return invalid;
   }
 
   const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
   const version = view.getUint32(4, true);
-  if (version !== 2) {
-    return fileBuffer;
+  if (version !== 2 || (canRebuild && view.getUint32(8, true) !== source.byteLength)) {
+    return invalid;
   }
 
   const chunks = [];
@@ -372,7 +377,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     const dataStart = offset + 8;
     const dataEnd = dataStart + length;
     if (dataEnd > source.byteLength) {
-      return fileBuffer;
+      return invalid;
     }
     const data = source.subarray(dataStart, dataEnd);
     const chunk = { length, type, data };
@@ -383,15 +388,21 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     offset = dataEnd;
   }
 
-  if (!jsonChunk) {
-    return fileBuffer;
+  if (!jsonChunk || (canRebuild && offset !== source.byteLength)) {
+    return invalid;
   }
 
   const jsonText = new TextDecoder()
     .decode(jsonChunk.data)
     .replace(/\0+$/g, '')
     .trimEnd();
-  const gltf = JSON.parse(jsonText);
+  let gltf;
+  try {
+    gltf = JSON.parse(jsonText);
+  } catch (error) {
+    if (canRebuild) return null;
+    throw error;
+  }
   // Inspect the JSON we already decoded before fetching external textures
   // and allocating a second copy of a model that needs to be replaced.
   if (refreshModel) {
@@ -444,7 +455,6 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
   // A zone is loaded from a blob URL, so a relative "rock.png" cannot be
   // resolved by the browser. Embed external cache images in the GLB once,
   // even when hundreds of prop materials refer to the same texture.
-  const isZone = /\/eq\/zones\//i.test(url);
   const placeholders = isZone && window.__spireSagePlaceholderZoneTextures;
   const groups = new Map();
   for (const [index, image] of images.entries()) {

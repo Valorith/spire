@@ -94,7 +94,9 @@ export class EQGDecoder {
   async processBuffer(name, arrayBuffer, skipImages = false) {
     this.assetWriter.assertCurrent();
     this.pfsArchive = new PFSArchive();
-    this.pfsArchive.openFromFile(arrayBuffer);
+    if (!this.pfsArchive.openFromFile(arrayBuffer)) {
+      throw new Error(`Invalid or incomplete archive ${name}`);
+    }
     const images = [];
     this.files = {};
     const object = this.#options.eqgObjectModel;

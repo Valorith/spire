@@ -319,6 +319,49 @@ for (const marker of [0x61580ac9, 0xffffffff]) {
   });
 }
 
+test('rejects missing PFS directories and invalid block chains without exposing partial files', () => {
+  const archive = new PFSArchive();
+  archive.setFile('first.wld', new Uint8Array(10));
+  archive.setFile('second.wld', new Uint8Array(8455));
+  const valid = archive.saveToFile();
+  const view = new DataView(valid.buffer);
+  const dir = view.getUint32(0, true);
+  const second = dir + 4 + 12;
+  const block = view.getUint32(second + 4, true);
+  const reader = new PFSArchive();
+  for (const [offset, value] of [
+    [0, valid.length],          // Directory outside the file
+    [dir, 0xffffffff],          // Directory count exceeds the remaining bytes
+    [second + 4, valid.length], // Entry outside the file
+    [second + 4, dir - 7],      // Incomplete block header
+    [block, dir],               // Compressed data extends into the directory
+    [block + 4, 0],             // No progress toward the declared file size
+    [block + 4, 9000],          // More bytes than the file declares
+    [second + 12 + 8, 1],       // Truncated filename table
+  ]) {
+    assert.equal(reader.openFromFile(valid), true);
+    const damaged = valid.slice();
+    new DataView(damaged.buffer).setUint32(offset, value, true);
+    assert.equal(reader.openFromFile(damaged), false, `field at ${offset}`);
+    assert.equal(reader.files.size, 0);
+    assert.equal(reader.filesUncompressedSize.size, 0);
+  }
+  assert.equal(reader.openFromFile(valid), true);
+  assert.equal(reader.getFile('second.wld').length, 8455);
+});
+
+test('reads empty files and preserves the date in a valid PFS archive', () => {
+  const archive = new PFSArchive();
+  archive.openWithDate(224433);
+  archive.setFile('empty.txt', new Uint8Array());
+  archive.setFile('props.wld', new Uint8Array([1, 2, 3]));
+  const reader = new PFSArchive();
+  assert.equal(reader.openFromFile(archive.saveToFile()), true);
+  assert.equal(reader.footerDate, 224433);
+  assert.deepEqual(reader.getFile('empty.txt'), new Uint8Array());
+  assert.deepEqual(reader.getFile('props.wld'), new Uint8Array([1, 2, 3]));
+});
+
 test('repair uses the native hip scale without dropping vertices or changing ordinary motion', () => {
   const native = 0.0234375;
   assert.ok(needsHipScaleRepair('pebuttr', native, 1));

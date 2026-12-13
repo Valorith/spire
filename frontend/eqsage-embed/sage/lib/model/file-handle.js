@@ -164,6 +164,11 @@ export class EQFileHandle {
       logFileHandleStep(this.name, 'decoder:eqg:start');
       const eqgDecoder = new EQGDecoder(this, decoderOptions);
       await eqgDecoder.process();
+      // An EQG without a layout normally means a standalone model archive.
+      // A zone load must not export all its scenery into the character cache.
+      if (decoderOptions.requireZone && !eqgDecoder.zone) {
+        throw new Error(`Missing zone file ${this.name}.zon`);
+      }
       logFileHandleStep(this.name, 'decoder:eqg:processed');
       if (doExport) {
         logFileHandleStep(this.name, 'decoder:eqg:export:start');

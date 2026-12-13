@@ -69,7 +69,6 @@ export const BabylonZone = () => {
     (async () => {
       let rendererPaused = false;
       try {
-        let zoneMetadata = null;
         gameController.settings = loadSettings;
         gameController.actions?.setZoneInfo?.({
           ...selectedZone,
@@ -82,7 +81,7 @@ export const BabylonZone = () => {
           return;
         }
         setViewerStage('Processing zone assets');
-        zoneMetadata = await processZone(
+        const zoneAssets = await processZone(
           assetName,
           loadSettings,
           rootFileSystemHandle,
@@ -151,7 +150,7 @@ export const BabylonZone = () => {
         setViewerDetail('');
         await gameController.ZoneController.loadModel(
           selectedZone.short_name,
-          zoneMetadata && typeof zoneMetadata === 'object' ? zoneMetadata : null,
+          zoneAssets,
           abortController.signal,
           assetName
         );

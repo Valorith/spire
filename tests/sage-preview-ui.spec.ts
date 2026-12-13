@@ -203,6 +203,7 @@ type SageReadinessSnapshot = {
 
 const readSageReadiness = (page: Page) =>
   page.evaluate((): SageReadinessSnapshot => {
+    const viewerError = (window as any).__spireSageViewerError
     const loadingText = Array.from(document.querySelectorAll('[role="dialog"] p'))
       .map((paragraph) => paragraph.textContent?.trim() ?? '')
       .find((text) => /^Decoded \d+ of \d+ images using \d+ threads$/.test(text)) ?? null
@@ -211,7 +212,7 @@ const readSageReadiness = (page: Page) =>
       cameraFraming : (window as any).__spireSageCameraFraming ?? null,
       loadingText,
       validationReady: Boolean((window as any).__spireSageLastZoneValidation),
-      viewerError: (window as any).__spireSageViewerError?.message ?? null,
+      viewerError   : viewerError?.stack || viewerError?.message || null,
       zoneLoaded    : (window as any).gameController?.ZoneController?.zoneLoaded ?? false,
     }
   })
@@ -5124,6 +5125,81 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  for (const archive of ['tox.s3d', 'convorteum.eqg']) {
+    test(`reports a truncated ${archive} and reads the repaired map on Retry`, async ({ page }) => {
+      test.setTimeout(150000)
+      const zone = archive.split('.')[0]
+      const layout = zone + '.zon'
+      const needsLayout = archive.endsWith('.eqg')
+      test.skip(needsLayout && !fs.existsSync(path.join(clientFixture, layout)), 'requires the external ZON file')
+      await withArchiveFixture(page, [archive], async root => {
+        const map = path.join(root, archive)
+        // The PFS header remains intact, but its directory is missing.
+        await fs.promises.truncate(map, 12)
+        await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(zone)
+        await page.getByRole('option', { name: new RegExp(' - ' + zone + '$') }).click()
+        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        const repair = async (message: string, file: string, truncate = false) => {
+          const error = page.getByText(message, { exact: true })
+          await expect(error).toBeVisible({ timeout: 45000 })
+          expect(await previewCacheFile(page, root, 'zones', zone + '.json')).toBeNull()
+          const target = path.join(root, file)
+          await fs.promises.copyFile(path.join(clientFixture, file), target)
+          if (truncate) await fs.promises.truncate(target, (await fs.promises.stat(target)).size - 1)
+          await page.getByRole('button', { name: 'Retry', exact: true }).click()
+          await expect(error).toHaveCount(0)
+        }
+        await repair('Invalid or incomplete archive ' + archive, archive)
+        if (needsLayout) {
+          await repair('Missing zone file ' + layout, layout, true)
+          await repair('Invalid or incomplete zone file ' + layout, layout)
+        }
+        await waitForRealZoneReadiness(page)
+        expect(await visibleTerrain(page)).toBeTruthy()
+      })
+    })
+  }
+
+  test('rebuilds incomplete cached terrain and reads a healthy zone GLB only once', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['tox.s3d'], async root => {
+      let archiveReads = 0
+      let geometryReads = 0
+      page.on('request', request => {
+        const url = new URL(request.url())
+        if (!url.pathname.endsWith('/read-file')) return
+        const name = url.searchParams.get('path') ?? ''
+        if (name.endsWith('tox.s3d')) archiveReads++
+        if (name.endsWith('tox.glb')) geometryReads++
+      })
+      const enter = async () => {
+        await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('tox')
+        await page.getByRole('option', { name: / - tox$/ }).click()
+        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await waitForRealZoneReadiness(page)
+        expect(await visibleTerrain(page)).toBeTruthy()
+      }
+      await enter()
+      const firstReads = archiveReads
+      const glb = await previewCacheFile(page, root, 'zones', 'tox.glb')
+      const params = new URLSearchParams({ root, path: path.join(root, 'eqsage', 'zones', 'tox.glb') })
+      const response = await page.request.post(`${previewBaseUrl}/api/v1/app/sage-fs/write-file?${params}`, {
+        data: glb!.subarray(0, 12),
+      })
+      expect(response.ok()).toBe(true)
+      await enter()
+      expect(archiveReads).toBeGreaterThan(firstReads)
+      expect((await previewCacheFile(page, root, 'zones', 'tox.glb'))?.length).toBe(glb!.length)
+      const repairedReads = archiveReads
+      geometryReads = 0
+      await enter()
+      expect(archiveReads).toBe(repairedReads)
+      expect(geometryReads).toBe(1)
+    })
+  })
+
   test('leaving an in-flight conversion does not send its files into the next client', async ({ page }) => {
     test.setTimeout(75000)
     await withArchiveFixture(page, ['global_obj.s3d', 'befallen.s3d'], async first => {
@@ -5350,6 +5426,10 @@ test.describe('Sage preview UI', () => {
       await withArchiveFixture(page, [archive, zone + '.zon'], async root => {
         const errors: string[] = []
         let reads = 0
+        let abortedWrites = 0
+        page.on('requestfailed', request => {
+          if (new URL(request.url()).pathname.endsWith('/write-file')) abortedWrites++
+        })
         page.on('pageerror', error => errors.push(error.message))
         page.on('request', request => {
           const url = new URL(request.url())
@@ -5403,6 +5483,7 @@ test.describe('Sage preview UI', () => {
         expect(initialReads).toBeGreaterThan(0)
         expect(await enter()).toEqual(first)
         expect(reads).toBe(initialReads)
+        expect(abortedWrites).toBe(0)
         expect(errors).toEqual([])
       })
     })

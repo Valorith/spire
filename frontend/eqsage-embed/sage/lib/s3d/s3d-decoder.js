@@ -1,4 +1,3 @@
-import { Buffer } from 'buffer';
 import { mat4 } from 'gl-matrix';
 import { Accessor, WebIO } from '@gltf-transform/core';
 import {
@@ -210,12 +209,10 @@ export class S3DDecoder {
     console.log('Processing S3D: ', file.name, 'Skip Images: ', skipImages);
     const arrayBuffer = await file.arrayBuffer();
     this.assetWriter.assertCurrent();
-    const buf = Buffer.from(arrayBuffer);
-    if (buf.length === 0) {
-      return;
-    }
     this.pfsArchive = new PFSArchive();
-    this.pfsArchive.openFromFile(arrayBuffer);
+    if (!this.pfsArchive.openFromFile(arrayBuffer)) {
+      throw new Error(`Invalid or incomplete archive ${file.name}`);
+    }
     this.files = {};
     const images = [];
     const requestedImages = new Map();
