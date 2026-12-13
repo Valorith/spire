@@ -832,7 +832,6 @@ export class GameController {
 
   videoElement = null;
   gltfPluginObserver = null;
-  previewRenderTimer = null;
 
   constructor() {
     const controller = this;
@@ -987,7 +986,9 @@ export class GameController {
     this.engine.enableOfflineSupport = true;
     this.loading = false;
     this.resize();
-    this.startRenderLoop();
+    // Babylon schedules WebGL frames with the display and submits WebGPU
+    // commands at the end of each engine frame.
+    this.engine.runRenderLoop(this.renderLoop);
   }
 
   async loadEQGltfFile(folder, file, skin, refreshModel) {
@@ -1034,35 +1035,6 @@ export class GameController {
         console.warn(e);
       }
     }
-  }
-
-  startRenderLoop() {
-    this.stopRenderLoop();
-
-    // WebGPU only submits its commands at the end of an engine frame.
-    // Calling scene.render() on a timer leaves a transparent canvas.
-    if (window.__spireSagePreview && !this.engine.isWebGPU) {
-      const tick = () => {
-        this.previewRenderTimer = null;
-        if (!this.engine) {
-          return;
-        }
-        this.renderLoop();
-        this.previewRenderTimer = window.setTimeout(tick, 16);
-      };
-      this.previewRenderTimer = window.setTimeout(tick, 0);
-      return;
-    }
-
-    this.engine.runRenderLoop(this.renderLoop);
-  }
-
-  stopRenderLoop() {
-    if (this.previewRenderTimer) {
-      window.clearTimeout(this.previewRenderTimer);
-      this.previewRenderTimer = null;
-    }
-    this.engine?.stopRenderLoop?.(this.renderLoop);
   }
 
   async togglePip() {
@@ -1127,7 +1099,7 @@ export class GameController {
 
   dispose() {
     this.engineGeneration++;
-    this.stopRenderLoop();
+    this.engine?.stopRenderLoop(this.renderLoop);
     this.ZoneController.cancelPendingLoad();
     if (this.ZoneController.scene) {
       this.ZoneController.dispose();

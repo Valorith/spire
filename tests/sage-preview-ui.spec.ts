@@ -5442,12 +5442,16 @@ test.describe('Sage preview UI', () => {
     await expect.poll(status).toMatchObject({ visible: 3 })
     await toggle('Show Spawns')
     await settings.getByRole('button', { name: 'Done' }).click()
+    const engine = await page.evaluateHandle(() => (window as any).gameController.engine)
+    expect(await engine.evaluate(e => e.activeRenderLoops.length)).toBe(1)
     await page.getByRole('button', { name: 'Main Menu' }).click()
     await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
     await expect.poll(() => page.evaluate(() => {
       const runtime = (window as any).gameController
-      return [runtime.engine, runtime.previewRenderTimer, runtime.currentScene, runtime.CameraController.camera, runtime.canvas]
-    })).toEqual([null, null, null, null, null])
+      return [runtime.engine, runtime.currentScene, runtime.CameraController.camera, runtime.canvas]
+    })).toEqual([null, null, null, null])
+    expect(await engine.evaluate(e => e.activeRenderLoops.length)).toBe(0)
+    await engine.dispose()
     await page.reload()
     await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
@@ -5498,6 +5502,7 @@ test.describe('Sage preview UI', () => {
         await page.getByRole('button', { name: 'Apply and Reload' }).click()
         await page.waitForFunction(expected => (window as any).gameController?.engine?.isWebGPU === expected, webgpu)
         await waitForRealZoneReadiness(page)
+        expect(await page.evaluate(() => (window as any).gameController.engine.activeRenderLoops.length)).toBe(1)
         expect(await page.evaluate(() => JSON.parse(localStorage.getItem('eqsage-embed-options')!).webgpu)).toBe(webgpu)
       }
       await page.getByRole('button', { name: 'Spawns', exact: true }).click()
