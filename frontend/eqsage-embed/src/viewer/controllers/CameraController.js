@@ -335,13 +335,19 @@ class CameraController extends GameControllerChild {
 
     let best = 0;
     let position;
-    // Look over nearby rocks or along a passage when the usual angle is
-    // blocked. A level approach can stay underwater for a submerged model.
-    for (const lift of [Math.max(rise, size * 0.48), size * 1.55, 0]) {
+    // Try the full range first, including a high view over rocks and a
+    // level view underwater. In a tight corridor, spending the extra
+    // framing margin can put both sides of the object past a corner.
+    const elevation = Math.max(rise, size * 0.48);
+    const views = [[distance, elevation], [distance, size * 1.55], [distance, 0]];
+    if (distance > selection.minDistance) {
+      views.push([Math.max(selection.minDistance, distance * 0.8), elevation]);
+    }
+    for (const [range, lift] of views) {
       for (const step of angles) {
         const yaw = heading + step * Math.PI / 180;
         const eye = target.add(new Vector3(
-          Math.sin(yaw) * distance, lift, Math.cos(yaw) * distance
+          Math.sin(yaw) * range, lift, Math.cos(yaw) * range
         ));
         const side = new Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
         const center = sample(eye, side, 0, 0);
