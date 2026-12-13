@@ -207,9 +207,6 @@ const fallbackPngData = new Uint8Array([
   0x42, 0x60, 0x82,
 ]);
 
-const fallbackPngDataUri =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaGgAAAMEAYFL09IQAAAAAElFTkSuQmCC';
-
 const toUint8Array = (data) =>
   data instanceof Uint8Array ? data : new Uint8Array(data);
 
@@ -267,16 +264,6 @@ const getCharacterSkinTextureCandidates = (rawName) => {
       candidate !== base &&
       candidates.indexOf(candidate) === index
   );
-};
-
-const concatUint8Arrays = (arrays, totalLength) => {
-  const output = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const array of arrays) {
-    output.set(array, offset);
-    offset += array.byteLength;
-  }
-  return output;
 };
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -352,7 +339,7 @@ const syncViewportCanvas = (canvas, engine) => {
 };
 
 const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
-  if (!url.endsWith('.glb')) {
+  if (!/\.glb$/i.test(url)) {
     return fileBuffer;
   }
   const missingPreviewTextures = [];
@@ -452,73 +439,64 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
       .map((textureIndex) => gltf.textures?.[textureIndex]?.source)
       .filter(Number.isInteger)
   );
-  const binParts = [binChunk.data];
-  let binLength = binChunk.data.byteLength;
-  let hydrated = false;
-
-  for (const [imageIndex, image] of images.entries()) {
+  // A zone is loaded from a blob URL, so a relative "rock.png" cannot be
+  // resolved by the browser. Embed external cache images in the GLB once,
+  // even when hundreds of prop materials refer to the same texture.
+  const isZone = /\/eq\/zones\//i.test(url);
+  const placeholders = isZone && window.__spireSagePlaceholderZoneTextures;
+  const groups = new Map();
+  for (const [index, image] of images.entries()) {
+    if (image.bufferView !== undefined) continue;
     const variant = image.extras?.spireEqgTextures?.[skin];
-    if (variant && image.bufferView === undefined) {
+    if (variant) {
       image.name = variant;
       image.extras.name = variant;
       delete image.uri;
     }
-    if (image.uri || image.bufferView !== undefined) {
-      continue;
-    }
-
-    const textureName = image.name ?? image.extras?.name;
-    if (!textureName) {
-      // Older EQG exports retained unreferenced image records for numeric
-      // material properties. They are not renderable texture slots.
-      continue;
-    }
-    const resolvedTexture = await getTextureFileData(textureName, {
+    if (image.uri && (!isZone || /^(?:[a-z]+:|\/\/)/i.test(image.uri))) continue;
+    const name = image.uri || image.name || image.extras?.name;
+    const key = textureBaseName(name).toLowerCase().replace(/\.\w+$/, '');
+    // Older EQG exports retained unnamed records for numeric properties.
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, { name, images: [], used: false });
+    const group = groups.get(key);
+    group.images.push(image);
+    group.used ||= usedImageIndices.has(index);
+  }
+  const binParts = [binChunk.data];
+  let binLength = binChunk.data.byteLength;
+  for (const { name, images, used } of groups.values()) {
+    const texture = placeholders ? null : await getTextureFileData(name, {
       allowCharacterFallbacks: /\/eq\/models\//i.test(url),
     });
-    let textureData = resolvedTexture?.data;
-    let fileName = resolvedTexture?.fileName;
-    let usedPreviewFallback = false;
-    if (!textureData && isIgnorableMissingTexture(textureName)) {
-      textureData = fallbackPngData;
-      fileName = `${textureName}.png`;
-    }
-    if (!textureData && window.__spireSagePreview) {
-      textureData = fallbackPngData;
-      fileName = `${textureName ?? 'missing-texture'}.png`;
-      usedPreviewFallback = true;
-    }
-    if (!textureData) {
-      continue;
-    }
-    if (usedPreviewFallback && usedImageIndices.has(imageIndex)) {
-      missingPreviewTextures.push(textureName ?? 'missing-texture');
+    if (!texture && !isIgnorableMissingTexture(name)) {
+      if (!isZone && !window.__spireSagePreview) continue;
+      if (used && !placeholders) missingPreviewTextures.push(name);
     }
 
-    const mimeType = getTextureMimeType(fileName ?? `${textureName}.png`);
-    const textureBytes = toUint8Array(textureData);
+    const mimeType = texture ? getTextureMimeType(texture.fileName) : 'image/png';
+    const textureBytes = texture ? toUint8Array(texture.data) : fallbackPngData;
     const padLength = (4 - (binLength % 4)) % 4;
     if (padLength) {
       binParts.push(new Uint8Array(padLength));
       binLength += padLength;
     }
-
-    const byteOffset = binLength;
-    binParts.push(textureBytes);
-    binLength += textureBytes.byteLength;
-    image.bufferView = gltf.bufferViews.length;
-    image.mimeType = mimeType;
-    delete image.uri;
+    for (const image of images) {
+      image.bufferView = gltf.bufferViews.length;
+      image.mimeType = mimeType;
+      delete image.uri;
+    }
     gltf.bufferViews.push({
       buffer    : 0,
       byteLength: textureBytes.byteLength,
-      byteOffset,
-      name      : `${textureName ?? 'texture'}_image`,
+      byteOffset: binLength,
+      name      : `${name}_image`,
     });
-    hydrated = true;
+    binParts.push(textureBytes);
+    binLength += textureBytes.byteLength;
   }
 
-  if (!hydrated) {
+  if (binParts.length === 1) {
     return fileBuffer;
   }
 
@@ -536,7 +514,6 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     binParts.push(new Uint8Array(finalPadLength));
     binLength += finalPadLength;
   }
-  binChunk.data = concatUint8Arrays(binParts, binLength);
   binChunk.length = binLength;
   gltf.buffers[0].byteLength = binLength;
 
@@ -564,123 +541,12 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
 
     outputView.setUint32(writeOffset, chunk.length, true);
     outputView.setUint32(writeOffset + 4, chunk.type, true);
-    output.set(chunk.data, writeOffset + 8);
-    writeOffset += 8 + chunk.length;
-  }
-
-  return output.buffer;
-};
-
-const normalizeMissingGlbImageUris = async (url, fileBuffer) => {
-  if (!url.endsWith('.glb')) {
-    return fileBuffer;
-  }
-
-  const source = toUint8Array(fileBuffer);
-  if (
-    source.byteLength < 20 ||
-    source[0] !== 0x67 ||
-    source[1] !== 0x6c ||
-    source[2] !== 0x54 ||
-    source[3] !== 0x46
-  ) {
-    return fileBuffer;
-  }
-
-  const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
-  const version = view.getUint32(4, true);
-  if (version !== 2) {
-    return fileBuffer;
-  }
-
-  const chunks = [];
-  let jsonChunk = null;
-  let offset = 12;
-  while (offset + 8 <= source.byteLength) {
-    const length = view.getUint32(offset, true);
-    const type = view.getUint32(offset + 4, true);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    if (dataEnd > source.byteLength) {
-      return fileBuffer;
+    // Write straight to the final GLB to avoid copying the entire zone twice.
+    let start = writeOffset + 8;
+    for (const part of chunk === binChunk ? binParts : [chunk.data]) {
+      output.set(part, start);
+      start += part.byteLength;
     }
-    const data = source.subarray(dataStart, dataEnd);
-    const chunk = { length, type, data };
-    chunks.push(chunk);
-    if (type === 0x4e4f534a) {
-      jsonChunk = chunk;
-    }
-    offset = dataEnd;
-  }
-
-  if (!jsonChunk) {
-    return fileBuffer;
-  }
-
-  const jsonText = new TextDecoder()
-    .decode(jsonChunk.data)
-    .replace(/\0+$/g, '')
-    .trimEnd();
-  const gltf = JSON.parse(jsonText);
-  const images = gltf.images ?? [];
-  let normalized = false;
-
-  // Leave the mesh references intact. ZoneController needs the loaded
-  // material metadata to separate effects and collision geometry from terrain.
-  const zoneTextures = new Map();
-  for (const image of images) {
-    if (image.uri || image.bufferView !== undefined) {
-      continue;
-    }
-
-    const textureName = textureBaseName(image.name ?? image.extras?.name)
-      .replace(/\.\w+$/, '')
-      .toLowerCase();
-    if (!textureName) {
-      continue;
-    }
-
-    if (!zoneTextures.has(textureName)) {
-      const resolved = await getTextureFileData(textureName, { allowCharacterFallbacks: false });
-      // Keep only the filename. Large EQG zones can reuse a texture on
-      // thousands of parts, and the loader owns the image data itself.
-      zoneTextures.set(textureName, resolved?.fileName);
-    }
-    const fileName = zoneTextures.get(textureName);
-    image.uri = fileName || fallbackPngDataUri;
-    image.mimeType = fileName ? getTextureMimeType(fileName) : 'image/png';
-    normalized = true;
-  }
-
-  if (!normalized) {
-    return fileBuffer;
-  }
-
-  const encoder = new TextEncoder();
-  const jsonBytes = encoder.encode(JSON.stringify(gltf));
-  const paddedJsonLength = Math.ceil(jsonBytes.byteLength / 4) * 4;
-  const totalLength = 12 + chunks.reduce((sum, chunk) => {
-    return sum + 8 + (chunk === jsonChunk ? paddedJsonLength : chunk.length);
-  }, 0);
-  const output = new Uint8Array(totalLength);
-  const outputView = new DataView(output.buffer);
-  output.set(source.subarray(0, 12), 0);
-  outputView.setUint32(8, totalLength, true);
-
-  let writeOffset = 12;
-  for (const chunk of chunks) {
-    if (chunk === jsonChunk) {
-      outputView.setUint32(writeOffset, paddedJsonLength, true);
-      outputView.setUint32(writeOffset + 4, chunk.type, true);
-      output.fill(0x20, writeOffset + 8, writeOffset + 8 + paddedJsonLength);
-      output.set(jsonBytes, writeOffset + 8);
-      writeOffset += 8 + paddedJsonLength;
-      continue;
-    }
-
-    outputView.setUint32(writeOffset, chunk.length, true);
-    outputView.setUint32(writeOffset + 4, chunk.type, true);
-    output.set(chunk.data, writeOffset + 8);
     writeOffset += 8 + chunk.length;
   }
 
@@ -853,21 +719,6 @@ const patchGltfImageLoader = (controller, loaderCandidate) => {
   return true;
 };
 
-const prepareGlbForLoad = async (url, folder, file, fileBuffer, skin, refreshModel) => {
-  if (!/\.glb$/i.test(file)) {
-    return fileBuffer;
-  }
-
-  if (folder === 'zones') {
-    return await normalizeMissingGlbImageUris(url, fileBuffer);
-  }
-
-  return await hydrateMissingGlbImages(url, fileBuffer, skin, refreshModel);
-};
-
-const shouldPrepareGlbFile = (_folder, file) =>
-  /\.glb$/i.test(file);
-
 class EQDatabase extends Database {
   async loadImage(url, image, ..._rest) {
     if (url.startsWith('http') || url.startsWith(assetUrl('static'))) {
@@ -924,9 +775,7 @@ class EQDatabase extends Database {
         return;
       }
       try {
-        if (shouldPrepareGlbFile(folder, file)) {
-          fileBuffer = await prepareGlbForLoad(url, folder, file, fileBuffer);
-        }
+        fileBuffer = await hydrateMissingGlbImages(url, fileBuffer);
         await yieldToBrowser();
         await sceneLoaded(fileBuffer);
       } catch (e) {
@@ -1151,7 +1000,7 @@ export class GameController {
       return null;
     }
 
-    return await prepareGlbForLoad(url, folder, file, fileBuffer, skin, refreshModel);
+    return await hydrateMissingGlbImages(url, fileBuffer, skin, refreshModel);
   }
 
   resize() {

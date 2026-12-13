@@ -770,6 +770,55 @@ test.describe('Sage preview UI', () => {
     }
   })
 
+  test('embeds cached zone images once and picks up external changes on reopen', async ({ page }) => {
+    test.skip(process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES === '1' || process.env.SAGE_PREVIEW_FULL_TEXTURES === '0',
+      'Placeholder mode bypasses cached zone textures')
+    await withArchiveFixture(page, [], async root => {
+      await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), 'fixture')
+      const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
+      const texture = path.join(root, 'eqsage', 'textures', 'wall.png')
+      await fs.promises.mkdir(path.dirname(zone), { recursive: true })
+      await fs.promises.mkdir(path.dirname(texture), { recursive: true })
+      await fs.promises.writeFile(texture, 'disk pixels')
+      const json = JSON.stringify({
+        asset: { version: '2.0' },
+        images: [{ name: 'Wall' }, { name: 'wall.png' }, { extras: { name: 'WALL' } }, { uri: 'wall.png' }],
+      })
+      const size = Math.ceil(json.length / 4) * 4
+      const glb = Buffer.alloc(20 + size, 32)
+      for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
+      glb.write(json, 20)
+      await fs.promises.writeFile(zone, glb)
+      const reopen = async () => {
+        await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root) + '&sageModelReview=1')
+        await page.waitForFunction(() => (window as any).gameController?.rootFileSystemHandle)
+      }
+      const pixels = () => page.evaluate(async () => {
+        const bytes = await (window as any).gameController.loadEQGltfFile('zones', 'test.glb')
+        const length = new DataView(bytes).getUint32(12, true)
+        const json = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, length)))
+        const view = json.bufferViews?.[0]
+        return {
+          count: json.bufferViews?.length,
+          shared: json.images.every((i: any) => i.bufferView === 0 && !i.uri && i.mimeType === 'image/png'),
+          data: view && Array.from(new Uint8Array(bytes, 28 + length + view.byteOffset, view.byteLength)),
+        }
+      })
+      const file = texture.replace(/\\/g, '/')
+      await reopen()
+      expect(await pixels()).toEqual({ count: 1, shared: true, data: [...Buffer.from('disk pixels')] })
+      await page.evaluate(file => (window as any).electronFS.writeFile(file, 'new pixels'), file)
+      await reopen()
+      expect(await pixels()).toEqual({ count: 1, shared: true, data: [...Buffer.from('new pixels')] })
+      await page.evaluate(file => (window as any).electronFS.deleteFile(file), file)
+      await reopen()
+      const missing = await pixels()
+      expect(missing).toMatchObject({ count: 1, shared: true })
+      expect(missing.data?.slice(0, 4)).toEqual([137, 80, 78, 71])
+      expect(await fs.promises.readFile(texture, 'utf8')).toBe('disk pixels')
+    })
+  })
+
   test('sends exact binary model slices and animation text through the file bridge', async ({ page }) => {
     await withArchiveFixture(page, [], async root => {
       await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), new Uint8Array([1, 2, 3]))
@@ -4509,6 +4558,71 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('opens a populated cold zone without bulk importing unrelated global characters', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, [
+      'befallen.s3d', 'befallen_obj.s3d', 'befallen_chr.s3d', 'global_obj.s3d', 'global_chr.s3d',
+      'globalerf_chr.s3d', 'globaldam_chr.s3d', 'globaldwf_chr.s3d', 'globalgnm_chr.s3d',
+    ], async root => {
+      const reads: string[] = []
+      page.on('request', request => {
+        const file = new URL(request.url()).searchParams.get('path')?.split('/').pop()
+        if (request.method() === 'GET' && file?.endsWith('.s3d')) reads.push(file)
+      })
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      expect(reads).not.toContain('globalgnm_chr.s3d')
+      expect(await previewCacheFile(page, root, 'data', 'global.json')).toBeNull()
+      expect(await page.evaluate(() => (window as any).__spireSageSpawnStats)).toMatchObject({
+        requested: 3, loaded: 3, fallbackCount: 0, missingAssetCount: 0, unresolvedModelCount: 0,
+      })
+      for (const code of ['erf', 'dam', 'dwf']) {
+        expect(reads).toContain('global' + code + '_chr.s3d')
+        expect(await previewCacheFile(page, root, 'models', code + '.glb')).toBeTruthy()
+      }
+    })
+  })
+
+  test('selects the requested Iksar rig before cached namesakes or the other gender', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, [
+      'kaesora.s3d', 'kaesora_obj.s3d', 'kaesora_chr.s3d', 'global_chr.s3d',
+      'globalikm_chr.s3d', 'globalikf_chr.s3d', 'globaldwf_chr.s3d', 'globalhum_chr.s3d',
+    ], async root => {
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('kaesora')
+      await page.getByRole('option', { name: / - kaesora$/ }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      // This client has no Befallen assets. The preview must use a local door.
+      expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
+        pass: true, requested: 1, sceneDoorCount: 1, missingModels: [],
+      })
+      // The zone archive has already supplied ICN, a different race named Iksar.
+      expect(await previewCacheFile(page, root, 'models', 'icn.glb')).toBeTruthy()
+      const parts = () => page.evaluate(() => {
+        const scene = (window as any).gameController.ZoneController.scene
+        const root = scene.meshes.find((m: any) => m.name === 'Sage Validation Iksar kaesora')
+        return root?.getChildMeshes().map((m: any) => m.name) ?? []
+      })
+      expect(await parts()).toContainEqual(expect.stringMatching(/^IKM/i))
+      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await page.getByRole('row').filter({ hasText: 'Sage Validation Iksar' })
+        .getByRole('button', { name: 'Edit', exact: true }).click()
+      await page.getByRole('button', { name: 'Edit NPC', exact: true }).click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('combobox').click()
+      await page.getByRole('option', { name: 'Female', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect.poll(parts, { timeout: 30000 }).toContainEqual(expect.stringMatching(/^IKF/i))
+      expect(await page.evaluate(() => (window as any).gameController.SpawnController
+        .resolveAvailableSpawnModel({ race: 139, gender: 2 }))).toBe('icn')
+    })
+  })
+
   test('opens a cold zone with shared scenery and converts global characters only on demand', async ({ page }) => {
     test.setTimeout(180000)
     await withArchiveFixture(page, ['tox.s3d', 'global_obj.s3d', 'globalhum_chr.s3d'], async root => {
@@ -6070,7 +6184,7 @@ test.describe('Sage preview UI', () => {
     expect(dungeon.distance).toBeGreaterThan(6)
     expect(dungeon.distance).toBeLessThanOrEqual(12.1)
 
-    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
+    await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
     await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
     await page.getByRole('option', { name: / - erudsxing$/ }).click()
     await page.getByRole('button', { name: 'Enter Zone Editor' }).click()

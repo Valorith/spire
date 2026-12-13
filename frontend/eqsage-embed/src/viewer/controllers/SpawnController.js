@@ -20,7 +20,6 @@ import { GlobalStore } from '../../state';
 import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
 import {
   GLOBAL_VERSION,
-  PREVIEW_CHARACTER_CACHE_VERSION,
   characterModelSources,
   processCharacterModelArchive,
   processGlobal,
@@ -2262,16 +2261,32 @@ class SpawnController extends GameControllerChild {
       (window.__spireSagePreview ? null : 'hum');
   }
 
+  async hasSpawnAsset(modelName) {
+    const cached = await Promise.all([
+      getEQFileExists('models', `${modelName}.glb`),
+      getEQFileExists('objects', `${modelName}.glb`),
+    ]);
+    if (cached.some(Boolean)) return true;
+    if (!window.__spireSagePreview) return false;
+
+    // A zone can supply a namesake (e.g. ICN in Kaesora) while the
+    // requested gender and race (IKM) still live in a client archive.
+    const generated = await processCharacterModelArchive(
+      modelName, this.gc.settings, this.gc.rootFileSystemHandle, null, [],
+      { stopAfterFirstSuccessfulSource: true }
+    );
+    return generated && getEQFileExists('models', `${modelName}.glb`);
+  }
+
   async resolveAvailableSpawnModel(npcType) {
     const candidates = this.getSpawnModelCandidates(npcType);
+    // With no competing rig, the normal asset loader handles conversion.
+    if (candidates.length === 1) return candidates[0];
     for (const modelName of candidates) {
       if (window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[modelName]) {
         return modelName;
       }
-      this.modelAvailabilityPromises[modelName] ??= Promise.all([
-        getEQFileExists('models', `${modelName}.glb`),
-        getEQFileExists('objects', `${modelName}.glb`),
-      ]).then((availability) => availability.some(Boolean));
+      this.modelAvailabilityPromises[modelName] ??= this.hasSpawnAsset(modelName);
       if (await this.modelAvailabilityPromises[modelName]) {
         return modelName;
       }
@@ -3275,16 +3290,10 @@ class SpawnController extends GameControllerChild {
     };
     showProgress();
 
-    const existingMetadata = await getEQFile('data', 'global.json', 'json');
-
-    const previewGlobalCacheReady =
-      !window.__spireSagePreview ||
-      (
-        existingMetadata?.spireCharacterModels === true &&
-        existingMetadata?.spireCharacterTextures === true &&
-        existingMetadata?.spireCharacterCacheVersion === PREVIEW_CHARACTER_CACHE_VERSION
-      );
-    if (existingMetadata?.version !== GLOBAL_VERSION || !previewGlobalCacheReady) {
+    // Spire resolves each requested spawn from its own archive. Requiring
+    // the bulk import marker here would undo the zone's deferred loading.
+    const preview = Boolean(window.__spireSagePreview);
+    if (!preview && (await getEQFile('data', 'global.json', 'json'))?.version !== GLOBAL_VERSION) {
       await processGlobal(
         this.gc.settings,
         this.gc.rootFileSystemHandle,
@@ -3299,7 +3308,6 @@ class SpawnController extends GameControllerChild {
 
     if (loadToken !== this.spawnLoadToken) return;
     showProgress();
-    const preview = Boolean(window.__spireSagePreview);
     const options = {
       zoneCrowd     : preview && !skipDispose,
       deferAnimation: preview,

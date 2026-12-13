@@ -921,9 +921,7 @@ test.describe('Sage preview API', () => {
     })
   })
 
-  test('hydrates GLB textures from the preview cache after replacement and deletion', async ({ request }) => {
-    test.skip(process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES === '1' || process.env.SAGE_PREVIEW_FULL_TEXTURES === '0',
-      'Placeholder mode disables embedding cached GLB textures')
+  test('serves original zone GLB bytes independently of texture cache edits', async ({ request }) => {
     await withClientCache(async (root, url) => {
       const texture = path.join(root, 'eqsage', 'textures', 'wall.png')
       const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
@@ -938,25 +936,12 @@ test.describe('Sage preview API', () => {
       for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
       glb.write(json, 20)
       expect((await request.post(url('write-file', zone), { data: glb })).ok()).toBe(true)
-      const embedded = async () => {
-        const bytes = await (await request.get(url('read-file', zone))).body()
-        const end = 20 + bytes.readUInt32LE(12)
-        const doc = JSON.parse(bytes.toString('utf8', 20, end))
-        if (doc.images[0].bufferView === undefined) {
-          expect(doc.images.every((image: any) => image.bufferView === undefined)).toBe(true)
-          return null
-        }
-        expect(doc.bufferViews).toHaveLength(1)
-        expect(doc.images.every((image: any) => image.bufferView === 0 && image.mimeType === 'image/png')).toBe(true)
-        const view = doc.bufferViews[doc.images[0].bufferView]
-        const start = end + 8 + view.byteOffset
-        return bytes.toString('utf8', start, start + view.byteLength)
-      }
-      expect(await embedded()).toBe('disk pixels')
+      const read = async () => (await request.get(url('read-file', zone))).body()
+      expect(await read()).toEqual(glb)
       expect((await request.post(url('write-file', texture), { data: 'new pixels' })).ok()).toBe(true)
-      expect(await embedded()).toBe('new pixels')
+      expect(await read()).toEqual(glb)
       expect((await request.delete(url('delete-file', texture))).ok()).toBe(true)
-      expect(await embedded()).toBeNull()
+      expect(await read()).toEqual(glb)
       expect(await fs.promises.readFile(texture, 'utf8')).toBe('disk pixels')
     })
   })

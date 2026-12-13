@@ -116,212 +116,9 @@ const coercePreviewValue = (value) => {
 const normalizeLookupKey = (value = '') =>
   `${value}`.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
-const fallbackPngBuffer = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00,
-  0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-  0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
-  0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63,
-  0x68, 0x68, 0x68, 0x00, 0x00, 0x03, 0x04, 0x01, 0x81, 0x4b, 0xd3,
-  0xd2, 0x10, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-  0x42, 0x60, 0x82,
-]);
-
 const usePreviewPlaceholderTextures =
   process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES === '1' ||
   process.env.SAGE_PREVIEW_FULL_TEXTURES === '0';
-
-const getTextureMimeType = (name = '') =>
-  /\.(jpe?g)$/i.test(name) ? 'image/jpeg' : 'image/png';
-
-const isIgnorableMissingTexture = (name) => /^m000\d+$/i.test(`${name ?? ''}`);
-
-const textureBaseName = (value) =>
-  `${value ?? ''}`
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean)
-    .at(-1) || '';
-
-const getTextureCandidates = (rawName) => {
-  const base = textureBaseName(rawName).toLowerCase().replace(/\.\w+$/, '');
-  if (!base) {
-    return [];
-  }
-
-  return [
-    base,
-    base.replace(/-/g, '_'),
-    base.replace(/_/g, '-'),
-    base.replace(/[^a-z0-9]/g, ''),
-  ].filter((candidate, index, candidates) => candidate && candidates.indexOf(candidate) === index);
-};
-
-const readPreviewTexture = async (root, rawName, cache) => {
-  const textureRoot = path.join(root, 'eqsage', 'textures');
-  for (const candidate of getTextureCandidates(rawName)) {
-    for (const extension of ['png', 'jpg', 'jpeg']) {
-      const fileName = `${candidate}.${extension}`;
-      const filePath = path.join(textureRoot, fileName);
-      const cached = cache?.read(filePath);
-      if (cached !== undefined) {
-        if (Buffer.isBuffer(cached)) return { data: cached, fileName };
-        continue;
-      }
-      const data = await fs.promises.readFile(filePath).catch((error) => {
-        if (error.code === 'ENOENT') {
-          return null;
-        }
-        throw error;
-      });
-      if (data) {
-        return { data, fileName };
-      }
-    }
-  }
-
-  if (isIgnorableMissingTexture(rawName)) {
-    return { data: fallbackPngBuffer, fileName: `${rawName}.png` };
-  }
-
-  return null;
-};
-
-const hydratePreviewGlbImages = async (root, data, cache) => {
-  if (
-    data.length < 20 ||
-    data[0] !== 0x67 ||
-    data[1] !== 0x6c ||
-    data[2] !== 0x54 ||
-    data[3] !== 0x46 ||
-    data.readUInt32LE(4) !== 2
-  ) {
-    return data;
-  }
-
-  const chunks = [];
-  let jsonChunk = null;
-  let offset = 12;
-  while (offset + 8 <= data.length) {
-    const length = data.readUInt32LE(offset);
-    const type = data.readUInt32LE(offset + 4);
-    const start = offset + 8;
-    const end = start + length;
-    if (end > data.length) {
-      return data;
-    }
-    const chunk = { type, data: data.subarray(start, end) };
-    chunks.push(chunk);
-    if (type === 0x4e4f534a) {
-      jsonChunk = chunk;
-    }
-    offset = end;
-  }
-
-  if (!jsonChunk) {
-    return data;
-  }
-
-  const gltf = JSON.parse(jsonChunk.data.toString('utf8').replace(/\0+$/g, '').trimEnd());
-  let binChunk = chunks.find((chunk) => chunk.type === 0x004e4942);
-  if (!binChunk) {
-    binChunk = { type: 0x004e4942, data: Buffer.alloc(0) };
-    chunks.push(binChunk);
-  }
-
-  gltf.buffers = gltf.buffers?.length ? gltf.buffers : [{ byteLength: 0 }];
-  gltf.bufferViews = gltf.bufferViews ?? [];
-  const binParts = [binChunk.data];
-  // Older zone caches can reference one image thousands of times across
-  // prop materials. Store its bytes once per response, even on a cache miss.
-  const imageViews = new Map();
-  let binLength = binChunk.data.length;
-  let hydrated = false;
-
-  for (const image of gltf.images ?? []) {
-    if (image.uri || image.bufferView !== undefined) {
-      continue;
-    }
-
-    const textureName = image.name ?? image.extras?.name;
-    const key = textureBaseName(textureName).toLowerCase().replace(/\.\w+$/, '');
-    if (imageViews.has(key)) {
-      const view = imageViews.get(key);
-      if (view) Object.assign(image, view);
-      continue;
-    }
-    const texture = usePreviewPlaceholderTextures
-      ? { data: fallbackPngBuffer, fileName: `${textureName ?? 'texture'}.png` }
-      : await readPreviewTexture(root, textureName, cache);
-    if (!texture) {
-      imageViews.set(key, null);
-      continue;
-    }
-
-    const mimeType = getTextureMimeType(texture.fileName);
-    const padLength = (4 - (binLength % 4)) % 4;
-    if (padLength) {
-      binParts.push(Buffer.alloc(padLength));
-      binLength += padLength;
-    }
-
-    const byteOffset = binLength;
-    binParts.push(texture.data);
-    binLength += texture.data.length;
-
-    const view = { bufferView: gltf.bufferViews.length, mimeType };
-    imageViews.set(key, view);
-    Object.assign(image, view);
-    delete image.uri;
-    gltf.bufferViews.push({
-      buffer    : 0,
-      byteLength: texture.data.length,
-      byteOffset,
-      name      : `${textureName ?? 'texture'}_image`,
-    });
-    hydrated = true;
-  }
-
-  if (!hydrated) {
-    return data;
-  }
-
-  const finalPadLength = (4 - (binLength % 4)) % 4;
-  if (finalPadLength) {
-    binParts.push(Buffer.alloc(finalPadLength));
-    binLength += finalPadLength;
-  }
-  binChunk.data = Buffer.concat(binParts, binLength);
-  gltf.buffers[0].byteLength = binLength;
-
-  const jsonData = Buffer.from(JSON.stringify(gltf), 'utf8');
-  const paddedJsonLength = Math.ceil(jsonData.length / 4) * 4;
-  const totalLength = 12 + chunks.reduce(
-    (sum, chunk) => sum + 8 + (chunk === jsonChunk ? paddedJsonLength : chunk.data.length),
-    0
-  );
-  const output = Buffer.alloc(totalLength);
-  data.copy(output, 0, 0, 12);
-  output.writeUInt32LE(totalLength, 8);
-
-  let writeOffset = 12;
-  for (const chunk of chunks) {
-    if (chunk === jsonChunk) {
-      output.writeUInt32LE(paddedJsonLength, writeOffset);
-      output.writeUInt32LE(chunk.type, writeOffset + 4);
-      output.fill(0x20, writeOffset + 8, writeOffset + 8 + paddedJsonLength);
-      jsonData.copy(output, writeOffset + 8);
-      writeOffset += 8 + paddedJsonLength;
-      continue;
-    }
-
-    output.writeUInt32LE(chunk.data.length, writeOffset);
-    output.writeUInt32LE(chunk.type, writeOffset + 4);
-    chunk.data.copy(output, writeOffset + 8);
-    writeOffset += 8 + chunk.data.length;
-  }
-
-  return output;
-};
 
 const getEntityFieldName = (entity, field) => {
   if (Object.prototype.hasOwnProperty.call(entity, field)) {
@@ -1196,14 +993,8 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
         return;
       }
 
-      let data = cached ?? await fs.promises.readFile(target);
-      const relativeTarget = path.relative(path.resolve(root), target);
-      if (
-        /\.glb$/i.test(target) &&
-        /(^|[\\/])eqsage[\\/]zones[\\/]/i.test(relativeTarget)
-      ) {
-        data = await hydratePreviewGlbImages(path.resolve(root), data, cache);
-      }
+      // Match the Go bridge. The viewer resolves the GLB's external images.
+      const data = cached ?? await fs.promises.readFile(target);
       res.writeHead(200, {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
         'Content-Length': data.length,
@@ -1427,7 +1218,10 @@ const serveSpa = (res, reqUrl, distRoot, indexPath) => {
     return;
   }
 
-  serveIndex(res, indexPath, buildPreviewFsBootstrap(reqUrl));
+  const placeholders = usePreviewPlaceholderTextures
+    ? '<script>window.__spireSagePlaceholderZoneTextures = true</script>'
+    : '';
+  serveIndex(res, indexPath, placeholders + buildPreviewFsBootstrap(reqUrl));
 };
 
 const appEnvPayload = {
@@ -1569,13 +1363,15 @@ const buildSeedState = (zoneData) => {
     },
   ];
 
-  const validationSeedZoneNames = [
-    'blackburrow',
-    'befallen',
-    'fieldofbone',
-    'kaesora',
-    'iceclad',
-    'greatdivide',
+  // Use doors supplied by the zone or the shared scenery archive. A
+  // fresh client may never have opened Befallen to generate DOOR1.
+  const validationZones = [
+    { zoneName: 'blackburrow', door: 'BBDOOR2' },
+    { zoneName: 'befallen', door: 'DOOR1' },
+    { zoneName: 'fieldofbone', door: 'POKTELE500' },
+    { zoneName: 'kaesora', door: 'KSDOOR101' },
+    { zoneName: 'iceclad', door: 'FRZSHDENT200', size: 30 },
+    { zoneName: 'greatdivide', door: 'CRATEG' },
   ];
   const validationNpcSeeds = [
     { race: 2, gender: 0, label: 'Barbarian' },
@@ -1607,7 +1403,7 @@ const buildSeedState = (zoneData) => {
     return validAnchor ? anchor : fallback;
   };
   const seededZoneKeys = new Set([tutorialZone.short_name]);
-  validationSeedZoneNames.forEach((zoneName, index) => {
+  validationZones.forEach(({ zoneName, door, size = 100 }, index) => {
     const zone = zoneData.find((entry) => entry.short_name === zoneName);
     if (!zone || seededZoneKeys.has(zone.short_name)) {
       return;
@@ -1704,12 +1500,12 @@ const buildSeedState = (zoneData) => {
       id      : doorId,
       doorid  : 1,
       heading : 45 * index,
-      name    : 'DOOR1',
+      name    : door,
       opentype: 31,
       pos_x   : anchor.x + 4,
       pos_y   : anchor.y + 4,
       pos_z   : anchor.z,
-      size    : 100,
+      size,
       version : zoneVersion,
       zone    : zone.short_name,
     });
