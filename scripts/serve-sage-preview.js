@@ -1102,7 +1102,6 @@ const createFixtureCache = (root) => {
     }
   };
   return {
-    matches: (candidate) => candidate && path.relative(base, candidate) === '',
     mkdir: (target) => set(target, directory),
     read(target) {
       const name = key(target);
@@ -1132,10 +1131,6 @@ const createFixtureCache = (root) => {
       }
       set(target, null);
     },
-    clear() {
-      files.clear();
-      removedDirs.clear();
-    },
   };
 };
 
@@ -1143,7 +1138,15 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
   const operation = reqPath.replace('/__sage-preview-fs/', '');
   const root = reqUrl.searchParams.get('root');
   const requestedPath = reqUrl.searchParams.get('path') || root || '';
-  const cache = fixture?.matches(root) ? fixture : null;
+  // An isolated preview can switch clients or reopen a saved directory.
+  // Keep a separate overlay for each root on both filesystem bridges.
+  let cache;
+  if (fixture && root) {
+    const dir = path.resolve(root);
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+    if (!fixture.has(key)) fixture.set(key, createFixtureCache(dir));
+    cache = fixture.get(key);
+  }
 
   try {
     if (operation === 'readdir' && req.method === 'GET') {
@@ -2553,7 +2556,7 @@ const createPreviewServer = ({
   state = createPreviewState(),
   isolatedCacheRoot = null,
 } = {}) => {
-  const fixture = isolatedCacheRoot ? createFixtureCache(isolatedCacheRoot) : null;
+  const fixture = isolatedCacheRoot ? new Map() : null;
   const apiHandler = createApiHandler(state, databaseBridge, fixture);
   const sockets = new Set();
 

@@ -837,6 +837,37 @@ test.describe('Sage preview API', () => {
     }
   }
 
+  test('keeps cache writes isolated when the selected client changes during a preview', async ({ request }) => {
+    await withClientCache(async (root, url) => {
+      const second = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-second-'))
+      try {
+        const file = (dir: string) => path.join(dir, 'eqsage', 'data', 'version.json')
+        const endpoint = (dir: string, op: string, bridge?: string) => {
+          const uri = new URL(url(op, file(dir), bridge))
+          uri.searchParams.set('root', dir)
+          return uri.href
+        }
+        for (const [dir, value] of [[root, 'first'], [second, 'second']]) {
+          await fs.promises.writeFile(path.join(dir, 'eqgame.exe'), '')
+          await fs.promises.writeFile(path.join(dir, 'tutorial.s3d'), 'archive')
+          await fs.promises.mkdir(path.dirname(file(dir)), { recursive: true })
+          await fs.promises.writeFile(file(dir), 'disk')
+          expect((await request.post(endpoint(dir, 'write-file'), { data: value })).ok()).toBe(true)
+        }
+        for (const [dir, value] of [[root, 'first'], [second, 'second']]) {
+          const read = await request.get(endpoint(dir, 'read-file', '/__sage-preview-fs/'))
+          expect(await read.text()).toBe(value)
+          expect(await fs.promises.readFile(file(dir), 'utf8')).toBe('disk')
+          expect((await request.delete(endpoint(dir, 'delete-file'))).ok()).toBe(true)
+          expect((await request.get(endpoint(dir, 'read-file'))).headers()['x-sage-preview-missing']).toBeTruthy()
+          expect(await fs.promises.readFile(file(dir), 'utf8')).toBe('disk')
+        }
+      } finally {
+        await fs.promises.rm(second, { recursive: true, force: true })
+      }
+    })
+  })
+
   test('isolates local client cache updates per preview without touching the underlying files', async ({ request }) => {
     await withClientCache(async (root, url) => {
       const cache = path.join(root, 'eqsage', 'data')

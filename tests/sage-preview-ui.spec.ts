@@ -419,6 +419,13 @@ async function visibleTerrain(page: Page) {
   })
 }
 
+async function previewCacheFile(page: Page, root: string, ...parts: string[]) {
+  const params = new URLSearchParams({ root, path: path.join(root, 'eqsage', ...parts) })
+  const response = await page.request.get(`${previewBaseUrl}/api/v1/app/sage-fs/read-file?${params}`)
+  expect(response.ok()).toBe(true)
+  return response.headers()['x-sage-preview-missing'] ? null : response.body()
+}
+
 function inspectZoneGlb(bytes: Buffer) {
   expect(bytes.subarray(0, 4).toString()).toBe('glTF')
   expect(bytes.readUInt32LE(4)).toBe(2)
@@ -1520,9 +1527,9 @@ test.describe('Sage preview UI', () => {
         expect(skin.invalid).toBe(0)
       }
       for (const name of ['g00', 'g04', 'launch', 'ship']) {
-        expect(fs.existsSync(path.join(root, 'eqsage', 'models', name + '.glb')), name).toBe(false)
+        expect(await previewCacheFile(page, root, 'models', name + '.glb'), name).toBeNull()
       }
-      expect(fs.existsSync(path.join(root, 'eqsage', 'zones', 'mansion.glb'))).toBe(false)
+      expect(await previewCacheFile(page, root, 'zones', 'mansion.glb')).toBeNull()
     })
   })
 
