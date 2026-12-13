@@ -144,7 +144,7 @@ class CameraController extends GameControllerChild {
   }
 
   fitSelection(selection) {
-    const { target, heading, height, panelWidth, subject, placementSpan, label, labelY, span = 0 } = selection;
+    const { target, height, panelWidth, subject, placementSpan, label, labelY, span = 0 } = selection;
     let { distance } = selection;
     let rise = Math.max(1.6, height * 0.35);
     const below = this.panelBelowCanvas;
@@ -165,6 +165,39 @@ class CameraController extends GameControllerChild {
       minReach = Math.min(0.72, Math.max(6, height * 1.42, span * 0.63) / distance);
     }
     const labelZoom = (range) => nameplateZoom(label, 2 * range * tangent / this.canvas.clientHeight, width);
+    const position = this.findSelectionView(selection, { distance, rise, minReach, labelZoom });
+    if (!position) return;
+    this.aimAt(position, target, panelWidth);
+    const zoom = labelZoom(Vector3.Distance(position, target));
+    focusNameplate(label, zoom);
+    const header = below ? 0 : parseFloat(getComputedStyle(this.canvas).getPropertyValue('--spire-header-height')) || 0;
+    const topLimit = Math.atan(tangent * (1 - 2 * (header + 5) / this.canvas.clientHeight));
+    if (label) {
+      // On short screens the enlarged name can cross the canvas edge or
+      // end up behind the toolbar. Reserve just enough room above it.
+      const top = labelY + (zoom - 0.5) * label.metadata.planeHeight * Math.abs(label.parent.scaling.y);
+      const range = Math.hypot(position.x - target.x, position.z - target.z);
+      const elevation = Math.atan2(top - position.y, range);
+      this.camera.rotation.x = Math.min(this.camera.rotation.x, topLimit - elevation);
+    } else if (header && placementSpan && subject?.getTotalVertices?.()) {
+      // A level view down a corridor can put the upper corners behind the
+      // header. Tilt up only as far as the space below the model allows.
+      this.camera.getViewMatrix(true);
+      const projection = this.camera.getTransformationMatrix();
+      const angles = subject.getBoundingInfo().boundingBox.vectorsWorld.map(point =>
+        Math.atan(Vector3.TransformCoordinates(point, projection).y * tangent)
+      );
+      const overflow = Math.max(...angles) - topLimit;
+      const room = Math.min(...angles) + this.camera.fov / 2;
+      this.camera.rotation.x -= Math.max(0, Math.min(overflow, room));
+    }
+    this.selectionView = {
+      selection, position: this.camera.position.clone(), rotation: this.camera.rotation.clone(),
+    };
+  }
+
+  findSelectionView(selection, { distance, rise, minReach, labelZoom }) {
+    const { target, heading, height, subject, placementSpan, label, labelY, span = 0 } = selection;
     const labelHalfWidth = label ? label.metadata.textWidth * Math.abs(label.parent.scaling.y) / 2 : 0;
     // Start at the requested heading, then try nearby angles before
     // resorting to the opposite side of the selection in tight rooms.
@@ -222,6 +255,10 @@ class CameraController extends GameControllerChild {
     let position;
     const angles = [0, 45, -45, 90, -90, 135, -135, 180, 30, -30, 60, -60, 120, -120, 150, -150];
     if (subject) angles.splice(1, 0, 15, -15);
+    if (placementSpan && subject?.getTotalVertices?.()) {
+      const view = this.findPlacementView(selection, { distance, rise, angles, surfaces, crowded });
+      if (view) return view;
+    }
     for (const step of angles) {
       const yaw = heading + step * Math.PI / 180;
       const eye = target.add(new Vector3(
@@ -265,23 +302,65 @@ class CameraController extends GameControllerChild {
         if (best === 1 || (subject && !step && !obstructed && !hidden && room >= minReach)) break;
       }
     }
-    if (!position) return;
-    this.aimAt(position, target, panelWidth);
-    const zoom = labelZoom(Vector3.Distance(position, target));
-    focusNameplate(label, zoom);
-    if (label) {
-      // On short screens the enlarged name can cross the canvas edge or
-      // end up behind the toolbar. Reserve just enough room above it.
-      const header = below ? 0 : parseFloat(getComputedStyle(this.canvas).getPropertyValue('--spire-header-height')) || 0;
-      const top = labelY + (zoom - 0.5) * label.metadata.planeHeight * Math.abs(label.parent.scaling.y);
-      const range = Math.hypot(position.x - target.x, position.z - target.z);
-      const elevation = Math.atan2(top - position.y, range);
-      this.camera.rotation.x = Math.min(this.camera.rotation.x,
-        Math.atan(tangent * (1 - 2 * (header + 5) / this.canvas.clientHeight)) - elevation);
-    }
-    this.selectionView = {
-      selection, position: this.camera.position.clone(), rotation: this.camera.rotation.clone(),
+    return position;
+  }
+
+  // Many EQ "doors" are scenery. Their pivots can be buried in a wall,
+  // terrain or water. Look for a full-size view of the actual surface
+  // before moving closer to fit inside a room.
+  findPlacementView(selection, { distance, rise, angles, surfaces, crowded }) {
+    const { subject, target, placementSpan: size, heading, height } = selection;
+    // Use the horizontal span for side samples. A tall lever or book can
+    // be much narrower than it is high, even from its broadest side.
+    const { extendSizeWorld } = subject.getBoundingInfo().boundingBox;
+    const width = 2 * Math.max(extendSizeWorld.x, extendSizeWorld.z);
+    const obstacles = surfaces.concat(
+      [...this.ZoneController.effectMeshes].filter(mesh => mesh.isVisible && mesh.isEnabled())
+    );
+    const ray = this.camera.getForwardRay();
+    const sample = (eye, side, dx, dy) => {
+      ray.origin.copyFrom(eye);
+      target.add(side.scale(width * dx)).subtractToRef(eye, ray.direction);
+      ray.direction.y += height * dy;
+      const range = ray.direction.length();
+      ray.length = range + size;
+      ray.direction.normalize();
+      const face = ray.intersectsMesh(subject);
+      ray.length = face.hit ? face.distance : range;
+      const [wall] = this.ZoneController.surfaceIntersections(ray, obstacles);
+      if (wall?.hit && wall.distance + 0.03 < ray.length) return 0;
+      // Allow openings in the model, but prefer a view of its broad side.
+      return face.hit ? 1 : 0.75;
     };
+
+    let best = 0;
+    let position;
+    // Look over nearby rocks or along a passage when the usual angle is
+    // blocked. A level approach can stay underwater for a submerged model.
+    for (const lift of [Math.max(rise, size * 0.48), size * 1.55, 0]) {
+      for (const step of angles) {
+        const yaw = heading + step * Math.PI / 180;
+        const eye = target.add(new Vector3(
+          Math.sin(yaw) * distance, lift, Math.cos(yaw) * distance
+        ));
+        const side = new Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+        const center = sample(eye, side, 0, 0);
+        // The center carries half the score. Skip the remaining raycasts
+        // when even a perfect result cannot improve on the current view.
+        if (!center || (center + 1) / 2 <= best) continue;
+        const partial = 4 * center + sample(eye, side, -0.22, 0) + sample(eye, side, 0.22, 0);
+        if ((partial + 2) / 8 <= best) continue;
+        const score = (partial + sample(eye, side, 0, 0.25) + sample(eye, side, 0, -0.25)) /
+          8 * (crowded(eye) ? 0.7 : 1);
+        if (score === 1) return eye;
+        if (score > best) {
+          position = eye;
+          best = score;
+        }
+      }
+      if (best >= 0.94) return position;
+    }
+    return best >= 0.6 ? position : null;
   }
 
   goToSafePoint(position) {

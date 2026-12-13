@@ -4722,6 +4722,63 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  for (const door of [
+    { zone: 'freporte', id: 5883, doorid: 33, name: 'DOOR1', width: 1280, height: 800,
+      pos_x: -420.332, pos_y: 161.85, pos_z: -55.9767, heading: 384, opentype: 5 },
+    { zone: 'freporte', id: 5835, doorid: 62, name: 'DOOR1', width: 1366, height: 560,
+      pos_x: -910.348, pos_y: -187.985, pos_z: -67.9718, heading: 384, opentype: 0 },
+    { zone: 'iceclad', id: 8050, doorid: 61, name: 'ICROCK203C', width: 1280, height: 800,
+      pos_x: 2438.35, pos_y: 4028.09, pos_z: -73.3973, heading: 405.2, opentype: 0 },
+  ]) {
+    test(`frames the selected door in ${door.zone} at ${door.width} × ${door.height}`, async ({ page }) => {
+      test.setTimeout(180000)
+      test.skip(!fs.existsSync(path.join(clientFixture, door.zone + '.s3d')), 'requires local EQ archives')
+      const { width, height, ...record } = door
+      await page.setViewportSize({ width, height })
+      await page.route('**/api/v1/doors?*', route => route.fulfill({
+        json: [{ ...record, version: 0, size: 100, incline: 0 }],
+      }))
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}`)
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(door.zone)
+      await page.getByRole('option', { name: new RegExp(' - ' + door.zone + '$', 'i') }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      await page.getByText('Doors', { exact: true }).click()
+      await page.getByRole('combobox', { name: /Placed Doors/ }).click()
+      await page.getByRole('option', { name: new RegExp(door.name) }).click()
+      await page.getByRole('button', { name: 'Teleport' }).click()
+
+      // These include tight alleys and a submerged rock. A clear ray to
+      // the center alone cannot establish a good view.
+      const view = await page.evaluate(async id => {
+        const { currentScene: scene, ZoneController: zone, canvas } = (window as any).gameController
+        const mesh = zone.doorNode.getChildren().find((m: any) => m.dataReference?.id === id)
+        const camera = scene.activeCamera
+        const V = camera.position.constructor
+        const rect = canvas.getBoundingClientRect()
+        await new Promise<void>(resolve => scene.onAfterRenderObservable.addOnce(() => resolve()))
+        const positions = mesh.getVerticesData('position')
+        const matrix = mesh.getWorldMatrix().multiply(scene.getTransformMatrix())
+        let clipped = 0
+        for (let i = 0; i < positions.length; i += 3) {
+          const p = V.TransformCoordinates(V.FromArray(positions, i), matrix)
+          if (document.elementFromPoint(rect.left + (1 + p.x) * rect.width / 2,
+            rect.top + (1 - p.y) * rect.height / 2) !== canvas) clipped++
+        }
+        const ray = camera.getForwardRay()
+        const { boundingBox, boundingSphere } = mesh.getBoundingInfo()
+        boundingBox.centerWorld.subtractToRef(camera.position, ray.direction)
+        // The surface of a large model can be beyond the default 100-unit ray.
+        ray.length = ray.direction.length() + boundingSphere.radiusWorld
+        ray.direction.normalize()
+        const hit = scene.pickWithRay(ray, (m: any) => m.isEnabled() && (m === mesh ||
+          zone.terrainMeshes.has(m) || zone.effectMeshes.has(m)))
+        return { clipped, visible: hit?.pickedMesh === mesh }
+      }, door.id)
+      expect(view).toEqual({ clipped: 0, visible: true })
+    })
+  }
+
   test('selects doors in the scene, edits invisible doors, restores rejected saves and releases models', async ({ page }) => {
     const errors = await openBefallen(page)
     const panel = page.getByRole('complementary', { name: 'Doors' })
