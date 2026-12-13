@@ -822,7 +822,7 @@ test.describe('Sage preview API', () => {
 
   async function withClientCache(run: (root: string, url: (op: string, file: string, bridge?: string) => string) => Promise<void>) {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
-    const preview = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: root })
+    const preview = createPreviewServer({ databaseBridge: null, isolatedCache: true })
     try {
       await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
       const base = 'http://127.0.0.1:' + preview.server.address().port

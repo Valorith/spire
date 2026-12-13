@@ -2350,9 +2350,11 @@ const createPreviewServer = ({
   host = '127.0.0.1',
   indexPath = defaultIndexPath,
   state = createPreviewState(),
+  isolatedCache = false,
   isolatedCacheRoot = null,
 } = {}) => {
-  const fixture = isolatedCacheRoot ? new Map() : null;
+  // Older programmatic callers enable isolation by passing their initial root.
+  const fixture = isolatedCache || isolatedCacheRoot ? new Map() : null;
   const apiHandler = createApiHandler(state, databaseBridge, fixture);
   const sockets = new Set();
 
@@ -2448,10 +2450,14 @@ if (require.main === module) {
   const requestedPort = process.argv[2] || process.env.PORT || '8104';
   const port = parseInt(requestedPort, 10);
   const host = process.env.HOST || '127.0.0.1';
-  const { server } = createPreviewServer({ host });
+  const isolatedCache = process.env.SAGE_PREVIEW_ISOLATED_CACHE === '1';
+  const { server } = createPreviewServer({ host, isolatedCache });
 
   server.listen(port, host, () => {
     console.log(`[sage-preview] Serving ${defaultDistRoot}`);
+    console.log(isolatedCache
+      ? '[sage-preview] Cache changes stay in memory until this process exits.'
+      : '[sage-preview] Cache changes write to the selected client directory.');
     console.log(`[sage-preview] Preview available at http://${host}:${port}/sage`);
   });
 }
