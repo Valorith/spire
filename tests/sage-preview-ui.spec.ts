@@ -9,6 +9,22 @@ let preview: ReturnType<typeof createPreviewServer>
 let previewBaseUrl = ''
 const clientFixture = process.env.SPIRE_SAGE_EQ_DIR || 'C:/EQEmuCW-Live'
 
+async function withArchiveFixture(page: Page, archives: string[], run: (root: string) => Promise<void>) {
+  test.skip(!archives.every(name => fs.existsSync(path.join(clientFixture, name))),
+    'requires the local EQ character and prop archives')
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-archives-'))
+  try {
+    await fs.promises.writeFile(path.join(root, 'eqclient.ini'), '')
+    for (const name of archives) {
+      await fs.promises.copyFile(path.join(clientFixture, name), path.join(root, name))
+    }
+    await run(root)
+  } finally {
+    await page.goto('about:blank')
+    await fs.promises.rm(root, { recursive: true, force: true })
+  }
+}
+
 async function seedEqDirectory(page: Page) {
   await page.addInitScript(() => {
     const encodeJson = (value: unknown) =>
@@ -306,6 +322,19 @@ const readSpawnSceneState = (page: Page, spawnId: number) =>
     }
   }, spawnId)
 
+async function expectPickedCoordinate(field: Locator, stored: number) {
+  const displayed = String(Number(stored.toFixed(3)))
+  await expect(field).toHaveValue(displayed)
+  expect(await field.evaluate(input => input.scrollWidth <= input.clientWidth)).toBe(true)
+  if (displayed !== String(stored)) {
+    await expect(field).toHaveAttribute('title', String(stored))
+  }
+  await field.focus()
+  await expect(field).toHaveValue(displayed)
+  await field.blur()
+  await expect(field).toHaveValue(displayed)
+}
+
 const readDoorSceneState = (page: Page, doorId?: number) =>
   page.evaluate((id) => {
     const controller = (window as any).gameController?.ZoneController
@@ -345,6 +374,33 @@ const readDoorSceneState = (page: Page, doorId?: number) =>
     }
   }, doorId)
 
+// A hinge or the base of a prop can be several units from the center
+// of the rendered model, especially after editing its size or heading.
+async function placementView(page: Page, doorId?: number) {
+  return page.evaluate(id => {
+    const { ZoneController: zone, currentScene: scene, canvas } = (window as any).gameController
+    const mesh = id === undefined
+      ? scene.getMeshByName('location-object-preview')
+      : zone.doorNode.getChildren().find((candidate: any) => candidate.dataReference?.id === id)
+    const camera = scene.activeCamera
+    const vector = camera.position.constructor
+    const { min, max } = mesh.getHierarchyBoundingVectors(true)
+    const center = vector.Center(min, max)
+    camera.getViewMatrix(true)
+    const projected = vector.TransformCoordinates(center, camera.getTransformationMatrix())
+    const ray = camera.getForwardRay()
+    center.subtractToRef(camera.position, ray.direction)
+    const distance = ray.direction.length()
+    ray.length = distance
+    ray.direction.normalize()
+    const hit = scene.pickWithRay(ray, (candidate: any) => zone.terrainMeshes.has(candidate))
+    return {
+      x: (projected.x + 1) * canvas.clientWidth / 2, y: projected.y,
+      width: canvas.clientWidth, height: max.y - min.y, distance, blocked: hit.hit,
+    }
+  }, doorId)
+}
+
 async function visibleTerrain(page: Page) {
   return page.evaluate(() => {
     const { ZoneController: zone, canvas } = (window as any).gameController
@@ -361,6 +417,21 @@ async function visibleTerrain(page: Page) {
     }
     throw new Error('No visible terrain for placement')
   })
+}
+
+function inspectZoneGlb(bytes: Buffer) {
+  expect(bytes.subarray(0, 4).toString()).toBe('glTF')
+  expect(bytes.readUInt32LE(4)).toBe(2)
+  expect(bytes.readUInt32LE(8)).toBe(bytes.length)
+  const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString())
+  expect(json.images.length).toBeGreaterThan(0)
+  expect(json.images.every((image: any) => image.bufferView != null && !image.uri)).toBe(true)
+  expect(JSON.stringify(json.nodes)).not.toMatch(/spawn[-_]|labelPlane|textPlane|waypoint|Sage Validation|door-/)
+  // Repeated props share mesh data. Count each placement in the scene.
+  const instances = json.nodes.filter((node: any) => node.mesh != null)
+  const triangles = instances.flatMap((node: any) => json.meshes[node.mesh].primitives)
+    .reduce((sum: number, p: any) => sum + json.accessors[p.indices].count / 3, 0)
+  return { triangles, instances: instances.length, meshes: json.meshes.length }
 }
 
 async function openBefallen(page: Page) {
@@ -460,6 +531,24 @@ test.describe('Sage preview UI', () => {
       await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
     }
     await expect(page.getByRole('dialog', { name: 'Update Spire' })).toHaveCount(0)
+  })
+
+  test('keeps the visible and accessible progress below 100 until the last spawn', async ({ page }) => {
+    await page.goto(`${previewBaseUrl}/sage`)
+    await page.waitForFunction(() => (window as any).GlobalStore?.actions)
+    const bar = page.getByRole('progressbar', { name: 'Loading Spawns' })
+    for (const [loaded, percent] of [[0, 0], [278, 50], [555, 99], [556, 100]]) {
+      await page.evaluate(n => {
+        const actions = (window as any).GlobalStore.actions
+        actions.setLoadingTitle('Loading Spawns')
+        actions.setLoadingText(`Loaded ${n} of 556 spawns`)
+        actions.setLoading(true)
+      }, loaded)
+      await expect(bar).toHaveAttribute('aria-valuenow', String(percent))
+      await expect(page.getByText(percent + '%', { exact: true })).toBeVisible()
+    }
+    await page.evaluate(() => (window as any).GlobalStore.actions.setLoading(false))
+    await expect(bar).toHaveCount(0)
   })
 
   test('shows an in-page notice when the directory bridge is unavailable', async ({ page }) => {
@@ -987,6 +1076,9 @@ test.describe('Sage preview UI', () => {
         ? (window as any).__spireSageModelReview?.model
         : null
     )), { timeout: 120000 }).not.toBe(initialModel)
+    const canvas = page.locator('canvas#modelReviewCanvas')
+    await canvas.click()
+    await expect(canvas).toBeFocused()
     await page.keyboard.press('ArrowLeft')
     await waitForReady(initialModel)
 
@@ -1044,6 +1136,542 @@ test.describe('Sage preview UI', () => {
     expect(pageErrors).toEqual([])
     expect(modelReviewErrors).toEqual([])
     expect(failedModelRequests).toEqual([])
+  })
+
+  test('keeps filtered model navigation and camera controls usable on narrow screens', async ({ page }) => {
+    test.setTimeout(120000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'models', 'hum.glb')),
+      'requires local Sage generated character assets')
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=hum`)
+    const next = page.getByRole('button', { name: 'Next model' })
+    const search = page.getByRole('textbox', { name: 'Search models' })
+    const nav = page.locator('.model-review-navigation')
+    await expect.poll(() => page.evaluate(() => (window as any).__spireSageModelReview?.ready),
+      { timeout: 90000 }).toBe(true)
+    await expect(page.getByRole('button', { name: 'Looks good' })).toBeInViewport({ ratio: 1 })
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await expect(page.getByRole('button', { name: 'Flag issue' })).toBeInViewport({ ratio: 1 })
+    await search.fill('no-such-model')
+    await expect(next).toBeDisabled()
+    await expect(nav).not.toContainText('/ 0')
+    await search.fill('dwarf')
+    const first = await page.locator('[data-review-model]').first().getAttribute('data-review-model')
+    await expect(nav).not.toContainText(' / ')
+    await next.click()
+    await expect(page.locator('[data-review-model][aria-current="true"]')).toHaveAttribute('data-review-model', first!)
+    await page.waitForFunction(model => {
+      const review = (window as any).__spireSageModelReview
+      return review?.ready && review.model === model
+    }, first)
+    await expect(nav).toContainText('1 / ')
+    await page.keyboard.press('Control+c')
+    await expect(page.getByRole('button', { name: /Face focus/ })).toHaveAttribute('aria-pressed', 'false')
+    for (const width of [1280, 1024, 780, 390]) {
+      await page.setViewportSize({ width, height: 680 })
+      const toolbar = page.locator('.model-review-toolbar')
+      await expect.poll(() => toolbar.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      for (const view of ['Side', 'Rear', 'Front']) {
+        const control = page.getByRole('button', { name: new RegExp('^' + view) })
+        await control.click({ timeout: 4000 })
+        await expect(control).toHaveAttribute('aria-pressed', 'true')
+      }
+      if (width < 990) {
+        for (const panel of ['Models', 'Review']) {
+          await page.getByRole('button', { name: panel, exact: true }).click()
+          await expect.poll(() => page.evaluate(() => {
+            const stage = (window as any).__spireSageModelReview.framing.stage
+            const rect = document.querySelector('aside.is-open')!.getBoundingClientRect()
+            return stage.width > 150 && stage.height > 150 && (
+              stage.left + stage.width <= rect.left + 1 ||
+              stage.left >= rect.right - 1 ||
+              stage.top + stage.height <= rect.top + 1
+            )
+          })).toBe(true)
+          await page.keyboard.press('Escape')
+        }
+      }
+    }
+    await page.getByRole('button', { name: 'Models', exact: true }).click()
+    await expect(search).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(search).toBeHidden()
+    await page.getByRole('button', { name: 'Review', exact: true }).click()
+    await expect(page.getByLabel('Review response')).toBeVisible()
+  })
+
+  test('renders the EQG Animated Armor skins with distinct color data and geometry', async ({ page }) => {
+    test.setTimeout(180000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'aam.eqg')),
+      'requires the local Animated Armor EQG archive')
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=aam`)
+    await expect(page.getByRole('combobox', { name: 'Face', exact: true })).toBeDisabled({ timeout: 30000 })
+    await expect(page.getByRole('combobox', { name: 'Helm', exact: true })).toBeDisabled()
+    const sample = async (skin: number) => {
+      if (skin) await page.getByRole('combobox', { name: 'Body', exact: true }).selectOption(String(skin), { timeout: 5000 })
+      await expect.poll(() => page.evaluate(() => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.selection.texture
+      }), { timeout: 120000 }).toBe(skin)
+      return page.evaluate(async () => {
+        const scene = (window as any).gameController.currentScene
+        const mesh = scene.meshes.find((mesh: any) => mesh.babylonSpawn && mesh.material?.albedoTexture)
+        const color = await mesh.material.albedoTexture.readPixels()
+        const normal = await mesh.material.bumpTexture.readPixels()
+        const totals = [0, 0, 0]
+        for (let i = 0; i < color.length; i += 4) {
+          for (let channel = 0; channel < 3; channel++) totals[channel] += color[i + channel]
+        }
+        return {
+          rgb: totals.map(total => Math.round(4 * total / color.length)),
+          normalBlue: normal[2],
+          vertices: mesh.getTotalVertices(),
+        }
+      })
+    }
+    const skins = []
+    for (const index of [0, 1, 2, 3, 4]) {
+      const skin = await sample(index)
+      expect(Math.max(...skin.rgb)).toBeGreaterThan(15)
+      expect(skin.normalBlue).toBeGreaterThan(100)
+      skins.push(skin)
+    }
+    expect(new Set(skins.map(skin => String(skin.rgb))).size).toBe(5)
+    expect(skins[0].vertices).not.toBe(skins[1].vertices)
+    expect(await sample(1)).toEqual(skins[1])
+  })
+
+  test('lists archive skins beyond the NPC catalog and converts only selected Alaran meshes', async ({ page }) => {
+    test.setTimeout(240000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'ala.eqg')), 'requires the Alaran archive')
+    const writes: string[] = []
+    page.on('request', request => {
+      const file = new URL(request.url()).searchParams.get('path')?.split('/').pop()
+      if (request.method() === 'POST' && file && /^ala\d*\.glb$/i.test(file)) writes.push(file)
+    })
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=ala`)
+    const body = page.getByRole('combobox', { name: 'Body', exact: true })
+    const check = async (index: number, asset: string) => {
+      await page.waitForFunction(index => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.selection.texture === index
+      }, index, { timeout: 120000 })
+      await expect(page.locator('.model-review-facts dd').first()).toHaveText(asset.toUpperCase())
+      await expect(body).toHaveValue(String(index))
+      await expect(body.locator('option')).toHaveCount(25)
+      expect(writes.filter(file => file !== 'ala.glb' && file !== 'ala24.glb')).toEqual([])
+    }
+    await check(0, 'ala')
+    expect(writes).not.toContain('ala24.glb')
+    await body.selectOption('24')
+    await check(24, 'ala24')
+    const count = writes.length
+    await body.selectOption('0')
+    await check(0, 'ala')
+    await body.selectOption('24')
+    await check(24, 'ala24')
+    expect(writes).toHaveLength(count)
+  })
+
+  test('shows classic robes with their own heads, skin and motion and restores the base character', async ({ page }) => {
+    test.setTimeout(240000)
+    test.skip(!['global_chr.s3d', 'globalhum_chr.s3d'].every(file => fs.existsSync(path.join(clientFixture, file))),
+      'requires the classic and dedicated character archives')
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=hum`)
+    const body = page.getByRole('combobox', { name: 'Body', exact: true })
+    const sample = async (model: string, texture: number, face = 0) => {
+      await page.waitForFunction(({ model, texture, face }) => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.model === model && review.selection.texture === texture &&
+          review.selection.face === face
+      }, { model, texture, face }, { timeout: 120000 })
+      await expect(body).toHaveValue(String(texture))
+      return page.evaluate(() => {
+        const scene = (window as any).gameController.currentScene
+        const meshes = scene.meshes.filter((mesh: any) => mesh.isEnabled() && mesh.isVisible && mesh.visibility)
+        const spawn = meshes.find((mesh: any) => mesh.babylonSpawn)?.babylonSpawn
+        const widths = Object.fromEntries(meshes.flatMap((mesh: any) => mesh.material?.subMaterials ?? mesh.material ?? [])
+          .map((material: any) => [material.name.toLowerCase(), material.getActiveTextures()[0]?.getSize().width]))
+        return {
+          model: spawn.resolvedModelAsset,
+          head: spawn.secondaryHeadAsset,
+          animated: (window as any).__spireSageModelReview.diagnostics.animationPass,
+          widths,
+        }
+      })
+    }
+    const original = await sample('hum', 0)
+    expect(original.model).toBe('hum')
+    await body.selectOption('10')
+    const robed = await sample('hum', 10)
+    expect(robed).toMatchObject({ model: 'hum01', head: 'humhe00', animated: true })
+    expect(robed.widths.humhe0001).toBeGreaterThan(8)
+    expect(robed.widths.humhn0001).toBeGreaterThan(8)
+    expect(robed.widths.clk0401).toBeGreaterThan(8)
+    await body.selectOption('16')
+    await page.getByRole('combobox', { name: 'Face', exact: true }).selectOption('4')
+    const alternate = await sample('hum', 16, 4)
+    expect(alternate.widths.humhe0041).toBeGreaterThan(8)
+    expect(alternate.widths.clk1001).toBeGreaterThan(8)
+    await page.getByRole('combobox', { name: 'Face', exact: true }).selectOption('0')
+    await body.selectOption('0')
+    expect(await sample('hum', 0)).toEqual(original)
+    await page.evaluate(() => (window as any).__spireSageModelReview.runQaStep({
+      model: 'erm', texture: 10, helmTexture: 0, face: 0, view: 'front',
+    }))
+    expect(await sample('erm', 10)).toMatchObject({ model: 'erm01', head: 'ermhe00', animated: true })
+    await body.selectOption('0')
+    await sample('erm', 0)
+    const legs = await page.evaluate(() => {
+      const scene = (window as any).gameController.currentScene
+      const meshes = scene.meshes.filter((mesh: any) => mesh.isEnabled() && mesh.isVisible && mesh.visibility)
+      let longestEdge = 0
+      for (const mesh of meshes.filter((mesh: any) => /^ermlg/i.test(mesh.material?.name))) {
+        const positions = mesh.getPositionData(true, true)
+        const indices = mesh.getIndices()
+        for (let i = 0; i < indices.length; i += 3) {
+          for (let j = 0; j < 3; j++) {
+            const a = indices[i + j] * 3
+            const b = indices[i + (j + 1) % 3] * 3
+            longestEdge = Math.max(longestEdge, Math.hypot(
+              positions[a] - positions[b], positions[a + 1] - positions[b + 1], positions[a + 2] - positions[b + 2]))
+          }
+        }
+      }
+      const eyeMeshes = meshes.filter((mesh: any) => /^chr_eye/i.test(mesh.material?.name))
+      return {
+        longestEdge,
+        eyes: eyeMeshes.map((mesh: any) => mesh.getTotalVertices()),
+        vertices: meshes.reduce((count: number, mesh: any) => count + mesh.getTotalVertices(), 0),
+      }
+    })
+    expect(legs.eyes).toEqual([90, 90])
+    expect(legs.vertices).toBe(5022 + 180)
+    expect(legs.longestEdge).toBeGreaterThan(0)
+    expect(legs.longestEdge).toBeLessThan(2)
+  })
+
+  test('renders complete multi-part actors, spectral clothing, props and small animals', async ({ page }) => {
+    test.setTimeout(300000)
+    test.skip(!['hohonora', 'brl', 'airplane', 'thurgadinb2', 'cobaltscar', 'sif', 'dawnshroud', 'global6', 'cabeast']
+      .every(name => fs.existsSync(path.join(clientFixture, name + '_chr.s3d'))), 'requires the local WLD character set')
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=bkn`)
+    const sample = async (model: string, helmTexture = 0, view = 'front') => {
+      const selection = { model, helmTexture, texture: 0, face: 0, view }
+      if (model !== 'bkn') {
+        expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+      }
+      await page.waitForFunction(s => {
+        const r = (window as any).__spireSageModelReview
+        return r?.ready && r.model === s.model && r.selection.helmTexture === s.helmTexture && r.view === s.view
+      }, selection, { timeout: 90000 })
+      return page.evaluate(async () => {
+        const scene = (window as any).gameController.currentScene
+        const meshes = scene.meshes.filter((m: any) => m.isEnabled() && m.isVisible && m.visibility && m.getTotalVertices())
+        const spawn = scene.meshes.find((m: any) => m.babylonSpawn)?.babylonSpawn
+        const materials = meshes.flatMap((m: any) => m.material?.subMaterials ?? m.material ?? [])
+        const chest = materials.find((m: any) => m.name === 'GALCH0002')
+        const pixels = await chest?.albedoTexture?.readPixels()
+        let projectedHeight = 0
+        if (spawn?.modelName === 'fis') {
+          const camera = scene.activeCamera
+          const Vector = camera.position.constructor
+          const viewport = camera.viewport.toGlobal(scene.getEngine().getRenderWidth(), scene.getEngine().getRenderHeight())
+          const ys = []
+          for (const mesh of meshes) {
+            const p = mesh.getPositionData(true, true)
+            for (let i = 0; i < p.length; i += 3) {
+              ys.push(Vector.Project(new Vector(p[i], p[i + 1], p[i + 2]), mesh.computeWorldMatrix(true),
+                scene.getTransformMatrix(), viewport).y)
+            }
+          }
+          projectedHeight = (Math.max(...ys) - Math.min(...ys)) / viewport.height
+        }
+        return {
+          model: spawn.resolvedModelAsset,
+          head: spawn.secondaryHeadAsset,
+          guide: spawn.effectGuide,
+          materials: materials.map((m: any) => m.name),
+          vertices: meshes.reduce((sum: number, m: any) => sum + m.getTotalVertices(), 0),
+          chestAlpha: pixels?.[3],
+          projectedHeight,
+        }
+      })
+    }
+    const knight = await sample('bkn')
+    expect(knight.vertices).toBe(10065)
+    expect(knight.materials).toEqual(expect.arrayContaining(['BKNCH0001', 'CHR_EYE001', 'BKNLG0002']))
+    expect(await sample('brl')).toMatchObject({ model: 'brl', vertices: 2592 })
+    for (const helm of [0, 1]) {
+      const pixie = await sample('pif', helm)
+      expect(pixie.materials).toEqual(expect.arrayContaining(['PIFHE0002', 'PIFUA0002', 'PIFFT0002']))
+      expect(pixie.vertices).toBe(1494)
+    }
+    const king = await sample('cok')
+    expect(king.materials).toEqual(expect.arrayContaining(['CONCRN0001', 'CONFT0002']))
+    expect(await sample('otm')).toMatchObject({ model: 'otm', head: 'otmhe00', vertices: 5334 })
+    const spiritSarnak = await sample('ssn')
+    expect(spiritSarnak.vertices).toBe(9222)
+    expect(spiritSarnak.materials).toContain('SSNCH0003')
+    expect(await sample('fro')).toMatchObject({ model: 'fro', head: 'frohe00' })
+    expect(await sample('gal')).toMatchObject({ vertices: 6516, chestAlpha: 255 })
+    const spirit = await sample('sif')
+    expect(spirit.model).toBe('sif01')
+    expect(spirit.materials).toContain('SLK0401')
+    expect(await sample('tpn')).toMatchObject({ guide: true, materials: ['effect-guide'] })
+    const fish = await sample('fis', 0, 'side')
+    expect(fish.projectedHeight).toBeGreaterThan(0.08)
+    expect(fish.projectedHeight).toBeLessThan(0.95)
+  })
+
+  test('converts uncached fish, boats, banners and props without exporting unrelated zone assets', async ({ page }) => {
+    test.setTimeout(240000)
+    const archives = ['akanon_chr.s3d', 'blackburrow_chr.s3d', 'iceclad_chr.s3d', 'globalgdb.eqg',
+      'global_chr.s3d', 'b06.eqg', 'g05.eqg', 'i02.eqg', 'i10.eqg', 'i31.eqg', 'mansion.eqg',
+      't05.eqg', 't06.eqg', 'xhf.eqg']
+    await withArchiveFixture(page, archives, async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=fis`)
+      const sample = async (model: string, helmTexture = 0) => {
+        const selection = { model, helmTexture, texture: 0, face: 0, view: 'front' }
+        if (model !== 'fis' || helmTexture) {
+          expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+        }
+        await page.waitForFunction(s => {
+          const review = (window as any).__spireSageModelReview
+          return review?.ready && review.model === s.model && review.selection.helmTexture === s.helmTexture
+        }, selection, { timeout: 60000 })
+        const result = await page.evaluate(async () => {
+          const scene = (window as any).gameController.currentScene
+          const meshes = scene.meshes.filter((m: any) => m.isEnabled() && m.isVisible && m.visibility)
+          const spawn = meshes.find((m: any) => m.babylonSpawn)?.babylonSpawn
+          const wood = meshes.find((m: any) => m.material?.name === 'i30_plwood')
+          const pixels = await wood?.material.albedoTexture.readPixels()
+          let redMinusBlue = 0
+          if (pixels) {
+            for (let i = 0; i < pixels.length; i += 4) redMinusBlue += pixels[i] - pixels[i + 2]
+          }
+          const review = (window as any).__spireSageModelReview
+          return {
+            asset: spawn?.resolvedModelAsset,
+            variant: spawn?.loadedModelVariation,
+            height: review.diagnostics?.bounds?.height,
+            passed: review.diagnostics?.pass,
+            colored: review.diagnostics?.appearance?.vertexColorMaterialCount,
+            redMinusBlue,
+          }
+        })
+        expect(result.passed, model).toBe(true)
+        return result
+      }
+      expect((await sample('fis')).asset).toBe('fis')
+      expect((await sample('fis', 2)).variant).toBe('fis02')
+      expect((await sample('alr')).asset).toBe('all')
+      await expect(page.getByText('Substitute', { exact: true }).locator('..')).toContainText('ALL')
+      expect((await sample('b02')).asset).toBe('gns')
+      expect((await sample('b06')).asset).toBe('b06')
+      const eye = await sample('eye')
+      expect(eye.asset).toBe('eye')
+      expect(eye.height).toBeCloseTo(6, 2)
+      await sample('g05')
+      const banner = await page.evaluate(() => {
+        const scene = (window as any).gameController.currentScene
+        const part = (name: string) => scene.meshes.find((m: any) => m.isEnabled() && m.material?.name === name)
+        const cloth = part('TCGbanner')
+        const emblem = part('TCGbanner-emblem')
+        return {
+          differentMaps: cloth.material.albedoTexture !== emblem.material.albedoTexture,
+          layered: emblem.material.needAlphaBlending(),
+          sameGeometry: cloth.getTotalVertices() === emblem.getTotalVertices(),
+          ownUVs: cloth.getVerticesData('uv').some((v: number, i: number) =>
+            Math.abs(v - emblem.getVerticesData('uv')[i]) > 0.01),
+        }
+      })
+      expect(banner).toEqual({ differentMaps: true, layered: true, sameGeometry: true, ownUVs: true })
+      for (const model of ['i10', 'xhf']) {
+        await sample(model)
+        expect(await page.evaluate(name =>
+          (window as any).gameController.SpawnController.getMissingModelTextures(name + '.glb'), model)).toEqual([])
+      }
+      await sample('g01')
+      await expect(page.getByRole('combobox', { name: 'Clip', exact: true })).toHaveValue(/stnd_.*g01/i)
+      await sample('i02')
+      await expect(page.getByRole('combobox', { name: 'Clip', exact: true })).toHaveValue(/stnd_.*i02/i)
+      expect((await sample('i31')).redMinusBlue).toBeGreaterThan(0)
+      expect((await sample('obj_blimp')).colored).toBe(1)
+      for (const model of ['t05', 't06']) {
+        await sample(model)
+        const skin = await page.evaluate(() => {
+          const scene = (window as any).gameController.currentScene
+          let vertices = 0
+          let invalid = 0
+          for (const mesh of scene.meshes) {
+            if (!mesh.isEnabled() || !mesh.isVisible || !mesh.skeleton) continue
+            const weights = mesh.getVerticesData('matricesWeights')
+            for (let i = 0; i < (weights?.length ?? 0); i += 4) {
+              const channels = weights.slice(i, i + 4)
+              vertices++
+              if (channels.some((w: number) => !Number.isFinite(w) || w < 0 || w > 1) ||
+                  Math.abs(channels.reduce((a: number, b: number) => a + b, 0) - 1) > 0.00001) invalid++
+            }
+          }
+          return { vertices, invalid }
+        })
+        expect(skin.vertices).toBeGreaterThan(2000)
+        expect(skin.invalid).toBe(0)
+      }
+      for (const name of ['g00', 'g04', 'launch', 'ship']) {
+        expect(fs.existsSync(path.join(root, 'eqsage', 'models', name + '.glb')), name).toBe(false)
+      }
+      expect(fs.existsSync(path.join(root, 'eqsage', 'zones', 'mansion.glb'))).toBe(false)
+    })
+  })
+
+  test('uses native rigs and complete skin sets when starting from client archives alone', async ({ page }) => {
+    test.setTimeout(300000)
+    const archives = ['hohonorb_chr.s3d', 'globalpcfroglok_chr.s3d', 'griegsend_chr.s3d', 'shm_chr.s3d',
+      'global6_chr.s3d', 'solrotower_chr.s3d', 'potimeb_chr2.s3d', 'ponightmare_chr.s3d', 'lee_chr.s3d',
+      'mdr.eqg', 'frozenshadow_chr.s3d', 'pofire_chr.s3d', 'befallen_chr.s3d']
+    await withArchiveFixture(page, archives, async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=frm`)
+      const sample = async (model: string, texture = 0) => {
+        const selection = { model, texture, helmTexture: 0, face: 0, view: 'front' }
+        if (model !== 'frm') {
+          expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+        }
+        await page.waitForFunction(s => {
+          const review = (window as any).__spireSageModelReview
+          return review?.ready && review.model === s.model && review.selection.texture === s.texture
+        }, selection, { timeout: 60000 })
+        const state = await page.evaluate(async () => {
+          const review = (window as any).__spireSageModelReview
+          const scene = (window as any).gameController.currentScene
+          const meshes = scene.meshes.filter((m: any) => m.isEnabled() && m.isVisible && m.visibility)
+          const spawn = meshes.find((m: any) => m.babylonSpawn)?.babylonSpawn
+          const materials = meshes.flatMap((m: any) => m.material?.subMaterials ?? m.material ?? [])
+          const chest = materials.find((m: any) => m.name === 'LSKCHE0001')
+          const pixels = await chest?.albedoTexture?.readPixels()
+          let maxRed = 0
+          for (let i = 0; i < (pixels?.length ?? 0); i += 4) maxRed = Math.max(maxRed, pixels[i])
+          return {
+            asset: spawn?.resolvedModelAsset,
+            materials: materials.map((m: any) => m.name),
+            maxRed,
+            passed: review.diagnostics?.pass,
+            animated: review.diagnostics?.animationPass,
+            safe: review.animationSafety?.pass,
+            clip: review.animationSafety?.clip,
+          }
+        })
+        expect(state, model).toMatchObject({
+          asset: model === 'skl' ? 'lskmesh' : model, passed: true, animated: true, safe: true,
+        })
+        expect(state.clip, model).toMatch(/o01|idle_ba/i)
+        return state
+      }
+      for (const model of ['frm', 'frf', 'shm', 'shf', 'mar', 'sro', 'zeb', 'lee', 'nbt', 'mdr']) {
+        await sample(model)
+      }
+      expect((await sample('skl')).maxRed).toBeGreaterThan(128)
+      for (let texture = 0; texture <= 5; texture++) {
+        const golem = await sample('gom', texture)
+        expect(golem.materials).toEqual(expect.arrayContaining([`GOLHE0${texture}01`, `GOLUA0${texture}01`]))
+      }
+    })
+  })
+
+  test('face focus follows the animated bear without dropping visible pieces', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'pbr_chr.s3d')), 'requires the bear archive')
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=pbr`)
+    await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
+    await page.getByRole('button', { name: /Face focus/ }).click()
+    await page.waitForFunction(() => (window as any).__spireSageModelReview?.framing?.faceFocus)
+    const frames = await page.evaluate(() => {
+      const review = (window as any).__spireSageModelReview
+      const scene = (window as any).gameController.currentScene
+      const parts = scene.meshes.filter((m: any) => m.isEnabled() && m.isVisible && m.visibility && m.getTotalVertices())
+      const spawn = parts.find((m: any) => m.babylonSpawn).babylonSpawn
+      const clip = spawn.animationGroups.find((group: any) => group.name === review.animationSafety.clip)
+      clip.pause()
+      return [0, 0.25, 0.5, 0.75, 1].map(fraction => {
+        clip.goToFrame(clip.from + (clip.to - clip.from) * fraction)
+        scene.render()
+        scene.render()
+        const active = scene.getActiveMeshes()
+        const head = parts.filter((part: any) => /^PBR(?:HD|TH|MT|ER|TF)/.test(part.material?.name))
+        return {
+          visible: head.filter((part: any) => active.indexOf(part) >= 0).length,
+          total: head.length,
+          target: scene.activeCamera.target.asArray(),
+        }
+      })
+    })
+    expect(frames[0].total).toBeGreaterThan(2)
+    for (const frame of frames) expect(frame.visible).toBe(frame.total)
+    expect(frames.some(frame => Math.hypot(...frame.target.map((n: number, i: number) =>
+      n - frames[0].target[i])) > 0.25)).toBe(true)
+  })
+
+  test('keeps the cached EQG rig in bounds when revisiting an alias', async ({ page }) => {
+    test.setTimeout(120000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'ahf.eqg')), 'requires local character art')
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=akf`)
+    for (const [index, model] of ['akf', 'ahf', 'akf', 'ahf'].entries()) {
+      if (index > 0) {
+        await page.evaluate(model => (window as any).__spireSageModelReview.runQaStep({
+          model, texture: 0, helmTexture: 0, face: 0, view: 'front',
+        }), model)
+      }
+      await page.waitForFunction(model => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.model === model
+      }, model)
+      const rig = await page.evaluate(async () => {
+        const review = (window as any).__spireSageModelReview
+        const gc = (window as any).gameController
+        const asset = await gc.SpawnController.assetContainers['models/ahf.glb']
+        return {
+          animated: review.diagnostics.animationPass,
+          safe: review.animationSafety?.pass,
+          extent: review.animationSafety?.baselineMaxDimension,
+          templatePlaying: asset.animationGroups.some((group: any) => group.isPlaying),
+        }
+      })
+      expect(rig).toMatchObject({ animated: true, safe: true, templatePlaying: false })
+      expect(rig.extent).toBeGreaterThan(1)
+      expect(rig.extent).toBeLessThan(20)
+    }
+  })
+
+  test('distinguishes invisible actor guides without changing ordinary humans', async ({ page }) => {
+    test.setTimeout(120000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'models', 'hum.glb')), 'requires local human models')
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=ivm`)
+    for (const model of ['ivm', 'hum', 'ivf', 'huf']) {
+      if (model !== 'ivm') {
+        await page.evaluate(model => (window as any).__spireSageModelReview.runQaStep({
+          model, texture: 0, helmTexture: 0, face: 0, view: 'front',
+        }), model)
+      }
+      await page.waitForFunction(model => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.model === model
+      }, model)
+      const state = await page.evaluate(() => {
+        const scene = (window as any).gameController.currentScene
+        const spawn = scene.meshes.find((mesh: any) => mesh.babylonSpawn)?.babylonSpawn
+        const meshes = spawn.getVisibleModelMeshes()
+        return {
+          guide: spawn.isInvisibleGuide, asset: spawn.resolvedModelAsset,
+          pickable: meshes.some((mesh: any) => mesh.isPickable),
+          alpha: meshes.map((mesh: any) => mesh.material.alpha),
+        }
+      })
+      const guide = model.startsWith('iv')
+      await expect(page.getByText(guide ? 'Editor guide' : 'Resolved asset', { exact: true })).toBeVisible()
+      expect(state).toMatchObject({ guide, asset: model.endsWith('m') ? 'hum' : 'huf', pickable: true })
+      expect(state.alpha.length).toBeGreaterThan(0)
+      expect(state.alpha.every((a: number) => guide ? a > 0 && a < 1 : a === 1)).toBe(true)
+    }
   })
 
   for (const model of ['ghu', 'gdm']) {
@@ -1146,6 +1774,44 @@ test.describe('Sage preview UI', () => {
     }))).toEqual({
       qaApiVersion: 2,
       hasQaDriver: true,
+    })
+  })
+
+  test('keeps zone metadata through three rapid openings and flags a partial second visit', async ({ page }) => {
+    test.setTimeout(180000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
+      'requires the Befallen zone')
+    // The chooser remounts for less than a frame between scenes. A catalog
+    // request can outlive that dialog. It must not clear the previous list.
+    let catalogLoaded = false
+    await page.route(/\/api\/v1\/zones(\?|$)/, async route => {
+      if (catalogLoaded) await new Promise(resolve => setTimeout(resolve, 300))
+      catalogLoaded = true
+      await route.continue()
+    })
+    await page.route('**/api/v1/spawn_2s?*', async route => {
+      const visits = await page.evaluate(() => (window as any).__spireSageValidationSummary?.reports?.length)
+      if (visits !== 1) return route.continue()
+      const response = await route.fetch()
+      const rows = await response.json()
+      await route.fulfill({ response, json: rows.slice(0, -1) })
+    })
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}` +
+      '&sageValidateZones=befallen&sageValidationCycles=3&sageValidationPersist=0')
+    await page.waitForFunction(() => {
+      const summary = (window as any).__spireSageValidationSummary
+      return summary?.finished || summary?.status?.includes('Missing zone metadata')
+    }, null, { timeout: 150000 })
+    expect(await page.evaluate(() => {
+      const summary = (window as any).__spireSageValidationSummary
+      return {
+        complete: summary.complete, pass: summary.reports[1].pass.all,
+        visits: summary.reports.map((r: any) =>
+          [r.zone, r.validationSequence.cycle, r.pass.canvas, r.pass.spawns, r.pass.spawnCount]),
+      }
+    })).toEqual({
+      complete: false, pass: false,
+      visits: [1, 2, 3].map(cycle => ['befallen', cycle, true, true, cycle !== 2]),
     })
   })
 
@@ -2370,6 +3036,9 @@ test.describe('Sage preview UI', () => {
 
   test('exports terrain as binary STL and GLB without editing the scene or exporting helpers', async ({ page }) => {
     const errors = await openBefallen(page)
+    page.on('console', message => {
+      if (message.text().includes('without optimization')) errors.push(message.text())
+    })
     const sceneState = () => page.evaluate(() => {
       const terrain: any[] = [...(window as any).gameController.ZoneController.terrainMeshes]
       return {
@@ -2403,14 +3072,7 @@ test.describe('Sage preview UI', () => {
         expect(file.length).toBe(84 + 50 * triangles)
         expect(Number.isFinite(file.readFloatLE(96))).toBe(true)
       } else {
-        expect(file.subarray(0, 4).toString()).toBe('glTF')
-        expect(file.readUInt32LE(8)).toBe(file.length)
-        const json = JSON.parse(file.subarray(20, 20 + file.readUInt32LE(12)).toString())
-        expect(json.meshes.length).toBeGreaterThan(0)
-        const triangleIndices = json.meshes.flatMap((mesh: any) => mesh.primitives)
-          .reduce((sum: number, primitive: any) => sum + json.accessors[primitive.indices].count, 0)
-        expect(triangleIndices).toBe(before.indices)
-        expect(JSON.stringify(json.nodes)).not.toMatch(/spawn-|labelPlane|Sage Validation|door-/)
+        expect(inspectZoneGlb(file).triangles).toBe(before.indices / 3)
       }
       await expect(page.getByRole('dialog')).toHaveCount(0)
       expect(await sceneState()).toEqual(before)
@@ -2513,6 +3175,411 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('keeps the zone actions clear of the compass and tool rail on short and narrow screens', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const buttons = page.locator('.zone-buttons button')
+    await expect(buttons).toHaveCount(4)
+    for (const name of ['Main Menu', 'Reload', 'Export GLB', 'Export STL']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    const actionsFit = () => buttons.evaluateAll(nodes => {
+      const compass = document.querySelector('[aria-label="Compass"]')?.getBoundingClientRect()
+      return nodes.every(button => {
+        const { left, top, bottom, right, width, height } = button.getBoundingClientRect()
+        return button.scrollWidth <= button.clientWidth + 1 &&
+          (!compass || right <= compass.left || top >= compass.bottom) &&
+          [left + 2, left + width / 2, right - 2].every(x =>
+            button.contains(document.elementFromPoint(x, bottom - height / 2)))
+      })
+    })
+    await expect(page.getByLabel('Compass', { exact: true })).toBeVisible()
+    for (const [width, height] of [[320, 568], [550, 376], [761, 640]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(actionsFit).toBe(true)
+    }
+    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await expect(page.getByRole('complementary', { name: 'Doors' })).toBeVisible()
+    for (const [width, height] of [[761, 640], [320, 568], [568, 320], [812, 375]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(actionsFit, { message: `Toolbar with drawer at ${width} × ${height}` }).toBe(true)
+    }
+    expect(errors).toEqual([])
+  })
+
+  test('keeps the scene, list actions and placement picks usable above a narrow editor', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    const table = page.getByRole('table', { name: 'Zone spawns' })
+    const row = table.getByRole('row').filter({ hasText: 'Erudite' })
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      await expect.poll(() => table.evaluate(t => t.parentElement!.scrollWidth - t.parentElement!.clientWidth))
+        .toBeLessThanOrEqual(1)
+      await expect(row.getByRole('button', { name: 'Edit' })).toBeInViewport({ ratio: 1 })
+      await expect(row.getByRole('button', { name: 'Teleport' })).toBeInViewport({ ratio: 1 })
+    }
+    await row.getByRole('button', { name: 'Edit' }).click()
+    const canvas = page.locator('#renderCanvas')
+    const stage = () => canvas.evaluate(node => {
+      const { canvas, engine } = (window as any).gameController
+      const box = node.getBoundingClientRect()
+      const panel = document.querySelector('aside')!.getBoundingClientRect()
+      return {
+        fits: box.bottom <= panel.top + 1 && box.right <= innerWidth && box.width > 280 && box.height > 280,
+        sized: Math.abs(engine.getRenderWidth() - box.width * devicePixelRatio) <= 1 &&
+          Math.abs(engine.getRenderHeight() - box.height * devicePixelRatio) <= 1,
+        visible: document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === canvas,
+      }
+    })
+    const usable = { fits: true, sized: true, visible: true }
+    await expect.poll(stage).toEqual(usable)
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+    await page.getByRole('button', { name: 'Move [R]', exact: true }).click()
+    const hit = await visibleTerrain(page)
+    const patch = page.waitForRequest(req => req.method() === 'PATCH' && /\/spawn_2\/\d+$/.test(req.url()))
+    await page.mouse.click(hit.clientX, hit.clientY)
+    const changes = (await patch).postDataJSON().changes
+    for (const axis of ['x', 'y', 'z'] as const) expect(changes[axis]).toBeCloseTo(hit[axis], 3)
+    await page.getByRole('button', { name: 'Close spawn editor' }).click()
+    await expect.poll(() => canvas.evaluate(node => node.clientHeight)).toBe(800)
+    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    const doors = page.getByRole('complementary', { name: 'Doors' })
+    await doors.getByRole('combobox', { name: /Placed Doors/ }).click()
+    await page.getByRole('option', { name: /DOOR1/ }).click()
+    await doors.getByRole('button', { name: 'Teleport' }).click()
+    await expect.poll(stage).toEqual(usable)
+    const doorInView = () => canvas.evaluate(node => {
+      const { currentScene, ZoneController } = (window as any).gameController
+      const camera = currentScene.activeCamera
+      const V = camera.position.constructor
+      const rect = node.getBoundingClientRect()
+      const bounds = ZoneController.doorNode.getChildren()[0].getBoundingInfo().boundingBox
+      return [bounds.centerWorld, ...bounds.vectorsWorld].every(point => {
+        const p = V.TransformCoordinates(point, currentScene.getTransformMatrix())
+        return document.elementFromPoint(rect.left + (1 + p.x) * rect.width / 2,
+          rect.top + (1 - p.y) * rect.height / 2) === node
+      })
+    })
+    const pose = (which: 'camera' | 'previousView') => page.evaluate(key => {
+      const view = (window as any).gameController.CameraController[key]
+      return [...view.position.asArray(), ...view.rotation.asArray()]
+    }, which)
+    const previous = await pose('previousView')
+    for (const [width, height] of [[650, 800], [768, 1024]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(stage).toEqual(usable)
+      await expect.poll(doorInView).toBe(true)
+    }
+    for (const [width, height] of [[980, 720], [1280, 720]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(() => canvas.evaluate(node => [node.clientWidth, node.clientHeight])).toEqual([width, height])
+      await expect.poll(doorInView).toBe(true)
+      expect(await pose('previousView')).toEqual(previous)
+    }
+    await page.setViewportSize({ width: 390, height: 800 })
+    await expect.poll(stage).toEqual(usable)
+    await expect.poll(doorInView).toBe(true)
+    const focused = await pose('camera')
+    await page.mouse.move(230, 260)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(260, 240, { steps: 4 })
+    await page.mouse.up({ button: 'right' })
+    await expect.poll(() => pose('camera')).not.toEqual(focused)
+    const manual = await pose('camera')
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await expect.poll(() => canvas.evaluate(node => node.clientWidth)).toBe(1280)
+    expect(await pose('camera')).toEqual(manual)
+    expect(errors).toEqual([])
+  })
+
+  test('keeps both sides of a scaled prop visible around a dungeon corner', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'objects', 'accldrn301.glb')),
+      'requires the cauldron model')
+    const door = preview.state.doors.find((record: any) => record.zone === 'befallen')
+    preview.state.doors.push({
+      ...door, id: 99104, doorid: 2, name: 'accldrn301',
+      pos_x: 29.132, pos_y: -71.278, pos_z: 0, heading: 0, size: 180,
+    })
+    await page.setViewportSize({ width: 390, height: 800 })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await page.getByRole('combobox', { name: /Placed Doors/ }).click()
+    await page.getByRole('option', { name: /accldrn301/i }).click()
+    await page.getByRole('button', { name: 'Teleport' }).click()
+    const visible = () => page.evaluate(() => {
+      const { currentScene: scene, ZoneController: zone } = (window as any).gameController
+      const camera = scene.activeCamera
+      const mesh = zone.doorNode.getChildren().find((node: any) => node.dataReference?.id === 99104)
+      const center = mesh.getBoundingInfo().boundingBox.centerWorld
+      const V = camera.position.constructor
+      const right = V.Cross(V.Up(), center.subtract(camera.position)).normalize()
+      return [-3, 0, 3].every(offset => {
+        const ray = camera.getForwardRay()
+        center.add(right.scale(offset)).subtractToRef(camera.position, ray.direction)
+        ray.direction.normalize()
+        const hit = scene.pickWithRay(ray, (m: any) => m === mesh || zone.terrainMeshes.has(m))
+        return hit.pickedMesh === mesh
+      })
+    })
+    for (const [width, height] of [[390, 800], [820, 640], [1280, 720]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(visible).toBe(true)
+    }
+    expect(errors).toEqual([])
+  })
+
+  test.describe('touch editing', () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 800 } })
+
+    test('moves, rotates, scales, cancels and saves a door without a keyboard', async ({ page }) => {
+      const errors = await openBefallen(page)
+      await page.getByRole('button', { name: 'Doors', exact: true }).tap()
+      await page.getByRole('combobox', { name: /Placed Doors/ }).tap()
+      await page.getByRole('option', { name: /DOOR1/ }).tap()
+      await page.getByRole('button', { name: 'Teleport' }).tap()
+      const transform = page.getByRole('button', { name: /Move\/Rotate\/Scale/ })
+      const actions = page.getByRole('group', { name: 'Placement', exact: true })
+      const action = (name: string) => actions.getByRole('button', { name, exact: true })
+      const id = preview.state.doors.find((door: any) => door.zone === 'befallen').id
+      const state = () => readDoorSceneState(page, id)
+      const initial = await state()
+      const hit = await visibleTerrain(page)
+      const edits: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'PATCH' && request.url().endsWith('/door/' + id)) edits.push(request.url())
+      })
+      await transform.tap()
+      await expect(action('Move')).toHaveAttribute('aria-pressed', 'true')
+      await page.touchscreen.tap(hit.clientX, hit.clientY)
+      await expect.poll(async () => (await state()).position).not.toEqual(initial.position)
+      await action('Cancel').tap()
+      await expect(actions).toHaveCount(0)
+      expect((await state()).position).toEqual(initial.position)
+
+      const cdp = await page.context().newCDPSession(page)
+      const drag = async (x: number, y: number) => {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 220, y: 235 }] })
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] })
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      }
+      await transform.tap()
+      await action('Rotate').tap()
+      await drag(265, 235)
+      await expect.poll(async () => (await state()).rotationYDegrees).toBeCloseTo(initial.rotationYDegrees! + 45)
+      await action('Scale').tap()
+      await drag(220, 210)
+      await expect.poll(async () => (await state()).scale).toBeCloseTo(1.5)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await expect(action('Save')).toBeInViewport({ ratio: 1 })
+      const save = await action('Save').boundingBox()
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [
+        { x: save!.x + save!.width / 2, y: save!.y + save!.height / 2 },
+      ] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 220, y: 130 }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await expect(action('Save')).toBeVisible()
+      expect(edits).toHaveLength(0)
+      const saved = page.waitForResponse(res => res.request().method() === 'PATCH' && res.url().endsWith('/door/' + id))
+      await action('Save').tap()
+      expect((await saved).ok()).toBe(true)
+      await expect(actions).toHaveCount(0)
+      await expect.poll(async () => (await state()).reference?.size).toBe(150)
+      expect((await state()).reference?.heading).toBeCloseTo((initial.reference!.heading - 64 + 512) % 512)
+      expect((await state()).position).toEqual(initial.position)
+      await expect(transform).toBeEnabled()
+      expect(edits).toHaveLength(1)
+      await cdp.detach()
+      expect(errors).toEqual([])
+    })
+  })
+
+  test('separates selectable nameplates for day and night spawns at one location', async ({ page }) => {
+    const extraId = 99412
+    const original = preview.state.spawns.find((row: any) => row.zone === 'befallen')
+    preview.state.spawns.push({ ...original, id: extraId, pathgrid: 0 })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
+    await expect(page.getByRole('complementary', { name: 'Spawn editor' })).toBeVisible()
+    const label = () => page.evaluate(([id, originalId]) => {
+      const gc = (window as any).gameController
+      const scene = gc.currentScene
+      const actors = gc.SpawnController.spawns
+      const other = actors[id].nameplateMesh
+      const first = actors[originalId].nameplateMesh
+      const rect = scene.getEngine().getRenderingCanvas().getBoundingClientRect()
+      const viewport = scene.activeCamera.viewport.toGlobal(rect.width, rect.height)
+      const world = other.computeWorldMatrix(true)
+      const V = other.position.constructor
+      const point = V.Project(V.Zero(), world, scene.getTransformMatrix(), viewport)
+      return {
+        x: rect.left + point.x, y: rect.top + point.y,
+        pickable: [first.isPickable, other.isPickable],
+        shared: first !== other && first.material === other.material,
+        onCanvas: document.elementFromPoint(rect.left + point.x, rect.top + point.y) ===
+          scene.getEngine().getRenderingCanvas(),
+        gap: other.getAbsolutePosition().y - first.getAbsolutePosition().y,
+        clearance: first.getAbsolutePosition().y - first.metadata.planeHeight * first.parent.scaling.y / 2 -
+          actors[originalId].getVisualBounds().maximum.y,
+        offset: other.metadata.stackOffset,
+        positions: [first.parent.position.asArray(), other.parent.position.asArray()],
+      }
+    }, [extraId, original.id])
+    await expect.poll(async () => (await label()).pickable).toEqual([true, true])
+    const before = await label()
+    expect(before.positions[0]).toEqual(before.positions[1])
+    expect(before.gap).toBeGreaterThan(0.4)
+    expect(before.clearance).toBeGreaterThan(0.1)
+    expect(before.shared).toBe(true)
+    expect(before.onCanvas).toBe(true)
+    await page.mouse.click(before.x, before.y)
+    await expect(page.getByRole('heading', { name: 'Spawn #' + extraId })).toBeVisible()
+    await page.getByLabel('Spawn X', { exact: true }).fill('49')
+    await expect.poll(async () => (await label()).pickable).toEqual([false, false])
+    expect((await label()).offset).toBe(0)
+    await page.getByLabel('Spawn X', { exact: true }).press('Enter')
+    await expect.poll(() => preview.state.spawns.find((row: any) => row.id === extraId)?.x).toBe(49)
+    await page.getByRole('button', { name: 'Delete spawn' }).click()
+    await page.getByRole('dialog', { name: 'Delete Spawn' }).getByRole('button', { name: 'Ok' }).click()
+    await expect.poll(() => page.evaluate(([id, originalId]) => {
+      const { SpawnController: { spawns }, currentScene } = (window as any).gameController
+      const original = spawns[originalId].nameplateMesh
+      return !spawns[id] && currentScene.materials.includes(original.material) &&
+        currentScene.textures.includes(original.material.diffuseTexture) &&
+        original.material.diffuseTexture.isReady() && !original.isPickable
+    }, [extraId, original.id])).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  test('preserves terrain contact through timer and heading edits and a rejected move', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const [spawn] = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()
+    await selectSpawnFromScene(page, spawn.id)
+    const placement = () => page.evaluate(id => {
+      const visual = (window as any).gameController.SpawnController.spawns[id]
+      const { position, metadata } = visual.rootNode
+      return {
+        originalZ: position.y - metadata.groundOffsetY,
+        floor: metadata.spawnGroundY,
+        feet: visual.getGroundReferenceWorldY(),
+        ring: (window as any).gameController.SpawnController.targetRing.getBoundingInfo().boundingBox.centerWorld.y,
+      }
+    }, spawn.id)
+    const initial = await placement()
+    expect(initial.floor).toBeLessThan(spawn.z - 1)
+    expect(initial.ring).toBeCloseTo(initial.floor + 0.08, 2)
+    for (const [label, value] of [['Respawn (s)', '1220'], ['Facing', '128']]) {
+      const saved = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith('/spawn_2/' + spawn.id))
+      await page.getByRole('spinbutton', { name: label, exact: true }).fill(value)
+      expect((await saved).ok()).toBe(true)
+      const current = await placement()
+      expect(current.floor).toBe(initial.floor)
+      expect(current.ring).toBeCloseTo(current.floor + 0.08, 2)
+      expect(current.originalZ).toBeCloseTo(spawn.z, 4)
+      expect(Math.abs(current.feet - initial.floor)).toBeLessThan(0.25)
+    }
+    await page.route('**/spawn_2/' + spawn.id, route => route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 500, json: { error: 'rejected' } })
+      : route.continue())
+    const z = page.getByLabel('Spawn Z', { exact: true })
+    await z.fill('12')
+    await expect(z).toHaveValue(String(spawn.z))
+    await expect.poll(async () => (await placement()).floor).toBe(initial.floor)
+    expect((await placement()).originalZ).toBeCloseTo(spawn.z, 4)
+    expect(errors).toEqual([])
+  })
+
+  test('keeps a wide animal’s focused name legible without enlarging other labels or changing its size', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { name: 'Befallen_Spider', race: 38, size: 3, gender: 2 })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await page.getByRole('row').filter({ hasText: 'Spider' }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+    const label = () => page.evaluate(id => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      const actor = actors.spawns[id]
+      const plane = actor.nameplateMesh
+      const rect = scene.getEngine().getRenderingCanvas().getBoundingClientRect()
+      const viewport = scene.activeCamera.viewport.toGlobal(rect.width, rect.height)
+      const V = plane.position.constructor
+      const projectY = (sign: number) => V.Project(new V(0, sign * plane.metadata.planeHeight / 2, 0),
+        plane.computeWorldMatrix(true), scene.getTransformMatrix(), viewport).y
+      return {
+        model: actor.modelName, scale: actor.rootNode.scaling.y, zoom: plane.scaling.y,
+        layer: plane.renderingGroupId, cutoffs: plane.getLODLevels().length,
+        fontPixels: Math.abs(projectY(1) - projectY(-1)) * 44 / 128,
+        others: Object.values(actors.spawns).filter(other => other !== actor)
+          .map((other: any) => other.nameplateMesh.scaling.y),
+      }
+    }, row.id)
+    await expect.poll(async () => (await label()).fontPixels).toBeGreaterThan(10)
+    expect(await label()).toMatchObject({ model: 'spi', scale: 0.5, layer: 1, cutoffs: 0, others: [1, 1] })
+    await page.setViewportSize({ width: 1050, height: 720 })
+    await expect.poll(async () => (await label()).fontPixels).toBeGreaterThan(10)
+    await page.mouse.move(380, 326)
+    await page.mouse.wheel(0, -100)
+    await expect.poll(async () => (await label()).zoom).toBe(1)
+    expect(await label()).toMatchObject({ scale: 0.5, layer: 0, cutoffs: 1 })
+    expect(errors).toEqual([])
+  })
+
+  test('finds a clear view of the selected spawn in a narrow dungeon room', async ({ page }) => {
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await page.getByRole('row').filter({ hasText: 'Dwarf' }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+    const sightLines = () => page.evaluate(() => {
+      const { SpawnController: actors, ZoneController: zone, currentScene: scene } = (window as any).gameController
+      const camera = scene.activeCamera
+      const actor = actors.spawns[actors.selectedSpawnId]
+      const bounds = actor.getVisualBounds()
+      const target = actor.rootNode.position.clone()
+      const ray = camera.getForwardRay()
+      return [0.56, 0.86].map(fraction => {
+        target.y = actor.rootNode.metadata.spawnGroundY + bounds.height * fraction
+        target.subtractToRef(camera.position, ray.direction)
+        ray.length = ray.direction.length()
+        ray.direction.normalize()
+        return scene.pickWithRay(ray, (mesh: any) => zone.terrainMeshes.has(mesh) ||
+          (mesh.metadata?.zoneObject && mesh.isVisible && mesh.isEnabled()))?.hit ?? false
+      })
+    })
+    await expect.poll(sightLines).toEqual([false, false])
+    const facing = page.getByRole('spinbutton', { name: 'Facing' })
+    await facing.fill('128')
+    await facing.press('Enter')
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+    await expect.poll(sightLines).toEqual([false, false])
+    await expect.poll(() => page.evaluate(() => {
+      const actors = (window as any).gameController.SpawnController
+      return actors.dynamicPlanes.map((plane: any) => [plane.parent.isPickable, plane.parent.visibility < 1])
+    })).toEqual([[true, true], [true, false]])
+    const visible = () => page.evaluate(() => {
+      const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
+      const actor = actors.spawns[actors.selectedSpawnId]
+      const plane = actor.nameplateMesh
+      const rect = canvas.getBoundingClientRect()
+      const viewport = scene.activeCamera.viewport.toGlobal(rect.width, rect.height)
+      const V = plane.position.constructor
+      const project = (point: any, mesh: any) => V.Project(point, mesh.computeWorldMatrix(true),
+        scene.getTransformMatrix(), viewport)
+      const top = project(new V(-plane.metadata.textWidth / 2, plane.metadata.planeHeight / 2, 0), plane)
+      const bottom = project(new V(plane.metadata.textWidth / 2, -plane.metadata.planeHeight / 2, 0), plane)
+      const feet = project(V.Zero(), actor.rootNode)
+      return (bottom.y - top.y) * 44 / 128 > 10 && [top, bottom, feet].every(p =>
+        document.elementFromPoint(rect.left + p.x, rect.top + p.y) === canvas)
+    })
+    for (const [width, height] of [[390, 800], [568, 320], [812, 375], [1280, 720]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(visible, { message: `Focused name and feet at ${width} × ${height}` }).toBe(true)
+    }
+    expect(errors).toEqual([])
+  })
+
   test('places a spawn on rendered terrain by mouse, cancels a second move and releases camera input', async ({ page }) => {
     const errors = await openBefallen(page)
     const [spawn] = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()
@@ -2549,8 +3616,10 @@ test.describe('Sage preview UI', () => {
     const persisted = await (await page.request.get(previewBaseUrl + '/api/v1/spawn_2/' + spawn.id)).json()
     for (const k of ['x', 'y', 'z'] as const) {
       expect(persisted[k]).toBeCloseTo(position[k], 3)
-      await expect(editor.getByLabel('Spawn ' + k.toUpperCase(), { exact: true })).toHaveValue(String(persisted[k]))
+      await expectPickedCoordinate(editor.getByLabel('Spawn ' + k.toUpperCase(), { exact: true }), persisted[k])
     }
+    const afterFocus = await (await page.request.get(previewBaseUrl + '/api/v1/spawn_2/' + spawn.id)).json()
+    expect(afterFocus).toMatchObject({ x: persisted.x, y: persisted.y, z: persisted.z })
     expect(await page.evaluate(() => {
       const { ZoneController: zone } = (window as any).gameController
       return [zone.pickingRaycast, zone.scene.getMeshByName('raycast-sphere'), zone.scene.getMaterialByName('raycast-sphere')]
@@ -2638,8 +3707,11 @@ test.describe('Sage preview UI', () => {
       '?where=gridid__' + gridSpawn.pathgrid + '.zoneid__' + expected.zoneid + '.number__2')).json()
     for (const k of ['x', 'y', 'z'] as const) {
       expect(stored[k]).toBeCloseTo(pick.expected[k], 3)
-      await expect(page.getByLabel('Waypoint ' + k.toUpperCase(), { exact: true })).toHaveValue(String(stored[k]))
+      await expectPickedCoordinate(page.getByLabel('Waypoint ' + k.toUpperCase(), { exact: true }), stored[k])
     }
+    const afterFocus = await (await page.request.get(previewBaseUrl + '/api/v1/grid_entry/' + gridSpawn.pathgrid +
+      '?where=gridid__' + gridSpawn.pathgrid + '.zoneid__' + expected.zoneid + '.number__2')).json()
+    expect(afterFocus).toMatchObject({ x: stored.x, y: stored.y, z: stored.z })
     expect(await current()).toMatchObject({ yaw: original.yaw, dragging: false })
     expect(errors).toEqual([])
   })
@@ -2715,6 +3787,15 @@ test.describe('Sage preview UI', () => {
     await placed.click()
     await page.getByRole('option', { name: /#1 · DOOR1/ }).click()
     await panel.getByRole('button', { name: 'Teleport' }).click()
+    const view = await placementView(page, target.door.id)
+    expect(view.blocked).toBe(false)
+    expect(Math.abs(view.x - (view.width - 350 + 84) / 2)).toBeLessThan(25)
+    expect(Math.abs(view.y)).toBeLessThan(0.1)
+    await change('Size', 180)
+    await panel.getByRole('button', { name: 'Teleport' }).click()
+    const scaled = await placementView(page, target.door.id)
+    expect(scaled.distance).toBeGreaterThan(view.distance)
+    expect(scaled.height).toBeCloseTo(view.height * 1.8)
     await panel.getByRole('combobox', { name: 'Select Door' }).click()
     await page.getByRole('option').first().click()
     await panel.getByRole('button', { name: /Add Door/ }).click()
@@ -2746,6 +3827,15 @@ test.describe('Sage preview UI', () => {
     await expect(safeX).toHaveValue(String(source.safe_x))
     const save = zone.getByRole('button', { name: 'Update Zone' })
     const filter = zone.getByRole('textbox', { name: 'Filter properties' })
+    await zone.getByRole('button', { name: 'Set Safe Point' }).click()
+    await expect(page.locator('.raycast-tooltip')).toBeVisible()
+    const picked = await visibleTerrain(page)
+    await page.mouse.click(picked.clientX, picked.clientY)
+    for (const axis of ['x', 'y', 'z'] as const) {
+      await expectPickedCoordinate(zone.getByRole('spinbutton', { name: 'Safe ' + axis.toUpperCase() }), picked[axis])
+    }
+    await zone.getByRole('button', { name: 'Reset' }).click()
+    await expect(safeX).toHaveValue(String(source.safe_x))
     await filter.fill('safe')
     await safeX.fill('')
     await expect(save).toBeDisabled()
@@ -2909,6 +3999,59 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('restores the zone in WebGL when the browser exposes WebGPU without an adapter', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', { value: { requestAdapter: async () => {
+        ;(window as any).adapterChecked = true
+        return null
+      } } })
+    })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('checkbox', { name: 'WebGPU' }).click()
+    await page.getByRole('button', { name: 'Apply and Reload' }).click()
+    await page.waitForFunction(() => (window as any).adapterChecked)
+    await waitForRealZoneReadiness(page)
+    await expect(page.locator('#renderCanvas')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeEnabled()
+    expect(await page.evaluate(() => {
+      const gc = (window as any).gameController
+      return [gc.engine.isWebGPU, gc.settings.webgpu, gc.engine.constructor.Instances.length,
+        Object.keys(gc.SpawnController.spawns).length]
+    })).toEqual([false, false, 1, 3])
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await expect(page.getByRole('checkbox', { name: 'WebGPU' })).not.toBeChecked()
+    expect(errors).toEqual([])
+  })
+
+  test('opens model review in WebGL if WebGPU fails during initialization', async ({ page }) => {
+    test.setTimeout(120000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'models', 'hum.glb')), 'requires a local human model')
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.addInitScript(() => {
+      localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu: true }))
+      Object.defineProperty(navigator, 'gpu', { value: {
+        requestAdapter: async () => ({}), getPreferredCanvasFormat: () => 'bgra8unorm',
+      } })
+    })
+    let compilerRequested = false
+    await page.route('**/glslang/glslang.js*', route => {
+      compilerRequested = true
+      return route.abort()
+    })
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=hum`)
+    await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 90000 })
+    await expect(page.locator('#modelReviewCanvas')).toBeVisible()
+    expect(compilerRequested).toBe(true)
+    expect(await page.evaluate(() => {
+      const gc = (window as any).gameController
+      return [gc.engine.isWebGPU, JSON.parse(localStorage.getItem('eqsage-embed-options')!).webgpu,
+        gc.engine.constructor.Instances.length]
+    })).toEqual([false, false, 1])
+    expect(errors).toEqual([])
+  })
+
   test('loads static objects on demand and includes only the requested scene geometry in exports', async ({ page }) => {
     const errors = await openBefallen(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
@@ -2917,9 +4060,10 @@ test.describe('Sage preview UI', () => {
     const state = () => page.evaluate(() => {
       const zone = (window as any).gameController.ZoneController
       const objects = zone.objectContainer?.getChildMeshes()?.filter((m: any) => m.getTotalVertices()) ?? []
-      const terrain = zone.scene?.getMeshByName('zone')
+      const terrain = [...zone.terrainMeshes]
       return {
-        ready: zone.zoneLoaded, objects: objects.length, terrain: terrain?.getTotalIndices() / 3,
+        ready: zone.zoneLoaded, objects: objects.length, terrainMeshes: terrain.length,
+        terrain: terrain.reduce((n, mesh) => n + mesh.getTotalIndices() / 3, 0),
         objectTriangles: objects.reduce((n: number, mesh: any) => n + mesh.getTotalIndices() / 3, 0),
       }
     })
@@ -2941,6 +4085,15 @@ test.describe('Sage preview UI', () => {
       return bytes.readUInt32LE(80)
     }
     expect(await triangles()).toBe(loaded.terrain + loaded.objectTriangles)
+    const [glb] = await Promise.all([
+      page.waitForEvent('download', { timeout: 60000 }),
+      page.getByRole('button', { name: 'Export GLB' }).click(),
+    ])
+    const exported = inspectZoneGlb(await fs.promises.readFile(await glb.path()))
+    await glb.delete()
+    expect(exported.triangles).toBe(loaded.terrain + loaded.objectTriangles)
+    expect(exported.instances).toBe(loaded.objects + loaded.terrainMeshes)
+    expect(exported.meshes).toBeLessThan(exported.instances)
     await open()
     await toggle('Export Objects')
     await settings.getByRole('button', { name: 'Done' }).click()
@@ -2949,7 +4102,7 @@ test.describe('Sage preview UI', () => {
     await open()
     await toggle('Static Objects')
     await settings.getByRole('button', { name: 'Apply and Reload' }).click()
-    await expect.poll(state, { timeout: 30000 }).toEqual({ ready: true, objects: 0, objectTriangles: 0, terrain: loaded.terrain })
+    await expect.poll(state, { timeout: 30000 }).toEqual({ ...loaded, objects: 0, objectTriangles: 0 })
     expect(errors).toEqual([])
   })
 
@@ -3023,6 +4176,20 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeDisabled()
   })
 
+  test('recovers the zone after an editor panel bundle fails to load', async ({ page }) => {
+    await page.route(/\/settings-dialog-[^/]+\.js$/, route => route.abort('failed'))
+    await openBefallen(page)
+    const canvas = page.locator('canvas').first()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const notice = page.getByRole('alert').filter({ hasText: 'Could not open panel' })
+    await expect(notice).toBeVisible()
+    await notice.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(notice).toBeHidden()
+    await expect(canvas).toBeVisible()
+    await page.getByRole('button', { name: 'View', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: 'Camera' })).toBeVisible()
+  })
+
   test('moves the camera in EQ coordinates, restores its previous view and returns to the overview', async ({ page }) => {
     const errors = await openBefallen(page)
     const position = () => page.evaluate(() => (window as any).gameController.CameraController.camera.position.asArray())
@@ -3050,13 +4217,25 @@ test.describe('Sage preview UI', () => {
     expect(await position()).toEqual([-77.5, 18, 3.125])
     await (await open()).getByRole('button', { name: 'Previous view' }).click()
     expect(await position()).toEqual(initial)
+    const nearPlane = () => page.evaluate(() => (window as any).gameController.CameraController.camera.minZ)
+    const originalNearPlane = await nearPlane()
     const [zone] = await (await page.request.get(previewBaseUrl + '/api/v1/zones?where=short_name__befallen')).json()
     await (await open()).getByRole('button', { name: 'Safe point' }).click()
     expect(await position()).toEqual([zone.safe_y, zone.safe_z + 2, zone.safe_x])
+    const clearance = await page.evaluate(() => {
+      const gc = (window as any).gameController
+      const ray = gc.CameraController.camera.getForwardRay(32)
+      const hit = gc.currentScene.pickWithRay(ray, (mesh: any) =>
+        gc.ZoneController.terrainMeshes.has(mesh) || mesh.metadata?.zoneObject)
+      return hit?.hit ? hit.distance : ray.length
+    })
+    expect(clearance).toBeGreaterThan(12)
+    expect(await nearPlane()).toBeGreaterThan(originalNearPlane)
     await page.getByRole('button', { name: 'Spawns', exact: true }).click()
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
     const focused = await position()
     expect(focused).not.toEqual(initial)
+    await expect.poll(nearPlane).toBe(originalNearPlane)
     await (await open()).getByRole('button', { name: 'Zone overview' }).click()
     expect(await position()).toEqual(initial)
     await page.getByRole('button', { name: 'Focus spawn' }).click()
@@ -3154,6 +4333,66 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     expect((await actor()).name).toBe('Restored_sentinel')
+    expect(errors).toEqual([])
+  })
+
+  test('keeps hair, beards and tints independent across two animated dwarves', async ({ page }) => {
+    test.skip(!['globaldwm_chr.s3d', 'lgequip.s3d', 'lgequip2.s3d'].every(file =>
+      fs.existsSync(path.join(clientFixture, file))), 'requires local Luclin body and equipment archives')
+    const api = previewBaseUrl + '/api/v1/'
+    const [first, second] = await (await page.request.get(api +
+      'spawn_2s?where=zone__befallen&includes=Spawnentries.NpcType')).json()
+    for (const row of [first, second]) {
+      const result = await page.request.patch(api + 'npc_type/' + row.spawnentries[0].npc_id, {
+        data: { race: 8, gender: 0, luclin_hairstyle: 0, luclin_haircolor: 0, luclin_beard: 255 },
+      })
+      expect(result.ok()).toBe(true)
+    }
+    const errors = await openBefallen(page)
+    const pieces = (id: number) => page.evaluate(spawnId => {
+      const actor = (window as any).gameController.SpawnController.spawns[spawnId]
+      return actor?.rootNode?.getChildMeshes().filter((mesh: any) =>
+        mesh.material?.metadata?.gltf?.extras?.spireAppearance && mesh.isEnabled() && mesh.isVisible
+      ).map((mesh: any) => ({
+        name: mesh.material.name.slice(0, 6),
+        tint: mesh.material.albedoColor.toHexString(),
+        attached: mesh.skeleton === actor.rootNode.skeleton && !!mesh.skeleton,
+      }))
+    }, id)
+    const original = await pieces(second.id)
+    expect(original).toEqual([expect.objectContaining({ name: 'IT1120', attached: true })])
+    expect(await pieces(first.id)).toEqual(original)
+    await selectSpawnFromScene(page, first.id)
+    const edit = () => page.getByRole('button', { name: 'Edit NPC', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const save = () => dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await edit()
+    await dialog.getByLabel('Hair color', { exact: true }).fill('6')
+    await dialog.getByLabel('Beard', { exact: true }).fill('2')
+    await dialog.getByLabel('Beard color', { exact: true }).fill('18')
+    await save()
+    await expect(dialog).toHaveCount(0)
+    const changed = await pieces(first.id)
+    const ringHeight = await page.evaluate(id => {
+      const actors = (window as any).gameController.SpawnController
+      return actors.targetRing.getBoundingInfo().boundingBox.centerWorld.y -
+        actors.spawns[id].rootNode.metadata.spawnGroundY
+    }, first.id)
+    expect(ringHeight).toBeCloseTo(0.08, 2)
+    expect(changed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'IT1120', attached: true, tint: expect.not.stringMatching(original[0].tint) }),
+      expect.objectContaining({ name: 'IT2122', attached: true }),
+    ]))
+    expect(await pieces(second.id)).toEqual(original)
+    await edit()
+    await dialog.getByLabel('Hair style', { exact: true }).fill('1')
+    await dialog.getByLabel('Beard', { exact: true }).fill('255')
+    await save()
+    await expect(dialog).toHaveCount(0)
+    const replaced = await pieces(first.id)
+    expect(replaced.length).toBeGreaterThan(0)
+    expect(replaced.every((part: any) => part.name === 'IT1121' && part.attached)).toBe(true)
+    expect(await pieces(second.id)).toEqual(original)
     expect(errors).toEqual([])
   })
 
@@ -3260,7 +4499,7 @@ test.describe('Sage preview UI', () => {
         const controller = (window as any).gameController.SpawnController
         const visual = controller.spawns[id]
         return [controller.selectedSpawnId, visual?.spawnEntry.npcTypeId, visual?.spawnEntry.name,
-          visual?.getNameplateLines()?.[0]]
+          visual?.nameplateMesh?.metadata?.textLines?.join(' - ')]
       }, first.id)).toEqual([first.id, npc.id, npc.name,
         npc.name + ' - Level ' + npc.level + ' - ' + (npc.id === other.id ? '30' : '70') + '% Chance'])
       await expect(group).toBeEnabled()
@@ -3282,6 +4521,40 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('detaches a missing grid only after the server confirms it and preserves orphaned waypoints', async ({ page }) => {
+    const first = preview.state.spawns.find((s: any) => s.zone === 'befallen' && s.pathgrid)
+    const gridId = first.pathgrid
+    const onPath = (p: any) => p.zoneid === 36 && p.gridid === gridId
+    const points = structuredClone(preview.state.gridEntries.filter(onPath))
+    expect(points.length).toBeGreaterThan(0)
+    preview.state.grids = preview.state.grids.filter((g: any) => g.zoneid !== 36 || g.id !== gridId)
+    const errors = await openBefallen(page)
+    const path = previewBaseUrl + '/api/v1/sage-edit/grid_entry/' + gridId + '?zoneid=36'
+    const detach = page.getByRole('button', { name: 'Detach grid' })
+    const add = page.getByRole('button', { name: 'Add grid waypoint' })
+    await page.route(path, route => route.fulfill({ status: 404, json: { error: 'Route not found' } }), { times: 1 })
+    await selectSpawnFromScene(page, first.id)
+    const retry = page.getByRole('button', { name: 'Retry grid' })
+    await expect(retry).toBeEnabled()
+    await expect(detach).toBeDisabled()
+    await retry.click()
+    await expect(page.getByRole('combobox', { name: 'Missing grid #' + gridId })).toBeDisabled()
+    await expect(add).toBeDisabled()
+    await detach.click()
+    await page.getByRole('dialog').getByRole('button', { name: /Cancel/i }).click()
+    await expect(detach).toBeEnabled()
+    expect(first.pathgrid).toBe(gridId)
+    await detach.click()
+    await page.getByRole('dialog').getByRole('button', { name: /OK|Confirm/i }).click()
+    await expect(page.getByRole('combobox', { name: 'Attach grid' })).toBeEnabled()
+    await expect(add).toBeEnabled()
+    await expect(retry).toHaveCount(0)
+    const stored = await page.request.get(previewBaseUrl + '/api/v1/spawn_2/' + first.id)
+    expect(await stored.json()).toMatchObject({ pathgrid: 0 })
+    expect(preview.state.gridEntries.filter(onPath)).toEqual(points)
+    expect(errors).toEqual([])
+  })
+
   test('reports unavailable path revision storage and recovers without losing waypoints', async ({ page }) => {
     const first = preview.state.spawns.find((s: any) => s.zone === 'befallen' && s.pathgrid)
     const base = previewBaseUrl + '/api/v1/sage-edit/grid_entry'
@@ -3296,6 +4569,7 @@ test.describe('Sage preview UI', () => {
     await selectSpawnFromScene(page, first.id)
     await expect(warning).toBeVisible()
     await expect(add).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Detach grid' })).toBeDisabled()
     await page.getByRole('alert').getByRole('button', { name: 'Close' }).click()
     await page.getByRole('button', { name: 'Retry grid' }).click()
     await expect(add).toBeEnabled()
@@ -3457,6 +4731,16 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('option', { name: 'door1', exact: true }).click()
     await expect(model).toHaveValue('DOOR1_ACTORDEF')
     await expect(btn('Transform Object')).toBeVisible()
+    const contrast = await btn('Save').evaluate(button => {
+      const style = getComputedStyle(button)
+      const luminance = (color: string) => color.match(/\d+/g)!.slice(0, 3)
+        .map(value => Number(value) / 255)
+        .map(s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0)
+      const values = [luminance(style.color), luminance(style.backgroundColor)]
+      return (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05)
+    })
+    expect(contrast).toBeGreaterThanOrEqual(4.5)
     await num('Heading').fill('128')
     await num('Size (%)').fill('75')
     await expect.poll(markers).toMatchObject({ meshes: ['location-object-preview'] })
@@ -3467,6 +4751,8 @@ test.describe('Sage preview UI', () => {
     expect(preview.position[1]).toBeCloseTo(hit.z, 3)
     expect(preview.position[2]).toBeCloseTo(hit.x, 3)
     await btn('Transform Object').click()
+    expect(await page.evaluate(() => (window as any).gameController.currentScene.lights
+      .map((light: any) => light.intensity))).toEqual([0.85])
     await page.mouse.move(hit.clientX, hit.clientY)
     await page.mouse.down()
     await page.mouse.move(hit.clientX + 45, hit.clientY)
@@ -3517,6 +4803,11 @@ test.describe('Sage preview UI', () => {
     await list.click()
     await page.getByRole('option', { name: /Front Gate/ }).click()
     await expect(btn('Transform Object')).toBeEnabled()
+    await btn('Teleport').click()
+    const view = await placementView(page)
+    expect(view.width).toBe(820 - 84)
+    expect(Math.abs(view.x - view.width / 2)).toBeLessThan(25)
+    expect(Math.abs(view.y)).toBeLessThan(0.1)
     await remove()
     expect(await read('objects')).toEqual([])
     await close()
@@ -3670,6 +4961,12 @@ test.describe('Sage preview UI', () => {
     expect(moved.pos_x).toBeCloseTo(hit.x, 3)
     expect(moved.pos_y).toBeCloseTo(hit.y, 3)
     expect(moved.pos_z).toBeCloseTo(hit.z, 3)
+    const displayedX = String(Number(moved.pos_x.toFixed(3)))
+    await expect(field('X')).toHaveValue(displayedX)
+    await field('X').focus()
+    await expect(field('X')).toHaveValue(displayedX)
+    await field('X').blur()
+    expect((await read()).pos_x).toBe(moved.pos_x)
     await panel.getByText('Behavior', { exact: true }).click()
     await field('Open Type').fill('0')
     await field('Open Type').press('Enter')
@@ -3691,6 +4988,7 @@ test.describe('Sage preview UI', () => {
     }, { times: 1 })
     const rejected = page.waitForResponse(r => r.url() === write && r.status() === 409)
     await field('X').fill('75')
+    await expect(field('X')).toHaveValue('75')
     await field('X').press('Enter')
     await rejected
     await expect(panel.getByText('Door changed on the server')).toBeVisible()
