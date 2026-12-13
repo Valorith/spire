@@ -1,6 +1,7 @@
 import BABYLON from '@bjs';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
 import { spawnPreviewEntry, spawnWeightLabel, spawnYaw } from '../helpers/spawnPlacement';
+import { createPoseBoundsSampler } from '../helpers/poseBounds';
 import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
 import { AnimationNames, mapAnimations } from '../helpers/animationUtils';
@@ -1669,7 +1670,7 @@ export class BabylonSpawn {
     }
   }
 
-  getVisualBounds() {
+  getVisualBounds(samplers) {
     if (!this.rootNode) {
       return null;
     }
@@ -1695,8 +1696,12 @@ export class BabylonSpawn {
     for (const mesh of meshes) {
       try {
         mesh.computeWorldMatrix?.(true);
-        mesh.refreshBoundingInfo?.(true, true);
-        const box = mesh.getBoundingInfo?.()?.boundingBox;
+        if (samplers && !samplers.has(mesh)) samplers.set(mesh, createPoseBoundsSampler(mesh));
+        let box = samplers?.get(mesh)?.();
+        if (!box) {
+          mesh.refreshBoundingInfo?.(true, true);
+          box = mesh.getBoundingInfo?.()?.boundingBox;
+        }
         const minimumWorld = box?.minimumWorld;
         const maximumWorld = box?.maximumWorld;
         if (!minimumWorld || !maximumWorld) {
@@ -1885,7 +1890,8 @@ export class BabylonSpawn {
     const pose = this.animationGroups.find((group) => this.isPoseAnimation(group));
     if (pose) this.applyAnimationGroupFrame(pose, Number(pose.from ?? 0));
     this.synchronizeSkeletonPose({ refreshBounds: false });
-    const baselineBounds = this.getVisualBounds();
+    const samplers = new Map();
+    const baselineBounds = this.getVisualBounds(samplers);
     const baselineMaxDimension = baselineBounds
       ? Math.max(baselineBounds.width, baselineBounds.height, baselineBounds.depth)
       : null;
@@ -1924,9 +1930,8 @@ export class BabylonSpawn {
     let lowestTop = Infinity;
     const measureFrame = (frame) => {
       this.applyAnimationGroupFrame(animationGroup, frame);
-      // getVisualBounds refreshes each visible mesh after the pose change.
       this.synchronizeSkeletonPose({ refreshBounds: false });
-      const bounds = this.getVisualBounds();
+      const bounds = this.getVisualBounds(samplers);
       if (bounds) {
         lowestContact = Math.min(lowestContact, bounds.groundY);
         highestContact = Math.max(highestContact, bounds.groundY);
