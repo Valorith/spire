@@ -305,19 +305,21 @@ const syncViewportCanvas = (canvas, engine) => {
     top      : '0',
     width    : '100vw',
   });
-  if (engine) {
+  const bounds = canvas.getBoundingClientRect();
+  if (engine && bounds.width && bounds.height) {
     // Setting canvas.width first makes Babylon skip its resize, leaving
     // WebGPU's depth and multisample textures at the previous size.
-    const scale = 1 / (window.devicePixelRatio || 1);
+    const ratio = window.devicePixelRatio || 1;
+    const scale = 1 / ratio;
     if (engine.getHardwareScalingLevel() !== scale) {
       engine.setHardwareScalingLevel(scale);
-    } else {
-      engine.resize();
     }
+    // The docked panel can leave a fractional CSS height. Babylon's
+    // resize() rounds clientHeight before scaling and truncates again.
+    engine.setSize(Math.round(bounds.width * ratio), Math.round(bounds.height * ratio));
   }
 
   if (window.__spireSagePreview) {
-    const bounds = canvas.getBoundingClientRect();
     const stats = {
       attributeHeight: canvas.height,
       attributeWidth : canvas.width,

@@ -4133,6 +4133,28 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test.describe('fractional display scaling', () => {
+    test.use({ deviceScaleFactor: 1.5 })
+
+    test('rounds the docked canvas once in device pixels', async ({ page }) => {
+      const errors = await openBefallen(page)
+      await page.getByRole('button', { name: 'Doors', exact: true }).click()
+      const canvas = page.locator('#renderCanvas')
+      for (const [width, height] of [[768, 1024], [390, 896], [1280, 720]]) {
+        await page.setViewportSize({ width, height })
+        await expect.poll(() => canvas.evaluate(node => {
+          const { engine } = (window as any).gameController
+          const box = node.getBoundingClientRect()
+          return [
+            engine.getRenderWidth() - Math.round(box.width * devicePixelRatio),
+            engine.getRenderHeight() - Math.round(box.height * devicePixelRatio),
+          ]
+        })).toEqual([0, 0])
+      }
+      expect(errors).toEqual([])
+    })
+  })
+
   test('keeps both sides of a scaled prop visible around a dungeon corner', async ({ page }) => {
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'objects', 'accldrn301.glb')),
       'requires the cauldron model')
@@ -4658,11 +4680,14 @@ test.describe('Sage preview UI', () => {
       .map((visual: any) => visual.spawnEntry).find((spawn: any) => spawn.pathgrid))
     await selectSpawnFromScene(page, gridSpawn.id)
     await page.waitForFunction(() => (window as any).gameController.SpawnController.dynamicPlanes.length === 2)
-    const pick = await page.evaluate(() => {
+    const pick = await page.evaluate(async () => {
       const { ZoneController: zone, SpawnController: spawns, CameraController: { camera }, canvas } =
         (window as any).gameController
+      // The path array is populated before the billboard and its parent
+      // have drawn at their world positions. Pick from completed frames.
+      const nextFrame = () => new Promise<void>(resolve => zone.scene.onAfterRenderObservable.addOnce(() => resolve()))
+      await nextFrame()
       const label = spawns.dynamicPlanes[1]
-      label.computeWorldMatrix(true)
       const pos = label.getAbsolutePosition().clone()
       const rect = canvas.getBoundingClientRect()
       const x = Math.round(rect.width / 2)
@@ -4670,7 +4695,7 @@ test.describe('Sage preview UI', () => {
       for (const [dx, dz] of [[0, -5], [5, 0], [-5, 0], [0, 5]]) {
         camera.position.set(pos.x + dx, pos.y + 4, pos.z + dz)
         camera.setTarget(pos)
-        zone.scene.render()
+        await nextFrame()
         if (zone.scene.pick(x, y)?.pickedMesh !== label) continue
         for (const [ox, oy] of [[-60, 70], [-100, 90], [30, 100], [-80, -30]]) {
           const endX = Math.round(rect.left + x + ox)
@@ -5573,6 +5598,9 @@ test.describe('Sage preview UI', () => {
       await page.setViewportSize({ width: 1024, height: 768 })
       await expectWarmPixels(page, { x: 275, y: 240, width: 360, height: 380 })
       expect(await page.evaluate(() => (window as any).processedResize)).toBe(true)
+      await visibleTerrain(page)
+      await page.setViewportSize({ width: 768, height: 1024 })
+      await expectWarmPixels(page, { x: 240, y: 150, width: 360, height: 350 })
       await visibleTerrain(page)
       await page.setViewportSize({ width: 1440, height: 900 })
       await expectWarmPixels(page, { x: 420, y: 280, width: 380, height: 420 })
