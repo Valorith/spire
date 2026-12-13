@@ -125,7 +125,20 @@ const isPassThroughMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasPassThroughMaterial) === true;
 };
 
-const reframePreviewCamera = (camera, terrain) => {
+const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
+const isWeatherBarrier = name => /^(?:obj|obp)_(?:rainbarrier|weatherbox_col|invis_wall)$/i.test(name);
+
+function placeObject(mesh, modelName, index, placement, animated = false) {
+  const { x, y, z, rotateX, rotateY, rotateZ, scale } = placement;
+  mesh.name = mesh.id = `${modelName}_${index}`;
+  mesh.position.set(x, y, z);
+  mesh.rotation.set(Tools.ToRadians(rotateX), Tools.ToRadians(rotateY), Tools.ToRadians(rotateZ));
+  mesh.scaling.setAll(scale);
+  mesh.checkCollisions = true;
+  mesh.metadata = { placementIndex: index, animated, zoneObject: true };
+}
+
+const reframePreviewCamera = (camera, terrain, objects) => {
   if (!window.__spireSagePreview || !camera || !terrain?.size) {
     return;
   }
@@ -134,13 +147,17 @@ const reframePreviewCamera = (camera, terrain) => {
     const minimum = new Vector3(Infinity, Infinity, Infinity);
     const maximum = new Vector3(-Infinity, -Infinity, -Infinity);
     const corners = [];
-    for (const mesh of terrain) {
+    // Some EQG zones build entire towers out of placed objects. Their
+    // bounds can extend far above or beyond the ground plane.
+    for (const mesh of [...terrain, ...(objects?.getChildMeshes(true) ?? [])]) {
+      if (mesh.metadata?.zoneOverlay || !mesh.isVisible || !mesh.visibility || !mesh.isEnabled() || !mesh.getTotalVertices()) continue;
       mesh.computeWorldMatrix(true);
       const bounds = mesh.getBoundingInfo().boundingBox;
       minimum.minimizeInPlace(bounds.minimumWorld);
       maximum.maximizeInPlace(bounds.maximumWorld);
       corners.push(...bounds.vectorsWorld);
     }
+    if (!corners.length) return;
     const center = minimum.add(maximum).scale(0.5);
     const span = maximum.subtract(minimum);
     const maxDimension = Math.max(span.x, span.y, span.z, 1);
@@ -322,7 +339,8 @@ class ZoneController extends GameControllerChild {
     const current = () => this.exportJob === job && this.scene === scene && !isSceneDisposed(scene);
     const objects = this.gc.settings.exportObjects
       ? this.objectContainer?.getChildMeshes() ?? [] : [];
-    const meshes = [...this.terrainMeshes, ...objects].filter((mesh) => !mesh.isDisposed() && mesh.getTotalVertices() > 0);
+    const meshes = [...this.terrainMeshes, ...objects].filter((mesh) =>
+      !mesh.metadata?.zoneOverlay && !mesh.isDisposed() && mesh.getTotalVertices() > 0);
     GlobalStore.actions.setLoading(true);
     GlobalStore.actions.setLoadingTitle(`Exporting ${name}.${format}`);
     GlobalStore.actions.setLoadingText('Preparing geometry');
@@ -528,6 +546,35 @@ class ZoneController extends GameControllerChild {
     if (transforms) cube.thinInstanceSetBuffer('matrix', transforms);
   }
 
+  addZoneOverlay(mesh, boundary = false) {
+    mesh.isPickable = false;
+    mesh.checkCollisions = false;
+    mesh.metadata = { ...mesh.metadata, zoneOverlay: true };
+    if (boundary) {
+      // The scene owns this material. Never overwrite a shared source
+      // material because a visible model may use it too.
+      let material = this.scene.getMaterialByName('collision-boundary');
+      if (!material) {
+        material = new StandardMaterial('collision-boundary', this.scene);
+        material.emissiveColor = new Color3(1, 0.55, 0.08);
+        material.disableLighting = true;
+        material.wireframe = true;
+        material.backFaceCulling = false;
+        material.alpha = 0.55;
+      }
+      mesh.material = material;
+      mesh.alphaIndex = 2;
+      this.boundaryMeshes.add(mesh);
+      mesh.setEnabled(this.gc.settings.importBoundary === true);
+    } else {
+      // Draw translucent water before the region and collision overlays.
+      mesh.alphaIndex = 0;
+      mesh.visibility = 0.65;
+      this.effectMeshes.add(mesh);
+      mesh.setEnabled(this.gc.settings.showWaterEffects !== false);
+    }
+  }
+
   showBoundaries(value) {
     for (const mesh of this.boundaryMeshes) mesh.setEnabled(value);
   }
@@ -720,7 +767,7 @@ class ZoneController extends GameControllerChild {
       ...(this.doorNode?.getChildMeshes(true) ?? []),
     ].filter((mesh) => {
       if (!mesh.isVisible || !mesh.visibility || !mesh.isEnabled() ||
-          mesh.metadata?.hiddenBoundary || !mesh.getTotalVertices() ||
+          mesh.metadata?.hiddenBoundary || mesh.metadata?.zoneOverlay || !mesh.getTotalVertices() ||
           (subject && (mesh === subject || mesh.isDescendantOf(subject)))) return false;
       mesh.computeWorldMatrix();
       return true;
@@ -741,7 +788,7 @@ class ZoneController extends GameControllerChild {
       return;
     }
     this.CameraController.rememberView();
-    this.overviewPose = reframePreviewCamera(this.CameraController.camera, terrain);
+    this.overviewPose = reframePreviewCamera(this.CameraController.camera, terrain, this.objectContainer);
   }
 
   resizeOverview() {
@@ -753,7 +800,7 @@ class ZoneController extends GameControllerChild {
     if (!camera.position.equalsWithEpsilon(position) || !camera.rotation.equalsWithEpsilon(rotation)) {
       return;
     }
-    this.overviewPose = reframePreviewCamera(camera, this.terrainMeshes);
+    this.overviewPose = reframePreviewCamera(camera, this.terrainMeshes, this.objectContainer);
   }
 
   setFlySpeed(value) {
@@ -995,44 +1042,24 @@ class ZoneController extends GameControllerChild {
     });
     // Classify before replacing any materials. A mesh such as CRUSHSKY_MDF
     // carries its collision flag only on its original material.
-    const nonTerrain = new Set(zone.meshes.filter(mesh => isBoundaryMesh(mesh) || isPassThroughMesh(mesh)));
+    const nonTerrain = new Set(zone.meshes.filter(mesh =>
+      isBoundaryMesh(mesh) || isPassThroughMesh(mesh) || (window.__spireSagePreview && isWaterMaterial(mesh))));
     {
       // The client marks oceans, waterfalls and other moving surfaces as
       // non-solid too. Keep them separate from terrain so they never catch a
       // placement ray, obstruct camera framing or become the floor of a zone.
       const hiddenZoneMeshes = [];
-      let boundaryMaterial;
       for (const mesh of nonTerrain) {
         const frames = mesh.material?.metadata?.gltf?.extras?.frames;
         if (isBoundaryMesh(mesh) && !isPassThroughMesh(mesh)) {
-          // Collision materials have zero alpha in the client. Display their
-          // edges without filling the view or adding them to the terrain.
-          if (!boundaryMaterial) {
-            boundaryMaterial = new StandardMaterial('collision-boundary', this.scene);
-            boundaryMaterial.emissiveColor = new Color3(1, 0.55, 0.08);
-            boundaryMaterial.disableLighting = true;
-            boundaryMaterial.wireframe = true;
-            boundaryMaterial.backFaceCulling = false;
-            boundaryMaterial.alpha = 0.55;
-          }
-          mesh.material = boundaryMaterial;
-          mesh.isPickable = false;
-          mesh.alphaIndex = 2;
-          this.boundaryMeshes.add(mesh);
-        } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) &&
-            Array.isArray(frames) && frames.length > 1 && mesh.getTotalVertices()) {
-          mesh.isPickable = false;
-          // Draw translucent water before the region and collision overlays,
-          // independent of how the camera sorts the centers of split meshes.
-          mesh.alphaIndex = 0;
-          mesh.visibility = 0.65;
-          this.effectMeshes.add(mesh);
+          this.addZoneOverlay(mesh, true);
+        } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) && mesh.getTotalVertices() &&
+            (isWaterMaterial(mesh) || (Array.isArray(frames) && frames.length > 1))) {
+          this.addZoneOverlay(mesh);
         } else {
           hiddenZoneMeshes.push(mesh);
         }
       }
-      this.showBoundaries(this.gc.settings.importBoundary === true);
-      this.showWaterEffects(this.gc.settings.showWaterEffects !== false);
       logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
         count : hiddenZoneMeshes.length,
         meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
@@ -1060,9 +1087,7 @@ class ZoneController extends GameControllerChild {
     for (const mesh of this.terrainMeshes) {
       mesh.isPickable = false;
     }
-    if (window.__spireSagePreview) {
-      this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
-    }
+    this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
 
     await yieldToBrowser();
     assertCurrentLoad();
@@ -1082,17 +1107,21 @@ class ZoneController extends GameControllerChild {
           for (const mesh of await this.instantiateObjects(key, value, {
             isCancelled: () => !isCurrentLoad(),
             scene      : loadScene,
+            zoneLayers : !!window.__spireSagePreview,
           })) {
             if (!mesh) {
               continue;
             }
             assertCurrentLoad();
             mesh.parent = this.objectContainer;
+            if (window.__spireSagePreview && isWeatherBarrier(key)) this.addZoneOverlay(mesh, true);
           }
           await yieldToBrowser();
           assertCurrentLoad();
         }
       }
+
+      if (shouldLoadStaticObjects && this.overviewPose) this.resizeOverview();
 
       const regionNode = new TransformNode('regions', this.scene);
       this.regionNode = regionNode;
@@ -1172,12 +1201,22 @@ class ZoneController extends GameControllerChild {
       }
     };
 
+    // A forest can contain thousands of copies of one tree. Keep a separate
+    // transform and pick target for each, sharing the first mesh's geometry
+    // and materials. Editable objects and animated models own their data.
+    let source;
     for (const [idx, v] of Object.entries(model)) {
+      if (source) {
+        const instance = source.createInstance(`${modelName}_${idx}`);
+        placeObject(instance, modelName, idx, v);
+        instance.freezeWorldMatrix();
+        mergedMeshes.push(instance);
+        continue;
+      }
       let instanceContainer;
       let mergedMesh;
       let attached = false;
       try {
-        const { x, y, z, rotateX, rotateY, rotateZ, scale } = v;
         instanceContainer = container.instantiateModelsToScene(
           () => `${modelName}_${idx}`,
           undefined,
@@ -1194,8 +1233,13 @@ class ZoneController extends GameControllerChild {
         const hasAnimations = instanceContainer.animationGroups.length > 0;
         const instanceSkeleton = instanceContainer.skeletons[0];
         const skeletonRoot = rootNode.getChildren(undefined, true)[0];
+        // Keep a fountain's stonework solid when its water is hidden. Only
+        // split the static zone layer, never an editable model or a rig.
+        const water = options.zoneLayers && !instanceSkeleton && !hasAnimations
+          ? meshes.filter(isWaterMaterial) : [];
+        const mixed = water.length > 0 && water.length < meshes.length;
         mergedMesh = Mesh.MergeMeshes(
-          meshes,
+          mixed ? meshes.filter(mesh => !isWaterMaterial(mesh)) : meshes,
           true,
           true,
           undefined,
@@ -1203,20 +1247,23 @@ class ZoneController extends GameControllerChild {
           true
         );
         if (mergedMesh) {
+          if (mixed) {
+            const effect = Mesh.MergeMeshes(water, true, true, undefined, true, true);
+            if (effect) {
+              effect.name = effect.id = `${modelName}_${idx}-water`;
+              effect.parent = mergedMesh;
+              const material = effect.material;
+              if (material instanceof MultiMaterial) effect.onDisposeObservable.addOnce(() => material.dispose());
+              this.addZoneOverlay(effect);
+            }
+          }
           if (skeletonRoot && !skeletonRoot.isDisposed()) {
             skeletonRoot.parent = mergedMesh;
             skeletonRoot.skeleton = instanceSkeleton;
           }
           rootNode.dispose();
           rootNode = mergedMesh;
-          rootNode.name = rootNode.id = `${modelName}_${idx}`;
-          rootNode.position = new Vector3(x, y, z);
-
-          rootNode.rotation = new Vector3(
-            Tools.ToRadians(rotateX),
-            Tools.ToRadians(rotateY),
-            Tools.ToRadians(rotateZ)
-          );
+          placeObject(rootNode, modelName, idx, v, hasAnimations);
           const hasMorphTargets = rootNode
             .getChildMeshes()
             .some((mesh) => mesh.morphTargetManager !== null);
@@ -1224,13 +1271,7 @@ class ZoneController extends GameControllerChild {
           if (hasMorphTargets) {
             rootNode.visibility = 0;
           }
-          rootNode.checkCollisions = true;
-          rootNode.scaling.z = rootNode.scaling.y = rootNode.scaling.x = scale;
-          rootNode.metadata = {
-            placementIndex: idx,
-            animated  : hasAnimations,
-            zoneObject: true,
-          };
+          if (water.length && !mixed) this.addZoneOverlay(rootNode);
           // Reassign the skeleton to the merged mesh
           if (instanceSkeleton) {
             rootNode.skeleton = instanceSkeleton;
@@ -1253,6 +1294,10 @@ class ZoneController extends GameControllerChild {
           attached = true;
           if (!hasAnimations) {
             if (!options.editable) rootNode.freezeWorldMatrix();
+            if (options.zoneLayers && !water.length && !instanceSkeleton && !hasMorphTargets &&
+                !isWeatherBarrier(modelName) && !rootNode.getChildMeshes().length) {
+              source = rootNode;
+            }
           } else {
             playTimer = setTimeout(() => {
               if (isCancelled() || isSceneDisposed(targetScene)) {
@@ -1300,8 +1345,8 @@ class ZoneController extends GameControllerChild {
     const materials = new Set([...this.effectMeshes].map((mesh) => mesh.material));
     await Promise.all([...materials].map(async (material) => {
       const base = material.albedoTexture;
-      const { frames, animationDelay } = material.metadata.gltf.extras;
-      if (!base || !(animationDelay > 0)) return;
+      const { frames, animationDelay } = material.metadata?.gltf?.extras ?? {};
+      if (!base || !Array.isArray(frames) || !(animationDelay > 0)) return;
       const textures = await loadTextureAnimationFrames(frames, base, async (name) => {
         const buffer = await getEQFile('textures', `${name}.png`).catch(() => null);
         if (!buffer || isSceneDisposed(scene)) return null;

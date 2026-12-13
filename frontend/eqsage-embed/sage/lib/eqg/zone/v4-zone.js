@@ -20,9 +20,21 @@ import { Tog } from '../tog/tog';
  * @property {[number]} maxExtents
  */
 
-const fmod = function (a, b) {
-  return Number((a - Math.floor(a / b) * b).toPrecision(8));
-};
+// Locations can be negative or outside the tile. Wrap each axis before
+// sampling the height field, including the row of shared edge vertices.
+function tileHeight(tile, x, y, units, quads) {
+  const size = units * quads;
+  const local = n => ((n % size) + size) % size;
+  const u = local(y);
+  const v = local(x);
+  const row = Math.floor(u / units);
+  const col = Math.floor(v / units);
+  const index = row * (quads + 1) + col;
+  const vertex = (i, j) => vec3.fromValues(
+    (row + i) * units, (col + j) * units, tile.floats[index + i * (quads + 1) + j]
+  );
+  return heightWithinQuad(vertex(0, 0), vertex(1, 0), vertex(1, 1), vertex(0, 1), u, v);
+}
 
 export class ZoneV4 {
   version = 4;
@@ -79,7 +91,7 @@ export class ZoneV4 {
         case 'EQTZP':
           break;
         case 'NAME':
-          this.header.version = rest[0];
+          this.header.name = rest[0];
           break;
         case 'MINLNG':
           this.header.minLng = +rest[0];
@@ -177,39 +189,25 @@ export class ZoneData {
       tile.colors = reader.readManyUint32(vertCount);
       tile.colors2 = reader.readManyUint32(vertCount);
       tile.flags = reader.readManyUint8(quadCount);
-      for (const flag of tile.flags) {
-        if (flag & 0x01) {
-          // allFloatsSame = false;
-        }
-      }
       tile.allFloatsSame = allFloatsSame;
       tile.baseWaterLevel = reader.readFloat32();
       tile.x = tileStartX;
       tile.y = tileStartY;
-      const unk1 = reader.readInt32();
-
-      if (unk1 > 0) {
-        const unkByte = reader.readUint8();
-        if (unkByte > 0) {
-          const [f1, f2, f3, f4] = reader.readManyFloat32(4);
-        }
-        const f1 = reader.readFloat32();
+      tile.waterIndex = reader.readInt32();
+      if (tile.waterIndex > 0) {
+        if (reader.readUint8()) tile.waterBounds = reader.readManyFloat32(4);
+        reader.readFloat32();
       }
 
       const layerCount = reader.readUint32();
       tile.layerCount = layerCount;
-      const baseMaterial = reader.readCString();
-      let overlayCount = 0;
+      tile.baseMaterial = reader.readCString();
       for (let layer = 1; layer < layerCount; layer++) {
         const material = reader.readCString();
-        tile.material = material;
-        tile.baseMaterial = baseMaterial;
-        const detailMaskDim = reader.readUint32();
-        const size = Math.pow(detailMaskDim, 2);
-        for (let b = 0; b < size; b++) {
-          const detailMaskByte = reader.readUint8();
-        }
-        overlayCount++;
+        const size = reader.readUint32();
+        const mask = new Uint8Array(reader.buffer, reader.getCursor(), size * size);
+        reader.addCursor(mask.length);
+        tile.overlays.push({ material, size, mask });
       }
 
       const singlePlaceableCount = reader.readUint32();
@@ -244,48 +242,9 @@ export class ZoneData {
         pg.y = y;
         pg.z = z;
 
-        let terrainHeight = 0.0;
-        let adjustedX = x;
-        let adjustedY = y;
-        const grid = unitsPerVert * quadsPerTile;
-        if (adjustedX < 0) {
-          adjustedX = adjustedX + (-(adjustedX / grid) + 1) * grid;
-        } else {
-          adjustedX = fmod(adjustedX, grid);
-        }
-
-        if (adjustedY < 0) {
-          adjustedY = adjustedY + (-(adjustedY / grid) + 1) * grid;
-        } else {
-          adjustedY = fmod(adjustedY, grid);
-        }
-
-        const rowNumber = Math.floor(adjustedY / unitsPerVert);
-        const column = Math.floor(adjustedX / unitsPerVert);
-        const quad = rowNumber * quadsPerTile + column;
-
-        const quadVertex1Z = tile.floats[quad + rowNumber];
-        const quadVertex2Z = tile.floats[quad + rowNumber + quadsPerTile + 1];
-        const quadVertex3Z = tile.floats[quad + rowNumber + quadsPerTile + 2];
-        const quadVertex4Z = tile.floats[quad + rowNumber + 1];
-
-        const p1 = vec3.fromValues(
-          rowNumber * unitsPerVert,
-          (quad % quadsPerTile) * unitsPerVert,
-          quadVertex1Z
-        );
-        const p2 = vec3.fromValues(p1[0] + unitsPerVert, p1[1], quadVertex2Z);
-        const p3 = vec3.fromValues(
-          p1[0] + unitsPerVert,
-          p1[1] + unitsPerVert,
-          quadVertex3Z
-        );
-        const p4 = vec3.fromValues(p1[0], p1[1] + unitsPerVert, quadVertex4Z);
-
-        terrainHeight = heightWithinQuad(p1, p2, p3, p4, adjustedY, adjustedX);
         pg.tileX = tileStartY;
         pg.tileY = tileStartX;
-        pg.tileZ = terrainHeight;
+        pg.tileZ = tileHeight(tile, x, y, unitsPerVert, quadsPerTile);
 
         pg.placeables.push(p);
         this.zone.terrain.placeableGroups.push(pg);
@@ -314,51 +273,12 @@ export class ZoneData {
           sizeZ,
         ] = reader.readManyFloat32(12);
 
-        let terrainHeight = 0.0;
-        let adjustedX = x;
-        let adjustedY = y;
-        const grid = unitsPerVert * quadsPerTile;
-        if (adjustedX < 0) {
-          adjustedX = adjustedX + (-(adjustedX / grid) + 1) * grid;
-        } else {
-          adjustedX = fmod(adjustedX, grid);
-        }
-
-        if (adjustedY < 0) {
-          adjustedY = adjustedY + (-(adjustedY / grid) + 1) * grid;
-        } else {
-          adjustedY = fmod(adjustedY, grid);
-        }
-
-        const rowNumber = Math.floor(adjustedY / unitsPerVert);
-        const column = Math.floor(adjustedX / unitsPerVert);
-        const quad = rowNumber * quadsPerTile + column;
-
-        const quadVertex1Z = tile.floats[quad + rowNumber];
-        const quadVertex2Z = tile.floats[quad + rowNumber + quadsPerTile + 1];
-        const quadVertex3Z = tile.floats[quad + rowNumber + quadsPerTile + 2];
-        const quadVertex4Z = tile.floats[quad + rowNumber + 1];
-
-        const p1 = vec3.fromValues(
-          rowNumber * unitsPerVert,
-          (quad % quadsPerTile) * unitsPerVert,
-          quadVertex1Z
-        );
-        const p2 = vec3.fromValues(p1[0] + unitsPerVert, p1[1], quadVertex2Z);
-        const p3 = vec3.fromValues(
-          p1[0] + unitsPerVert,
-          p1[1] + unitsPerVert,
-          quadVertex3Z
-        );
-        const p4 = vec3.fromValues(p1[0], p1[1] + unitsPerVert, quadVertex4Z);
-
-        terrainHeight = heightWithinQuad(p1, p2, p3, p4, adjustedY, adjustedX);
         const region = new Region();
         region.name = s;
         region.altName = s2;
         region.x = x + tileStartY;
         region.y = y + tileStartX;
-        region.z = z + terrainHeight;
+        region.z = z + tileHeight(tile, x, y, unitsPerVert, quadsPerTile);
         region.rotateX = rotX;
         region.rotateY = rotY;
         region.rotateZ = rotZ;
@@ -393,13 +313,10 @@ export class ZoneData {
         const [x, y, z, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, zAdjust] =
             reader.readManyFloat32(10);
 
-        let togBuffer;
-        for (const [key, buffer] of Object.entries(this.zone.files)) {
-          if (key.toLowerCase().startsWith(togName.toLowerCase())) {
-            togBuffer = buffer;
-            break;
-          }
-        }
+        // A group often shares its prefix with a MOD, LIT or texture.
+        // Only the TOG contains the group's local placements.
+        const file = togName.toLowerCase().replace(/\.tog$/, '') + '.tog';
+        const togBuffer = this.zone.files[file];
         if (!togBuffer) {
           console.warn('Associated tog not found', togName);
           continue;
@@ -409,7 +326,7 @@ export class ZoneData {
         pg.fromTog = true;
         pg.x = x;
         pg.y = y;
-        pg.z = z + (scaleZ + zAdjust);
+        pg.z = z + scaleZ * zAdjust;
         pg.rotateX = rotX;
         pg.rotateY = rotY;
         pg.rotateZ = rotZ;

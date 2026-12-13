@@ -1,9 +1,11 @@
 import { Accessor, Document, WebIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRMaterialsSpecular } from '@gltf-transform/extensions';
 import { quat } from 'gl-matrix';
-import { getEQFile, writeEQFile } from '../../util/fileHandler';
-import { VERSION } from '../../model/constants';
-import { writeMetadata } from './common';
+import { writeEQFile } from '../../util/fileHandler';
+import { ZONE_VERSION } from '../../model/constants';
+import { eqgPlacement } from './placement';
+import { markWaterMaterial } from './common';
+import { triangleIndices } from './triangle-indices';
 
 import { draco, DRACO_DEFAULTS } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
@@ -68,7 +70,7 @@ export async function exportv3(zoneName) {
   scene.addChild(node);
 
   const zoneMetadata = {
-    version: VERSION,
+    version: ZONE_VERSION,
     objects: {},
     lights : [],
     sounds : [],
@@ -82,9 +84,14 @@ export async function exportv3(zoneName) {
     zoneMetadata.regions.push(region.parseRegion());
   }
 
-  // Create materials.
-  for (const [_key, mod] of Object.entries(this.models)) {
-    for (const mat of mod.geometry.mats) {
+  // Props have their own files. Including their materials in the terrain
+  // can add thousands of unused images to a zone with only a few surfaces.
+  for (const mod of Object.values(this.models)) {
+    if (!mod.name?.toLowerCase().endsWith('.ter')) continue;
+    const used = new Set();
+    for (const poly of mod.geometry.polys) used.add(poly.material);
+    for (const [index, mat] of mod.geometry.mats.entries()) {
+      if (!used.has(index)) continue;
       const materialKey = mod.name + mat.name;
       if (materials[materialKey]) {
         continue;
@@ -111,18 +118,18 @@ export async function exportv3(zoneName) {
         ) {
           continue;
         }
+        const normal = prop.name.includes('Normal');
+        const diffuse = prop.name.includes('Diffuse') ||
+          (prop.name.includes('Detail') && !gltfMaterial.getBaseColorTexture());
+        if (!normal && !diffuse) continue;
         const texture = document
           .createTexture(name)
-          // .setImage(new Uint8Array(await getEQFile('textures', `${name}.png`)))
           .setURI(`/eq/textures/${name}`)
           .setExtras({ name, shader: mat.shader });
-        if (prop.name.includes('Normal')) {
+        if (normal) {
           gltfMaterial.setNormalTexture(texture);
         }
-        if (
-          prop.name.includes('Diffuse') ||
-          (prop.name.includes('Detail') && !gltfMaterial.getBaseColorTexture())
-        ) {
+        if (diffuse) {
           gltfMaterial.setName(name);
           gltfMaterial.setBaseColorTexture(texture);
         }
@@ -132,16 +139,16 @@ export async function exportv3(zoneName) {
       } else {
         gltfMaterial.setAlphaMode('OPAQUE');
       }
+      markWaterMaterial(gltfMaterial, mat.shader);
       materials[materialKey] = gltfMaterial;
     }
   }
 
   const terrain = this.zone.terrain;
-  const writtenModels = {};
   let processedPolygons = 0;
 
   for (const [name, mod] of Object.entries(this.models)) {
-    if (!name.includes('ter_')) {
+    if (!mod.name?.toLowerCase().endsWith('.ter')) {
       await this.writeModels(name, mod);
     }
   }
@@ -160,7 +167,7 @@ export async function exportv3(zoneName) {
         continue;
       }
       if (!mod?.name.toLowerCase().endsWith('.ter')) {
-        await writeMetadata.call(this, placeable, zoneMetadata, modelFile, writtenModels, true);
+        (zoneMetadata.objects[modelFile] ??= []).push(eqgPlacement(placeable));
         continue;
       }
       if (mod) {
@@ -248,18 +255,10 @@ export async function exportv3(zoneName) {
         }
         // Now create accessors for each primitive.
         for (const { gltfPrim, indices, vecs, normals, uv, colors } of Object.values(primitiveMap)) {
-          const idc = new Uint16Array(indices);
-          for (let i = 0; i < indices.length; i += 3) {
-            // Adjust index order as per your winding requirements.
-            idc[i] = indices[i];
-            idc[i + 1] = indices[i + 2];
-            idc[i + 2] = indices[i + 1];
-          }
-
           const primIndices = document
             .createAccessor()
             .setType(Accessor.Type.SCALAR)
-            .setArray(idc)
+            .setArray(triangleIndices(indices))
             .setBuffer(buffer);
           const primPositions = document
             .createAccessor()
@@ -300,8 +299,8 @@ export async function exportv3(zoneName) {
   // Write out metadata and the final GLB.
   await writeEQFile(
     'zones',
-  `${this.zone.name.replace('.zon', '.json')}`,
-  JSON.stringify(zoneMetadata)
+    `${zoneName}.json`,
+    JSON.stringify(zoneMetadata)
   );
   if (!isSpirePreview()) {
     try {

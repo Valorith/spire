@@ -2,7 +2,7 @@ import {
   FILE_TYPE,
   PREVIEW_CHARACTER_CACHE_VERSION,
   PREVIEW_ZONE_OBJECT_CACHE_VERSION,
-  VERSION,
+  ZONE_VERSION,
 } from './constants';
 import { S3DDecoder } from '../s3d/s3d-decoder';
 import { Document } from '@gltf-transform/core';
@@ -137,11 +137,11 @@ export class EQFileHandle {
       metadataVersion: existingMetadata?.version ?? null,
       previewCharacterCacheReady,
       previewZoneObjectCacheReady,
-      expectedVersion: VERSION,
+      expectedVersion: ZONE_VERSION,
     });
     if (
       exists &&
-      existingMetadata?.version === VERSION &&
+      existingMetadata?.version === ZONE_VERSION &&
       previewCharacterCacheReady &&
       previewZoneObjectCacheReady &&
       !this.#settings.forceReload
@@ -157,7 +157,8 @@ export class EQFileHandle {
       forceWrite:
         isSpirePreview() &&
         !this.#options?.classicVariantsOnly &&
-        (!!this.#options?.targetCharacter || !previewCharacterCacheReady || !previewZoneObjectCacheReady),
+        (!!this.#options?.targetCharacter || !previewCharacterCacheReady || !previewZoneObjectCacheReady ||
+          (type === FILE_TYPE.EQG && existingMetadata?.version !== ZONE_VERSION)),
     };
     if (type === FILE_TYPE.EQG) {
       logFileHandleStep(this.name, 'decoder:eqg:start');

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PFSArchive } from '../sage/lib/pfs/pfs.js';
 import { MDS } from '../sage/lib/eqg/model/mds.js';
+import { triangleIndices } from '../sage/lib/eqg/gltf-export/triangle-indices.js';
 import { BoneAssignment, Lit } from '../sage/lib/eqg/model/model.js';
 import { TypedArrayReader } from '../sage/lib/util/typed-array-reader.js';
 import { Animation } from '../sage/lib/s3d/animation/animation.js';
@@ -11,6 +12,16 @@ import {
   appendSkinWeights, characterMaterialGroups, characterMeshes, getSpawnScale, mapEquipmentJoints, needsHipScaleRepair,
   repairCachedHipScale, zoneSpawnScale,
 } from '../sage/lib/util/character-geometry.js';
+
+test('expanded EQG triangles keep their winding and last vertices across the 16-bit limit', () => {
+  const indices = Array.from({ length: 65535 }, (_, i) => i);
+  const compact = triangleIndices(indices);
+  assert.ok(compact instanceof Uint16Array);
+  assert.deepEqual([...compact.slice(-3)], [65532, 65534, 65533]);
+  const large = triangleIndices(indices.concat([65535, 65536, 65537]));
+  assert.ok(large instanceof Uint32Array);
+  assert.deepEqual([...large.slice(-3)], [65535, 65537, 65536]);
+});
 
 test('Luclin equipment shares the scalp and animated hair and retains terminal joints', () => {
   const pose = { translation: [1, 0, 0] };

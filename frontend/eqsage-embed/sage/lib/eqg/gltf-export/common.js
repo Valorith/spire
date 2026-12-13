@@ -9,41 +9,17 @@ import {
 } from '../../util/fileHandler';
 import { EQG_TEXTURE_CACHE_VERSION, PREVIEW_CHARACTER_MODEL_CACHE_VERSION } from '../../model/constants';
 import { EQGAnimationWriter } from './eqg-animation';
+import { triangleIndices } from './triangle-indices';
 import { appendSkinWeights } from '../../util/character-geometry';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-export async function writeMetadata(
-  infP,
-  zoneMetadata,
-  modelFile,
-  writtenModels,
-  _v3
-) {
-  const p = JSON.parse(JSON.stringify(infP));
-  const position = vec3.fromValues(p.x, p.y, p.z);
-  const x = position[0], y = position[2], z = position[1];
-  
-  const entry = {
-    x,
-    y,
-    z,
-    rotateX: 0,
-    rotateY: p.rotateX,
-    rotateZ: p.rotateZ,
-    scale  : p.scaleY,
-  };
-  if (!zoneMetadata.objects[modelFile]) {
-    zoneMetadata.objects[modelFile] = [entry];
-  } else {
-    zoneMetadata.objects[modelFile].push(entry);
-  }
-
-  if (writtenModels[modelFile.toLowerCase()]) {
-    return;
-  }
-  writtenModels[p.modelFile.toLowerCase()] = true;
+export function markWaterMaterial(material, shader) {
+  if (!/^Opaque_MaxWater(?:Fall)?\.fx$/i.test(shader)) return;
+  material.setExtras({ ...material.getExtras(), spireWaterEffect: true });
+  // Some water planes rely entirely on the client shader for their color.
+  if (!material.getBaseColorTexture()) material.setBaseColorFactor([0.08, 0.3, 0.42, 1]);
 }
 
 /**
@@ -232,23 +208,16 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         gltfMaterial.setBaseColorTexture(texture);
       }
     }
-    if (mat.shader.startsWith('Alpha') || mat.shader.startsWith('Chroma')) {
+    if (destination === 'objects' && /^(?:Chroma|Alpha)_.*AT\.fx$/i.test(mat.shader)) {
+      // Cutout leaves and branches need depth writes, even when many
+      // trees share a draw call.
+      gltfMaterial.setAlphaMode('MASK').setAlphaCutoff(0.2);
+    } else if (mat.shader.startsWith('Alpha') || mat.shader.startsWith('Chroma')) {
       gltfMaterial.setAlphaMode('BLEND');
     } else {
       gltfMaterial.setAlphaMode('OPAQUE');
     }
-    // switch (mat.shader) {
-    //   case 'Alpha_MaxCBSG1.fx':
-    //   case 'Chroma_MaxC1.fx':
-    //     gltfMaterial.setAlpha(0.5).setAlphaMode('MASK');
-    //     break;
-    //   default:
-    //     gltfMaterial.setAlphaMode('OPAQUE');
-
-    //     break;
-    // }
-
-    // Check shaders
+    if (destination === 'objects') markWaterMaterial(gltfMaterial, mat.shader);
     materials[mat.name] = gltfMaterial;
   }
   const primitiveMap = {};
@@ -338,17 +307,10 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     joints,
     weights,
   } of Object.values(primitiveMap)) {
-    const idc = new Uint16Array(indices);
-    for (let i = 0; i < indices.length; i += 3) {
-      idc[i] = indices[i];
-      idc[i + 1] = indices[i + 2];
-      idc[i + 2] = indices[i + 1];
-    }
-
     const primIndices = document
       .createAccessor()
       .setType(Accessor.Type.SCALAR)
-      .setArray(idc)
+      .setArray(triangleIndices(indices))
       .setBuffer(buffer);
     const primPositions = document
       .createAccessor()

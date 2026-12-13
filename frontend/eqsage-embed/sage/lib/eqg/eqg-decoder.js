@@ -19,6 +19,14 @@ const getImageProcessor = async () => {
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+// Some archives reference a texture supplied only by another client zone.
+// Read that file alone so the neighbor's models and terrain stay separate.
+const sharedTextures = new Map([
+  ['g05.eqg', ['globalgdb.eqg', 'c_gdb_flag1_s00_m00_n.dds']],
+  ['cryptofshade.eqg', ['hillsofshade.eqg', 'di_hill_grass_muddy.dds']],
+  ['valdeholm.eqg', ['icefall.eqg', 'di_sotg_ground_smooth.dds']],
+]);
+
 export class EQGDecoder {
   #options = {
     forceWrote: false,
@@ -210,41 +218,27 @@ export class EQGDecoder {
       }
     }
 
-    // Post process
-    for (const [key, data] of Object.entries(this.files)) {
-      if (key.endsWith(".dat")) {
-        switch (key) {
-          case "water.dat":
-            break;
-          case "floraexclusion.dat":
-            break;
-          case "invw.dat":
-            break;
-          default:
-            this.zoneData = new ZoneData(
-              data,
-              this.#fileHandle,
-              key,
-              this.zone,
-              this.models
-            );
-            break;
-        }
+    // Tiled terrain has a matching .zon header. Archives can also contain
+    // switch lists and backup water definitions with the .dat extension.
+    // Old Commonlands uses the commonlands.zon / commonlands.dat pair.
+    for (const key of this.pfsArchive.files.keys()) {
+      if (this.zone?.header?.version === 4 && key.endsWith('.dat')) {
+        const header = key.slice(0, -4) + '.zon';
+        if (!this.pfsArchive.files.has(header)) continue;
+        this.zoneData = new ZoneData(this.files[key], this.#fileHandle, key, this.zone);
+        break;
       }
     }
     console.log(`Processed - ${name}`);
-    // The standalone guild banner shares its normal with the five banners
-    // in globalgdb. Don't export the other models just to read one map.
-    if (this.name.toLowerCase() === 'g05' && !skipImages) {
-      const normal = 'c_gdb_flag1_s00_m00_n.dds';
-      if (!this.pfsArchive.files.has(normal)) {
-        const file = await getEQRootDir()?.getFileHandle('globalgdb.eqg').catch(() => null);
-        if (file) {
-          const shared = new PFSArchive();
-          shared.openFromFile(await (await file.getFile()).arrayBuffer());
-          if (shared.files.has(normal)) {
-            images.push({ name: normal, data: shared.getFile(normal).buffer });
-          }
+    const [source, texture] = sharedTextures.get(name.toLowerCase()) ?? [];
+    if (source && !skipImages && !this.files[texture]) {
+      const file = await getEQRootDir()?.getFileHandle(source).catch(() => null);
+      if (file) {
+        const shared = new PFSArchive();
+        shared.openFromFile(await (await file.getFile()).arrayBuffer());
+        if (shared.files.has(texture)) {
+          this.files[texture] = shared.getFile(texture);
+          images.push({ name: texture, data: this.files[texture].buffer });
         }
       }
     }
