@@ -7632,8 +7632,29 @@ test.describe('Sage preview UI', () => {
       await page.mouse.move(660, 420)
       await page.mouse.wheel(0, 420)
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+      // The router normally restores a saved offset after 400 ms. Check
+      // beyond that point so a brief scroll followed by a reset fails.
+      await page.waitForTimeout(500)
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
       await page.evaluate(() => window.scrollTo(0, 0))
     }
+
+    await page.evaluate(() => window.scrollTo(0, 48))
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(48)
+    await home.click()
+    await expect(page.locator('.sage-root')).toBeVisible()
+    await page.goBack()
+    await expect(home).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(48)
+
+    await page.goForward()
+    await expect(page.locator('.sage-root')).toBeVisible()
+    await page.goBack()
+    await expect(home).toBeVisible()
+    await page.mouse.move(660, 420)
+    await page.mouse.wheel(0, 420)
+    await page.waitForTimeout(500)
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(48)
   })
 
   test('browser Back preserves a zone draft until discarded and clears the guard on exit', async ({ page }) => {
