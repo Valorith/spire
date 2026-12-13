@@ -171,7 +171,14 @@ const withStageContext = async (stage, work, reportStage, detail = '') => {
   }
 };
 
-export async function processGlobal(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {
+export async function processGlobal(
+  settings,
+  rootFileSystemHandle,
+  standalone = false,
+  controller = null,
+  reportStage = null,
+  { objectsOnly = false } = {}
+) {
   const [{ EQFileHandle, writeEQFile }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
@@ -202,6 +209,7 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
         new RegExp('^global.*\\.(?:s3d|eqg)$', 'i'),
         (name) => {
           const lowerName = name.toLowerCase();
+          if (objectsOnly) return lowerName.includes('global_obj');
           return (
             /^global.*_chr\d*\.s3d$/.test(lowerName) ||
             lowerName.includes('global_obj') ||
@@ -223,11 +231,12 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
       emitStage(reportStage, 'Scanning global dependency archives failed', e?.message || String(e));
       throw e;
     }
+    if (objectsOnly && !handles.length) return;
     emitStage(reportStage, 'Preparing global dependency archive', `${handles.length} matching files`);
     logZoneStep('global', 'Dependency archive scan complete', summarizeHandles(handles));
 
     const obj = new EQFileHandle(
-      'global_chr',
+      objectsOnly ? 'global_obj' : 'global_chr',
       handles,
       rootFileSystemHandle,
       settings,
@@ -253,8 +262,8 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
       'Saving global dependency cache',
       () => writeEQFile(
         'data',
-        'global.json',
-        JSON.stringify({
+        objectsOnly ? 'global-objects.json' : 'global.json',
+        JSON.stringify(objectsOnly ? { version: GLOBAL_VERSION } : {
           spireCharacterModels  : true,
           spireCharacterTextures: true,
           spireCharacterCacheVersion: PREVIEW_CHARACTER_CACHE_VERSION,
@@ -626,7 +635,8 @@ export async function processZone(
   _onlyChr = false,
   controller = null,
   reportStage = null,
-  signal = null
+  signal = null,
+  { deferGlobalCharacters = false } = {}
 ) {
   throwIfZoneLoadAborted(signal);
   const [{ getEQFile, getEQFileExists, writeEQFile }, GlobalStore] = await Promise.all([
@@ -665,7 +675,15 @@ export async function processZone(
         v?.spireCharacterTextures === true &&
         v?.spireCharacterCacheVersion === PREVIEW_CHARACTER_CACHE_VERSION
       );
-    if (v?.version !== GLOBAL_VERSION || !fallbackModelExists || !globalCharacterCacheReady) {
+    const fullCacheReady = v?.version === GLOBAL_VERSION && fallbackModelExists && globalCharacterCacheReady;
+    // Spire can import each spawn from its own source archive. Keep the
+    // scenery cache independent so an explicit bulk import still processes
+    // every global character, even after the first zone has been visited.
+    const objectsOnly = deferGlobalCharacters && !_onlyChr;
+    const sharedObjects = !fullCacheReady && objectsOnly &&
+      await getEQFile('data', 'global-objects.json', 'json');
+    throwIfZoneLoadAborted(signal);
+    if (!fullCacheReady && sharedObjects?.version !== GLOBAL_VERSION) {
       emitStage(reportStage, 'Refreshing global dependencies');
       logZoneStep(zoneName, 'Global cache missing or stale, refreshing dependencies', {
         expectedVersion    : GLOBAL_VERSION,
@@ -676,9 +694,10 @@ export async function processZone(
       await processGlobal(
         activeGameController?.settings ?? settings,
         activeGameController?.rootFileSystemHandle ?? rootFileSystemHandle,
-        true,
+        false,
         activeGameController,
-        reportStage
+        reportStage,
+        { objectsOnly }
       );
       throwIfZoneLoadAborted(signal);
     }

@@ -89,7 +89,8 @@ export const BabylonZone = () => {
             setViewerStage(stage);
             setViewerDetail(detail);
           },
-          abortController.signal
+          abortController.signal,
+          { deferGlobalCharacters: !!window.__spireSagePreview }
         );
         if (!isCurrent()) {
           return;

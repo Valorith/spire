@@ -4456,6 +4456,35 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('opens a cold zone with shared scenery and converts global characters only on demand', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['tox.s3d', 'global_obj.s3d', 'globalhum_chr.s3d'], async root => {
+      const url = previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root)
+      const reads: string[] = []
+      page.on('request', request => {
+        const file = new URL(request.url()).searchParams.get('path')?.split('/').pop()
+        if (request.method() === 'GET' && file?.endsWith('.s3d')) reads.push(file)
+      })
+      for (let visit = 0; visit < 2; visit++) {
+        await page.goto(url)
+        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('tox')
+        await page.getByRole('option', { name: / - tox$/ }).click()
+        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await waitForRealZoneReadiness(page)
+        await expect(page.getByRole('dialog')).toHaveCount(0)
+        expect(reads).not.toContain('globalhum_chr.s3d')
+        expect(await previewCacheFile(page, root, 'objects', 'poktele500.glb')).toBeTruthy()
+        expect(await previewCacheFile(page, root, 'data', 'global.json')).toBeNull()
+      }
+      expect(reads.filter(file => file === 'global_obj.s3d')).toHaveLength(1)
+      await page.goto(url + '&sageModelReview=1&sageModel=hum')
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
+      expect(await page.evaluate(() => (window as any).__spireSageModelReview.diagnostics.pass)).toBe(true)
+      expect(reads).toContain('globalhum_chr.s3d')
+      expect(await previewCacheFile(page, root, 'models', 'hum.glb')).toBeTruthy()
+    })
+  })
+
   for (const zone of ['oldcommons', 'convorteum']) {
     test(`converts ${zone} with its scenery, non-solid layers and a reusable terrain cache`, async ({ page }) => {
       test.setTimeout(300000)
