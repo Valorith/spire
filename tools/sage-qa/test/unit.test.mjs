@@ -13,6 +13,7 @@ import {
   deepMerge,
   filterVisualSamples,
   loadProfile,
+  resolveEqDirectory,
   validateProfile,
 } from '../lib/profile.mjs';
 import { renderHtmlReport } from '../lib/report.mjs';
@@ -1620,6 +1621,22 @@ test('validation URLs carry cycles and disable EQ-directory report clutter', () 
   }));
   assert.equal(race.searchParams.get('sageRaceAuditForceRefresh'), '0');
   assert.equal(race.searchParams.get('sageRaceAuditPersist'), '0');
+});
+
+test('a selected EQ directory never silently switches to another client', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-directory-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const selected = path.join(root, 'selected');
+  const env = { SAGE_EQ_DIR: path.join(root, 'other') };
+  for (const directory of ['models', 'textures']) {
+    await fs.mkdir(path.join(env.SAGE_EQ_DIR, 'eqsage', directory), { recursive: true });
+  }
+  await fs.mkdir(path.join(selected, 'eqsage', 'models'), { recursive: true });
+  assert.equal(await resolveEqDirectory({ env }), env.SAGE_EQ_DIR);
+  await assert.rejects(resolveEqDirectory({ requested: selected, env }), /selected.*eqsage/i);
+  await assert.rejects(resolveEqDirectory({ env: { SAGE_EQ_DIR: selected } }), /selected.*eqsage/i);
+  await fs.mkdir(path.join(selected, 'eqsage', 'textures'));
+  assert.equal(await resolveEqDirectory({ requested: selected, env }), selected);
 });
 
 test('coverage manifest intersects mapped models with available EQ assets', async (context) => {
