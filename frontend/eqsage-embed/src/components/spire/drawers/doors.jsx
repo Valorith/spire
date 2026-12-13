@@ -106,8 +106,7 @@ export function DoorsDrawer({ initialId }) {
     if (edits) {
       edits.selection = selectedId;
     }
-    controller.assignGlow(mesh);
-    return () => controller.unassignGlow(mesh);
+    return controller.highlightDoor(mesh);
   }, [mesh, edits, selectedId, controller]);
 
   const persist = (fields) => {

@@ -115,6 +115,7 @@ const exportObject = {
       import('@babylonjs/core/Materials/Textures/Loaders/envTextureLoader'),
       import('@babylonjs/core/Helpers/sceneHelpers'),
       import('@babylonjs/core/Rendering/edgesRenderer'),
+      import('@babylonjs/core/Rendering/outlineRenderer'),
     ])
       .then(() => {
         reportStage?.('Babylon zone viewer ready');

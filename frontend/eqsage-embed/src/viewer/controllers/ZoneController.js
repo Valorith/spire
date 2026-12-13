@@ -784,22 +784,14 @@ class ZoneController extends GameControllerChild {
     this.glowLayer?.setEnabled(value);
   }
 
-  assignGlow(mesh) {
-    if (!mesh || !this.glowLayer?.addIncludedOnlyMesh) {
-      return;
-    }
-    [mesh, ...(mesh.getChildMeshes?.(false) ?? [])].forEach((candidate) =>
-      this.glowLayer.addIncludedOnlyMesh(candidate)
-    );
-  }
-
-  unassignGlow(mesh) {
-    if (!mesh || !this.glowLayer?.removeIncludedOnlyMesh) {
-      return;
-    }
-    [mesh, ...(mesh.getChildMeshes?.(false) ?? [])].forEach((candidate) =>
-      this.glowLayer.removeIncludedOnlyMesh(candidate)
-    );
+  highlightDoor(mesh) {
+    if (!mesh || mesh.isDisposed()) return;
+    // Editable placements have their own mesh but can share materials.
+    // Tint just its visible surface, independently of the NPC glow layer.
+    mesh.overlayColor.set(1, 0.64, 0.08);
+    mesh.overlayAlpha = 0.18;
+    mesh.renderOverlay = true;
+    return () => { mesh.renderOverlay = false; };
   }
 
   mergeMeshesWithMaterials = (meshes, scene) => {

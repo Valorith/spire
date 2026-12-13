@@ -404,8 +404,7 @@ async function placementView(page: Page, doorId?: number) {
   }, doorId)
 }
 
-// Draw calls alone don't prove that the frame reached the browser. Sample
-// the composited skin and clothing, away from the UI and blue backdrop.
+// Draw calls alone don't prove that the frame reached the browser.
 async function expectWarmPixels(page: Page, clip: { x: number, y: number, width: number, height: number }) {
   await expect.poll(async () => {
     const png = await page.screenshot({ clip })
@@ -4812,6 +4811,11 @@ test.describe('Sage preview UI', () => {
     test(`frames the selected door in ${door.zone} at ${door.width} × ${door.height}`, async ({ page }) => {
       test.setTimeout(180000)
       test.skip(!fs.existsSync(path.join(clientFixture, door.zone + '.s3d')), 'requires local EQ archives')
+      const errors: string[] = []
+      trackGpuErrors(page, errors)
+      if (webgpuChannel) await page.addInitScript(() => {
+        localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu: true }))
+      })
       const { width, height, ...record } = door
       await page.setViewportSize({ width, height })
       // The adjacent rocks obstruct the wide view of #8058. In isolation
@@ -4829,6 +4833,7 @@ test.describe('Sage preview UI', () => {
       await page.getByRole('option', { name: new RegExp(' - ' + door.zone + '$', 'i') }).click()
       await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
       await waitForRealZoneReadiness(page)
+      expect(await page.evaluate(() => (window as any).gameController.engine.isWebGPU)).toBe(Boolean(webgpuChannel))
       await page.getByText('Doors', { exact: true }).click()
       await page.getByRole('combobox', { name: /Placed Doors/ }).click()
       await page.getByRole('option', { name: new RegExp(door.name) }).click()
@@ -4866,6 +4871,24 @@ test.describe('Sage preview UI', () => {
         return { clipped, visible }
       }, door.id)
       expect(view).toEqual({ clipped: 0, visible: true })
+      if (door.id === 8058) {
+        // Only this rock should be gold against the blue ice. The NPC
+        // glow used to make it solid white or leave it unmarked.
+        const clip = { x: 440, y: 115, width: 240, height: 140 }
+        const marked = () => page.evaluate(() => (window as any).gameController.ZoneController.doorNode
+          .getChildren().filter((m: any) => m.renderOverlay).map((m: any) => m.dataReference.id))
+        await expectWarmPixels(page, clip)
+        await expect.poll(marked).toEqual([door.id])
+        await page.getByRole('button', { name: 'Close Doors' }).click()
+        await expect.poll(marked).toEqual([])
+        await page.getByRole('button', { name: 'Settings', exact: true }).click()
+        await page.getByRole('checkbox', { name: 'NPC Glow' }).check()
+        await page.getByRole('button', { name: 'Done' }).click()
+        await page.getByText('Doors', { exact: true }).click()
+        await expect.poll(marked).toEqual([door.id])
+        await expectWarmPixels(page, clip)
+      }
+      expect(errors).toEqual([])
     })
   }
 
