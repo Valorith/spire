@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { editPreview, validCopyTables, hasPointNumber, advancePath } = require('./sage-preview-edits');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const execFile = require('util').promisify(require('child_process').execFile);
 
 const defaultDistRoot = path.resolve(__dirname, '..', 'frontend', 'dist');
 const defaultIndexPath = path.join(defaultDistRoot, 'index.html');
@@ -475,6 +475,7 @@ const normalizeZoneShortName = (value) => {
 const sqlString = (value) =>
   `'${`${value ?? ''}`.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`;
 
+const mysqlEscapes = { '0': '\0', n: '\n', t: '\t', '\\': '\\' };
 const coerceMysqlValue = (value) => {
   if (value === undefined || value === null || value === 'NULL' || value === '\\N') {
     return null;
@@ -482,11 +483,11 @@ const coerceMysqlValue = (value) => {
   if (/^-?\d+(\.\d+)?$/.test(value)) {
     return Number(value);
   }
-  return value;
+  return value.replace(/\\([0nt\\])/g, (_, escaped) => mysqlEscapes[escaped]);
 };
 
 const parseMysqlRows = (stdout, columns) => {
-  const output = `${stdout ?? ''}`.trimEnd();
+  const output = stdout.replace(/\r?\n$/, '');
   if (!output) {
     return [];
   }
@@ -500,38 +501,35 @@ const parseMysqlRows = (stdout, columns) => {
   });
 };
 
-const runMysqlRows = (config, columns, sql) =>
-  new Promise((resolve, reject) => {
-    const args = [
-      '--batch',
-      '--raw',
-      '--skip-column-names',
-      '--default-character-set=utf8mb4',
-      `--host=${config.host}`,
-      `--port=${config.port}`,
-      `--user=${config.user}`,
-      config.database,
-      '--execute',
-      sql,
-    ];
-    const childEnv = {
-      ...process.env,
-      MYSQL_PWD: config.password ?? '',
-    };
+class IncompletePreviewResult extends Error {}
 
-    execFile(config.command, args, {
-      env        : childEnv,
-      maxBuffer  : 24 * 1024 * 1024,
-      windowsHide: true,
-    }, (error, stdout, stderr) => {
-      if (error) {
-        error.message = `${error.message}${stderr ? `: ${stderr.trim()}` : ''}`;
-        reject(error);
-        return;
-      }
-      resolve(parseMysqlRows(stdout, columns));
-    });
-  });
+const runMysqlRows = async (config, columns, sql, execute) => {
+  // On Windows mysql can exit successfully with the last block of its pipe
+  // missing, even at a row boundary. Only cache a complete result set.
+  const args = [
+    '--batch',
+    '--unbuffered',
+    '--skip-column-names',
+    '--default-character-set=utf8mb4',
+    `--host=${config.host}`,
+    `--port=${config.port}`,
+    `--user=${config.user}`,
+    config.database,
+    '--execute',
+    `${sql}; SELECT 'spire_result_end'`,
+  ];
+  const options = {
+    env        : { ...process.env, MYSQL_PWD: config.password ?? '' },
+    maxBuffer  : 24 * 1024 * 1024,
+    windowsHide: true,
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { stdout } = await execute(config.command, args, options);
+    const end = /(?:^|\r?\n)spire_result_end\r?\n?$/.exec(stdout);
+    if (end) return parseMysqlRows(stdout.slice(0, end.index), columns);
+  }
+  throw new IncompletePreviewResult('Incomplete MySQL preview data after three attempts');
+};
 
 const buildMysqlPreviewConfig = (env = getPreviewEnv()) => {
   const enabled =
@@ -629,8 +627,13 @@ const DB_SPAWN_COLUMNS = [
   'npc_class',
   'npc_bodytype',
   'npc_gender',
+  'npc_face',
   'npc_texture',
   'npc_helmtexture',
+  'npc_luclin_hairstyle',
+  'npc_luclin_haircolor',
+  'npc_luclin_beard',
+  'npc_luclin_beardcolor',
   'npc_size',
   'npc_runspeed',
   'npc_findable',
@@ -706,7 +709,12 @@ const normalizeDbSpawnRows = (rows) => {
           class      : row.npc_class ?? 0,
           findable   : row.npc_findable ?? 0,
           gender     : row.npc_gender ?? 0,
+          face       : row.npc_face ?? 0,
           helmtexture: row.npc_helmtexture ?? 0,
+          luclin_hairstyle: row.npc_luclin_hairstyle ?? 0,
+          luclin_haircolor: row.npc_luclin_haircolor ?? 255,
+          luclin_beard: row.npc_luclin_beard ?? 255,
+          luclin_beardcolor: row.npc_luclin_beardcolor ?? 255,
           id         : row.npc_type_id,
           lastname   : row.npc_lastname ?? '',
           level      : row.npc_level ?? 0,
@@ -726,7 +734,7 @@ const normalizeDbSpawnRows = (rows) => {
   return [...spawnsById.values()];
 };
 
-const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
+const createPreviewDatabaseBridge = (env = getPreviewEnv(), execute = execFile) => {
   const config = buildMysqlPreviewConfig(env);
   if (!config) {
     return null;
@@ -739,7 +747,10 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
     if (existing && Date.now() - existing.createdAt < ttlMs) {
       return existing.promise;
     }
-    const promise = loader();
+    const promise = loader().catch((error) => {
+      if (cache.get(key)?.promise === promise) cache.delete(key);
+      throw error;
+    });
     cache.set(key, {
       createdAt: Date.now(),
       promise,
@@ -747,7 +758,7 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
     return promise;
   };
 
-  const query = (columns, sql) => runMysqlRows(config, columns, sql);
+  const query = (columns, sql) => runMysqlRows(config, columns, sql, execute);
   // A null zone requests a cross-zone list. Keep scoped reads in SQL so
   // opening a path never loads the rest of the database.
   const pathQuery = (zoneId, key, columns, select, order) => {
@@ -850,8 +861,13 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
              nt.class AS npc_class,
              nt.bodytype AS npc_bodytype,
              nt.gender AS npc_gender,
+             nt.face AS npc_face,
              nt.texture AS npc_texture,
              nt.helmtexture AS npc_helmtexture,
+             nt.luclin_hairstyle AS npc_luclin_hairstyle,
+             nt.luclin_haircolor AS npc_luclin_haircolor,
+             nt.luclin_beard AS npc_luclin_beard,
+             nt.luclin_beardcolor AS npc_luclin_beardcolor,
              nt.size AS npc_size,
              nt.runspeed AS npc_runspeed,
              nt.findable AS npc_findable,
@@ -1158,7 +1174,6 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
       if (!Buffer.isBuffer(cached) && !stat?.isFile()) {
         res.writeHead(200, {
           'Cache-Control'         : 'no-store, no-cache, must-revalidate',
-          'Connection'            : 'close',
           'Content-Length'        : 0,
           'Content-Type'          : 'application/octet-stream',
           'X-Sage-Preview-Missing': '1',
@@ -1177,7 +1192,6 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
       }
       res.writeHead(200, {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
-        'Connection'   : 'close',
         'Content-Length': data.length,
         'Content-Type' : 'application/octet-stream',
       });
@@ -1831,6 +1845,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     try {
       return await loader(databaseBridge);
     } catch (error) {
+      if (error instanceof IncompletePreviewResult) throw error;
       if (!databaseWarningShown) {
         databaseWarningShown = true;
         console.warn(
@@ -1880,6 +1895,20 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
 
   if (req.method === 'GET' && reqPath === '/api/v1/app/env') {
     json(res, 200, appEnvPayload);
+    return;
+  }
+
+  // The Spire shell probes these even when entering Sage directly. Preview
+  // has neither an updater nor the achievement tables.
+  if (req.method === 'GET' && reqPath === '/api/v1/app/update-status') {
+    json(res, 200, { data: { available: false, channel: 'stable' } });
+    return;
+  }
+
+  if (req.method === 'GET' && /^\/api\/v1\/(character-)?achievement-editor\/schema$/.test(reqPath)) {
+    json(res, 200, {
+      data: { connection_id: 0, ready: false, content: { ready: false }, character: { ready: false } },
+    });
     return;
   }
 
@@ -2618,6 +2647,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  createPreviewDatabaseBridge,
   createPreviewServer,
   createPreviewState,
   readZoneData,

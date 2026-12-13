@@ -443,8 +443,12 @@ func TestZoneEditorIntegration(t *testing.T) {
 	exec("ALTER TABLE zone ADD version INT DEFAULT 0, ADD safe_x FLOAT DEFAULT 0, ADD safe_y FLOAT DEFAULT 0, ADD shard_at_player_count INT DEFAULT 5")
 	exec("CREATE TABLE doors (id INT PRIMARY KEY, zone VARCHAR(32), version INT, doorid INT, name VARCHAR(32), opentype INT, pos_x FLOAT) ENGINE=InnoDB")
 	exec("INSERT INTO doors VALUES (1,'befallen',-1,7,'DOOR1',50,7.5)")
-	exec("CREATE TABLE npc_types (id INT PRIMARY KEY, name VARCHAR(64), level INT) ENGINE=InnoDB")
-	exec("INSERT INTO npc_types VALUES (47,'an_orc',11),(51,'a_rat',1)")
+	exec(`CREATE TABLE npc_types (
+		id INT PRIMARY KEY, name VARCHAR(64), level INT,
+		luclin_hairstyle INT UNSIGNED NOT NULL DEFAULT 1, luclin_haircolor INT UNSIGNED NOT NULL DEFAULT 1,
+		luclin_beard INT UNSIGNED NOT NULL DEFAULT 0, luclin_beardcolor INT UNSIGNED NOT NULL DEFAULT 1
+	) ENGINE=InnoDB`)
+	exec("INSERT INTO npc_types (id, name, level) VALUES (47,'an_orc',11),(51,'a_rat',1)")
 	exec("CREATE TABLE object (id INT PRIMARY KEY, zoneid INT, xpos FLOAT, itemid INT, objectname VARCHAR(32), extra INT) ENGINE=InnoDB")
 	exec("INSERT INTO object VALUES (3,36,0.25,5,NULL,28)")
 	e := editorServer(database.NewResolver(database.NewConnections(db, db, nil), nil, nil, nil))
@@ -503,7 +507,13 @@ func TestZoneEditorIntegration(t *testing.T) {
 	check("SELECT extra FROM object WHERE id=3 AND itemid=22", 28)
 	patch("/object/4", echo.Map{"itemid": 5}, echo.Map{"itemid": 6}, 409, nil)
 	patch("/npc_type/47", echo.Map{"level": 11}, echo.Map{"level": 12}, 200, nil)
-	check("SELECT level FROM npc_types WHERE id=47", 12)
+	appearance := echo.Map{"luclin_hairstyle": 1, "luclin_haircolor": 1, "luclin_beard": 0, "luclin_beardcolor": 1}
+	patch("/npc_type/47", appearance, echo.Map{
+		"luclin_hairstyle": 0, "luclin_haircolor": 4, "luclin_beard": 2, "luclin_beardcolor": 255,
+	}, 200, nil)
+	patch("/npc_type/47", appearance, echo.Map{"luclin_beard": 3}, 409, nil)
+	check(`SELECT COUNT(*) FROM npc_types WHERE id=47 AND level=12 AND luclin_hairstyle=0
+		AND luclin_haircolor=4 AND luclin_beard=2 AND luclin_beardcolor=255`, 1)
 
 	// The same number in two private versions is valid. A shared version
 	// conflicts with both, including on an update to an existing point.
@@ -630,7 +640,7 @@ func TestZoneEditorIntegration(t *testing.T) {
 	check("SELECT chance FROM spawnentry WHERE spawngroupID=80 AND npcID=47", 60)
 	// Even disjoint selections can contend on the same empty index range.
 	exec("INSERT INTO spawngroup(id,name) VALUES (90,'low'),(100,'high')")
-	exec("INSERT INTO npc_types VALUES (61,'a_wolf',10),(65,'a_bat',8)")
+	exec("INSERT INTO npc_types (id, name, level) VALUES (61,'a_wolf',10),(65,'a_bat',8)")
 	low, high := addMembers(90, 47, 51), addMembers(100, 61, 65)
 	go func() { codes <- sendEditorRequest(e, http.MethodPost, "/spawnentry", low).Code }()
 	go func() { codes <- sendEditorRequest(e, http.MethodPost, "/spawnentry", high).Code }()
@@ -672,7 +682,11 @@ func TestZoneEditorIntegration(t *testing.T) {
 		}
 		return current
 	}
-	send(http.MethodGet, "/grid_entry/1?zoneid=37", nil, 404, nil)
+	var missingGrid echo.Map
+	send(http.MethodGet, "/grid_entry/1?zoneid=37", nil, 404, &missingGrid)
+	if missingGrid["code"] != "grid_not_found" {
+		t.Fatalf("missing grid response: %+v", missingGrid)
+	}
 	post("/grid_entry", add, 200, &path)
 	if path.Grid.ID != 2 || len(path.Points) != 1 || path.Points[0].Number != 1 {
 		t.Fatalf("unexpected new grid %+v", path)

@@ -61,7 +61,7 @@ func (z *ZoneEditorController) readPath(c echo.Context) error {
 		return err
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return c.JSON(http.StatusNotFound, echo.Map{"error": "Grid no longer exists"})
+		return c.JSON(http.StatusNotFound, echo.Map{"code": "grid_not_found", "error": "Grid no longer exists"})
 	}
 	if errors.Is(err, database.ErrPathRevisionStorage) {
 		return pathStorageError(c, err)

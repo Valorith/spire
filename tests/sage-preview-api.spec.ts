@@ -41,6 +41,18 @@ test.describe('Sage preview API', () => {
     await closePreviewServer?.()
   })
 
+  test('answers shell probes without advertising unavailable services', async () => {
+    expect(await (await api.get('/api/v1/app/update-status')).json()).toMatchObject({
+      data: { available: false, channel: 'stable' },
+    })
+    for (const prefix of ['achievement-editor', 'character-achievement-editor']) {
+      expect(await (await api.get(`/api/v1/${prefix}/schema`)).json()).toMatchObject({
+        data: { connection_id: 0, ready: false, content: { ready: false }, character: { ready: false } },
+      })
+    }
+    expect((await api.get('/api/v1/unhandled-sage-probe')).status()).toBe(404)
+  })
+
   test('scopes duplicate grid numbers and their entries to the requested zone', async () => {
     const id = 7654
     for (const zoneid of [11, 12]) {
