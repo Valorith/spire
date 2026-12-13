@@ -1,7 +1,6 @@
 import { Accessor, Document, WebIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRMaterialsSpecular } from '@gltf-transform/extensions';
 import { quat } from 'gl-matrix';
-import { writeEQFile } from '../../util/fileHandler';
 import { ZONE_VERSION } from '../../model/constants';
 import { eqgPlacement } from './placement';
 import { markWaterMaterial } from './common';
@@ -297,7 +296,7 @@ export async function exportv3(zoneName) {
   }
 
   // Write out metadata and the final GLB.
-  await writeEQFile(
+  await this.assetWriter.write(
     'zones',
     `${zoneName}.json`,
     JSON.stringify(zoneMetadata)
@@ -315,5 +314,5 @@ export async function exportv3(zoneName) {
   }
 
   const bytes = await io.writeBinary(document);
-  await writeEQFile('zones', `${zoneName}.glb`, bytes.buffer);
+  await this.assetWriter.write('zones', `${zoneName}.glb`, bytes.buffer);
 }

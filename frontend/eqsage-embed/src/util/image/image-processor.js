@@ -1,6 +1,6 @@
 import * as Comlink from 'comlink';
 import { globals } from 'sage-core/globals';
-import { getEQDir, getFiles, writeEQFile } from 'sage-core/util/fileHandler';
+import { createAssetWriter, getEQDir, getFiles } from 'sage-core/util/fileHandler';
 import { SageFileSystemDirectoryHandle } from 'sage-core/util/fileSystem';
 import { normalizeTextureName, parseTexture } from './shared';
 import { processImageBatches } from './image-batches';
@@ -128,7 +128,8 @@ class ImageProcessor {
    *
    * @param {[QueueItem]} images
    */
-  async parseImages(images, { forceWrite = false, archive } = {}) {
+  async parseImages(images, { forceWrite = false, archive, writer = createAssetWriter() } = {}) {
+    writer.assertCurrent();
     // Check if these exist before sending them over the wire.
     let unionImages = images;
     const modelDir = await getEQDir('textures');
@@ -168,7 +169,7 @@ class ImageProcessor {
           normalizedName
         );
         if (parsedImage) {
-          await writeEQFile('textures', normalizedName, parsedImage);
+          await writer.write('textures', normalizedName, parsedImage);
         }
         updateProgress();
       }, isSpirePreview() ? 4 : 1);

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parseArgs } from '../lib/args.mjs';
+import { stressReadTargets } from '../lib/fs-stress.mjs';
 import { aggregateRaceAudits, aggregateZoneValidation, analyzeSoak } from '../lib/aggregate.mjs';
 import { createRunDirectory, pruneRuns, writeText } from '../lib/artifacts.mjs';
 import { buildCoverageManifest, resolveModelSelection } from '../lib/coverage.mjs';
@@ -572,10 +573,10 @@ test('S3D character exporter preserves alternate body mesh filenames', async () 
     path.resolve('frontend/eqsage-embed/sage/lib/s3d/s3d-decoder.js'),
     'utf8'
   );
-  assert.match(source, /writeEQFile\(path, `\$\{baseName\}\.glb`, bytes\)/);
+  assert.match(source, /this\.assetWriter\.write\(path, `\$\{baseName\}\.glb`, bytes\)/);
   assert.doesNotMatch(
     source,
-    /writeEQFile\(path, `\$\{skeleton\.modelBase\}\.glb`, bytes\)/
+    /(?:writeEQFile|this\.assetWriter\.write)\(path, `\$\{skeleton\.modelBase\}\.glb`, bytes\)/
   );
 });
 
@@ -1621,6 +1622,20 @@ test('validation URLs carry cycles and disable EQ-directory report clutter', () 
   }));
   assert.equal(race.searchParams.get('sageRaceAuditForceRefresh'), '0');
   assert.equal(race.searchParams.get('sageRaceAuditPersist'), '0');
+});
+
+test('the file stress test samples existing assets from a partial zone cache', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-partial-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const textures = path.join(root, 'eqsage', 'textures');
+  await fs.mkdir(path.join(textures, 'folder.png'), { recursive: true });
+  await assert.rejects(stressReadTargets(root), /populate eqsage\/textures/);
+  await fs.writeFile(path.join(textures, 'ice.PNG'), 'ice');
+  const names = async () => (await stressReadTargets(root)).map(file => path.basename(file));
+  assert.deepEqual(await names(), ['ice.PNG']);
+  await fs.mkdir(path.join(root, 'eqsage', 'data'));
+  await fs.writeFile(path.join(root, 'eqsage', 'data', 'global-objects.json'), '{}');
+  assert.deepEqual(await names(), ['ice.PNG', 'global-objects.json']);
 });
 
 test('a selected EQ directory never silently switches to another client', async (context) => {

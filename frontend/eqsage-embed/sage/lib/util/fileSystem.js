@@ -1,4 +1,4 @@
-let fsInterface = {};
+let workerFS = {};
 const isElectron = () =>
   typeof process != 'undefined' &&
   process.versions != null && // eslint-disable-line
@@ -24,7 +24,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 
     const { promises: fs } = require('fs');
     const path = require('path');
-    fsInterface = {
+    workerFS = {
       readFile    : async (filePath) => (await fs.readFile(filePath).catch(() => null))?.buffer,
       deleteFile  : async (filePath) => (await fs.unlink(filePath).catch(() => null)),
       deleteFolder: async (folderPath) => {
@@ -57,7 +57,6 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     };
   }
 } else if (window.electronAPI && window.electronFS) { // We're in Sage electron but not in worker scope
-  fsInterface = window.electronFS;
   window.electronAPI.onMessage?.((_event, message) => {
     console.log('Electron error', message);
     window.gameController.openAlert(`Got error from Electron: ${message}.`, 'warning');
@@ -132,8 +131,16 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 // session; writes made through this adapter update the snapshot below, and a
 // full page reload naturally starts with a fresh cache.
 const DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
-const directoryEntryCache = new Map();
-const directoryEntryRequests = new Map();
+// Spire can be left and reopened without reloading this module. A directory
+// and its children must keep the bridge from the visit that opened it.
+const currentInterface = () => typeof window === 'undefined' ? workerFS : window.electronFS;
+const listingsByInterface = new WeakMap();
+const listings = (fs) => {
+  if (!listingsByInterface.has(fs)) {
+    listingsByInterface.set(fs, { directoryEntryCache: new Map(), directoryEntryRequests: new Map() });
+  }
+  return listingsByInterface.get(fs);
+};
 
 const getDirectoryCacheKey = (path) =>
   `${path}`.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
@@ -147,7 +154,8 @@ const createDirectorySnapshot = (entries) => ({
   expiresAt         : Date.now() + DIRECTORY_CACHE_TTL_MS,
 });
 
-const readDirectoryEntries = async (path) => {
+const readDirectoryEntries = async (fs, path) => {
+  const { directoryEntryCache, directoryEntryRequests } = listings(fs);
   const key = getDirectoryCacheKey(path);
   const cached = directoryEntryCache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
@@ -159,7 +167,7 @@ const readDirectoryEntries = async (path) => {
     return pending;
   }
 
-  const request = fsInterface.readDir(path)
+  const request = fs.readDir(path)
     .then((entries) => {
       const snapshot = createDirectorySnapshot(entries);
       if (directoryEntryRequests.get(key) === request) directoryEntryCache.set(key, snapshot);
@@ -172,7 +180,8 @@ const readDirectoryEntries = async (path) => {
   return request;
 };
 
-const updateCachedDirectoryEntry = (directoryPath, entry) => {
+const updateCachedDirectoryEntry = (fs, directoryPath, entry) => {
+  const { directoryEntryCache, directoryEntryRequests } = listings(fs);
   const key = getDirectoryCacheKey(directoryPath);
   const update = (cached) => {
     if (!cached) return;
@@ -190,7 +199,8 @@ const updateCachedDirectoryEntry = (directoryPath, entry) => {
   else update(directoryEntryCache.get(key));
 };
 
-const removeCachedDirectoryEntry = (directoryPath, name) => {
+const removeCachedDirectoryEntry = (fs, directoryPath, name) => {
+  const { directoryEntryCache } = listings(fs);
   const key = getDirectoryCacheKey(directoryPath);
   const cached = directoryEntryCache.get(key);
   if (!cached) {
@@ -210,20 +220,23 @@ const getParentDirectory = (path) => path.slice(0, path.lastIndexOf('/'));
 
 class SageFileSystemFileHandle {
   #path = '';
+  #fs;
   kind = 'file';
   name = '';
-  constructor(path) {
+  constructor(path, fs = currentInterface()) {
+    this.#fs = fs;
     this.#path = path.endsWith('/') ? path.slice(0, path.length - 2) : path;
     this.name = path.split('/').at(-1);
 
   }
   async createWritable() {
+    const fs = this.#fs;
     const path = this.#path;
     return {
       locked: false,
       async write(data) {
-        await fsInterface.writeFile(path, data instanceof ArrayBuffer ? new Uint8Array(data) : data);
-        updateCachedDirectoryEntry(getParentDirectory(path), {
+        await fs.writeFile(path, data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+        updateCachedDirectoryEntry(fs, getParentDirectory(path), {
           isDirectory: false,
           isFile     : true,
           name       : path.split('/').at(-1),
@@ -239,18 +252,19 @@ class SageFileSystemFileHandle {
     };
   }
   async removeEntry() {
-    await fsInterface.deleteFile(`${this.#path}`);
-    removeCachedDirectoryEntry(getParentDirectory(this.#path), this.name);
+    await this.#fs.deleteFile(this.#path);
+    removeCachedDirectoryEntry(this.#fs, getParentDirectory(this.#path), this.name);
   }
   async getFile() {
+    const fs = this.#fs;
     const rootPath = this.#path;
     return {
       name: this.name,
       async arrayBuffer() {
-        return await fsInterface.readFile(`${rootPath}`);
+        return await fs.readFile(rootPath);
       },
       async text() {
-        const file = await fsInterface.readFile(`${rootPath}`);
+        const file = await fs.readFile(rootPath);
         return new TextDecoder('utf-8').decode(file);
       }
     };
@@ -259,9 +273,11 @@ class SageFileSystemFileHandle {
 
 export class SageFileSystemDirectoryHandle {
   #path = '';
+  #fs;
   kind = 'directory';
   name = '';
-  constructor(path) {
+  constructor(path, fs = currentInterface()) {
+    this.#fs = fs;
     this.#path = path;
     this.name = path.split('/').at(-1);
   }
@@ -269,6 +285,7 @@ export class SageFileSystemDirectoryHandle {
     return this.#path;
   }
   invalidateListing() {
+    const { directoryEntryCache, directoryEntryRequests } = listings(this.#fs);
     const key = getDirectoryCacheKey(this.#path);
     directoryEntryCache.delete(key);
     directoryEntryRequests.delete(key);
@@ -282,23 +299,23 @@ export class SageFileSystemDirectoryHandle {
   }
 
   async *values() {
-    const { entries } = await readDirectoryEntries(this.#path);
+    const { entries } = await readDirectoryEntries(this.#fs, this.#path);
     for (const f of entries) {
-      yield f.isDirectory ? new SageFileSystemDirectoryHandle(f.path) : new SageFileSystemFileHandle(f.path);
+      yield f.isDirectory ? new SageFileSystemDirectoryHandle(f.path, this.#fs) : new SageFileSystemFileHandle(f.path, this.#fs);
     }
   }
 
   async *entries() {
-    const { entries } = await readDirectoryEntries(this.#path);
+    const { entries } = await readDirectoryEntries(this.#fs, this.#path);
     for (const f of entries) {
-      yield [f.name, f.isDirectory ? new SageFileSystemDirectoryHandle(f.path) : new SageFileSystemFileHandle(f.path)];
+      yield [f.name, f.isDirectory ? new SageFileSystemDirectoryHandle(f.path, this.#fs) : new SageFileSystemFileHandle(f.path, this.#fs)];
     }
   }
 
   async getFileHandle(name, options = {}) {
     const fullPath = `${this.#path}/${name}`;
     if (!options?.create) {
-      const snapshot = await readDirectoryEntries(this.#path).catch(() => createDirectorySnapshot([]));
+      const snapshot = await readDirectoryEntries(this.#fs, this.#path).catch(() => createDirectorySnapshot([]));
       const fileEntry = snapshot.entriesByName.get(name) ??
         snapshot.entriesByLowerName.get(name.toLowerCase());
       if (!fileEntry) {
@@ -313,35 +330,35 @@ export class SageFileSystemDirectoryHandle {
           'TypeMismatchError'
         );
       }
-      return new SageFileSystemFileHandle(fileEntry.path);
+      return new SageFileSystemFileHandle(fileEntry.path, this.#fs);
     }
-    return new SageFileSystemFileHandle(fullPath);
+    return new SageFileSystemFileHandle(fullPath, this.#fs);
   }
 
   async removeEntry(path) {
     const fullPath = `${this.#path}/${path}`;
-    const snapshot = await readDirectoryEntries(this.#path)
+    const snapshot = await readDirectoryEntries(this.#fs, this.#path)
       .catch(() => createDirectorySnapshot([]));
     const entry = snapshot.entriesByName.get(path) ??
       snapshot.entriesByLowerName.get(path.toLowerCase());
     if (entry?.isDirectory) {
-      await fsInterface.deleteFolder(fullPath);
+      await this.#fs.deleteFolder(fullPath);
     } else if (entry?.isFile) {
-      await fsInterface.deleteFile(fullPath);
+      await this.#fs.deleteFile(fullPath);
     }
-    removeCachedDirectoryEntry(this.#path, path);
+    removeCachedDirectoryEntry(this.#fs, this.#path, path);
   }
   
   async getDirectoryHandle(name, _options) {
     const path = `${this.#path}/${name}`;
-    await fsInterface.createIfNotExist(path);
-    updateCachedDirectoryEntry(this.#path, {
+    await this.#fs.createIfNotExist(path);
+    updateCachedDirectoryEntry(this.#fs, this.#path, {
       isDirectory: true,
       isFile     : false,
       name,
       path,
     });
-    return new SageFileSystemDirectoryHandle(path);
+    return new SageFileSystemDirectoryHandle(path, this.#fs);
   }
 }
 export const createFileSystemHandle = path => {

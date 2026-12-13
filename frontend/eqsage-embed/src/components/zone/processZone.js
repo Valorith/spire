@@ -57,7 +57,7 @@ const getProcessingDeps = async () => {
       getEQFile          : fileHandlerModule.getEQFile,
       getEQFileExists    : fileHandlerModule.getEQFileExists,
       getFilesRecursively: fileHandlerModule.getFilesRecursively,
-      writeEQFile        : fileHandlerModule.writeEQFile,
+      createAssetWriter  : fileHandlerModule.createAssetWriter,
     }));
   }
   return processingDepsPromise;
@@ -68,7 +68,7 @@ const getFileHandlerDeps = async () => {
     fileHandlerDepsPromise = import('sage-core/util/fileHandler').then((fileHandlerModule) => ({
       getEQFile      : fileHandlerModule.getEQFile,
       getEQFileExists: fileHandlerModule.getEQFileExists,
-      writeEQFile    : fileHandlerModule.writeEQFile,
+      createAssetWriter: fileHandlerModule.createAssetWriter,
     }));
   }
   return fileHandlerDepsPromise;
@@ -186,6 +186,15 @@ const withStageContext = async (stage, work, reportStage, detail = '') => {
   }
 };
 
+// A late import from a previous visit must not restore a disconnected root.
+const bindControllerRoot = (controller, root) => {
+  if (isPreviewBridge() && window.__spireSageRootFileSystemHandle !== undefined &&
+      window.__spireSageRootFileSystemHandle !== root) {
+    throw new DOMException('The EverQuest directory changed', 'AbortError');
+  }
+  if (controller) controller.rootFileSystemHandle = root;
+};
+
 export async function processGlobal(
   settings,
   rootFileSystemHandle,
@@ -194,15 +203,13 @@ export async function processGlobal(
   reportStage = null,
   { objectsOnly = false } = {}
 ) {
-  const [{ EQFileHandle, writeEQFile }, GlobalStore] = await Promise.all([
+  const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
   ]);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);
-  if (activeGameController) {
-    activeGameController.rootFileSystemHandle = rootFileSystemHandle;
-  }
+  bindControllerRoot(activeGameController, rootFileSystemHandle);
   logZoneStep('global', 'Starting dependency processing', {
     standalone,
     rootHandle : rootFileSystemHandle?.name ?? null,
@@ -275,7 +282,7 @@ export async function processGlobal(
     logZoneStep('global', 'Writing dependency cache marker');
     await withStageContext(
       'Saving global dependency cache',
-      () => writeEQFile(
+      () => createAssetWriter(rootFileSystemHandle).write(
         'data',
         objectsOnly ? 'global-objects.json' : 'global.json',
         JSON.stringify(objectsOnly ? { version: GLOBAL_VERSION } : {
@@ -549,15 +556,13 @@ export async function processCharacterModelArchive(
 }
 
 export async function processEquip(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {
-  const [{ EQFileHandle, writeEQFile }, GlobalStore] = await Promise.all([
+  const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
   ]);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);
-  if (activeGameController) {
-    activeGameController.rootFileSystemHandle = rootFileSystemHandle;
-  }
+  bindControllerRoot(activeGameController, rootFileSystemHandle);
   logZoneStep('equip', 'Starting equipment processing', {
     standalone,
     rootHandle : rootFileSystemHandle?.name ?? null,
@@ -626,7 +631,7 @@ export async function processEquip(settings, rootFileSystemHandle, standalone = 
     logZoneStep('equip', 'Writing equipment cache marker');
     await withStageContext(
       'Saving global equipment cache',
-      () => writeEQFile('data', 'gequip.json', JSON.stringify({ version: GLOBAL_VERSION })),
+      () => createAssetWriter(rootFileSystemHandle).write('data', 'gequip.json', JSON.stringify({ version: GLOBAL_VERSION })),
       reportStage
     );
     if (standalone && activeGameController) {
@@ -660,16 +665,14 @@ export async function processZone(
     rootFileManifestPromises.delete(rootFileSystemHandle);
     rootFileSystemHandle.invalidateListing?.();
   }
-  const [{ getEQFile, getEQFileExists, writeEQFile }, GlobalStore] = await Promise.all([
+  const [{ getEQFile, getEQFileExists, createAssetWriter }, GlobalStore] = await Promise.all([
     getFileHandlerDeps(),
     getGlobalStore(),
   ]);
   throwIfZoneLoadAborted(signal);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);
-  if (activeGameController) {
-    activeGameController.rootFileSystemHandle = rootFileSystemHandle;
-  }
+  bindControllerRoot(activeGameController, rootFileSystemHandle);
   logZoneStep(zoneName, 'Starting zone processing', {
     rootHandle : rootFileSystemHandle?.name ?? null,
     forceReload: !!settings?.forceReload,
@@ -835,7 +838,7 @@ export async function processZone(
     throwIfZoneLoadAborted(signal);
     if (isPreviewBridge()) {
       const metadata = (await getEQFile('zones', `${zoneName}.json`, 'json')) || {};
-      await writeEQFile(
+      await createAssetWriter(rootFileSystemHandle).write(
         'zones',
         `${zoneName}.json`,
         JSON.stringify({

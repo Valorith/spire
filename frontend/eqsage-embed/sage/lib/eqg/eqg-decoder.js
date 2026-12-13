@@ -7,7 +7,7 @@ import { MDS } from "./model/mds";
 import { readSkinLayout, skinModels } from "./model/skin-layout";
 import { Eco } from "./eco/eco";
 import { PFSArchive } from "../pfs/pfs";
-import { getEQRootDir, writeEQFile } from "../util/fileHandler";
+import { createAssetWriter, getEQRootDir } from "../util/fileHandler";
 
 const getImageProcessor = async () => {
   if (typeof window !== 'undefined' && window.imageProcessor) {
@@ -75,6 +75,7 @@ export class EQGDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
+    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
     this.#options = options;
   }
 
@@ -91,6 +92,7 @@ export class EQGDecoder {
   modelImages = new Map();
 
   async processBuffer(name, arrayBuffer, skipImages = false) {
+    this.assetWriter.assertCurrent();
     this.pfsArchive = new PFSArchive();
     this.pfsArchive.openFromFile(arrayBuffer);
     const images = [];
@@ -131,7 +133,7 @@ export class EQGDecoder {
         }
       }
       const imageProcessor = await getImageProcessor();
-      await imageProcessor.parseImages(images, { forceWrite: this.#options.forceWrite });
+      await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.#options.forceWrite });
       return;
     }
     let processedFiles = 0;
@@ -151,7 +153,6 @@ export class EQGDecoder {
 
       }
       if (import.meta.env.VITE_LOCAL_DEV === "true") {
-        //await writeEQFile(name, fileName, this.files[fileName]);
       }
       if (fileName.endsWith(".zon")) {
         this.zone = Zone.Factory(
@@ -181,16 +182,15 @@ export class EQGDecoder {
       }
 
       if (fileName.endsWith(".bmp") || fileName.endsWith(".dds")) {
-        // await writeEQFile('output', `${fileName}`, this.files[fileName].buffer )
         images.push({ name: imageName(fileName), data: this.files[fileName].buffer });
         if (this.#options.rawImageWrite) {
-          writeEQFile('textures', fileName
+          await this.assetWriter.write('textures', fileName
             .replace('.bmp', '.dds').toLowerCase(), this.files[fileName].buffer);
         }
         continue;
       }
       if (fileName.endsWith('.png') && !skipImages) {
-        await writeEQFile('textures', imageName(fileName), this.files[fileName]);
+        await this.assetWriter.write('textures', imageName(fileName), this.files[fileName]);
       }
       if (fileName.endsWith(".eco")) {
         this.eco[fileName.replace(".eco", "")] = new Eco(this.files[fileName]);
@@ -266,7 +266,7 @@ export class EQGDecoder {
       console.log('Using raw image write');
     } else if (!skipImages) {
       const imageProcessor = await getImageProcessor();
-      await imageProcessor.parseImages(images, { forceWrite: this.#options?.forceWrite });
+      await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.#options?.forceWrite });
       console.log("Done processing images");
     }
   }

@@ -6,7 +6,7 @@ const file = name => ({ name, path: folder + '/' + name, isFile: true });
 const bridge = {};
 globalThis.window = { electronAPI: {}, electronFS: bridge, __spireSageDisableHostZoom: true };
 const { createDirectoryHandle } = await import('../sage/lib/util/fileSystem.js');
-delete globalThis.window;
+test.after(() => { delete globalThis.window; });
 
 async function save(dir, name) {
   const handle = await dir.getFileHandle(name, { create: true });
@@ -14,6 +14,42 @@ async function save(dir, name) {
   await writer.write(new Uint8Array([1]));
   await writer.close();
 }
+
+test('a second Spire visit uses its own bridge even while an older file is still open', async () => {
+  const operations = [];
+  const client = id => ({
+    readDir: async path => {
+      operations.push([id, 'list', path]);
+      return [];
+    },
+    writeFile: async path => { operations.push([id, 'write', path]); },
+    createIfNotExist: async () => {},
+    deleteFile: async path => { operations.push([id, 'delete', path]); },
+  });
+  try {
+    globalThis.window.electronFS = client('A');
+    // Even if the path is unchanged, the next visit needs a fresh listing.
+    const first = createDirectoryHandle('client');
+    globalThis.window.electronFS = client('B');
+    const next = createDirectoryHandle('client');
+    for (const dir of [next, first]) {
+      const models = await dir.getDirectoryHandle('models');
+      for await (const _entry of models.values()) assert.fail('expected an empty folder');
+      await save(models, 'head.glb');
+      await models.removeEntry('head.glb');
+    }
+    assert.deepEqual(operations, [
+      ['B', 'list', 'client/models'],
+      ['B', 'write', 'client/models/head.glb'],
+      ['B', 'delete', 'client/models/head.glb'],
+      ['A', 'list', 'client/models'],
+      ['A', 'write', 'client/models/head.glb'],
+      ['A', 'delete', 'client/models/head.glb'],
+    ]);
+  } finally {
+    globalThis.window.electronFS = bridge;
+  }
+});
 
 test('a completed write survives an older directory listing that is still in progress', async () => {
   const dir = createDirectoryHandle(folder);

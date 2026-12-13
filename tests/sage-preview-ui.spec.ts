@@ -597,7 +597,7 @@ test.describe('Sage preview UI', () => {
       .getByRole('dialog', { name: 'EQ Sage: Zone Editor' })
       .isVisible()
     if (!bridgeResolvedDefaultRoot) {
-      await expect(page.getByRole('dialog', { name: 'Welcome to the Spire Zone Editor' })).toBeVisible()
+      await expect(page.getByRole('dialog', { name: 'Spire Zone Editor' })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
     }
     await expect(page.getByRole('dialog', { name: 'Update Spire' })).toHaveCount(0)
@@ -635,6 +635,144 @@ test.describe('Sage preview UI', () => {
     await expect(closeButton).toBeFocused()
     await closeButton.click()
     await expect(selection).resolves.toBe('')
+  })
+
+  test('opening the zone chooser preserves existing files without a current cache marker', async ({ page }) => {
+    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-cache-'))
+    try {
+      await fs.promises.writeFile(path.join(root, 'eqclient.ini'), '')
+      await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), 'placeholder')
+      const data = path.join(root, 'eqsage', 'data')
+      await fs.promises.mkdir(data, { recursive: true })
+      const writes: string[] = []
+      page.on('request', request => {
+        const url = new URL(request.url())
+        if (/sage-fs\/(?:delete-|write-)/.test(url.pathname)) writes.push(url.pathname)
+      })
+      for (const version of [undefined, 1.99]) {
+        await fs.promises.writeFile(path.join(data, 'objectPaths.json'), '{}')
+        if (version) await fs.promises.writeFile(path.join(data, 'version.json'), JSON.stringify({ version }))
+        await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+        await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+        await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+        expect(writes).toEqual([])
+        expect((await previewCacheFile(page, root, 'data', 'objectPaths.json'))?.toString()).toBe('{}')
+      }
+    } finally {
+      await page.goto('about:blank').catch(() => {})
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('confirming unlink forgets the client and keeps the picker open until a new choice', async ({ page }) => {
+    const first = 'C:/ClientA'
+    const next = 'C:/ClientB'
+    const validated: string[] = []
+    await page.route('**/api/v1/app/sage-fs/validate', route => {
+      const { root } = route.request().postDataJSON()
+      validated.push(root)
+      return route.fulfill({ json: { root } })
+    })
+    await page.route('**/api/v1/app/sage-fs/select-directory', route => route.fulfill({ json: { root: next } }))
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(first) + '&other=1')
+    const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+    const select = page.getByRole('button', { name: 'Select EQ Directory' })
+    await expect(zone).toBeVisible()
+    await page.getByRole('button', { name: 'Unlink EQ Directory' }).click()
+    const prompt = page.getByRole('dialog', { name: 'Unlink EQ Directory' })
+    await prompt.getByRole('button', { name: 'Unlink', exact: true }).click()
+    await expect(select).toBeVisible()
+    expect(new URL(page.url()).search).toBe('?other=1')
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBeFalsy()
+    await page.reload()
+    await expect(select).toBeVisible()
+    expect(validated).toEqual([first])
+    await select.click()
+    await expect(zone).toBeVisible()
+    await page.reload()
+    await expect(zone).toBeVisible()
+    expect(validated).toEqual([first, next, next])
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(next)
+  })
+
+  test('returning after a completed visit validates the current client again', async ({ page }) => {
+    const first = 'C:/ClientA'
+    const second = 'C:/ClientB'
+    const validated: string[] = []
+    await page.route('**/api/v1/app/sage-fs/validate', route => {
+      const { root } = route.request().postDataJSON()
+      validated.push(root)
+      return route.fulfill({ json: { root } })
+    })
+    await page.goto(previewBaseUrl + '/')
+    const home = page.getByRole('link', { name: /\bSage$/ })
+    const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+    for (const root of [first, second]) {
+      // Another tab can choose a new installation between visits.
+      await page.evaluate(value => localStorage.setItem('eqdir', value), root)
+      await home.click()
+      await expect(zone).toBeVisible()
+      expect(await page.evaluate(() => (window as any).electronAPI.getActiveEqDirectory())).toBe(root)
+      await page.goBack()
+      await expect(home).toBeVisible()
+    }
+    expect(validated).toEqual([first, second])
+  })
+
+  test('a file drop cannot masquerade as a client or bypass directory validation', async ({ page }) => {
+    await page.route('**/api/v1/app/sage-fs/validate', route => route.fulfill({ status: 400, json: {} }))
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=invalid')
+    const select = page.getByRole('button', { name: 'Select EQ Directory' })
+    await expect(select).toBeVisible()
+    await select.evaluate(button => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(new File(['ignored'], 'not-a-directory.txt'))
+      button.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+    })
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBeNull()
+    await expect(select).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toHaveCount(0)
+  })
+
+  test('leaving the directory picker closes its notice and ignores a late selection', async ({ page }) => {
+    await page.goto(previewBaseUrl + '/')
+    const home = page.getByRole('link', { name: /\bSage$/ })
+    const select = page.getByRole('button', { name: 'Select EQ Directory' })
+    await page.route('**/api/v1/app/sage-fs/validate', route => {
+      const { root } = route.request().postDataJSON()
+      return root === 'C:/Moved' ? route.fulfill({ status: 400, json: {} }) : route.fulfill({ json: { root } })
+    })
+    await page.evaluate(() => localStorage.setItem('eqdir', 'C:/Moved'))
+    const picker = '**/api/v1/app/sage-fs/select-directory'
+    await page.route(picker, route => route.fulfill({ status: 503, json: { error: 'Directory unavailable' } }))
+    await home.click()
+    await select.click()
+    const notice = page.getByRole('dialog', { name: 'EverQuest Directory' })
+    await expect(notice).toBeVisible()
+    await page.goBack()
+    await expect(home).toBeVisible()
+    await expect(notice).toHaveCount(0)
+    await home.click()
+    await expect(select).toBeVisible()
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route(picker, async route => {
+      await wait
+      await route.fulfill({ json: { root: 'C:/LateChoice' } })
+    })
+    const requested = page.waitForRequest(picker)
+    const choice = page.evaluate(() => (window as any).electronAPI.selectDirectory())
+    try {
+      await requested
+      await page.goBack()
+      await expect(home).toBeVisible()
+    } finally {
+      release()
+    }
+    await expect(choice).resolves.toBe('')
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe('C:/Moved')
   })
 
   test('a slow first visit cannot replace the directory chosen on the next visit', async ({ page }) => {
@@ -4619,6 +4757,94 @@ test.describe('Sage preview UI', () => {
       await expect(page.getByRole('button', { name: 'Export GLB', exact: true })).toBeEnabled({ timeout: 30000 })
       await waitForRealZoneReadiness(page)
       expect(await visibleTerrain(page)).toBeTruthy()
+    })
+  })
+
+  test('leaving an in-flight conversion does not send its files into the next client', async ({ page }) => {
+    test.setTimeout(75000)
+    await withArchiveFixture(page, ['global_obj.s3d', 'befallen.s3d'], async first => {
+      await withArchiveFixture(page, ['tox.s3d', 'tox_chr.s3d'], async second => {
+        // Only the first client has the shared object archive. Delay it until
+        // the second client's chooser is open to simulate a slow disk.
+        const mutations: string[] = []
+        const errors: string[] = []
+        let release!: () => void
+        let started!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        const reached = new Promise<void>(resolve => { started = resolve })
+        await page.route('**/sage-fs/read-file?*', async route => {
+          if (new URL(route.request().url()).searchParams.get('path')?.endsWith('/global_obj.s3d')) {
+            started()
+            await held
+          }
+          await route.continue()
+        })
+        await page.goto(previewBaseUrl + '/')
+        page.on('pageerror', error => errors.push(error.message))
+        page.on('request', request => {
+          const url = new URL(request.url())
+          if (url.pathname.endsWith('/write-file')) mutations.push((url.searchParams.get('path') ?? '').replaceAll('\\', '/'))
+        })
+        const home = page.getByRole('link', { name: /\bSage$/ })
+        const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+        try {
+          await page.evaluate(value => localStorage.setItem('eqdir', value), first)
+          await home.click()
+          await zone.fill('befallen')
+          await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+          await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+          await reached
+          await page.goBack()
+          await expect(home).toBeVisible()
+          await page.evaluate(value => localStorage.setItem('eqdir', value), second)
+          await home.click()
+          await expect(zone).toBeVisible()
+        } finally {
+          release()
+        }
+        await zone.fill('tox')
+        await page.getByRole('option', { name: /Toxxulia Forest - tox$/ }).click()
+        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await waitForRealZoneReadiness(page)
+        expect(mutations.filter(name => /\/(?:poktele\d+\.png|global-objects\.json)$/i.test(name))).toEqual([])
+        expect(await previewCacheFile(page, second, 'data', 'global-objects.json')).toBeNull()
+        expect(errors).toEqual([])
+      })
+    })
+  })
+
+  test('a new client after browser Back reads and converts its own zone files', async ({ page }) => {
+    await withArchiveFixture(page, [
+      'befallen.s3d', 'befallen_obj.s3d', 'befallen_chr.s3d', 'global_obj.s3d', 'global_chr.s3d',
+      'globalerf_chr.s3d', 'globaldam_chr.s3d', 'globaldwf_chr.s3d',
+    ], async root => {
+      const errors = await openBefallen(page, { fromHome: true })
+      await page.goBack()
+      const home = page.getByRole('link', { name: /\bSage$/ })
+      await expect(home).toBeVisible()
+      const reads = new Set<string>()
+      const writes = new Set<string>()
+      page.on('request', request => {
+        const url = new URL(request.url())
+        if (!url.pathname.includes('/sage-fs/')) return
+        const dir = url.searchParams.get('root')
+        if (!dir) return
+        if (url.pathname.endsWith('/write-file')) writes.add(dir)
+        if (url.pathname.endsWith('/read-file')) reads.add(dir)
+      })
+      await page.evaluate(value => localStorage.setItem('eqdir', value), root)
+      await home.click()
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      expect([...reads]).toEqual([root.replaceAll('\\', '/')])
+      expect([...writes]).toEqual([root.replaceAll('\\', '/')])
+      expect(await previewCacheFile(page, root, 'zones', 'befallen.glb')).toBeTruthy()
+      expect(await page.evaluate(() => (window as any).__spireSageSpawnStats)).toMatchObject({
+        requested: 3, loaded: 3, fallbackCount: 0, missingAssetCount: 0, unresolvedModelCount: 0,
+      })
+      expect(errors).toEqual([])
     })
   })
 

@@ -154,7 +154,13 @@ export const usePermissions = (name = 'eqdir') => {
       if (e.dataTransfer.items?.length) {
         const first = e.dataTransfer.items[0];
         if (hasElectronFileBridge()) {
+          // Web drops don't provide the absolute client path the Spire
+          // server needs. Never turn a drop into a handle for the old root.
+          if (window.electronAPI.getActiveEqDirectory || !e.dataTransfer.files?.length) return;
+          const entry = first.webkitGetAsEntry?.();
+          if (entry && !entry.isDirectory) return;
           const path = window.electronAPI.getPath(e.dataTransfer.files[0]);
+          if (!path) return;
           setFsHandle(createDirectoryHandle(path));
           setPermissionStatus(PermissionStatusTypes.Ready);
           await setStoredDirectory(name, path);

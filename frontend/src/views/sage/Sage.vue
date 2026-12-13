@@ -26,7 +26,7 @@ import { Zones } from "../../app/zones";
 import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
-import { loadEqSageEmbed, removeEqSageStyle } from "./eqsage-loader";
+import { loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
 
 export default {
   data() {
@@ -71,7 +71,7 @@ export default {
       this.startupTimeout = null
     }
     this.teardownSage()
-    removeEqSageStyle()
+    releaseEqSageEmbed()
   },
 
   methods: {

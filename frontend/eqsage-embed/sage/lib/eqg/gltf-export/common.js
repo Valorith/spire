@@ -2,11 +2,7 @@ import { Accessor, Document, WebIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRMaterialsSpecular } from '@gltf-transform/extensions';
 
 import { mat4, quat, vec3 } from 'gl-matrix';
-import {
-  appendObjectMetadata,
-  getEQFileExists,
-  writeEQFile,
-} from '../../util/fileHandler';
+import { getEQFileExists } from '../../util/fileHandler';
 import { EQG_TEXTURE_CACHE_VERSION, PREVIEW_CHARACTER_MODEL_CACHE_VERSION } from '../../model/constants';
 import { EQGAnimationWriter } from './eqg-animation';
 import { triangleIndices } from './triangle-indices';
@@ -41,7 +37,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
   modelFile = modelFile.replace('.mod', '');
   const diskFileName = `${modelFile}.glb`;
   if (destination === 'objects') {
-    await appendObjectMetadata(modelFile, `${this.name}.eqg`);
+    await this.assetWriter.appendObjectMetadata(modelFile, `${this.name}.eqg`);
   }
   if (
     (await getEQFileExists(destination, diskFileName)) &&
@@ -438,5 +434,5 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
   }
 
   const bytes = await io.writeBinary(document);
-  await writeEQFile(destination, diskFileName, bytes.buffer);
+  await this.assetWriter.write(destination, diskFileName, bytes.buffer);
 }

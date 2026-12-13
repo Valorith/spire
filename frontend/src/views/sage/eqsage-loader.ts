@@ -117,12 +117,18 @@ const ensureStyle = (baseUrl: string) => {
   document.head.appendChild(link)
 }
 
-export const removeEqSageStyle = () => document.getElementById(cssId)?.remove()
-
 const sageDialogOverlayId = 'spire-sage-directory-dialog-overlay'
+let closeSageNotice: (() => void) | null = null
+let detachFileBridge: (() => void) | null = null
+
+export const releaseEqSageEmbed = () => {
+  closeSageNotice?.()
+  detachFileBridge?.()
+  document.getElementById(cssId)?.remove()
+}
 
 const createSageDialog = (title: string) => {
-  document.getElementById(sageDialogOverlayId)?.remove()
+  closeSageNotice?.()
 
   const overlay = document.createElement('div')
   overlay.id = sageDialogOverlayId
@@ -194,6 +200,7 @@ const showSageNotice = (message: string) => new Promise<void>((resolve) => {
   styleSageDialogButton(closeButton, true)
 
   const close = () => {
+    closeSageNotice = null
     document.removeEventListener('keydown', onKeyDown)
     overlay.remove()
     resolve()
@@ -204,6 +211,7 @@ const showSageNotice = (message: string) => new Promise<void>((resolve) => {
     }
   }
 
+  closeSageNotice = close
   closeButton.addEventListener('click', close, { once: true })
   document.addEventListener('keydown', onKeyDown)
   dialog.append(body, closeButton)
@@ -275,14 +283,21 @@ const disableSageHostZoom = () => {
 const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
   const params = new URLSearchParams(window.location.search)
   const autoZone = params.get('sageZone') || params.get('sagePreviewZone')
+  const host = window as any
+  const previousApi = host.electronAPI
+  const previousFs = host.electronFS
   ;(window as any).__spireSagePreview = true
   disableSageHostZoom()
-  if (autoZone) {
-    ;(window as any).__spireSagePreviewZone = autoZone
-  }
-
-  if ((window as any).electronFS && (window as any).electronAPI?.selectDirectory) {
+  if (previousFs && previousApi?.selectDirectory) {
+    if (autoZone) host.__spireSagePreviewZone = autoZone
     return
+  }
+  host.__spireSagePreviewZone = autoZone
+  detachFileBridge = () => {
+    host.electronAPI = previousApi
+    host.electronFS = previousFs
+    delete host.__spireSagePreviewZone
+    detachFileBridge = null
   }
 
   // Converting assets can write to this directory. A rejected selection
@@ -300,14 +315,6 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     return
   }
   let activeRoot = resolved.root
-  const storedEqDir = localStorage.getItem('eqdir')
-  if (
-    storedEqDir &&
-    activeRoot &&
-    storedEqDir.replace(/\\/g, '/').toLowerCase() !== activeRoot.toLowerCase()
-  ) {
-    localStorage.removeItem('eqdir')
-  }
   if (activeRoot) {
     localStorage.setItem('eqdir', activeRoot)
   }
@@ -504,11 +511,20 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     }
   }
 
+  // An explicit picker decision supersedes the path in a launch URL.
+  const clearDirectoryQuery = () => {
+    const url = new URL(window.location.href)
+    url.searchParams.delete('sageEqDir')
+    url.searchParams.delete('sagePreviewEqDir')
+    window.history.replaceState(window.history.state, '', url)
+  }
+
   const selectRootFromPath = async (candidate: string | null) => {
-    if (!candidate) {
+    if (!candidate || !isCurrent()) {
       return null
     }
     const result = await validateSageFsRoot(candidate)
+    if (!isCurrent()) return null
     if (!result.root) {
       await showSageNotice(
         result.error ||
@@ -518,6 +534,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     }
     activeRoot = result.root
     localStorage.setItem('eqdir', activeRoot)
+    clearDirectoryQuery()
     return activeRoot
   }
 
@@ -546,6 +563,14 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
   ;(window as any).electronAPI = {
     async hasStandalone() { return true },
     getActiveEqDirectory() { return activeRoot },
+    unlinkEqDirectory() {
+      if (!isCurrent()) return
+      // An empty value is a deliberate unlink. Only first use (null) may
+      // automatically try the installation configured by the host.
+      activeRoot = null
+      localStorage.setItem('eqdir', '')
+      clearDirectoryQuery()
+    },
     async selectDirectory() {
       let response: Response
       try {
@@ -553,12 +578,13 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
           method: 'POST',
         })
       } catch (_error) {
+        if (!isCurrent()) return ''
         await showSageNotice(
           'The local Spire filesystem bridge is unavailable. Start or restart the local Spire backend, then try again.'
         )
         return ''
       }
-      if (response.status === 204) {
+      if (!isCurrent() || response.status === 204) {
         return ''
       }
       if (!response.ok) {
@@ -569,7 +595,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
         } catch (_error) {
           // Keep the status-only message when the response is not JSON.
         }
-        await showSageNotice(detail)
+        if (isCurrent()) await showSageNotice(detail)
         return ''
       }
       const payload = await response.json()

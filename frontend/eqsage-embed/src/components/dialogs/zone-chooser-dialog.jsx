@@ -107,7 +107,9 @@ export const ZoneChooserDialog = ({ open }) => {
   };
 
   useEffect(() => {
-    if (!rootFileSystemHandle) {
+    // Spire refreshes zone and character assets individually on use. Merely
+    // browsing the list must never purge an older or unversioned cache.
+    if (!rootFileSystemHandle || Spire) {
       return;
     }
     (async () => {
@@ -128,7 +130,7 @@ export const ZoneChooserDialog = ({ open }) => {
         JSON.stringify({ version: VERSION })
       );
     })();
-  }, [rootFileSystemHandle]);
+  }, [rootFileSystemHandle, Spire]);
 
   const selectAndExit = useCallback(
     async (zone, save = true) => {
@@ -238,12 +240,16 @@ export const ZoneChooserDialog = ({ open }) => {
 
   const unlinkDir = () => {
     confirm({
-      description: 'Are you sure you want to unlink your EQ directory?',
-      title      : 'Unlink EQ Directory',
+      confirmationText: 'Unlink',
+      title           : 'Unlink EQ Directory',
     })
       .then(() => {
         if (window.electronAPI && window.electronFS) {
-          localStorage.removeItem('eqdir');
+          if (window.electronAPI.unlinkEqDirectory) {
+            window.electronAPI.unlinkEqDirectory();
+          } else {
+            localStorage.removeItem('eqdir');
+          }
           window.location.reload();
         } else {
           keyval.del('eqdir').then(() => {

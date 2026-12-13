@@ -137,6 +137,7 @@ test.describe('Sage native embed', () => {
       'SpireApiTypes',
       'SpireQueryBuilder',
       'Zones',
+      'registerRouteLeaveGuard',
     ]);
 
     await page.goto(`${previewBaseUrl}/`);

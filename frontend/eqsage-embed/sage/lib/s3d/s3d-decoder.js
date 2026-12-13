@@ -9,11 +9,10 @@ import {
 import { Document } from '@gltf-transform/core';
 import { ShaderType } from './materials/material';
 import {
-  appendObjectMetadata,
+  createAssetWriter,
   getEQFile,
   getEQFileExists,
   getEQRootDir,
-  writeEQFile,
 } from '../util/fileHandler';
 import {
   PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
@@ -165,6 +164,7 @@ export class S3DDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
+    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
     this.options = options;
     this.targetExported = false;
   }
@@ -206,6 +206,7 @@ export class S3DDecoder {
   async processS3D(file, skipImages = false) {
     console.log('Processing S3D: ', file.name, 'Skip Images: ', skipImages);
     const arrayBuffer = await file.arrayBuffer();
+    this.assetWriter.assertCurrent();
     const buf = Buffer.from(arrayBuffer);
     if (buf.length === 0) {
       return;
@@ -286,7 +287,7 @@ export class S3DDecoder {
           images.push({ name: imageName, sourceName: fileName, data: aliases.size > 1 ? data.slice(0) : data });
         }
         if (this.options.rawImageWrite) {
-          writeEQFile('textures', fileName
+          await this.assetWriter.write('textures', fileName
             .replace('.bmp', '.dds').toLowerCase(), this.files[fileName].buffer);
         }
         continue;
@@ -316,7 +317,7 @@ export class S3DDecoder {
       console.log('Using raw image write');
     } else if (!skipImages && images.length) {
       const imageProcessor = await getImageProcessor();
-      await imageProcessor.parseImages(images, { forceWrite: this.options.forceWrite, archive: file.name });
+      await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.options.forceWrite, archive: file.name });
       console.log(`Done processing images ${file.name} - ${images.length}`);
     }
   }
@@ -381,7 +382,7 @@ export class S3DDecoder {
           globals.GlobalStore.actions.setLoadingText(
             `Writing shared animations for ${baseName}`
           );
-          await writeEQFile(
+          await this.assetWriter.write(
             'data',
             `${baseName}-animations.json`,
             JSON.stringify(skeleton.serializeAnimations())
@@ -463,7 +464,7 @@ export class S3DDecoder {
       const equipment = isSpirePreview() && path === 'models'
         ? await luclinParts(getEQRootDir(), baseName, skeleton, async (images) => {
           const processor = await getImageProcessor();
-          await processor.parseImages(images, { forceWrite: this.options.forceWrite });
+          await processor.parseImages(images, { writer: this.assetWriter, forceWrite: this.options.forceWrite });
         }).catch((error) => {
           console.warn('Could not load optional Luclin equipment', baseName, error);
           return { parts: [], tips: [] };
@@ -658,7 +659,7 @@ export class S3DDecoder {
       // );
       const bytes = await io.writeBinary(document);
 
-      await writeEQFile(path, `${baseName}.glb`, bytes);
+      await this.assetWriter.write(path, `${baseName}.glb`, bytes);
       if (path === 'models' && baseName === this.options.targetCharacter) {
         this.targetExported = true;
       }
@@ -803,7 +804,7 @@ export class S3DDecoder {
         }
 
         const bytes = await io.writeBinary(document);
-        await writeEQFile(path, `sky${layerIndex}.glb`, bytes);
+        await this.assetWriter.write(path, `sky${layerIndex}.glb`, bytes);
       }
 
       layerIndex++;
@@ -938,7 +939,7 @@ export class S3DDecoder {
       // overwrites hum.glb and makes the requested hum01.glb impossible to
       // resolve at runtime. `baseName` preserves the primary skeleton alias
       // while keeping distinct appearance meshes addressable.
-      await writeEQFile(path, `${baseName}.glb`, bytes);
+      await this.assetWriter.write(path, `${baseName}.glb`, bytes);
     }
   }
   /**
@@ -1112,7 +1113,7 @@ export class S3DDecoder {
     const scrubbedName = name.split('_')[0].toLowerCase();
     const diskFileName = `${name.split('_')[0].toLowerCase()}.glb`;
 
-    await appendObjectMetadata(scrubbedName, wld.name.replace('.wld', ''));
+    await this.assetWriter.appendObjectMetadata(scrubbedName, wld.name.replace('.wld', ''));
 
     const document = new Document(scrubbedName);
     const scene = document.createScene(scrubbedName);
@@ -1362,7 +1363,7 @@ export class S3DDecoder {
     }
 
     const bytes = await io.writeBinary(document);
-    await writeEQFile(path, diskFileName, bytes);
+    await this.assetWriter.write(path, diskFileName, bytes);
     if (path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
       this.targetExported = true;
     }
@@ -1474,7 +1475,7 @@ export class S3DDecoder {
       }
     }
     // Write out the zone metadata.
-    await writeEQFile(
+    await this.assetWriter.write(
       'zones',
       `${wld.name.replace('.wld', '.json')}`,
       JSON.stringify(zoneMetadata)
@@ -1660,7 +1661,7 @@ export class S3DDecoder {
 
     const bytes = await io.writeBinary(document);
     const zoneName = `${wld.name.replace('wld', 'glb')}`;
-    await writeEQFile('zones', zoneName, bytes.buffer);
+    await this.assetWriter.write('zones', zoneName, bytes.buffer);
   }
 
   /**
@@ -1865,6 +1866,7 @@ export class S3DDecoder {
                   const fh = await dir
                     .getFileHandle(line)
                     .then((f) => f.getFile());
+                  this.assetWriter.assertCurrent();
                   const decoder = new EQGDecoder(fh, this.options);
                   await decoder.processEQG(fh);
                   for (const [name, mod] of Object.entries(decoder.models)) {

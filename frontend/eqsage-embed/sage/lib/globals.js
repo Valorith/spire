@@ -12,7 +12,7 @@ export const globals = {
   root   : 'eqsage',
 };
 
-if (import.meta.env.DEV === true) {
+if (import.meta.env?.DEV === true) {
   window.sageGlobals = globals;
 }
 
