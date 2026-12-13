@@ -3499,6 +3499,55 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('resumes the same animated spawn when approaching or selecting it from the overview', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { name: 'Grif_Iceblock', race: 1, size: 6, gender: 0 })
+    const errors = await openBefallen(page)
+    const move = (distance: number) => page.evaluate(({ id, distance }) => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      const actor = actors.spawns[id]
+      const camera = scene.activeCamera
+      const point = actor.rootNode.position
+      camera.position.set(point.x, point.y + 3, point.z - distance)
+      camera.setTarget(point)
+      scene.render()
+    }, { id: row.id, distance })
+    const status = () => page.evaluate(id => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      const actor = actors.spawns[id]
+      const idle = actor.animationGroups[0]
+      const body = actor.rootNode.getChildMeshes().find((m: any) => m.isVisible && m.skeleton)
+      return {
+        selected: actors.selectedSpawnId === id,
+        retained: actor.rootNode.isEnabled() && !actor.rootNode.isDisposed(),
+        drawn: scene.customLODSelector(body, scene.activeCamera) === body,
+        playing: idle.isPlaying,
+        frame: idle.animatables[0]?.masterFrame,
+        mesh: body.uniqueId,
+      }
+    }, row.id)
+    await move(25)
+    const { mesh } = await status()
+    for (const select of [false, true]) {
+      await move(9000)
+      await expect.poll(status).toMatchObject({ mesh, retained: true, drawn: false, playing: false })
+      if (select) {
+        await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+        await page.getByRole('row').filter({ hasText: 'Iceblock' }).getByRole('button', { name: 'Edit' }).click()
+      } else {
+        await move(25)
+      }
+      await expect.poll(status).toMatchObject({ mesh, selected: select, retained: true, drawn: true, playing: true })
+      const { frame } = await status()
+      await expect.poll(async () => (await status()).frame).not.toBe(frame)
+    }
+    await move(9000)
+    expect(await status()).toMatchObject({ selected: true, drawn: true, playing: true })
+    expect(errors).toEqual([])
+  })
+
   test('keeps a wide animal’s focused name legible without enlarging other labels or changing its size', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)

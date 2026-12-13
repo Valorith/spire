@@ -1546,7 +1546,8 @@ export class BabylonSpawn {
 
   getActiveAnimationBounds() {
     const safety = this.animationBoundsSafety;
-    return safety?.pass && this.animationGroups.some((group) => group.name === safety.clip && group.isPlaying)
+    return safety?.pass && this.animationGroups.some((group) =>
+      group.name === safety.clip && (group.isPlaying || group === this.suspendedIdle))
       ? safety
       : null;
   }
@@ -2020,6 +2021,17 @@ export class BabylonSpawn {
       clip: animationGroup.name,
       // Store the support point in model units. Clones can differ in size,
       // heading and elevation while sharing the same validated idle clip.
+      localHeight: relativeFramingBounds && this.rootNode.scaling.y
+        ? relativeFramingBounds.height / Math.abs(this.rootNode.scaling.y)
+        : null,
+      localSpan: relativeFramingBounds && this.rootNode.scaling.y
+        ? Math.hypot(relativeFramingBounds.width, relativeFramingBounds.depth) / Math.abs(this.rootNode.scaling.y)
+        : null,
+      localRadius: relativeFramingBounds && this.rootNode.scaling.y
+        ? Math.hypot(...['x', 'y', 'z'].map(axis => Math.max(
+          Math.abs(relativeFramingBounds.minimum[axis]), Math.abs(relativeFramingBounds.maximum[axis])
+        ))) / Math.abs(this.rootNode.scaling.y)
+        : null,
       groundY: Number.isFinite(lowestContact) && this.rootNode.scaling.y
         ? (lowestContact - framingOrigin.y) / this.rootNode.scaling.y
         : null,
@@ -2848,6 +2860,26 @@ export class BabylonSpawn {
         this.guideMaterials.set(material, guide);
       }
       assign(this.guideMaterials.get(material));
+    }
+  }
+
+  isInFrustum(planes) {
+    const radius = this.animationBoundsSafety?.localRadius * Math.abs(this.rootNode.scaling.y);
+    // Allow headroom for motion between samples near the viewport edge.
+    return !radius || planes.every(plane => plane.dotCoordinate(this.rootNode.position) >= -radius * 1.25);
+  }
+
+  setBodyCulled(culled) {
+    if (culled === !!this.bodyCulled) return;
+    this.bodyCulled = culled;
+    if (culled) {
+      this.suspendedIdle = this.animationGroups.find(group => group.isPlaying);
+      this.suspendedIdle?.pause();
+    } else {
+      // play resumes the existing animatables and clears the group's pause
+      // state. restart alone leaves isPlaying false after an approach.
+      if (this.suspendedIdle?.isStarted) this.suspendedIdle.play();
+      this.suspendedIdle = null;
     }
   }
 

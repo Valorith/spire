@@ -10,7 +10,7 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { influencingBoneNames } from '../helpers/headSkinning';
-import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
+import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
 import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
@@ -53,6 +53,11 @@ const {
 } = BABYLON;
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// Keep the native mesh, pick target and hierarchy. Only skip submitting
+// distant bodies to the GPU, preserving other mesh and label LOD rules.
+const selectZoneDetail = (mesh, camera) =>
+  mesh.babylonSpawn?.bodyCulled ? null : mesh.getLOD(camera);
 
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
@@ -225,6 +230,9 @@ class SpawnController extends GameControllerChild {
     this.clearSpawnSelection();
     if (this.currentScene) {
       this.currentScene.unregisterBeforeRender(this.renderCallback);
+      if (this.currentScene.customLODSelector === selectZoneDetail) {
+        this.currentScene.customLODSelector = null;
+      }
       if (this.pointerObserver) {
         this.currentScene.onPointerObservable.remove(this.pointerObserver);
       }
@@ -436,6 +444,7 @@ class SpawnController extends GameControllerChild {
     }
     this.selectedSpawnId = nextSelectedSpawnId;
     const selectedVisual = this.getSpawnVisual(spawn);
+    selectedVisual?.setBodyCulled(false);
     this.CameraController.clearSpawnFocus(selectedVisual?.nameplateMesh);
     if (selectedVisual?.staticPreviewPoseApplied) {
       void selectedVisual.promoteToLiveAnimation?.();
@@ -456,6 +465,9 @@ class SpawnController extends GameControllerChild {
     );
     this.currentScene.unregisterBeforeRender(this.renderCallback);
     this.currentScene.registerBeforeRender(this.renderCallback);
+    if (window.__spireSagePreview && !this.currentScene.customLODSelector) {
+      this.currentScene.customLODSelector = selectZoneDetail;
+    }
   }
 
   beginWaypointDrag(event, index) {
@@ -556,6 +568,24 @@ class SpawnController extends GameControllerChild {
 
   renderCallback() {
     const distance = this.gc.settings?.spawnLOD;
+    const scene = this.currentScene;
+    const camera = scene.activeCamera;
+    if (scene.customLODSelector === selectZoneDetail && camera && this.zoneSpawnsNode) {
+      const focalPixels = scene.getEngine().getRenderHeight() * camera.viewport.height *
+        Math.abs(camera.getProjectionMatrix().m[5]) / 2;
+      const view = camera.getViewMatrix().m;
+      const selected = this.spawns[this.selectedSpawnId];
+      const allow = !this.gc.settings.glow && camera.mode === 0;
+      for (const spawn of Object.values(this.spawns)) {
+        const root = spawn.rootNode;
+        if (!root || root.isDisposed()) continue;
+        const p = root.position;
+        const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
+        spawn.setBodyCulled(spawn !== selected && spawn.animationBoundsSafety?.pass === true &&
+          (!camera.isInFrustum(spawn) ||
+            (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
+      }
+    }
     if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
         performance.now() - this.lastDistanceCheck > 150) {
       this.setSpawnLOD(distance);
@@ -565,7 +595,6 @@ class SpawnController extends GameControllerChild {
     const actor = selected?.rootNode;
     const floor = actor?.metadata?.spawnGroundY ?? actor?.position.y;
     const top = actor && actor.position.y + (selected.nameplateMesh?.metadata.baseY ?? 0) * actor.scaling.y;
-    const camera = this.currentScene.activeCamera;
     for (const plane of this.dynamicPlanes) {
       const distance = Vector3.Distance(camera.position, plane.getAbsolutePosition());
       // The actor's pivot can be far below the first waypoint on a short

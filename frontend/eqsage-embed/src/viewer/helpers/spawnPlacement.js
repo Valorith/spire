@@ -2,6 +2,16 @@
 export const spawnYaw = (heading) =>
   Number.isFinite(Number(heading)) ? -Number(heading) * Math.PI / 256 : 0;
 
+// A body that is less than two pixels high in the zone overview can still
+// be a very long dragon. Include its horizontal span and the entire idle.
+export function belowSpawnDetail(bounds, scale, depth, focalPixels) {
+  if (!bounds?.pass || !bounds.localHeight || !bounds.localSpan || !focalPixels || depth <= 0) {
+    return false;
+  }
+  const pixels = Math.abs(scale) * focalPixels / depth;
+  return bounds.localHeight * pixels < 2 && bounds.localSpan * pixels < 4;
+}
+
 // A deleted NPC can leave its group entry behind. Keep those rows editable,
 // but use the active preview or the first resolved NPC to represent the group.
 export function spawnPreviewEntry(entries, npcId = null) {
