@@ -7,6 +7,8 @@ import {
   PREVIEW_CLIENT_FALLBACKS,
   PREVIEW_INVISIBLE_ACTOR_GUIDES,
   PREVIEW_MODEL_ALIASES,
+  PREVIEW_MODEL_SOURCE_FILES,
+  PREVIEW_ZONE_OBJECT_SOURCES,
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { influencingBoneNames } from '../helpers/headSkinning';
@@ -949,19 +951,20 @@ class SpawnController extends GameControllerChild {
     return variant ? { model, container: variant } : null;
   }
 
-  getStaleCharacterModelPolicy(container, file) {
+  async getStaleCharacterModelPolicy(container, file) {
     const modelName = `${file ?? ''}`.replace(/\.glb$/i, '').toLowerCase();
     if (
       !window.__spireSagePreview ||
-      !/^[a-z0-9]{3}$/.test(modelName) ||
-      (container?.skeletons?.length ?? 0) === 0
+      (!/^[a-z0-9]{3}$/.test(modelName) &&
+        !PREVIEW_MODEL_SOURCE_FILES[modelName] && !PREVIEW_ZONE_OBJECT_SOURCES[modelName])
     ) {
       return null;
     }
 
     const extras = this.getCharacterContainerExtras(container);
     const policyExtras = extras.find((entry) =>
-      Object.prototype.hasOwnProperty.call(entry, 'spireNativePoseOnly')
+      Object.prototype.hasOwnProperty.call(entry, 'spireNativePoseOnly') ||
+      Object.prototype.hasOwnProperty.call(entry, 'spireCharacterModelCacheVersion')
     );
     if (policyExtras?.spireEqgSkinningVersion &&
         policyExtras.spireEqgTextureVersion !== EQG_TEXTURE_CACHE_VERSION) {
@@ -974,6 +977,7 @@ class SpawnController extends GameControllerChild {
     ).length;
 
     if (
+      container?.skeletons?.length > 0 &&
       playableAnimationCount === 0 &&
       !isStaticProp(modelName, container) &&
       !PREVIEW_ANIMATION_DONORS[modelName] &&
@@ -997,7 +1001,14 @@ class SpawnController extends GameControllerChild {
     // Retry the preferred source once. Keep a targeted fallback when the
     // preferred archive is absent from this client.
     if (policyExtras.spireCharacterSource && !policyExtras.spireTargetedCharacter) {
-      const [preferred] = characterModelSources(modelName);
+      let [preferred] = PREVIEW_ZONE_OBJECT_SOURCES[modelName] ?? characterModelSources(modelName);
+      // Unlisted characters use the same dedicated archive fallback as a
+      // cold load. Avoid reconverting zone-only characters on every visit.
+      const dedicated = `${modelName}_chr.s3d`;
+      if (!preferred && policyExtras.spireCharacterSource !== dedicated) {
+        const handle = await this.gc.rootFileSystemHandle?.getFileHandle(dedicated).catch(() => null);
+        preferred = handle?.name?.toLowerCase();
+      }
       if (preferred && preferred !== policyExtras.spireCharacterSource) {
         return 'non-preferred-character-source';
       }
@@ -1030,7 +1041,7 @@ class SpawnController extends GameControllerChild {
       if (container) {
         const characterPolicyRefreshReason =
           !skipCharacterPolicyRefresh && folder === 'models'
-            ? this.getStaleCharacterModelPolicy(container, file)
+            ? await this.getStaleCharacterModelPolicy(container, file)
             : null;
         const missingModelTextures =
           !skipMissingTextureRefresh && folder === 'models'

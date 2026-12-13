@@ -7,11 +7,27 @@ import { BoneAssignment, Lit } from '../sage/lib/eqg/model/model.js';
 import { TypedArrayReader } from '../sage/lib/util/typed-array-reader.js';
 import { Animation } from '../sage/lib/s3d/animation/animation.js';
 import { TrackFragment } from '../sage/lib/s3d/animation/track.js';
-import { sharedAnimationArchive } from '../sage/lib/util/character-animation-policy.js';
+import { getCharacterAnimationCompatibility, sharedAnimationArchive } from '../sage/lib/util/character-animation-policy.js';
 import {
   appendSkinWeights, characterMaterialGroups, characterMeshes, getSpawnScale, mapEquipmentJoints, needsHipScaleRepair,
   repairCachedHipScale, zoneSpawnScale,
 } from '../sage/lib/util/character-geometry.js';
+
+test('partial native animation sets reject a mismatched donor without losing playable tracks', () => {
+  const target = {
+    targetPoseTracks: { head: {}, neck: {}, rarm: {}, larm: {}, hip: {} },
+    nativeAnimationKeys: ['pos', 'o01', 'd05'],
+  };
+  const mismatch = getCharacterAnimationCompatibility({
+    ...target,
+    donorPoseTracks: { head: {}, torso: {}, armr: {}, arml: {}, pelvis: {} },
+  });
+  assert.equal(mismatch.canShareTracks, false);
+  assert.equal(mismatch.useNativePoseOnly, false);
+  const match = getCharacterAnimationCompatibility({ ...target, donorPoseTracks: target.targetPoseTracks });
+  assert.equal(match.canShareTracks, true);
+  assert.equal(match.useNativePoseOnly, false);
+});
 
 test('expanded EQG triangles keep their winding and last vertices across the 16-bit limit', () => {
   const indices = Array.from({ length: 65535 }, (_, i) => i);

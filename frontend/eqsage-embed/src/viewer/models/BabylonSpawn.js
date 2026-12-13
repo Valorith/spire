@@ -1000,7 +1000,7 @@ export class BabylonSpawn {
           // Golem heads and bodies are cut from the same stone texture set.
           const stone = helmTexture || texture;
           headTextureCandidates.push(`${prefix}${String(stone).padStart(2, '0')}${textNum}`);
-        } else if (texturePrefix) {
+        } else if (texturePrefix === 'classic_') {
           // Classic split heads use e.g. HUMHE0041 for face four, slot one.
           headTextureCandidates.push(`${prefix}${textVer}${face}${textNum.slice(-1)}`);
         } else if (helmTexture > 0) {

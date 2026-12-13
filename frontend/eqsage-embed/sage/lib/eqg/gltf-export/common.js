@@ -183,6 +183,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       ) {
         continue;
       }
+      name = this.modelImages.get(name) ?? name;
       const texture = document
         .createTexture(name)
         .setMimeType('image/png')
@@ -190,7 +191,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         .setURI(`/eq/textures/${name}`)
         .setExtras({
           name,
-          spireEqgTextures: variants,
+          spireEqgTextures: variants && Object.fromEntries(Object.entries(variants)
+            .map(([skin, key]) => [skin, this.modelImages.get(key) ?? key])),
         });
       if (mat.shader === 'Opaque_MaxCBST2_2UV.fx' && prop.name.endsWith('Diffuse1')) {
         // The second map is a transparent emblem. Putting it in the base
@@ -209,11 +211,11 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         gltfMaterial.setBaseColorTexture(texture);
       }
     }
-    if (destination === 'objects' && /^(?:Chroma|Alpha)_.*AT\.fx$/i.test(mat.shader)) {
-      // Cutout leaves and branches need depth writes, even when many
-      // trees share a draw call.
-      gltfMaterial.setAlphaMode('MASK').setAlphaCutoff(0.2);
-    } else if (mat.shader.startsWith('Alpha') || mat.shader.startsWith('Chroma')) {
+    if (/^Chroma_|^Alpha_.*AT\.fx$/i.test(mat.shader)) {
+      // Chroma-keyed cloth and foliage need depth writes. Alpha blending
+      // the entire body lets the back of a collar draw over the face.
+      gltfMaterial.setAlphaMode('MASK').setAlphaCutoff(destination === 'objects' ? 0.2 : 0.4);
+    } else if (mat.shader.startsWith('Alpha')) {
       gltfMaterial.setAlphaMode('BLEND');
     } else {
       gltfMaterial.setAlphaMode('OPAQUE');

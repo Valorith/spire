@@ -1431,6 +1431,60 @@ test.describe('Sage preview UI', () => {
     expect(fish.projectedHeight).toBeLessThan(0.95)
   })
 
+  test('keeps the correct animations, cutout depth and artwork after other archives are opened', async ({ page }) => {
+    test.setTimeout(210000)
+    const archives = ['globalelm_chr.s3d', 'global_chr.s3d', 'beholder_chr.s3d', 'cdm.eqg', 'b09.eqg',
+      'mansion.eqg', 'eastkarana_chr.s3d', 'global6_chr.s3d', 'eastwastes_chr.s3d']
+    await withArchiveFixture(page, archives, async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=elm`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
+      const load = async (model: string, asset = model) => {
+        const selection = { model, helmTexture: 0, texture: 0, face: 0, view: 'front' }
+        expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+        await page.waitForFunction(name => {
+          const review = (window as any).__spireSageModelReview
+          return review?.ready && review.model === name && review.diagnostics?.pass
+        }, model, { timeout: 60000 })
+        const bytes = await previewCacheFile(page, root, 'models', asset + '.glb')
+        expect(bytes, model).toBeTruthy()
+        return JSON.parse(bytes!.subarray(20, 20 + bytes!.readUInt32LE(12)).toString())
+      }
+      // The newer ELM also exports a donor under the same animation cache key.
+      const beggar = await load('bgm')
+      const policy = beggar.nodes.find((node: any) => node.extras?.spireCharacterSource).extras
+      expect(policy.spireAnimationExactBoneCoverage).toBe(1)
+      expect(beggar.animations.map((a: any) => a.name)).toEqual(expect.arrayContaining(['o01', 'l01', 'd05']))
+
+      const dwarf = await load('cdm')
+      expect(dwarf.materials.find((m: any) => m.name === 'com00').alphaMode).toBe('MASK')
+      const bitmap = async (glb: any, name: string) => {
+        const image = glb.images.find((entry: any) => entry.name.endsWith(name))
+        const bytes = await previewCacheFile(page, root, 'textures', image.name + '.png')
+        expect(bytes, name).toBeTruthy()
+        return bytes!
+      }
+      const ship = await load('b09')
+      const engine = await bitmap(ship, 'engine_plain_c')
+      const blimp = await load('obj_blimp')
+      expect(engine.equals(await bitmap(blimp, 'engine_plain_c'))).toBe(false)
+      expect(engine.equals(await bitmap(ship, 'engine_plain_c'))).toBe(true)
+
+      const wolf = await load('wol')
+      const fur = await bitmap(wolf, 'wolch0001')
+      const wolfMesh = await load('wom', 'wolmesh')
+      expect(fur.equals(await bitmap(wolfMesh, 'wolch0001'))).toBe(false)
+      expect(fur.equals(await bitmap(wolf, 'wolch0001'))).toBe(true)
+      await load('diw')
+      const paw = await page.evaluate(() => {
+        const parts = (window as any).gameController.currentScene.meshes
+        return parts.find((part: any) => part.isEnabled() && part.material?.name === 'WOLFT0301')
+          ?.material.albedoTexture.getSize().width
+      })
+      expect(paw).toBeGreaterThan(0)
+    })
+  })
+
+
   test('converts uncached fish, boats, banners and props without exporting unrelated zone assets', async ({ page }) => {
     test.setTimeout(240000)
     const archives = ['akanon_chr.s3d', 'blackburrow_chr.s3d', 'iceclad_chr.s3d', 'globalgdb.eqg',

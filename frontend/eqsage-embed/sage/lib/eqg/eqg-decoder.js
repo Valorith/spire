@@ -83,12 +83,25 @@ export class EQGDecoder {
     return this.#options;
   }
 
+  // Props and creatures often reuse generic names (e.g. rope3_c) for
+  // different bitmaps. Only scope images actually supplied by this archive.
+  modelImages = new Map();
+
   async processBuffer(name, arrayBuffer, skipImages = false) {
     this.pfsArchive = new PFSArchive();
     this.pfsArchive.openFromFile(arrayBuffer);
     const images = [];
     this.files = {};
     const object = this.#options.eqgObjectModel;
+    const archive = name.toLowerCase().replace(/\.eqg$/, '');
+    const imageName = (file) => {
+      if (!object && !this.#options.targetCharacter) return file;
+      const stem = file.slice(0, -4);
+      if (stem.startsWith(`c_${archive}_`) || stem.startsWith(`${archive}_`)) return file;
+      const scoped = `${archive}__${stem}`;
+      this.modelImages.set(stem, scoped);
+      return scoped + file.slice(-4);
+    };
     if (object) {
       // The archive may contain an entire zone. Read only the selected MOD
       // and its referenced bitmaps, without loading terrain or other props.
@@ -110,7 +123,7 @@ export class EQGDecoder {
       for (const name of textures) {
         if (!this.pfsArchive.files.has(name)) continue;
         if (/\.(dds|bmp)$/.test(name)) {
-          images.push({ name, data: this.pfsArchive.getFile(name).buffer });
+          images.push({ name: imageName(name), data: this.pfsArchive.getFile(name).buffer });
         }
       }
       const imageProcessor = await getImageProcessor();
@@ -165,7 +178,7 @@ export class EQGDecoder {
 
       if (fileName.endsWith(".bmp") || fileName.endsWith(".dds")) {
         // await writeEQFile('output', `${fileName}`, this.files[fileName].buffer )
-        images.push({ name: fileName, data: this.files[fileName].buffer });
+        images.push({ name: imageName(fileName), data: this.files[fileName].buffer });
         if (this.#options.rawImageWrite) {
           writeEQFile('textures', fileName
             .replace('.bmp', '.dds').toLowerCase(), this.files[fileName].buffer);
@@ -173,7 +186,7 @@ export class EQGDecoder {
         continue;
       }
       if (fileName.endsWith('.png') && !skipImages) {
-        await writeEQFile('textures', fileName, this.files[fileName]);
+        await writeEQFile('textures', imageName(fileName), this.files[fileName]);
       }
       if (fileName.endsWith(".eco")) {
         this.eco[fileName.replace(".eco", "")] = new Eco(this.files[fileName]);

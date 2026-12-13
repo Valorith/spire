@@ -107,10 +107,11 @@ const loadSharedTracks = async (root, name) => {
     if (!track.isNameParsed) track.parseTrackData();
     rigs.get(track.modelName)?.addTrackData(track);
   }
-  return rigs;
+  // Keep the track data without retaining the entire world and meshes.
+  return new Map([...rigs].map(([key, rig]) => [key, rig.serializeAnimations()]));
 };
 
-const getSharedRig = async (source, boneCount) => {
+const getSharedAnimations = async (source, boneCount) => {
   const root = getEQRootDir();
   if (!root) return null;
   if (!sharedTracksByRoot.has(root)) sharedTracksByRoot.set(root, new Map());
@@ -170,11 +171,20 @@ export class S3DDecoder {
 
   // Dedicated player archives reuse the classic bitmap names with different
   // UV layouts. Keep the material names intact for face and equipment logic.
-  classicTexturePrefix(archive, name) {
-    return /^global4?_chr\.(?:s3d|wld)$/i.test(archive) &&
-      this.options.classicFaceModels?.includes(name.slice(0, 3).toLowerCase())
-      ? 'classic_'
-      : '';
+  archiveTexturePrefix(archive, name) {
+    if (/^global4?_chr\.(?:s3d|wld)$/i.test(archive) &&
+      this.options.classicFaceModels?.includes(name.slice(0, 3).toLowerCase())) {
+      return 'classic_';
+    }
+    // These bitmaps have different content under identical filenames in
+    // neighboring archives. Preserve the archive's texture and UV pairing.
+    const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
+    const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml)[a-z]{2,3}\d{4}|chr_eye\d+)$/i;
+    const sharedProp = /^(?:gnom(?:deck|sh)\d*|binside|boatbot|barrel(?:top|side)g|wagon(?:top|frnt|side|bak)|cartwheel)$/i;
+    if (source && /_(chr|obj)\d*$/.test(source) && (sharedSkin.test(name) || sharedProp.test(name))) {
+      return `${source}__`;
+    }
+    return '';
   }
 
   requestedMesh(name) {
@@ -214,6 +224,7 @@ export class S3DDecoder {
           !(this.options.classicVariantsOnly
             ? /^(?:clk|[a-z0-9]{3}he)/i.test(fileName)
             : fileName.startsWith(this.options.targetCharacter) ||
+              (this.options.targetCharacter === 'wolmesh' && fileName.startsWith('wol')) ||
               (this.options.targetCharacter === 'gom' && fileName.startsWith('gol')))) continue;
       this.files[fileName] = this.pfsArchive.getFile(fileName);
 
@@ -265,7 +276,7 @@ export class S3DDecoder {
         const stem = fileName.slice(0, -4);
         const aliases = requestedImages.get(stem) ?? [stem];
         for (const alias of aliases) {
-          const imageName = this.classicTexturePrefix(file.name, alias) + alias + fileName.slice(-4);
+          const imageName = this.archiveTexturePrefix(file.name, alias) + alias + fileName.slice(-4);
           const data = this.files[fileName].buffer;
           // The image worker takes ownership of each transferred buffer.
           images.push({ name: imageName, sourceName: fileName, data: aliases.size > 1 ? data.slice(0) : data });
@@ -369,15 +380,12 @@ export class S3DDecoder {
       // e.g. ELM maps to a lot of different
       const rigName = baseName === `${skeleton.modelBase}01` ? skeleton.modelBase : baseName;
       const animationSource = animationMap[rigName];
-      if (animationSource) {
-        // IMP has a death track but no idle or movement. Resolve the shared
-        // rig even when no other zone has exported the donor's animations.
-        const needsSharedTracks = !secondary && !nativePoseOnly &&
-          Object.keys(skeleton.animations).every((key) => key === 'pos' || key === 'd05');
-        const existingSkeleton = wld.skeletons.find((s) => s.modelBase === animationSource) ??
-          (needsSharedTracks ? await getSharedRig(animationSource, skeleton.skeleton.length) : null);
+      if (animationSource && !secondary && !nativePoseOnly) {
+        // Classic and newer rigs can share a model code. A cached donor
+        // alone can give the 25-bone BGM tracks from a 104-bone ELM.
         const existingAnimations =
-          existingSkeleton?.animations ??
+          wld.skeletons.find((s) => s.modelBase === animationSource)?.animations ??
+          (await getSharedAnimations(animationSource, skeleton.skeleton.length)) ??
           (await getEQFile(
             'data',
             `${animationSource}-animations.json`,
@@ -391,15 +399,9 @@ export class S3DDecoder {
               existingAnimations.pos?.tracksCleanedStripped,
             nativeAnimationKeys: Object.keys(skeleton.animations),
           });
-          nativePoseOnly =
-            !secondary &&
-            (STATIC_POSE_ONLY_CHARACTER_MODELS.has(baseName) ||
-              animationCompatibility.useNativePoseOnly);
-          if (!nativePoseOnly) {
+          nativePoseOnly = animationCompatibility.useNativePoseOnly;
+          if (animationCompatibility.canShareTracks) {
             for (const [key, value] of Object.entries(existingAnimations)) {
-              if (secondary) {
-                continue;
-              }
               if (!skeleton.animations[key]) {
                 skeleton.animations[key] = {
                   ...value,
@@ -1104,8 +1106,15 @@ export class S3DDecoder {
     const scene = document.createScene(scrubbedName);
     const buffer = document.createBuffer();
     const node = document.createNode(scrubbedName).setTranslation([0, 0, 0]);
+    if (path === 'models') {
+      node.setExtras({
+        spireCharacterSource: wld.name.toLowerCase().replace(/\.wld$/, '.s3d'),
+        spireTargetedCharacter: !!this.options.targetCharacter,
+        spireCharacterModelCacheVersion: PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
+      });
+    }
     scene.addChild(node);
-    const materials = await this.getMaterials(material.materialList, document);
+    const materials = await this.getMaterials(material.materialList, document, { archive: wld.name });
 
     // Build a primitiveMap for each material group.
     const primitiveMap = {};
@@ -1678,7 +1687,7 @@ export class S3DDecoder {
         gltfMaterial.setExtension('KHR_materials_unlit', unlit);
       }
 
-      const texturePrefix = this.classicTexturePrefix(options.archive, name);
+      const texturePrefix = this.archiveTexturePrefix(options.archive, name);
       let extras = {
         ...(texturePrefix && { spireTexturePrefix: texturePrefix }),
         eqShader: eqMaterial.shaderType,

@@ -63,11 +63,10 @@ export const getCharacterAnimationCompatibility = ({
   const exactCoverage = targetBones.length > 0
     ? exactBoneCount / targetBones.length
     : 0;
-  const useNativePoseOnly =
-    hasNativePose &&
-    !hasNativePlayableAnimation &&
-    targetBones.length >= 5 &&
-    exactCoverage < minimumExactCoverage;
+  // A character can also have a few good native tracks and need more
+  // from a donor. Keep those tracks if the donor belongs to another rig.
+  const canShareTracks = targetBones.length < 5 || exactCoverage >= minimumExactCoverage;
+  const useNativePoseOnly = hasNativePose && !hasNativePlayableAnimation && !canShareTracks;
 
   return {
     targetBoneCount: targetBones.length,
@@ -76,6 +75,7 @@ export const getCharacterAnimationCompatibility = ({
     exactCoverage,
     hasNativePose,
     hasNativePlayableAnimation,
+    canShareTracks,
     useNativePoseOnly,
   };
 };
