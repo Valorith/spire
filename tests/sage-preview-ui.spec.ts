@@ -22,7 +22,8 @@ async function withArchiveFixture(page: Page, archives: string[], run: (root: st
     }
     await run(root)
   } finally {
-    await page.goto('about:blank')
+    // Playwright may already have closed the page after a timeout.
+    await page.goto('about:blank').catch(() => {})
     await fs.promises.rm(root, { recursive: true, force: true })
   }
 }
@@ -1541,6 +1542,62 @@ test.describe('Sage preview UI', () => {
     await expect(search).toBeHidden()
     await page.getByRole('button', { name: 'Review', exact: true }).click()
     await expect(page.getByLabel('Review response')).toBeVisible()
+  })
+
+  test('keeps the chosen clip and paused frame when comparing faces, bodies and helms', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['globalikf_chr.s3d', 'globalikm_chr.s3d', 'global_chr.s3d'], async root => {
+      const errors: string[] = []
+      page.on('pageerror', error => errors.push(error.message))
+      await page.addInitScript(webgpu => {
+        localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu }))
+      }, Boolean(webgpuChannel))
+      await page.goto(previewBaseUrl + '/sage?sageModelReview=1&sageModel=ikf&sageEqDir=' + encodeURIComponent(root))
+      const ready = async (model: string, face: number, texture: number, helmTexture: number) => {
+        await expect.poll(() => page.evaluate(() => {
+          const review = (window as any).__spireSageModelReview
+          return review?.ready && { model: review.model, ...review.selection }
+        }), { timeout: 30000 }).toEqual({ model, face, texture, helmTexture })
+      }
+      await ready('ikf', 0, 0, 0)
+      const clip = page.getByLabel('Clip', { exact: true })
+      const frame = page.getByRole('slider', { name: 'Animation frame' })
+      const play = page.getByRole('button', { name: 'Play animation', exact: true })
+      await clip.selectOption({ label: 'c02' })
+      const chosen = await clip.inputValue()
+      await frame.fill('14.7')
+      const expectPose = async () => {
+        await expect(clip).toHaveValue(chosen)
+        await expect(play).toBeEnabled()
+        await expect(frame).toHaveValue('14.7')
+        const pose = await page.evaluate(name => {
+          const groups = (window as any).gameController.currentScene.animationGroups
+          const group = groups.find((g: any) => g.name === name && g.isStarted)
+          return { playing: group?.isPlaying, frame: group?.animatables[0]?.masterFrame }
+        }, chosen)
+        expect(pose.playing).toBe(false)
+        expect(pose.frame).toBeCloseTo(14.7, 1)
+      }
+      await expectPose()
+      await page.getByRole('combobox', { name: 'Face', exact: true }).selectOption('4')
+      await ready('ikf', 4, 0, 0)
+      await expectPose()
+      await page.getByRole('combobox', { name: 'Body', exact: true }).selectOption('3')
+      await ready('ikf', 4, 3, 0)
+      await expectPose()
+      await page.getByRole('combobox', { name: 'Helm', exact: true }).selectOption('2')
+      await ready('ikf', 4, 3, 2)
+      await expectPose()
+      await play.click()
+      await page.getByRole('combobox', { name: 'Body', exact: true }).selectOption('1')
+      await ready('ikf', 4, 1, 2)
+      await expect(clip).toHaveValue(chosen)
+      await expect(page.getByRole('button', { name: 'Pause animation' })).toBeVisible()
+      await page.getByRole('button', { name: 'IKM Iksar', exact: true }).click()
+      await ready('ikm', 0, 0, 0)
+      await expect(clip).not.toHaveValue(chosen)
+      expect(errors).toEqual([])
+    })
   })
 
   test('renders the EQG Animated Armor skins with distinct color data and geometry', async ({ page }) => {

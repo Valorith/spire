@@ -180,6 +180,7 @@ export const ModelReviewWorkspace = () => {
   const [animationPlaying, setAnimationPlaying] = useState(false);
   const [animationFrame, setAnimationFrame] = useState(0);
   const [animationSafety, setAnimationSafety] = useState(null);
+  const playbackRef = useRef(null);
   const [reviews, setReviews] = useState(readStoredReviews);
   const [reviewResponse, setReviewResponse] = useState(
     readStoredReviews()[inventory[initialIndex]?.model]?.response ?? ''
@@ -433,7 +434,7 @@ export const ModelReviewWorkspace = () => {
     ) ?? null,
   [animationName]);
 
-  const startAnimation = useCallback((name, { play = true } = {}) => {
+  const startAnimation = useCallback((name, { play = true, frame } = {}) => {
     const preview = previewRef.current?.preview;
     if (!preview) return;
     const group = preview.animationGroups.find((candidate) => candidate.name === name);
@@ -457,17 +458,17 @@ export const ModelReviewWorkspace = () => {
     animationFramingRef.current = safety?.framingBounds
       ? { bounds: safety.framingBounds }
       : null;
+    const from = Number(group.from ?? 0);
+    const position = isPose ? from : Math.max(from, Math.min(frame ?? from, Number(group.to ?? from)));
     if (isPose && preview.nativePoseOnly) {
       preview.applyNeutralSkeletonPose?.();
     } else {
       // The first render can precede Babylon's first animation tick. Flying
       // rigs such as DRI can start several body lengths from the origin.
-      preview.applyAnimationGroupFrame(group, Number(group.from ?? 0));
+      preview.applyAnimationGroupFrame(group, position);
       group.play?.(!isPose);
-    }
-    if ((!play || isPose) && !(isPose && preview.nativePoseOnly)) {
-      group.pause?.();
-      group.goToFrame?.(Number(group.from ?? 0));
+      if (!play || isPose) group.pause?.();
+      if (!play || isPose || frame !== undefined) group.goToFrame?.(position);
     }
     preview.synchronizeSkeletonPose?.();
     preview.normalizeAnimatedGroundPose?.();
@@ -475,6 +476,18 @@ export const ModelReviewWorkspace = () => {
     setAnimationPlaying(play && !isPose);
     renderFrame(runtimeRef.current?.scene);
   }, []);
+
+  const togglePlayback = useCallback(() => {
+    const group = getSelectedAnimation();
+    if (!group || animationSafety?.pass === false || group.to <= group.from) return;
+    if (animationPlaying) {
+      group.pause();
+      setAnimationFrame(getAnimationFrame(group));
+    } else {
+      group.play(true);
+    }
+    setAnimationPlaying(!animationPlaying);
+  }, [animationPlaying, animationSafety?.pass, getSelectedAnimation]);
 
   const selectModel = useCallback((model) => {
     const entry = inventory.find((candidate) => candidate.model === model);
@@ -773,11 +786,14 @@ export const ModelReviewWorkspace = () => {
       const pose = createdPreview.animationGroups.find((group) =>
         createdPreview.isPoseAnimation?.(group)
       );
+      const saved = playbackRef.current;
+      const previousClip = saved?.model === selectedEntry.model &&
+        createdPreview.animationGroups.find(group => group.name === saved.name);
       const nextAnimation = createdPreview.staticProp ? null :
-        preferred ?? pose ?? createdPreview.animationGroups[0] ?? null;
+        previousClip || preferred || pose || createdPreview.animationGroups[0] || null;
       // Validate this exact rig before publishing readiness, including when
       // two consecutive selections have the same clip name.
-      startAnimation(nextAnimation?.name ?? '');
+      startAnimation(nextAnimation?.name ?? '', previousClip ? saved : undefined);
       await new Promise(requestAnimationFrame);
       if (loadToken !== loadTokenRef.current) return;
       frameModel(viewRef.current, faceFocusRef.current);
@@ -944,6 +960,15 @@ export const ModelReviewWorkspace = () => {
   }, [animationPlaying, getSelectedAnimation]);
 
   const selectionReady = loadedSelectionKey === selectionKey && !!qaDiagnostics;
+  // Keep the last displayed pose through intermediate loads when the user
+  // compares several appearances in quick succession.
+  useEffect(() => {
+    if (selectionReady && animationName && animationSafety?.pass !== false) {
+      playbackRef.current = {
+        model: selectedModel, name: animationName, play: animationPlaying, frame: animationFrame,
+      };
+    }
+  }, [selectionReady, selectedModel, animationName, animationPlaying, animationFrame, animationSafety?.pass]);
   const canSaveIssueReview = selectionReady && !!reviewResponse &&
     (reviewResponse !== 'other' || !!note.trim());
 
@@ -1023,11 +1048,7 @@ export const ModelReviewWorkspace = () => {
         saveReview('issue');
       } else if (event.key === ' ') {
         event.preventDefault();
-        const group = getSelectedAnimation();
-        if (!group || animationSafety?.pass === false) return;
-        if (animationPlaying) group.pause?.();
-        else group.play?.(true);
-        setAnimationPlaying(!animationPlaying);
+        togglePlayback();
       } else if (pressedKey === 'C') {
         setFaceFocus((current) => !current);
       } else {
@@ -1040,12 +1061,10 @@ export const ModelReviewWorkspace = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    animationPlaying,
-    animationSafety?.pass,
     canSaveIssueReview,
     chooseRelativeModel,
-    getSelectedAnimation,
     saveReview,
+    togglePlayback,
   ]);
 
   const copyReviewLink = async () => {
@@ -1261,13 +1280,7 @@ export const ModelReviewWorkspace = () => {
           </div>
           <div className="model-review-playback">
             <button
-              onClick={() => {
-                const group = getSelectedAnimation();
-                if (!group || animationSafety?.pass === false) return;
-                if (animationPlaying) group.pause?.();
-                else group.play?.(true);
-                setAnimationPlaying(!animationPlaying);
-              }}
+              onClick={togglePlayback}
               disabled={!selectedAnimation || animationSafety?.pass === false || animationTo <= animationFrom}
               aria-label={animationPlaying ? 'Pause animation' : 'Play animation'}
             >
