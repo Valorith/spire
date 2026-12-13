@@ -1,6 +1,6 @@
 /* eslint-disable */
 import { vec2, vec3 } from 'gl-matrix';
-import { TypedArrayReader } from '../../util/typed-array-reader';
+import { TypedArrayReader } from '../../util/typed-array-reader.js';
 import {
   Bone,
   BoneAssignment,
@@ -9,8 +9,7 @@ import {
   MaterialProperty,
   Polygon,
   Vertex,
-  Weight,
-} from './model';
+} from './model.js';
 
 const cloneBones = (bones) =>
   bones.map((source) => {
@@ -136,38 +135,12 @@ export class MDS {
 
       if (this.bones.length > 0) {
         for (const vertex of geometry.verts) {
-          const assignment = new BoneAssignment();
-          assignment.count = reader.readInt32();
-          for (let weightIndex = 0; weightIndex < 4; weightIndex++) {
-            const weight = new Weight();
-            weight.bone = reader.readInt32();
-            weight.weight = reader.readFloat32();
-            if (weightIndex >= assignment.count) {
-              weight.bone = -1;
-              weight.weight = 0;
-            }
-            assignment.weights.push(weight);
-          }
-          vertex.boneAssignment = assignment;
+          vertex.boneAssignment = BoneAssignment.read(reader);
         }
       }
 
-      // Standalone character archives are addressed by their archive/race
-      // code, but a few production MDS files retain an internal artist name
-      // for their only mesh (for example BRX -> MBX), or mark a differently
-      // named head-shaped piece as the main model. Publish that sole/main
-      // piece under the archive code so the runtime can request the race by
-      // its canonical model name. Alternate pieces keep their source names.
-      const isCanonicalPiece = sourceName === `${archiveName}00`;
-      const isSolePiece = modelCount === 1;
-      const isExplicitMainPiece = mainPiece === 1;
-      const isFirstDefaultPiece = i === 0 && /00$/i.test(sourceName);
-      const modelName =
-        isCanonicalPiece || isSolePiece || isExplicitMainPiece || isFirstDefaultPiece
-          ? archiveName
-          : sourceName;
       this.models.push({
-        name: modelName,
+        name: sourceName,
         model: {
           name: sourceName,
           header: {
@@ -180,5 +153,14 @@ export class MDS {
         },
       });
     }
+    // Both the body and the HE attachment can be flagged as main. Giving
+    // each the archive name lets the last one overwrite the other. Resolve
+    // one body after reading every piece, regardless of file order.
+    const main = this.models.find(({ name }) => name === archiveName) ??
+      this.models.find(({ name }) => name === `${archiveName}00`) ??
+      this.models.find(({ model }) => model.header.mainPiece === 1) ??
+      this.models.find(({ name }) => /00$/.test(name)) ??
+      (modelCount === 1 ? this.models[0] : null);
+    if (main) main.name = archiveName;
   }
 }

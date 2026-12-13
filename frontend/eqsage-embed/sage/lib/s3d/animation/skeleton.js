@@ -249,7 +249,7 @@ export class SkeletonHierarchy extends WldFragment {
       if (track.newModel) {
         modelName = track.modelName;
         animationName = track.animationName;
-        pieceName = track.name.slice(7, track.name.length).replace('_TRACK', '').toLowerCase();
+        pieceName = track.pieceName || track.name.slice(7).replace('_TRACK', '').toLowerCase();
         if (pieceName === 'a') {
           pieceName = 'root';
         }

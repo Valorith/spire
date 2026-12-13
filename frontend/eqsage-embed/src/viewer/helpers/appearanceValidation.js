@@ -126,6 +126,7 @@ export const KNOWN_EFFECT_ONLY_CHARACTER_MODELS = new Set([
   'gsm',
   'gsf',
   'gsn',
+  'tpn',
 ]);
 
 export const isKnownEffectOnlyCharacterModel = (modelName) =>
@@ -147,6 +148,20 @@ export function defaultSkinSlot(name) {
 export const isCharacterAppearanceMaterialName = (materialName) =>
   /^[a-z0-9]{3,}(?:\d{4}|sk\d{2})$/i.test(`${materialName ?? ''}`);
 
+// Accept an intentionally untextured EQG material only when the importer
+// identified the shader and every vertex really has a color.
+export const vertexColorMaterials = (meshes) => {
+  const materials = new Set();
+  for (const mesh of meshes) {
+    const material = mesh.material;
+    if (!material?.metadata?.gltf?.extras?.spireVertexColorOnly) continue;
+    const colors = mesh.getVerticesData?.('color');
+    if (colors?.length && colors.length === mesh.getTotalVertices() * 4 &&
+        colors.every(Number.isFinite)) materials.add(material);
+  }
+  return materials;
+};
+
 export const evaluateAppearanceVariant = (
   appearance,
   { requireHeadTexture = false } = {}
@@ -157,7 +172,7 @@ export const evaluateAppearanceVariant = (
   const texturedSlotCount = toCount(appearance?.texturedSlotCount);
   const ordinaryMaterialCount = Math.max(
     0,
-    materialSlotCount - effectOnlyMaterialCount
+    materialSlotCount - effectOnlyMaterialCount - toCount(appearance?.vertexColorMaterialCount)
   );
   const untexturedRenderedMaterialCount = Math.max(
     toCount(appearance?.untexturedRenderedMaterialCount),

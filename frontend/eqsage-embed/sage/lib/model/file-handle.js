@@ -156,7 +156,8 @@ export class EQFileHandle {
       // leaving old UV/material data on disk.
       forceWrite:
         isSpirePreview() &&
-        (!previewCharacterCacheReady || !previewZoneObjectCacheReady),
+        !this.#options?.classicVariantsOnly &&
+        (!!this.#options?.targetCharacter || !previewCharacterCacheReady || !previewZoneObjectCacheReady),
     };
     if (type === FILE_TYPE.EQG) {
       logFileHandleStep(this.name, 'decoder:eqg:start');
@@ -165,7 +166,7 @@ export class EQFileHandle {
       logFileHandleStep(this.name, 'decoder:eqg:processed');
       if (doExport) {
         logFileHandleStep(this.name, 'decoder:eqg:export:start');
-        await eqgDecoder.export();
+        if (await eqgDecoder.export() === false) return false;
         await this.#processSupplementalArchives(type, decoderOptions);
         logFileHandleStep(this.name, 'decoder:eqg:export:done', {
           seconds: ((performance.now() - startedAt) / 1000).toFixed(2),
@@ -179,7 +180,7 @@ export class EQFileHandle {
       logFileHandleStep(this.name, 'decoder:s3d:processed');
       if (doExport) {
         logFileHandleStep(this.name, 'decoder:s3d:export:start');
-        await s3dDecoder.export();
+        if (await s3dDecoder.export() === false) return false;
         await this.#processSupplementalArchives(type, decoderOptions);
         logFileHandleStep(this.name, 'decoder:s3d:export:done', {
           seconds: ((performance.now() - startedAt) / 1000).toFixed(2),

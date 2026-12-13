@@ -122,7 +122,9 @@ export class PFSArchive {
       const offset = readUInt32LE(buffer, entryOffset + 4);
       const size = readUInt32LE(buffer, entryOffset + 8);
 
-      if (crc !== 0x61580ac9) {
+      // Some client archives (including global_chr and global4_chr) mark
+      // the filename table with 0xffffffff instead of the conventional CRC.
+      if (crc !== 0x61580ac9 && crc !== -1) {
         directoryEntries.push({ crc, offset, size });
         continue;
       }

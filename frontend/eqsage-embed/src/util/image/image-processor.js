@@ -127,11 +127,13 @@ class ImageProcessor {
    *
    * @param {[QueueItem]} images
    */
-  async parseImages(images) {
+  async parseImages(images, { forceWrite = false } = {}) {
     // Check if these exist before sending them over the wire.
     let unionImages = images;
     const modelDir = await getEQDir('textures');
-    if (modelDir) {
+    // Decode before replacing a cached image. Failed conversions should
+    // leave the previous working file intact.
+    if (modelDir && !forceWrite) {
       const files = await getFiles(modelDir, undefined, true);
       const existingTextureNames = new Set(
         files.map((fileName) => fileName.toLowerCase().split('.')[0])
@@ -145,11 +147,10 @@ class ImageProcessor {
     }
     globals.GlobalStore.actions.setLoadingTitle('Loading Images');
     let count = 0;
-    const workerLength = this.#workers.length;
     const updateProgress = () => {
       count++;
       globals.GlobalStore.actions.setLoadingText(
-        `Decoded ${count} of ${images.length} images using ${workerLength} threads`
+        `Decoded ${count} of ${unionImages.length} images`
       );
     };
 

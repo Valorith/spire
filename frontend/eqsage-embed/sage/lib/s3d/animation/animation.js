@@ -28,6 +28,10 @@ export class Animation {
   static CleanBoneAndStripBase(boneName, modelBase) {
     let cleanedName = Animation.CleanBoneNameDag(boneName);
 
+    // One Halas citizen joint retains its donor's prefix. Leaving it intact
+    // makes the left arm use the bind pose through every shared animation.
+    if (modelBase === 'hlf' && cleanedName === 'hufbi_l') return 'bi_l';
+
     if (cleanedName.startsWith(modelBase)) {
       cleanedName = cleanedName.slice(modelBase.length, cleanedName.length);
     }

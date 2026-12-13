@@ -1,6 +1,6 @@
 /* eslint-disable */
 import { vec2, vec3 } from "gl-matrix";
-import { TypedArrayReader } from "../../util/typed-array-reader";
+import { TypedArrayReader } from "../../util/typed-array-reader.js";
 
 export class Weight {
   bone = 0;
@@ -12,6 +12,19 @@ export class BoneAssignment {
    * @type {[Weight]}
    */
   weights = [];
+
+  static read(reader) {
+    const assignment = new BoneAssignment();
+    assignment.count = reader.readUint32();
+    // Both MOD and MDS reserve four slots even when only one is used.
+    // Padding can contain stale bone indices, negative weights or NaNs.
+    for (let slot = 0; slot < 4; slot++) {
+      const bone = reader.readInt32();
+      const weight = reader.readFloat32();
+      if (slot < assignment.count) assignment.weights.push({ bone, weight });
+    }
+    return assignment;
+  }
 }
 
 export class Vertex {
@@ -305,6 +318,7 @@ export class Model {
 
     const [version, listLength, materialCount, vertCount, triCount] =
       reader.readManyUint32(5);
+    this.header.version = version;
     if (magic[3] === "M") {
       boneCount = reader.readUint32();
     }
@@ -341,7 +355,8 @@ export class Model {
       this.geometry.mats.push(mat);
     }
 
-    // Vertices
+    // Guild banner emblems use a different UV layout from the fabric.
+    const useSecondUv = this.geometry.mats.some((mat) => /_2UV\.fx$/i.test(mat.shader));
     for (let i = 0; i < vertCount; i++) {
       const vert = new Vertex();
       if (version < 3) {
@@ -356,10 +371,8 @@ export class Model {
         const [uv1, uv2, u, v] = reader.readManyFloat32(4);
         vert.pos = vec3.fromValues(-x, -y, z);
         vert.nor = vec3.fromValues(-i, -j, k);
-        // vert.tex = vec2.fromValues(-u, -v);
-        //if (magic === 'EQGT') {
-          vert.tex = vec2.fromValues(uv1, uv2);
-        //}
+        vert.tex = vec2.fromValues(uv1, uv2);
+        if (useSecondUv) vert.tex2 = vec2.fromValues(u, v);
         vert.col = color;
       }
 
@@ -401,16 +414,7 @@ export class Model {
 
     if (this.bones.length) {
       for (let i = 0; i < vertCount; i++) {
-        const vert = this.geometry.verts[i];
-        const ba = new BoneAssignment();
-        ba.count = reader.readUint32();
-        for (let j = 0; j < 4; j++) {
-          const weight = new Weight();
-          weight.bone = reader.readInt32();
-          weight.weight = reader.readFloat32();
-          ba.weights.push(weight);
-        }
-        vert.boneAssignment = ba;
+        this.geometry.verts[i].boneAssignment = BoneAssignment.read(reader);
       }
     }
   }

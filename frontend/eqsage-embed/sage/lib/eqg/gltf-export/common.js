@@ -7,8 +7,9 @@ import {
   getEQFileExists,
   writeEQFile,
 } from '../../util/fileHandler';
-import { PREVIEW_CHARACTER_MODEL_CACHE_VERSION } from '../../model/constants';
+import { EQG_TEXTURE_CACHE_VERSION, PREVIEW_CHARACTER_MODEL_CACHE_VERSION } from '../../model/constants';
 import { EQGAnimationWriter } from './eqg-animation';
+import { appendSkinWeights } from '../../util/character-geometry';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -141,12 +142,15 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
   node.setExtras({
     spireCharacterModelCacheVersion: PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
     spireEqgSkinningVersion: 1,
+    spireEqgTextureVersion: EQG_TEXTURE_CACHE_VERSION,
+    spireEqgSkinModels: this.skinModels,
     spireNativePoseOnly: false,
   });
 
   scene.addChild(node);
   const materials = {};
-  for (const mat of mod.geometry.mats) {
+  const decals = new Map();
+  for (const [index, mat] of mod.geometry.mats.entries()) {
     if (materials[mat.name]) {
       continue;
     }
@@ -162,11 +166,40 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       .setSpecularFactor(0.0)
       .setSpecularColorFactor([0, 0, 0]);
     gltfMaterial.setExtension('KHR_materials_specular', specular);
-    for (const prop of mat.properties) {
+    if (mat.shader === 'Opaque_Default.fx' && !mat.properties.length) {
+      // Unmapped details such as the blimp's orange lamp get their color
+      // directly from the MOD vertices.
+      gltfMaterial.setExtras({ spireVertexColorOnly: true });
+    }
+    const properties = [...mat.properties];
+    // These two parts lack a diffuse map. Reuse the matching finish from
+    // the same mesh. The ghost ship collision mast points into another zone.
+    const finish = modelFile === 'i28' && mat.name === 'marbleblock' ? 'marbleplain'
+      : modelFile === 'b06' && mat.name === 'woodmast' ? 'intmast' : null;
+    if (finish && !properties.some((prop) => prop.name.includes('Diffuse'))) {
+      const source = mod.geometry.mats.find((m) => m.name === finish);
+      for (const prop of source?.properties ?? []) {
+        if (prop.type === 2 && /Diffuse|Normal/.test(prop.name) &&
+            !properties.some((current) => current.name === prop.name)) {
+          properties.push(prop);
+        }
+      }
+    }
+    for (const prop of properties) {
       if (prop.type !== 2) {
         continue;
       }
-      const [name] = prop.valueS.toLowerCase().split('.');
+      const layers = this.skinLayout?.materials[index];
+      const variants = prop.name.includes('Normal')
+        ? layers?.normal
+        : prop.name.includes('Diffuse') ? layers?.diffuse : undefined;
+      let name = variants?.[0] ?? prop.valueS.toLowerCase().split('.')[0];
+      // Some copied material records still reference the source character
+      // or zone. Use the map shipped with this particular mesh.
+      const localMap = this.name === 'xhf' && name === 'c_xhm_head_s00_m01_c'
+        ? 'c_xhf_head_s00_m01_c'
+        : this.name === 'i10' && name === 'sb_rock01_10n' ? 'i10_rock01_10n' : null;
+      if (localMap && this.pfsArchive.files.has(`${localMap}.dds`)) name = localMap;
       if (
         !name ||
         (mat.name.toLowerCase() === 'failsafeshader' && name === 'grid_standard')
@@ -180,7 +213,15 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         .setURI(`/eq/textures/${name}`)
         .setExtras({
           name,
+          spireEqgTextures: variants,
         });
+      if (mat.shader === 'Opaque_MaxCBST2_2UV.fx' && prop.name.endsWith('Diffuse1')) {
+        // The second map is a transparent emblem. Putting it in the base
+        // color slot replaces the colored fabric with a black background.
+        decals.set(gltfMaterial, gltfMaterial.clone().setName(`${mat.name}-emblem`)
+          .setAlphaMode('BLEND').setBaseColorTexture(texture).setNormalTexture(null));
+        continue;
+      }
       if (prop.name.includes('Normal')) {
         gltfMaterial.setNormalTexture(texture);
       }
@@ -212,6 +253,9 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
   }
   const primitiveMap = {};
   const gltfMesh = document.createMesh(modelFile);
+  // Pre-v3 EQG readers negate both UV components. Recover the original
+  // V coordinate for the character texture upload.
+  const flipV = destination === 'models' && mod.header?.version < 3;
   let processedPolygons = 0;
 
   for (const p of mod.geometry.polys) {
@@ -232,10 +276,6 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     const v2 = mod.geometry.verts[p.verts[1]];
     const v3 = mod.geometry.verts[p.verts[2]];
 
-    const b1 = v1.boneAssignment?.weights ?? [];
-    const b2 = v2.boneAssignment?.weights ?? [];
-    const b3 = v3.boneAssignment?.weights ?? [];
-
     let sharedPrimitive = primitiveMap[mat.name];
     if (!sharedPrimitive) {
       sharedPrimitive = primitiveMap[mat.name] = {
@@ -249,76 +289,17 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         joints : [],
         weights: [],
         normals: [],
+        colors : [],
         uv     : [],
+        decalUv: [],
       };
       gltfMesh.addPrimitive(sharedPrimitive.gltfPrim);
     }
     const ln = sharedPrimitive.indices.length;
-    if (b1.length && b2.length && b3.length) {
-      const reducer = (acc, val, idx, obj) => {
-        const boneVal = boneIndices[val.bone];
-        let boneIdx, weight;
-        if (val.bone === -1) {
-          boneIdx = skeletonNodes.length;
-          weight = idx === 0 ? 1 : 0;
-        } else if (boneVal === undefined) {
-          boneIdx = boneIndices[obj[0].bone];
-          weight = 0;
-        } else {
-          boneIdx = boneVal;
-          weight = val.weight;
-        }
-
-        let eqgBone = mod.bones[boneIndices.indexOf(boneIdx)];
-        if (!eqgBone) {
-          console.log('no bone', boneIdx);
-          eqgBone = {
-            x     : 0,
-            y     : 0,
-            z     : 0,
-            scaleX: 1,
-            scaleY: 1,
-            scaleZ: 1,
-            rotX  : 0,
-            rotY  : 0,
-            rotZ  : 0,
-            rotW  : 1,
-          };
-        }
-
-        acc.bones.push(boneIdx);
-        acc.weights.push(weight);
-        acc.eqgBones.push(eqgBone);
-        return acc;
-      };
-
-      const bone1 = b1.reduce(reducer, {
-        bones   : [],
-        weights : [],
-        eqgBones: [],
-        v       : v1,
-      });
-      const bone2 = b2.reduce(reducer, {
-        bones   : [],
-        weights : [],
-        eqgBones: [],
-
-        v: v2,
-      });
-      const bone3 = b3.reduce(reducer, {
-        bones   : [],
-        weights : [],
-        eqgBones: [],
-
-        v: v3,
-      });
-      // Here i want to use the bones to apply an initial transform on vertices v1, v2, v3
-      // Based on bone transform. That will include everything up the parent chain in bone
-
-      const newJoints = [...bone1.bones, ...bone2.bones, ...bone3.bones];
-      sharedPrimitive.joints.push(...newJoints);
-      const newWeights = [...bone1.weights, ...bone2.weights, ...bone3.weights];
-      sharedPrimitive.weights.push(...newWeights);
+    if (mod.bones.length) {
+      for (const vertex of [v1, v2, v3]) {
+        appendSkinWeights(sharedPrimitive, vertex.boneAssignment, boneIndices, skeletonNodes.length);
+      }
     }
 
     sharedPrimitive.indices.push(ln + 0, ln + 1, ln + 2);
@@ -329,9 +310,21 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     sharedPrimitive.normals.push(
       ...[v1, v2, v3].flatMap((v) => [v.nor[0], v.nor[2], v.nor[1]])
     );
+    if (linkedMat.getExtras().spireVertexColorOnly) {
+      for (const { col } of [v1, v2, v3]) {
+        sharedPrimitive.colors.push(
+          ((col >>> 16) & 255) / 255, ((col >>> 8) & 255) / 255, (col & 255) / 255, 1
+        );
+      }
+    }
     sharedPrimitive.uv.push(
-      ...[v1, v2, v3].flatMap((v) => [-v.tex[0], v.tex[1]])
+      ...[v1, v2, v3].flatMap((v) => [-v.tex[0], flipV ? -v.tex[1] : v.tex[1]])
     );
+    if (decals.has(linkedMat)) {
+      for (const { tex2 } of [v1, v2, v3]) {
+        if (tex2) sharedPrimitive.decalUv.push(-tex2[0], tex2[1]);
+      }
+    }
   }
 
   for (const {
@@ -339,7 +332,9 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     indices,
     vecs,
     normals,
+    colors,
     uv,
+    decalUv,
     joints,
     weights,
   } of Object.values(primitiveMap)) {
@@ -369,21 +364,28 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       .createAccessor()
       .setType(Accessor.Type.VEC2)
       .setArray(new Float32Array(uv));
-    const primJoints = document
-      .createAccessor()
-      .setArray(new Uint16Array(joints))
-      .setType(Accessor.Type.VEC4);
-    const primWeights = document
-      .createAccessor()
-      .setArray(new Float32Array(weights))
-      .setType(Accessor.Type.VEC4);
     gltfPrim
       .setIndices(primIndices)
       .setAttribute('POSITION', primPositions)
       .setAttribute('NORMAL', primNormals)
-      .setAttribute('TEXCOORD_0', primUv)
-      .setAttribute('JOINTS_0', primJoints)
-      .setAttribute('WEIGHTS_0', primWeights);
+      .setAttribute('TEXCOORD_0', primUv);
+    if (colors.length) {
+      gltfPrim.setAttribute('COLOR_0', document.createAccessor()
+        .setArray(new Float32Array(colors)).setType(Accessor.Type.VEC4));
+    }
+    if (mod.bones.length && joints.length && weights.length) {
+      gltfPrim
+        .setAttribute('JOINTS_0', document.createAccessor()
+          .setArray(new Uint16Array(joints)).setType(Accessor.Type.VEC4))
+        .setAttribute('WEIGHTS_0', document.createAccessor()
+          .setArray(new Float32Array(weights)).setType(Accessor.Type.VEC4));
+    }
+    if (decalUv.length && decalUv.length === uv.length) {
+      const decal = decals.get(gltfPrim.getMaterial());
+      gltfMesh.addPrimitive(gltfPrim.clone().setName(decal.getName()).setMaterial(decal)
+        .setAttribute('TEXCOORD_0', document.createAccessor()
+          .setType(Accessor.Type.VEC2).setArray(new Float32Array(decalUv))));
+    }
   }
 
   if (mod.bones.length) {
@@ -395,11 +397,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     );
 
     for (const [name, ani] of Object.entries(this.animations)) {
-      //  if (name.startsWith(modelFile)) {
       animWriter.applyAnimation(ani, name);
-      animWriter.applyAnimation(ani, name, true);
       await yieldToBrowser();
-      // }
     }
 
     const skin = document.createSkin('mesh-skeleton');

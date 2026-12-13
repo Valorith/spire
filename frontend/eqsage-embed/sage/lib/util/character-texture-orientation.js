@@ -4,12 +4,9 @@ export const CHARACTER_HEAD_TEXTURE_PATTERN =
 export const normalizeCharacterMaterialName = (materialName) =>
   `${materialName ?? ''}`.split(/_mdf/i)[0].toLowerCase();
 
-// DDS decoding flips image pixels vertically before they are cached as PNG.
-// Most discrete heads therefore need the same geometry V correction as other
-// skinned meshes. These observed integrated HE00 heads already address the
-// cached image correctly. Runtime face swaps use HESK/FA materials on that same
-// geometry, while separately loaded HE01+ helm/head meshes retain the normal
-// flipped policy.
+// These legacy GLBs already address the cached face bitmap correctly. The
+// current WLD exporter records the V conversion for every skinned material,
+// including separate heads and faces integrated into the body.
 export const CHARACTER_HEAD_NATIVE_UV_MODELS = new Set([
   'brf',
   'brm',
@@ -28,11 +25,13 @@ export const getCharacterHeadOrientationPolicy = (material) => {
   const normalizedName = normalizeCharacterMaterialName(materialName);
   const isCharacterHead = CHARACTER_HEAD_TEXTURE_PATTERN.test(normalizedName);
   const modelName = normalizedName.slice(0, 3);
+  const metadata = material?.metadata;
+  const extras = metadata?.gltf?.extras ?? metadata?.extras ?? metadata;
+  const tagged = typeof extras?.spireSkinnedVFlipped === 'boolean';
   const usesNativeHeadUv =
-    isCharacterHead && (
-      CHARACTER_HEAD_NATIVE_UV_MODELS.has(modelName) &&
-      CHARACTER_HEAD_NATIVE_UV_MATERIAL_PATTERN.test(normalizedName)
-    );
+    isCharacterHead && !tagged &&
+    CHARACTER_HEAD_NATIVE_UV_MODELS.has(modelName) &&
+    CHARACTER_HEAD_NATIVE_UV_MATERIAL_PATTERN.test(normalizedName);
 
   return {
     isCharacterHead,
