@@ -553,6 +553,11 @@ class SpawnController extends GameControllerChild {
   }
 
   focusSpawn(spawn, panelOpen = true) {
+    const framing = this.getSpawnFraming(spawn, panelOpen);
+    if (framing) this.CameraController.frameSelection(framing);
+  }
+
+  getSpawnFraming(spawn, panelOpen) {
     const actor = this.getSpawnVisual(spawn);
     const bounds = actor?.getVisualBounds?.();
     const base = actor?.rootNode ? this.getSpawnGroundY(actor) : spawn.z;
@@ -567,15 +572,16 @@ class SpawnController extends GameControllerChild {
     const extent = Math.max(height, span);
     const camera = this.CameraController?.camera;
     if (!camera || !Number.isFinite(extent)) {
-      return;
+      return null;
     }
     const distance = Math.max(7, extent * 0.82 / Math.tan(camera.fov / 2));
     const heading = spawnYaw(spawn.heading) - Math.PI / 2;
     const target = new Vector3(spawn.y, base + height * 0.54, spawn.x);
-    this.CameraController.frameSelection({
+    return {
+      spawnId: spawn.__spireSpawnId ?? spawn.id,
       target, heading, distance, height, panelWidth: panelOpen ? 340 : 0,
       label, labelY, span,
-    });
+    };
   }
 
   dynamicPlanes = [];
@@ -2332,6 +2338,12 @@ class SpawnController extends GameControllerChild {
       }
       if (current()) this.layoutSpawnNameplates();
       if (current() && this.selectedSpawnId === id && this.spawns[id]) {
+        // An appearance edit replaces both the mesh and the focused label.
+        // Measure the new actor before selectSpawn retires the old label.
+        const framing = this.CameraController.selectionView?.selection;
+        if (framing?.spawnId === id) {
+          this.CameraController.refitSelection(this.getSpawnFraming(entry, !!framing.panelWidth));
+        }
         this.selectSpawn(entry, { showPath: false });
       }
     } finally {

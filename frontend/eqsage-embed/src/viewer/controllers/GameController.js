@@ -1006,7 +1006,7 @@ export class GameController {
   resize() {
     syncViewportCanvas(this.canvas, this.engine);
     this.ZoneController.resizeOverview();
-    this.CameraController.resizeSelection();
+    this.CameraController.refitSelection();
   }
 
   setLoading(val) {

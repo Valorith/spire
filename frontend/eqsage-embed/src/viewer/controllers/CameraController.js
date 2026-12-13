@@ -129,12 +129,12 @@ class CameraController extends GameControllerChild {
     if (label && label !== nextLabel) this.clearSelectionView();
   }
 
-  resizeSelection() {
+  refitSelection(selection = this.selectionView?.selection) {
     if (!this.selectionView) return;
-    const { position, rotation, selection } = this.selectionView;
-    // A manual camera move takes precedence. Resizing an untouched view
-    // must also leave Previous view pointing at the last explicit jump.
-    if (!this.camera?.position.equalsWithEpsilon(position) ||
+    const { position, rotation } = this.selectionView;
+    // Keep the last explicit jump in Previous view. Resizing or replacing
+    // a model must never undo a manual turn or move.
+    if (!selection || !this.camera?.position.equalsWithEpsilon(position) ||
         !this.camera.rotation.equalsWithEpsilon(rotation) || selection.subject?.isDisposed() || selection.label?.isDisposed() ||
         (selection.panelWidth && !this.canvas?.classList.contains('spire-zone-panel-open'))) {
       this.clearSelectionView();

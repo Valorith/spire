@@ -5766,6 +5766,19 @@ test.describe('Sage preview UI', () => {
     expect(original).toEqual([expect.objectContaining({ name: 'IT1120', attached: true })])
     expect(await pieces(first.id)).toEqual(original)
     await selectSpawnFromScene(page, first.id)
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+    const focus = () => page.evaluate(id => {
+      const { CameraController: camera, SpawnController: actors } = (window as any).gameController
+      const label = actors.spawns[id].nameplateMesh
+      const pose = (view: any) => [...view.position.asArray(), ...view.rotation.asArray()]
+      return {
+        focused: camera.selectionView?.selection.label === label && label.renderingGroupId === 1,
+        previous: pose(camera.previousView),
+        view: pose(camera.camera),
+      }
+    }, first.id)
+    const initial = await focus()
+    expect(initial.focused).toBe(true)
     const edit = () => page.getByRole('button', { name: 'Edit NPC', exact: true }).click()
     const dialog = page.getByRole('dialog')
     const save = () => dialog.getByRole('button', { name: 'Save', exact: true }).click()
@@ -5776,6 +5789,12 @@ test.describe('Sage preview UI', () => {
     await save()
     await expect(dialog).toHaveCount(0)
     const changed = await pieces(first.id)
+    // Saving replaces the actor and label. Keep focus and the last explicit
+    // jump on the new actor until the user steers the camera away.
+    expect(await focus()).toMatchObject({ focused: true, previous: initial.previous })
+    await page.setViewportSize({ width: 1000, height: 700 })
+    await expect.poll(async () => (await focus()).view).not.toEqual(initial.view)
+    expect(await focus()).toMatchObject({ focused: true, previous: initial.previous })
     const ringHeight = await page.evaluate(id => {
       const actors = (window as any).gameController.SpawnController
       return actors.targetRing.getBoundingInfo().boundingBox.centerWorld.y -
@@ -5787,12 +5806,19 @@ test.describe('Sage preview UI', () => {
       expect.objectContaining({ name: 'IT2122', attached: true }),
     ]))
     expect(await pieces(second.id)).toEqual(original)
+    await page.mouse.move(330, 300)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(370, 320, { steps: 4 })
+    await page.mouse.up({ button: 'right' })
+    await expect.poll(async () => (await focus()).focused).toBe(false)
+    const manual = await focus()
     await edit()
     await dialog.getByLabel('Hair style', { exact: true }).fill('1')
     await dialog.getByLabel('Beard', { exact: true }).fill('255')
     await save()
     await expect(dialog).toHaveCount(0)
     const replaced = await pieces(first.id)
+    expect(await focus()).toEqual(manual)
     expect(replaced.length).toBeGreaterThan(0)
     expect(replaced.every((part: any) => part.name === 'IT1121' && part.attached)).toBe(true)
     expect(await pieces(second.id)).toEqual(original)
