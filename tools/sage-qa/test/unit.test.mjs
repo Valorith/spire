@@ -54,11 +54,13 @@ import {
   isKnownEffectOnlyCharacterModel,
 } from '../../../frontend/eqsage-embed/src/viewer/helpers/appearanceValidation.js';
 import {
+  contactFrames,
   evaluateAnimatedBoundsSafety,
   evaluateHeadRotationSafety,
   evaluateCharacterAnimationReadiness,
   isStaticPoseOnlyCharacterModel,
   inspectAnimationGroupVitality,
+  isStaticProp,
   retargetDetachedAnimationTargets,
   selectPreferredVisualAnimationGroup,
 } from '../../../frontend/eqsage-embed/src/viewer/helpers/animationValidation.js';
@@ -74,7 +76,7 @@ import {
   getCharacterBodyModelVariation,
   getCharacterSourceFamilyStem,
   orderCharacterModelSourceFiles,
-  PREVIEW_ALIAS_FIRST_MODELS,
+  PREVIEW_MODEL_ALIASES,
   PREVIEW_CLIENT_FALLBACKS,
 } from '../../../frontend/eqsage-embed/src/viewer/common/raceModelResolution.js';
 import {
@@ -315,7 +317,7 @@ test('rear visual samples have distinct deterministic URLs and baseline keys', (
     cacheBust: 'rear-test',
     preview: sample,
   }));
-  assert.equal(url.searchParams.get('sageRaceFacePreviewHeading'), '180');
+  assert.equal(url.searchParams.get('sageRaceFacePreviewHeading'), '256');
   assert.equal(url.searchParams.get('sageRaceAuditForceRefresh'), '0');
   assert.equal(
     visualBaselineKey(sample),
@@ -388,6 +390,7 @@ test('classic body texture variants resolve to deterministic archive assets', ()
   assert.equal(getCharacterBodyModelVariation('hum', 16), 'hum01');
   assert.equal(getCharacterBodyModelVariation('huf', 23), 'huf02');
   assert.equal(getCharacterBodyModelVariation('qcf', 4), 'qcf');
+  assert.equal(getCharacterBodyModelVariation('sif', 0), 'sif01');
   assert.equal(getCharacterArchiveBaseModelName('hum01'), 'hum');
   assert.equal(getCharacterArchiveBaseModelName('qcfhe06'), 'qcf');
   assert.equal(getCharacterSourceFamilyStem('globalhum_chr.s3d'), 'globalhum_chr');
@@ -457,6 +460,16 @@ test('skeleton animation readiness rejects missing and bind-pose-only clips', ()
     }).pass,
     true
   );
+});
+
+test('contact samples include unique key poses on every limb and bound dense clips', () => {
+  const track = (...frames) => ({ animation: { getKeys: () => frames.map(frame => ({ frame })) } });
+  const group = { from: 3, to: 171, targetedAnimations: [track(0, 3, 57, 171), track(45, 57, 145, 185)] };
+  assert.deepEqual(contactFrames(group), [45, 57, 145, 171]);
+  assert.deepEqual(contactFrames({ ...group, from: 171 }), []);
+  const dense = contactFrames({ ...group, targetedAnimations: [track(...Array.from({ length: 172 }, (_, i) => i))] });
+  assert.equal(dense.length, 96);
+  assert.equal(dense.at(-1), 171);
 });
 
 test('animated bounds safety rejects exploding geometry without penalizing large models', () => {
@@ -652,6 +665,24 @@ test('classic face invariant requires eight distinct texture signatures', () => 
   const result = evaluateFaceVariantDeterminism(duplicate);
   assert.equal(result.pass, false);
   assert.ok(result.violations.includes('face-variant-texture-duplicate'));
+});
+
+test('a fish head must be bound at the same end as the joint, even above mid-height', () => {
+  const violations = (x, y, width = 5, bone = 'he') => evaluatePreviewEvidence({
+    runtimeBounds: { minimum: { x: 0, y: 0 }, width, height: 1, depth: 0.7 },
+    skeletonSignature: 'he|ne|ch1|ta',
+    headBonePositions: [{ name: 'he', position: { x: 0.6, y: 0.48 } }],
+    headMeshes: [{
+      vertexCount: 96,
+      influencingBoneNames: [bone],
+      bounds: { center: { x, y } },
+    }],
+  }).violations;
+  assert.ok(!violations(0.3, 0.43).includes('head-geometry-displaced'));
+  assert.ok(violations(4.6, 0.7).includes('head-geometry-displaced'));
+  assert.ok(violations(2.5, 0.7).includes('head-geometry-displaced'));
+  assert.ok(violations(0.3, 0.43, 5, 'ta').includes('head-geometry-misbound'));
+  assert.ok(violations(0.3, 0.43, 1).includes('head-geometry-displaced'));
 });
 
 test('visual mutation canaries reject white, exploded, and inconsistent evidence', () => {
@@ -898,12 +929,32 @@ test('known compact rigs are generation-order-independent native-pose models', (
   assert.equal(isStaticPoseOnlyCharacterModel('hum', 'elf'), false);
 });
 
+test('rigid props cannot hide missing NPC animation, a full skeleton or working motion', () => {
+  const prop = { skeletons: [{ bones: [{}, {}, {}] }] };
+  assert.equal(isStaticProp('b07', prop), true);
+  assert.equal(isStaticProp('hum', prop), false);
+  assert.equal(isStaticProp('b07', { skeletons: [{ bones: Array(12) }] }), false);
+  assert.equal(isStaticProp('b07', {
+    ...prop,
+    animationGroups: [{
+      name: 'move',
+      targetedAnimations: [{
+        target: { id: 'bone' },
+        animation: {
+          targetProperty: 'position',
+          getKeys: () => [{ value: [0, 0, 0] }, { value: [1, 2, 3] }],
+        },
+      }],
+    }],
+  }), false);
+});
+
 test('effect-only models require a narrow explicit allowlist', () => {
   assert.equal(isKnownEffectOnlyCharacterModel('GSF'), true);
   assert.equal(isKnownEffectOnlyCharacterModel('gsm01'), true);
   assert.equal(isKnownEffectOnlyCharacterModel('nwm'), false);
   assert.equal(PREVIEW_CLIENT_FALLBACKS.gsf, undefined);
-  assert.equal(PREVIEW_ALIAS_FIRST_MODELS.has('gsf'), false);
+  assert.equal(PREVIEW_MODEL_ALIASES.gsf, undefined);
 });
 
 test('character animation policy preserves a model with native motion', () => {
@@ -1126,8 +1177,10 @@ test('validation harness explicitly remounts repeated single-zone cycles', async
   );
 
   assert.match(source, /selectedZoneRef\.current === zoneName/);
-  assert.match(source, /setSelectedZone\(null\)/);
-  assert.match(source, /window\.setTimeout\(commitSelection, 50\)/);
+  assert.match(source, /pendingSelectionRef\.current = commitSelection;\s*setSelectedZone\(null\)/);
+  assert.match(source, /!selectedZone && zoneDialogOpen && pendingSelectionRef\.current/);
+  assert.match(source, /pendingSelectionRef\.current = null;\s*commitSelection\(\)/);
+  assert.doesNotMatch(source, /setTimeout\(commitSelection/);
   assert.match(source, /const commitSelection = \(\) => \{[\s\S]*setZoneDialogOpen\(false\);[\s\S]*setSelectedZone\(nextZone\)/);
 });
 
@@ -1193,6 +1246,19 @@ test('character head orientation preserves QCF integrated UVs without changing s
   assert.equal(gff.geometryUvFlipped, false);
   assert.equal(shf.usesNativeHeadUv, true);
   assert.equal(shf.geometryUvFlipped, false);
+});
+
+test('WLD faces keep their exported UVs after conversion, reload and a face swap', () => {
+  for (const model of ['qcf', 'brm', 'brf', 'fef', 'gff', 'shf']) {
+    const name = `${model}he0001`;
+    const swapped = (extras) => getCharacterHeadOrientationPolicy({
+      name: `${model}hesk02`,
+      metadata: { spireHeadSourceName: name, gltf: { extras } },
+    });
+    assert.equal(swapped({ spireSkinnedVFlipped: true }).geometryUvFlipped, true);
+    assert.equal(swapped({ spireSkinnedVFlipped: false }).geometryUvFlipped, true);
+    assert.equal(swapped({}).geometryUvFlipped, false);
+  }
 });
 
 test('module readiness discovers static and dynamic Vite chunk dependencies', () => {

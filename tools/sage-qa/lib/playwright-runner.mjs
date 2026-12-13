@@ -218,6 +218,13 @@ const stabilizePreview = (page, fixedAnimationFraction, requestedModel) => page.
       skeletons.length > 0 &&
       (!nativePoseOnly || previewAnimationDonorExpected);
     const preferredGroup = spawn?.getPreferredVisualAnimationGroup?.() ?? null;
+    // A breakable prop opens intact. Exercise its actual moving clip, then
+    // restore the standing pose for the screenshot. Ordinary animated actors
+    // must still demonstrate motion in the selected idle itself.
+    const motionGroup = preferredGroup && preferredGroup === spawn.restingPose &&
+      !spawn.isDynamicVisualAnimationGroup(preferredGroup)
+      ? spawn.animationGroups.find((group) => spawn.isDynamicVisualAnimationGroup(group)) ?? preferredGroup
+      : preferredGroup;
     const frameFractions = [0.1, 0.37, 0.63, 0.9];
     const capturePose = (animationGroup) => {
       const values = [];
@@ -255,23 +262,36 @@ const stabilizePreview = (page, fixedAnimationFraction, requestedModel) => page.
       available: !!spawn && (!expectedMotion || !!preferredGroup),
       expectedMotion,
       nativePoseOnly,
-      groupName: preferredGroup?.name ?? null,
+      groupName: motionGroup?.name ?? null,
+      displayedGroupName: preferredGroup?.name ?? null,
       frameCount: 0,
       maximumPoseDelta: 0,
       changedValueCount: 0,
       nonFiniteValueCount: 0,
       moving: false,
     };
-    if (preferredGroup && expectedMotion) {
-      const from = Number(preferredGroup.from ?? 0);
-      const to = Number(preferredGroup.to ?? from);
+    if (motionGroup && expectedMotion) {
+      const from = Number(motionGroup.from ?? 0);
+      const to = Number(motionGroup.to ?? from);
       const samples = [];
-      preferredGroup.pause?.();
-      for (const sampleFraction of frameFractions) {
-        preferredGroup.goToFrame?.(from + ((to - from) * sampleFraction));
-        scene.render?.();
-        scene.render?.();
-        samples.push(capturePose(preferredGroup));
+      const restore = motionGroup !== preferredGroup
+        ? spawn.captureAnimationTargetValues([motionGroup]) : null;
+      preferredGroup?.pause?.();
+      try {
+        if (restore) motionGroup.start(false);
+        motionGroup.pause?.();
+        for (const sampleFraction of frameFractions) {
+          motionGroup.goToFrame?.(from + ((to - from) * sampleFraction));
+          scene.render?.();
+          scene.render?.();
+          samples.push(capturePose(motionGroup));
+        }
+      } finally {
+        if (restore) {
+          motionGroup.stop();
+          spawn.restoreAnimationTargetValues(restore);
+          spawn.synchronizeSkeletonPose();
+        }
       }
       const baseline = samples[0]?.values ?? [];
       let maximumPoseDelta = 0;
@@ -393,7 +413,6 @@ const stabilizePreview = (page, fixedAnimationFraction, requestedModel) => page.
         } else {
           target.y = previewBounds.minimum.y + height * 0.82;
         }
-        target.y += 1.1;
       }
       const closeSpan = closeBounds
         ? Math.max(1, closeBounds.width, closeBounds.height, closeBounds.depth)
@@ -655,7 +674,15 @@ const collectPreviewEvidence = (page, requestedModel) => page.evaluate(
     }
     const textures = materialSlots.map(getTexture).filter(Boolean);
     const ordinarySlots = materialSlots.filter((material) => !isEffectOnlyMaterial(material));
-    const untexturedSlots = ordinarySlots.filter((material) => !getTexture(material));
+    const untexturedSlots = ordinarySlots.filter((material) => {
+      if (getTexture(material)) return false;
+      if (!material?.metadata?.gltf?.extras?.spireVertexColorOnly) return true;
+      const meshes = renderedMeshes.filter((mesh) => mesh.material === material);
+      return !meshes.length || meshes.some((mesh) => {
+        const colors = mesh.getVerticesData?.('color');
+        return !colors?.length || colors.length !== 4 * mesh.getTotalVertices() || !colors.every(Number.isFinite);
+      });
+    });
     const materialSignature = materialSlots.map((material) => {
       const texture = getTexture(material);
       const size = textureSize(texture);
@@ -1050,6 +1077,14 @@ export const runZoneValidation = async ({
       traceMode,
     });
     try {
+      if (profile.soak?.enabled) {
+        // Compare retained heaps, independent of when Chromium happened
+        // to collect temporary buffers from the previous zone.
+        const session = await context.newCDPSession(page);
+        await page.exposeFunction('__spireSageCollectGarbage', () =>
+          session.send('HeapProfiler.collectGarbage')
+        );
+      }
       const crashOrClose = new Promise((_, reject) => {
         page.once('crash', () => reject(new Error(`Zone validation tab crashed: ${zoneLabel}`)));
         page.once('close', () => {

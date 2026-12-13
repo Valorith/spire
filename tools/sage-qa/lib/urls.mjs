@@ -52,7 +52,9 @@ export const buildRaceAuditUrl = ({
     url.searchParams.set('sageRaceFacePreviewClose', '1');
     url.searchParams.set('sageRaceFacePreviewDistance', `${preview.distance ?? 8}`);
     if (Object.hasOwn(preview, 'heading')) {
-      url.searchParams.set('sageRaceFacePreviewHeading', `${preview.heading}`);
+      // Profile views use degrees. BabylonSpawn takes EQ heading units,
+      // so a rear view is half of a 512-unit turn.
+      url.searchParams.set('sageRaceFacePreviewHeading', `${preview.heading * 512 / 360}`);
     }
   }
   return url.toString();
