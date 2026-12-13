@@ -351,7 +351,7 @@ const syncViewportCanvas = (canvas, engine) => {
   }
 };
 
-const hydrateMissingGlbImages = async (url, fileBuffer, skin) => {
+const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
   if (!url.endsWith('.glb')) {
     return fileBuffer;
   }
@@ -403,6 +403,12 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin) => {
     .replace(/\0+$/g, '')
     .trimEnd();
   const gltf = JSON.parse(jsonText);
+  // Inspect the JSON we already decoded before fetching external textures
+  // and allocating a second copy of a model that needs to be replaced.
+  if (refreshModel) {
+    const replacement = await refreshModel(gltf);
+    if (replacement) return replacement;
+  }
   const images = gltf.images ?? [];
   let binChunk = chunks.find((chunk) => chunk.type === 0x004e4942);
   if (!binChunk) {
@@ -847,7 +853,7 @@ const patchGltfImageLoader = (controller, loaderCandidate) => {
   return true;
 };
 
-const prepareGlbForLoad = async (url, folder, file, fileBuffer, skin) => {
+const prepareGlbForLoad = async (url, folder, file, fileBuffer, skin, refreshModel) => {
   if (!/\.glb$/i.test(file)) {
     return fileBuffer;
   }
@@ -856,7 +862,7 @@ const prepareGlbForLoad = async (url, folder, file, fileBuffer, skin) => {
     return await normalizeMissingGlbImageUris(url, fileBuffer);
   }
 
-  return await hydrateMissingGlbImages(url, fileBuffer, skin);
+  return await hydrateMissingGlbImages(url, fileBuffer, skin, refreshModel);
 };
 
 const shouldPrepareGlbFile = (_folder, file) =>
@@ -1135,7 +1141,7 @@ export class GameController {
     this.startRenderLoop();
   }
 
-  async loadEQGltfFile(folder, file, skin) {
+  async loadEQGltfFile(folder, file, skin, refreshModel) {
     const url = `/eq/${folder}/${file}`;
     let fileBuffer =
       (await getEQFile(folder, file)) ||
@@ -1145,7 +1151,7 @@ export class GameController {
       return null;
     }
 
-    return await prepareGlbForLoad(url, folder, file, fileBuffer, skin);
+    return await prepareGlbForLoad(url, folder, file, fileBuffer, skin, refreshModel);
   }
 
   resize() {

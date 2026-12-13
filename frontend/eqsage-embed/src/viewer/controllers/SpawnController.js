@@ -831,13 +831,33 @@ class SpawnController extends GameControllerChild {
     }
   }
 
-  /**
-   *
-   * @param {string} modelName
-   * @returns {Promise<AssetContainer>}
-   */
+  async rebuildCharacter(model, reason, missingTextures = []) {
+    console.warn(`Refreshing ${model} before first use`, reason, missingTextures);
+    return processCharacterModelArchive(
+      model,
+      { ...this.gc.settings, forceReload: true },
+      this.gc.rootFileSystemHandle,
+      null,
+      [],
+      { stopAfterFirstSuccessfulSource: true }
+    );
+  }
+
   async loadAssetContainerFromEQ(folder, file, scene = this.currentScene, skin) {
-    let fileBuffer = await this.gc.loadEQGltfFile?.(folder, file, skin);
+    const model = file.replace(/\.glb$/i, '').toLowerCase();
+    const refreshModel = folder === 'models' && !skin && this.isPreviewCharacter(model)
+      ? async ({ nodes }) => {
+        const policy = nodes?.find(node => node.extras?.spireCharacterModelCacheVersion != null)?.extras;
+        if (!policy || policy.spireCharacterModelCacheVersion === PREVIEW_CHARACTER_MODEL_CACHE_VERSION ||
+            scene !== this.currentScene || scene?.isDisposed) return null;
+        // Read the replacement without another refresh callback. If the
+        // source archive is unavailable, keep using the original GLB.
+        if (!await this.rebuildCharacter(model, 'stale-character-model-cache-version')) return null;
+        if (scene !== this.currentScene || scene?.isDisposed) return null;
+        return this.gc.loadEQGltfFile(folder, file);
+      }
+      : null;
+    let fileBuffer = await this.gc.loadEQGltfFile?.(folder, file, skin, refreshModel);
     if (!fileBuffer && folder === 'models') {
       fileBuffer = await this.gc.loadEQGltfFile?.('objects', file);
     }
@@ -980,15 +1000,16 @@ class SpawnController extends GameControllerChild {
     return variant ? { model, container: variant } : null;
   }
 
+  isPreviewCharacter(modelName) {
+    return window.__spireSagePreview && (
+      /^[a-z0-9]{3}(?:\d{2})?$/.test(modelName) ||
+      PREVIEW_MODEL_SOURCE_FILES[modelName] || PREVIEW_ZONE_OBJECT_SOURCES[modelName]
+    );
+  }
+
   async getStaleCharacterModelPolicy(container, file) {
     const modelName = `${file ?? ''}`.replace(/\.glb$/i, '').toLowerCase();
-    if (
-      !window.__spireSagePreview ||
-      (!/^[a-z0-9]{3}(?:\d{2})?$/.test(modelName) &&
-        !PREVIEW_MODEL_SOURCE_FILES[modelName] && !PREVIEW_ZONE_OBJECT_SOURCES[modelName])
-    ) {
-      return null;
-    }
+    if (!this.isPreviewCharacter(modelName)) return null;
 
     const extras = this.getCharacterContainerExtras(container);
     const policyExtras = extras.find((entry) =>
@@ -1017,15 +1038,8 @@ class SpawnController extends GameControllerChild {
         ? 'missing-playable-animation'
         : 'missing-native-pose-policy';
     }
-    if (!policyExtras) {
+    if (policyExtras?.spireCharacterModelCacheVersion == null) {
       return 'missing-character-model-cache-metadata';
-    }
-    if (
-      policyExtras &&
-      policyExtras.spireCharacterModelCacheVersion !==
-        PREVIEW_CHARACTER_MODEL_CACHE_VERSION
-    ) {
-      return 'stale-character-model-cache-version';
     }
     // A zone can bundle an older copy of a rig with the same model code.
     // Retry the preferred source once. Keep a targeted fallback when the
@@ -1083,18 +1097,10 @@ class SpawnController extends GameControllerChild {
             : [];
         if (characterPolicyRefreshReason || missingModelTextures.length > 0) {
           const archiveModelName = `${file}`.replace(/\.glb$/i, '').toLowerCase();
-          console.warn(
-            `Refreshing ${archiveModelName} before first use`,
+          const generated = await this.rebuildCharacter(
+            archiveModelName,
             characterPolicyRefreshReason ?? 'missing-model-textures',
             missingModelTextures
-          );
-          const generated = await processCharacterModelArchive(
-            archiveModelName,
-            { ...this.gc.settings, forceReload: true },
-            this.gc.rootFileSystemHandle,
-            null,
-            [],
-            { stopAfterFirstSuccessfulSource: true }
           );
           if (generated) {
             container.dispose?.();

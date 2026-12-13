@@ -4503,6 +4503,43 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('rebuilds obsolete characters before reading their textures and keeps the cache when the archive is gone', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['globalhum_chr.s3d', 'tox.s3d'], async root => {
+      const url = previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root) + '&sageModelReview=1&sageModel=hum'
+      const open = async () => {
+        await page.goto(url)
+        await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
+        expect(await page.evaluate(() => (window as any).__spireSageModelReview.diagnostics)).toMatchObject({
+          pass: true, resolvedModel: 'hum',
+        })
+      }
+      await open()
+      const legacy = (await previewCacheFile(page, root, 'models', 'hum.glb'))!
+      // Change only the JSON version, leaving the binary offsets intact.
+      const json = legacy.toString('utf8', 20, 20 + legacy.readUInt32LE(12))
+      const tag = /"spireCharacterModelCacheVersion":\d+/.exec(json)![0]
+      legacy.write(tag.replace(/\d+$/, digits => '0'.padEnd(digits.length)), legacy.indexOf(tag))
+      const serveLegacy = () => page.route('**/sage-fs/read-file**hum.glb*',
+        route => route.fulfill({ body: legacy, contentType: 'application/octet-stream' }), { times: 1 })
+      const reads: string[] = []
+      page.on('request', request => {
+        const file = new URL(request.url()).searchParams.get('path')?.split('/').pop()
+        if (file && request.method() === 'GET' && /^(globalhum_chr\.s3d|hum.*\.png)$/i.test(file)) reads.push(file)
+      })
+      await serveLegacy()
+      await open()
+      expect(reads[0]).toBe('globalhum_chr.s3d')
+      expect(reads.some(name => name.endsWith('.png'))).toBe(true)
+
+      await fs.promises.unlink(path.join(root, 'globalhum_chr.s3d'))
+      reads.length = 0
+      await serveLegacy()
+      await open()
+      expect(reads[0]).toMatch(/\.png$/)
+    })
+  })
+
   for (const zone of ['oldcommons', 'convorteum']) {
     test(`converts ${zone} with its scenery, non-solid layers and a reusable terrain cache`, async ({ page }) => {
       test.setTimeout(300000)
