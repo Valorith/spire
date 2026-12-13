@@ -3548,6 +3548,57 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('replacing spawns leaves unrelated scene animations running', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const status = await page.evaluate(async () => {
+      const { currentScene: scene, SpawnController: actors } = (window as any).gameController
+      const idle = scene.animationGroups.find((group: any) => group.isStarted)
+      const node = new actors.zoneSpawnsNode.constructor('moving-prop', scene)
+      const clip = new idle.constructor('ambient', scene)
+      const track = idle.targetedAnimations.find((item: any) => item.animation.targetProperty === 'position')
+      clip.addTargetedAnimation(track.animation, node)
+      clip.play(true)
+      await actors.addSpawns([])
+      const result = { spawns: Object.keys(actors.spawns).length, playing: clip.isPlaying,
+        active: scene.animatables.includes(clip.animatables[0]) }
+      clip.stop()
+      clip.dispose()
+      node.dispose()
+      return result
+    })
+    expect(status).toEqual({ spawns: 0, playing: true, active: true })
+    expect(errors).toEqual([])
+  })
+
+
+  test('releases idle animation tracks before disposing individual spawn bones on exit', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const active = await page.evaluate(() => {
+      const { currentScene: scene, SpawnController: actors } = (window as any).gameController
+      const spawns = Object.values(actors.spawns)
+      const tracks = new Set(spawns.flatMap((actor: any) =>
+        actor.animationGroups.flatMap((group: any) => group.animatables)))
+      const counts: number[] = []
+      ;(window as any).__tracksOnDispose = counts
+      for (const actor of spawns as any[]) {
+        const dispose = actor.dispose.bind(actor)
+        actor.dispose = () => {
+          counts.push(scene.animatables.filter((track: any) => tracks.has(track)).length)
+          dispose()
+        }
+      }
+      return tracks.size
+    })
+    expect(active).toBeGreaterThan(0)
+    await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
+    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
+    const counts = await page.evaluate(() => (window as any).__tracksOnDispose)
+    expect(counts.length).toBeGreaterThan(0)
+    expect(Math.max(...counts)).toBe(0)
+    expect(errors).toEqual([])
+  })
+
+
   test('keeps a wide animal’s focused name legible without enlarging other labels or changing its size', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)

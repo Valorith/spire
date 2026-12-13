@@ -222,6 +222,19 @@ class SpawnController extends GameControllerChild {
 
   pointerObserver = null;
 
+  disposeSpawnVisuals() {
+    const spawns = Object.values(this.spawns);
+    // Disposing a bone makes Babylon search every active animation track.
+    // Stop the spawn groups in scene order before the first bone goes away.
+    // Terrain and door animations must survive a spawn-only reload.
+    const groups = new Set(spawns.flatMap(spawn => spawn.animationGroups ?? []));
+    for (const group of this.currentScene?.animationGroups ?? []) {
+      if (groups.has(group)) group.stop();
+    }
+    for (const spawn of spawns) spawn.dispose();
+    this.spawns = {};
+  }
+
   dispose() {
     this.spawnLoadToken++;
     this.spawnUpdates.clear();
@@ -238,9 +251,7 @@ class SpawnController extends GameControllerChild {
       }
     }
     this.pointerObserver = null;
-    for (const spawn of Object.values(this.spawns)) {
-      spawn.dispose();
-    }
+    this.disposeSpawnVisuals();
     this.baseSphere?.dispose();
     this.sphereMat?.dispose();
     this.zoneSpawnsNode?.dispose();
@@ -248,7 +259,6 @@ class SpawnController extends GameControllerChild {
     this.sphereMat = null;
     this.targetRingMaterial?.dispose?.();
     this.targetRingMaterial = null;
-    this.spawns = {};
     this.zoneSpawnsNode = null;
   }
 
@@ -3151,11 +3161,8 @@ class SpawnController extends GameControllerChild {
     if (!skipDispose) {
       this.spawnUpdates.clear();
       this.clearSpawnSelection();
-      for (const spawn of Object.values(this.spawns)) {
-        spawn?.dispose?.();
-      }
+      this.disposeSpawnVisuals();
       this.zoneSpawnsNode.getChildren().forEach((c) => c.dispose());
-      this.spawns = {};
       this.assetFallbacks = {};
       this.missingAssets = {};
     }
