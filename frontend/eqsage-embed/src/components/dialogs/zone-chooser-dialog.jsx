@@ -78,7 +78,10 @@ export const ZoneChooserDialog = ({ open }) => {
   } = useMainContext();
   const [zoneList, setZoneList] = useState([]);
   const [expansionFilter, setExpansionFilter] = useState([]);
-  const [zone, setZone] = useState(null);
+  const [choice, setChoice] = useState(null);
+  const zone = choice?.zone;
+  const [query, setQuery] = useState('');
+  const [requestedName, setRequestedName] = useState('');
   const [loadingZones, setLoadingZones] = useState(true);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [enteringZone, setEnteringZone] = useState(false);
@@ -101,8 +104,10 @@ export const ZoneChooserDialog = ({ open }) => {
     } = event;
     const filter = typeof value === 'string' ? value.split(',').map(Number) : value;
     setExpansionFilter(filter);
+    setRequestedName('');
     if (zone && filter.length && !filter.includes(zone.expansion)) {
-      setZone(null);
+      setChoice(null);
+      setQuery('');
     }
   };
 
@@ -154,6 +159,21 @@ export const ZoneChooserDialog = ({ open }) => {
     [loadGameController, setZoneDialogOpen, setSelectedZone, setRecentList]
   );
 
+  // A fast Enter can beat the zones request. Opening a known zone as a
+  // custom file would lose its database ID, spawns and editing context.
+  useEffect(() => {
+    if (!open || loadingZones || !requestedName) return;
+    setRequestedName('');
+    const existing = zoneList.find((row) =>
+      row.short_name?.toLowerCase() === requestedName && Number(row.version ?? 0) === 0
+    );
+    if (existing) {
+      void selectAndExit(existing);
+    } else if (/^[a-z0-9_-]+$/i.test(requestedName)) {
+      void selectAndExit({ short_name: requestedName, id: -1, long_name: requestedName }, false);
+    }
+  }, [open, loadingZones, requestedName, zoneList, selectAndExit]);
+
   useEffect(() => {
     const previewZoneName = window.__spireSagePreviewZone;
     if (
@@ -181,7 +201,10 @@ export const ZoneChooserDialog = ({ open }) => {
     }
     let current = true;
     setLoadingZones(true);
-    setZone(null);
+    setZoneList([]);
+    setChoice(null);
+    setQuery('');
+    setRequestedName('');
     const focus = setTimeout(() => autocompleteRef.current?.querySelector('input')?.focus(), 0);
     const getZones = async () => {
       if (Spire) {
@@ -206,7 +229,10 @@ export const ZoneChooserDialog = ({ open }) => {
           setZones(rows);
         }
       })
-      .catch((error) => console.warn('Could not load zones', error))
+      .catch((error) => {
+        if (current) setRequestedName('');
+        console.warn('Could not load zones', error);
+      })
       .finally(() => {
         if (current) {
           setLoadingZones(false);
@@ -371,33 +397,29 @@ export const ZoneChooserDialog = ({ open }) => {
               }}
               id="zone-chooser"
               loading={loadingZones}
-              onInputChange={(_event, _value, reason) => {
+              value={choice}
+              inputValue={query}
+              onBlur={() => setRequestedName('')}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') setRequestedName('');
+              }}
+              onInputChange={(_event, value, reason) => {
+                setQuery(value);
                 if (reason === 'input' || reason === 'clear') {
-                  setZone(null);
+                  setChoice(null);
+                  setRequestedName('');
                 }
               }}
               isOptionEqualToValue={(option, value) => option.key === value.key}
               noOptionsText={'Enter Custom File and Press Return'}
-              onChange={async (e, values) => {
-                if (!values) {
-                  setZone(null);
+              onChange={(event, value) => {
+                if (typeof value === 'string') {
+                  setRequestedName(value.trim().toLowerCase());
                   return;
                 }
-                if (typeof values === 'string') {
-                  const name = values.trim().toLowerCase();
-                  const existing = zoneList.find((row) => row.short_name === name && !row.version);
-                  if (existing) {
-                    await selectAndExit(existing);
-                  } else if (/^[a-z0-9_-]+$/i.test(name)) {
-                    await selectAndExit({ short_name: name, id: -1, long_name: name }, false);
-                  }
-                } else {
-                  if (e.key === 'Enter') {
-                    await selectAndExit(values.zone, true);
-                  }
-                  setZone(values.zone);
-                }
-
+                setRequestedName('');
+                setChoice(value);
+                if (value && event.key === 'Enter') void selectAndExit(value.zone);
               }}
               renderOption={(props, option) => {
                 const { key: _key, ...attributes } = props;

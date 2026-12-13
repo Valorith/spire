@@ -1051,6 +1051,46 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  for (const action of ['open', 'edit', 'escape', 'blur']) {
+    test('waits for the zone catalog before treating a typed name as a custom file — ' + action, async ({ page }) => {
+      await withArchiveFixture(page, [], async root => {
+        await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), 'placeholder')
+        let release!: () => void
+        const pending = new Promise<void>(resolve => { release = resolve })
+        const catalog = (url: URL) => url.pathname === '/api/v1/zones'
+        await page.route(catalog, async route => {
+          await pending
+          await route.continue()
+        })
+        const loaded = page.waitForResponse(response => catalog(new URL(response.url())))
+        const chooser = page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })
+        const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+        try {
+          await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+          await zone.fill('BEFALLEN')
+          await zone.press('Enter')
+          if (action === 'edit') await zone.fill('blackburrow')
+          if (action === 'escape') await zone.press('Escape')
+          if (action === 'blur') await zone.press('Tab')
+          await expect(chooser).toBeVisible()
+        } finally {
+          release()
+        }
+        await loaded
+        if (action === 'open') {
+          await expect.poll(() => page.evaluate(() =>
+            JSON.parse(localStorage.getItem('recent-zones') || '[]')[0]
+          )).toMatchObject({ short_name: 'befallen', zoneidnumber: 36 })
+        } else {
+          await expect(chooser).toBeVisible()
+          if (action !== 'edit') await zone.fill('blackburrow')
+          await page.getByRole('option', { name: 'Blackburrow - blackburrow', exact: true }).click()
+          await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+        }
+      })
+    })
+  }
+
   test('keeps zone chooser popups clickable above the Sage dialog', async ({ page }) => {
     const eqRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
 
@@ -1077,6 +1117,19 @@ test.describe('Sage preview UI', () => {
       await blackburrowOption.click()
 
       await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+
+      // Retain a valid choice if the filter is widened. Clear its label too
+      // when narrowing the list to an expansion that excludes it.
+      const filter = page.locator('[role="combobox"][aria-label="Expansion Filter"]')
+      await filter.click()
+      await originalExpansionOption.click()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+      await filter.click()
+      await page.getByRole('option', { name: 'The Ruins of Kunark', exact: true }).click()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toHaveValue('')
+      await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeDisabled()
     } finally {
       await fs.promises.rm(eqRoot, { force: true, recursive: true })
     }
