@@ -990,7 +990,7 @@ export class BabylonSpawn {
         }
 
         const headTextureCandidates = [];
-        if (/^golhe$/i.test(prefix) && /^(?:gol|gom)$/.test(this.modelName)) {
+        if (/^golhe\d{4}$/i.test(material.name) && /^(?:gol|gom)$/.test(this.modelName)) {
           // Golem heads and bodies are cut from the same stone texture set.
           const stone = helmTexture || texture;
           headTextureCandidates.push(`${prefix}${String(stone).padStart(2, '0')}${textNum}`);

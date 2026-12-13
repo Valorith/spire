@@ -1032,6 +1032,9 @@ class SpawnController extends GameControllerChild {
     // preferred archive is absent from this client.
     if (policyExtras.spireCharacterSource && !policyExtras.spireTargetedCharacter &&
         !/^[a-z0-9]{3}\d{2}$/.test(modelName)) {
+      // A bulk conversion only contains the local golem skins. The targeted
+      // import adds the missing variants from Befallen and Plane of Fire.
+      if (modelName === 'gol' || modelName === 'gom') return 'missing-golem-variants';
       let [preferred] = PREVIEW_ZONE_OBJECT_SOURCES[modelName] ?? characterModelSources(modelName);
       // Unlisted characters use the same dedicated archive fallback as a
       // cold load. Avoid reconverting zone-only characters on every visit.

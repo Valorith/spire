@@ -1872,8 +1872,8 @@ test.describe('Sage preview UI', () => {
           const meshes = scene.meshes.filter((m: any) => m.isEnabled() && m.isVisible && m.visibility)
           const spawn = meshes.find((m: any) => m.babylonSpawn)?.babylonSpawn
           const materials = meshes.flatMap((m: any) => m.material?.subMaterials ?? m.material ?? [])
-          const chest = materials.find((m: any) => m.name === 'LSKCHE0001')
-          const pixels = await chest?.albedoTexture?.readPixels()
+          const swatch = materials.find((m: any) => ['LSKCHE0001', 'GOLUA0101'].includes(m.name))
+          const pixels = await swatch?.albedoTexture?.readPixels()
           let maxRed = 0
           for (let i = 0; i < (pixels?.length ?? 0); i += 4) maxRed = Math.max(maxRed, pixels[i])
           return {
@@ -1897,10 +1897,20 @@ test.describe('Sage preview UI', () => {
       for (let texture = 0; texture < 3; texture++) await sample('dvs', texture)
       expect(await previewCacheFile(page, root, 'models', 'dvshe00.glb')).toBeNull()
       expect((await sample('skl')).maxRed).toBeGreaterThan(128)
-      for (let texture = 0; texture <= 5; texture++) {
-        const golem = await sample('gom', texture)
-        expect(golem.materials).toEqual(expect.arrayContaining([`GOLHE0${texture}01`, `GOLUA0${texture}01`]))
+      const colors: number[] = []
+      for (const model of ['gom', 'gol']) {
+        for (let texture = 0; texture <= 5; texture++) {
+          const golem = await sample(model, texture)
+          expect(golem.materials).toEqual(expect.arrayContaining([`GOLHE0${texture}01`, `GOLUA0${texture}01`]))
+          if (texture === 1) colors.push(golem.maxRed)
+        }
       }
+      expect(colors[0]).toBeGreaterThan(colors[1])
+      expect(colors[1]).toBeGreaterThan(0)
+      // Drop the GPU cache. The disk image for the ice rig must still be blue.
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=gom`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
+      expect((await sample('gom', 1)).maxRed).toBe(colors[0])
     })
   })
 

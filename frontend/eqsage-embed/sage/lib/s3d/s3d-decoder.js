@@ -181,7 +181,7 @@ export class S3DDecoder {
     const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
     // Acrylia's two Grimling sets also share names. The gargoyle eye
     // bitmap is identical but uses different alpha in Kael and Befallen.
-    const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml|gm[fmn])[a-z]{2,3}\d{4}|garhe0004|chr_eye\d+)$/i;
+    const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml|gm[fmn]|gol)[a-z]{2,3}\d{4}|garhe0004|chr_eye\d+)$/i;
     const sharedProp = /^(?:gnom(?:deck|sh)\d*|binside|boatbot|barrel(?:top|side)g|wagon(?:top|frnt|side|bak)|cartwheel)$/i;
     const spiritRobe = source === 'sif_chr' && /^slk04\d\d$/i.test(name);
     if (source && /_(chr|obj)\d*$/.test(source) &&
@@ -299,9 +299,13 @@ export class S3DDecoder {
       const archive = new PFSArchive();
       archive.openFromFile(await supplement.arrayBuffer());
       for (const name of archive.files.keys()) {
-        if (pattern.test(name) && !this.pfsArchive.files.has(name)) {
-          images.push({ name, sourceName: name, data: archive.getFile(name).buffer });
-        }
+        if (!pattern.test(name)) continue;
+        // Both .bmp and .dds become the same .png. Preserve the rig's own
+        // artwork and put missing skins beside it, including split heads.
+        const stem = name.slice(0, -4);
+        const imageName = this.archiveTexturePrefix(file.name, stem) + name;
+        if (this.pfsArchive.files.has(stem + '.bmp') || this.pfsArchive.files.has(stem + '.dds')) continue;
+        images.push({ name: imageName, sourceName: name, data: archive.getFile(name).buffer });
       }
     }
     for (const image of images) {
