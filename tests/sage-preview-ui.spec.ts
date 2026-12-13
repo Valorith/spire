@@ -4228,6 +4228,16 @@ test.describe('Sage preview UI', () => {
       await page.setViewportSize({ width, height })
       await expect.poll(visible).toBe(true)
     }
+    // A 45-degree turn expands the bounding box of the round body.
+    await page.setViewportSize({ width: 390, height: 800 })
+    const heading = page.getByRole('spinbutton', { name: 'Door Heading' })
+    const saved = page.waitForResponse('**/api/v1/sage-edit/door/99104')
+    await heading.fill('64')
+    await heading.press('Tab')
+    expect((await saved).ok()).toBe(true)
+    await expect.poll(() => readDoorSceneState(page, 99104)).toMatchObject({ reference: { heading: 64 } })
+    await page.getByRole('button', { name: 'Teleport' }).click()
+    await expect.poll(visible).toBe(true)
     expect(errors).toEqual([])
   })
 
@@ -4792,16 +4802,27 @@ test.describe('Sage preview UI', () => {
       pos_x: -420.332, pos_y: 161.85, pos_z: -55.9767, heading: 384, opentype: 5 },
     { zone: 'freporte', id: 5835, doorid: 62, name: 'DOOR1', width: 1366, height: 560,
       pos_x: -910.348, pos_y: -187.985, pos_z: -67.9718, heading: 384, opentype: 0 },
+    { zone: 'crushbone', id: 305, doorid: 7, name: 'DOOR620X20', width: 1280, height: 800,
+      pos_x: 7.83763, pos_y: 54.364, pos_z: 15.9946, heading: 0, opentype: 0 },
     { zone: 'iceclad', id: 8050, doorid: 61, name: 'ICROCK203C', width: 1280, height: 800,
       pos_x: 2438.35, pos_y: 4028.09, pos_z: -73.3973, heading: 405.2, opentype: 0 },
+    { zone: 'iceclad', id: 8058, doorid: 51, name: 'ICROCK203C', width: 1366, height: 560,
+      pos_x: -8436.59, pos_y: -802.009, pos_z: -41.3134, heading: 40.4002, opentype: 58 },
   ]) {
     test(`frames the selected door in ${door.zone} at ${door.width} × ${door.height}`, async ({ page }) => {
       test.setTimeout(180000)
       test.skip(!fs.existsSync(path.join(clientFixture, door.zone + '.s3d')), 'requires local EQ archives')
       const { width, height, ...record } = door
       await page.setViewportSize({ width, height })
+      // The adjacent rocks obstruct the wide view of #8058. In isolation
+      // it fits at the first angle and never exercises the closer view.
+      const neighbors = door.id === 8058 ? [
+        { id: 8059, doorid: 50, pos_x: -8399.37, pos_y: -760.563, pos_z: -36.074, heading: 340.98 },
+        { id: 8057, doorid: 52, pos_x: -8442.87, pos_y: -832.443, pos_z: -42.2095, heading: 33.3401 },
+        { id: 8052, doorid: 59, pos_x: -8368.96, pos_y: -765.575, pos_z: -40.6666, heading: 288.1 },
+      ].map(rock => ({ ...record, ...rock, name: 'ICROCK205C' })) : []
       await page.route('**/api/v1/doors?*', route => route.fulfill({
-        json: [{ ...record, version: 0, size: 100, incline: 0 }],
+        json: [record, ...neighbors].map(row => ({ ...row, version: 0, size: 100, incline: 0 })),
       }))
       await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}`)
       await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(door.zone)
@@ -4832,13 +4853,17 @@ test.describe('Sage preview UI', () => {
         }
         const ray = camera.getForwardRay()
         const { boundingBox, boundingSphere } = mesh.getBoundingInfo()
-        boundingBox.centerWorld.subtractToRef(camera.position, ray.direction)
-        // The surface of a large model can be beyond the default 100-unit ray.
-        ray.length = ray.direction.length() + boundingSphere.radiusWorld
-        ray.direction.normalize()
-        const hit = scene.pickWithRay(ray, (m: any) => m.isEnabled() && (m === mesh ||
-          zone.terrainMeshes.has(m) || zone.effectMeshes.has(m)))
-        return { clipped, visible: hit?.pickedMesh === mesh }
+        const visible = [0, 0.5].every(offset => {
+          boundingBox.centerWorld.subtractToRef(camera.position, ray.direction)
+          ray.direction.y += offset * boundingBox.extendSizeWorld.y
+          // The surface of a large model can be beyond the default 100-unit ray.
+          ray.length = ray.direction.length() + boundingSphere.radiusWorld
+          ray.direction.normalize()
+          const hit = scene.pickWithRay(ray, (m: any) => m.isEnabled() && (m.isDescendantOf(zone.doorNode) ||
+            zone.terrainMeshes.has(m) || zone.effectMeshes.has(m)))
+          return hit?.pickedMesh === mesh
+        })
+        return { clipped, visible }
       }, door.id)
       expect(view).toEqual({ clipped: 0, visible: true })
     })

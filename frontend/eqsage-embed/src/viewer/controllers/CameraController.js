@@ -10,6 +10,10 @@ import {
 
 const { ArcRotateCamera, UniversalCamera, Tools, Vector3 } = BABYLON;
 
+// Search outwards from the requested heading in five-degree increments.
+// A narrow passage can fit between the usual 15-degree samples.
+const closePlacementAngles = Array.from({ length: 72 }, (_, i) => Math.ceil(i / 2) * (i % 2 ? 5 : -5));
+
 class CameraController extends GameControllerChild {
   /**
    * @type {import('@babylonjs/core/Cameras').UniversalCamera}
@@ -310,10 +314,13 @@ class CameraController extends GameControllerChild {
   // before moving closer to fit inside a room.
   findPlacementView(selection, { distance, rise, angles, surfaces, crowded }) {
     const { subject, target, placementSpan: size, heading, height } = selection;
-    // Use the horizontal span for side samples. A tall lever or book can
-    // be much narrower than it is high, even from its broadest side.
-    const { extendSizeWorld } = subject.getBoundingInfo().boundingBox;
-    const width = 2 * Math.max(extendSizeWorld.x, extendSizeWorld.z);
+    // Rotating a round prop can enlarge its axis-aligned box without
+    // changing its silhouette. Limit the side samples and close approach
+    // to the longest scaled edge. Use the horizontal span for tall levers.
+    const { extendSize, extendSizeWorld } = subject.getBoundingInfo().boundingBox;
+    const scaled = extendSize.multiply(subject.absoluteScaling);
+    const edge = 2 * Math.max(Math.abs(scaled.x), Math.abs(scaled.y), Math.abs(scaled.z));
+    const width = Math.min(edge, 2 * Math.max(extendSizeWorld.x, extendSizeWorld.z));
     const obstacles = surfaces.concat(
       [...this.ZoneController.effectMeshes].filter(mesh => mesh.isVisible && mesh.isEnabled())
     );
@@ -341,10 +348,16 @@ class CameraController extends GameControllerChild {
     const elevation = Math.max(rise, size * 0.48);
     const views = [[distance, elevation], [distance, size * 1.55], [distance, 0]];
     if (distance > selection.minDistance) {
-      views.push([Math.max(selection.minDistance, distance * 0.8), elevation]);
+      // Low, wide props can fit closer than a tall rock or a door. At
+      // 68% of the normal range each side has 0.53 of the scaled width.
+      const tightSpan = width * 0.68;
+      const low = height < tightSpan;
+      const range = distance * (low ? tightSpan / size : 0.8);
+      const lift = low ? Math.max(rise, width * 0.48) : elevation;
+      views.push([Math.max(selection.minDistance, range), lift, low ? closePlacementAngles : angles]);
     }
-    for (const [range, lift] of views) {
-      for (const step of angles) {
+    for (const [range, lift, steps = angles] of views) {
+      for (const step of steps) {
         const yaw = heading + step * Math.PI / 180;
         const eye = target.add(new Vector3(
           Math.sin(yaw) * range, lift, Math.cos(yaw) * range
