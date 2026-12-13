@@ -898,7 +898,10 @@ test.describe('Sage preview API', () => {
       const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
       await fs.promises.mkdir(path.dirname(texture), { recursive: true })
       await fs.promises.writeFile(texture, 'disk pixels')
-      const json = JSON.stringify({ asset: { version: '2.0' }, images: [{ name: 'Wall' }] })
+      const json = JSON.stringify({
+        asset: { version: '2.0' },
+        images: [{ name: 'Wall' }, { name: 'wall.png' }, { extras: { name: 'WALL' } }],
+      })
       const size = Math.ceil(json.length / 4) * 4
       const glb = Buffer.alloc(20 + size, 32)
       for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
@@ -908,7 +911,12 @@ test.describe('Sage preview API', () => {
         const bytes = await (await request.get(url('read-file', zone))).body()
         const end = 20 + bytes.readUInt32LE(12)
         const doc = JSON.parse(bytes.toString('utf8', 20, end))
-        if (doc.images[0].bufferView === undefined) return null
+        if (doc.images[0].bufferView === undefined) {
+          expect(doc.images.every((image: any) => image.bufferView === undefined)).toBe(true)
+          return null
+        }
+        expect(doc.bufferViews).toHaveLength(1)
+        expect(doc.images.every((image: any) => image.bufferView === 0 && image.mimeType === 'image/png')).toBe(true)
         const view = doc.bufferViews[doc.images[0].bufferView]
         const start = end + 8 + view.byteOffset
         return bytes.toString('utf8', start, start + view.byteLength)

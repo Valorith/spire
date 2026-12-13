@@ -231,6 +231,9 @@ const hydratePreviewGlbImages = async (root, data, cache) => {
   gltf.buffers = gltf.buffers?.length ? gltf.buffers : [{ byteLength: 0 }];
   gltf.bufferViews = gltf.bufferViews ?? [];
   const binParts = [binChunk.data];
+  // Older zone caches can reference one image thousands of times across
+  // prop materials. Store its bytes once per response, even on a cache miss.
+  const imageViews = new Map();
   let binLength = binChunk.data.length;
   let hydrated = false;
 
@@ -240,10 +243,17 @@ const hydratePreviewGlbImages = async (root, data, cache) => {
     }
 
     const textureName = image.name ?? image.extras?.name;
+    const key = textureBaseName(textureName).toLowerCase().replace(/\.\w+$/, '');
+    if (imageViews.has(key)) {
+      const view = imageViews.get(key);
+      if (view) Object.assign(image, view);
+      continue;
+    }
     const texture = usePreviewPlaceholderTextures
       ? { data: fallbackPngBuffer, fileName: `${textureName ?? 'texture'}.png` }
       : await readPreviewTexture(root, textureName, cache);
     if (!texture) {
+      imageViews.set(key, null);
       continue;
     }
 
@@ -258,8 +268,9 @@ const hydratePreviewGlbImages = async (root, data, cache) => {
     binParts.push(texture.data);
     binLength += texture.data.length;
 
-    image.bufferView = gltf.bufferViews.length;
-    image.mimeType = mimeType;
+    const view = { bufferView: gltf.bufferViews.length, mimeType };
+    imageViews.set(key, view);
+    Object.assign(image, view);
     delete image.uri;
     gltf.bufferViews.push({
       buffer    : 0,

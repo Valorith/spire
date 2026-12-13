@@ -615,6 +615,7 @@ const normalizeMissingGlbImageUris = async (url, fileBuffer) => {
 
   // Leave the mesh references intact. ZoneController needs the loaded
   // material metadata to separate effects and collision geometry from terrain.
+  const zoneTextures = new Map();
   for (const image of images) {
     if (image.uri || image.bufferView !== undefined) {
       continue;
@@ -627,18 +628,15 @@ const normalizeMissingGlbImageUris = async (url, fileBuffer) => {
       continue;
     }
 
-    const resolvedTexture = await getTextureFileData(textureName, {
-      allowCharacterFallbacks: false,
-    });
-    if (!resolvedTexture?.fileName) {
-      image.uri = fallbackPngDataUri;
-      image.mimeType = 'image/png';
-      normalized = true;
-      continue;
+    if (!zoneTextures.has(textureName)) {
+      const resolved = await getTextureFileData(textureName, { allowCharacterFallbacks: false });
+      // Keep only the filename. Large EQG zones can reuse a texture on
+      // thousands of parts, and the loader owns the image data itself.
+      zoneTextures.set(textureName, resolved?.fileName);
     }
-
-    image.uri = resolvedTexture.fileName;
-    image.mimeType = getTextureMimeType(resolvedTexture.fileName);
+    const fileName = zoneTextures.get(textureName);
+    image.uri = fileName || fallbackPngDataUri;
+    image.mimeType = fileName ? getTextureMimeType(fileName) : 'image/png';
     normalized = true;
   }
 
