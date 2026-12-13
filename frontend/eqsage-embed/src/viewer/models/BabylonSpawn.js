@@ -1858,6 +1858,7 @@ export class BabylonSpawn {
     const safetyCacheKey = [
       this.loadedModelVariation ?? this.modelName,
       this.secondaryHeadAsset ?? 'integrated',
+      this.appearanceBoundsKey,
       animationGroup.name ?? 'unnamed',
     ].join(':').toLowerCase();
     const cachedResult = this.animationSafetyCache.get(safetyCacheKey);
@@ -2562,6 +2563,9 @@ export class BabylonSpawn {
   }
 
   selectAppearanceParts(root) {
+    // Two actors with the same body and head can have different peaks in
+    // their idle clip. Share measurements only across identical geometry.
+    this.appearanceBoundsKey = '';
     for (const mesh of root.getChildMeshes(false)) {
       const metadata = mesh.material?.metadata;
       const part = (metadata?.gltf?.extras ?? metadata?.extras)?.spireAppearance;
@@ -2573,6 +2577,7 @@ export class BabylonSpawn {
         mesh.dispose(false, false);
         continue;
       }
+      this.appearanceBoundsKey += `/${part.field}=${part.style}`;
       const field = part.field === 'luclin_hairstyle' ? 'luclin_haircolor' : 'luclin_beardcolor';
       const defaultTint = /^(?:dam|daf)$/.test(this.modelName) ? 12 : 0;
       const tint = hairTints[this.spawnEntry[field]] ?? hairTints[defaultTint];

@@ -3787,6 +3787,38 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('fits Iceclad gnome labels to the selected hair and reuses the same style across tints', async ({ page }) => {
+    test.skip(!fs.existsSync(path.join(clientFixture, 'lgequip.s3d')), 'requires Luclin hair')
+    const errors = await openBefallen(page)
+    const result = await page.evaluate(async () => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      const source = (Object.values(actors.spawns)[0] as any).spawnEntry
+      const camera = scene.activeCamera
+      camera.position.y += 1000
+      camera.setTarget(camera.position.add(new camera.position.constructor(0, 1, 1)))
+      await actors.addSpawns([0, 2, 2].map((style, index) => {
+        const id = 23451 + index
+        const npc = {
+          id, name: 'an_iceclad_gnome', race: 12, gender: 0, size: 3, level: 26,
+          texture: 2, luclin_hairstyle: style, luclin_haircolor: index, luclin_beard: 255,
+        }
+        return {
+          id, x: source.x + 5 * index, y: source.y, z: source.z, heading: source.heading, zone: 'befallen',
+          spawnentries: [{ chance: 100, npc_id: id, npc_type: npc }],
+        }
+      }))
+      scene.render()
+      return Object.values(actors.spawns).map((actor: any) => {
+        const bounds = actor.getActiveAnimationBounds()
+        return { top: bounds.topY, cached: !!bounds.cached, clear: actor.inspectNameplate().placement.pass }
+      })
+    })
+    expect(result.map(s => s.clear)).toEqual([true, true, true])
+    expect(result[1].top).toBeGreaterThan(result[0].top)
+    expect(result[2]).toEqual({ ...result[1], cached: true })
+    expect(errors).toEqual([])
+  })
+
   test('measures a new rat against the paused idle pose outside the camera view', async ({ page }) => {
     const errors = await openBefallen(page)
     const status = await page.evaluate(async () => {
