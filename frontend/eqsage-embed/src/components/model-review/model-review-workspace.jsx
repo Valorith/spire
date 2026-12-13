@@ -512,14 +512,15 @@ export const ModelReviewWorkspace = () => {
     return true;
   }, [inventory, selectModel]);
 
+  const selectedIndex = filteredInventory.findIndex((entry) => entry.model === selectedModel);
+  const canNavigate = filteredInventory.length > (selectedIndex < 0 ? 0 : 1);
   const chooseRelativeModel = useCallback((offset) => {
-    if (!filteredInventory.length) return;
-    const index = filteredInventory.findIndex((entry) => entry.model === selectedModel);
-    const nextIndex = index < 0
+    if (!canNavigate) return;
+    const nextIndex = selectedIndex < 0
       ? (offset > 0 ? 0 : filteredInventory.length - 1)
-      : (index + offset + filteredInventory.length) % filteredInventory.length;
+      : (selectedIndex + offset + filteredInventory.length) % filteredInventory.length;
     selectModel(filteredInventory[nextIndex].model);
-  }, [filteredInventory, selectModel, selectedModel]);
+  }, [canNavigate, filteredInventory, selectModel, selectedIndex]);
 
   const closeWorkspace = useCallback(() => {
     const url = new URL(window.location.href);
@@ -610,8 +611,7 @@ export const ModelReviewWorkspace = () => {
         scene.skipFrustumClipping = true;
         scene.environmentTexture?.dispose?.();
         scene.environmentTexture = null;
-        // Individual EQG materials can still supply their own reflection.
-        scene.environmentIntensity = 1;
+        scene.environmentIntensity = 0;
         // Keep the outlines of black cloth and translucent effects visible.
         scene.clearColor = new Color4(0.135, 0.165, 0.195, 1);
         const fillLight = new HemisphericLight(
@@ -739,6 +739,10 @@ export const ModelReviewWorkspace = () => {
       }
 
       createdPreview.disposeNameplate?.();
+      // Only light reflections supplied by the active actor. Previous
+      // selections can still have material templates in the scene cache.
+      scene.environmentIntensity = createdPreview.getMaterialBindings(createdPreview.rootNode)
+        .some(({ material }) => material.reflectionTexture) ? 1 : 0;
       previewRef.current = { preview: createdPreview, root: createdRoot };
       if (createdPreview.nativePoseOnly) {
         createdPreview.applyNeutralSkeletonPose?.();
@@ -1041,7 +1045,6 @@ export const ModelReviewWorkspace = () => {
   const selectedAnimation = animations.find((group) => group.name === animationName);
   const animationFrom = Number(selectedAnimation?.from ?? 0);
   const animationTo = Math.max(animationFrom, Number(selectedAnimation?.to ?? animationFrom));
-  const selectedIndex = filteredInventory.findIndex((entry) => entry.model === selectedModel);
   const animationEvidencePass = diagnostics?.animationPass === true &&
     animationSafety?.pass !== false;
   const automatedResponseLabel = REVIEW_RESPONSE_OPTIONS.find(
@@ -1085,7 +1088,7 @@ export const ModelReviewWorkspace = () => {
           ))}
         </div>
         <div className="model-review-count">
-          <span>{filteredInventory.length} models</span>
+          <span>{filteredInventory.length} {filteredInventory.length === 1 ? 'model' : 'models'}</span>
           <span>{Object.keys(reviews).length} reviewed</span>
         </div>
         <div className="model-review-list" ref={listRef}>
@@ -1102,7 +1105,7 @@ export const ModelReviewWorkspace = () => {
                 key={entry.model}
                 data-review-model={entry.model}
                 className={entry.model === selectedModel ? 'is-selected' : ''}
-                onClick={() => selectModel(entry.model)}
+                onClick={() => entry.model === selectedModel ? setOpenPanel(null) : selectModel(entry.model)}
                 aria-current={entry.model === selectedModel ? 'true' : undefined}
               >
                 <span className={`model-review-dot is-${state}`} aria-hidden="true" />
@@ -1123,7 +1126,7 @@ export const ModelReviewWorkspace = () => {
           onClick={() => setOpenPanel(openPanel === 'models' ? null : 'models')}
         >Models</button>
         <div className="model-review-navigation">
-          <button disabled={!filteredInventory.length} onClick={() => chooseRelativeModel(-1)} aria-label="Previous model">‹</button>
+          <button disabled={!canNavigate} onClick={() => chooseRelativeModel(-1)} aria-label="Previous model">‹</button>
           <div>
             <strong>{selectedEntry?.model?.toUpperCase()}</strong>
             <span>
@@ -1131,7 +1134,7 @@ export const ModelReviewWorkspace = () => {
               {selectedIndex >= 0 && ` · ${selectedIndex + 1} / ${filteredInventory.length}`}
             </span>
           </div>
-          <button disabled={!filteredInventory.length} onClick={() => chooseRelativeModel(1)} aria-label="Next model">›</button>
+          <button disabled={!canNavigate} onClick={() => chooseRelativeModel(1)} aria-label="Next model">›</button>
         </div>
         <button
           className="model-review-panel-toggle"
@@ -1144,21 +1147,23 @@ export const ModelReviewWorkspace = () => {
               key={option.id}
               className={view === option.id ? 'is-active' : ''}
               aria-pressed={view === option.id}
+              aria-keyshortcuts={option.shortcut}
               onClick={() => setView(option.id)}
               title={`${option.label} view (${option.shortcut})`}
             >
               {option.label}
-              <kbd>{option.shortcut}</kbd>
+              <kbd aria-hidden="true">{option.shortcut}</kbd>
             </button>
           ))}
           <button
             className={faceFocus ? 'is-active' : ''}
             onClick={() => setFaceFocus((current) => !current)}
             aria-pressed={faceFocus}
+            aria-keyshortcuts="C"
             title="Toggle face focus (C)"
           >
             Face focus
-            <kbd>C</kbd>
+            <kbd aria-hidden="true">C</kbd>
           </button>
         </div>
         <div className={selectionReady && !modelError && !runtimeError ? 'sr-only' : 'model-review-stage'} aria-live="polite">

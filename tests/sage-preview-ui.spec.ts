@@ -1201,7 +1201,7 @@ test.describe('Sage preview UI', () => {
       const toolbar = page.locator('.model-review-toolbar')
       await expect.poll(() => toolbar.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       for (const view of ['Side', 'Rear', 'Front']) {
-        const control = page.getByRole('button', { name: new RegExp('^' + view) })
+        const control = page.getByRole('button', { name: view, exact: true })
         await control.click({ timeout: 4000 })
         await expect(control).toHaveAttribute('aria-pressed', 'true')
       }
@@ -1325,6 +1325,13 @@ test.describe('Sage preview UI', () => {
         }
       })
       expect(rendered).toEqual({ additive: true, vertices: (244 + 857) * 3 })
+      await page.getByRole('textbox', { name: 'Search models' }).fill('i29')
+      await expect(page.locator('.model-review-count span').first()).toHaveText('1 model')
+      await expect(page.getByRole('button', { name: 'Previous model' })).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Next model' })).toBeDisabled()
+      await page.getByRole('button', { name: 'I29 Relic Case' }).click()
+      await page.keyboard.press('ArrowRight')
+      await expect(helm).toHaveValue('6')
     })
   })
 
@@ -1519,7 +1526,7 @@ test.describe('Sage preview UI', () => {
           const r = (window as any).__spireSageModelReview
           return r?.ready && r.model === s.model && r.selection.texture === s.texture && r.diagnostics?.pass
         }, selection)
-        if (model === 'gnl') expect((await material('GNL_m00')).reflection).toBe(false)
+        if (model === 'gnl') expect(await material('GNL_m00')).toMatchObject({ reflection: false, sceneIntensity: 0 })
         else expect(await material('crystal')).toMatchObject({ reflection: true, intensity: 2, highlights: true })
       }
     })
