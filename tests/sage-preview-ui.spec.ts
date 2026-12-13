@@ -497,14 +497,21 @@ function inspectZoneGlb(bytes: Buffer) {
   return { triangles, instances: instances.length, meshes: json.meshes.length }
 }
 
-async function openBefallen(page: Page) {
+async function openBefallen(page: Page, { fromHome = false } = {}) {
   test.setTimeout(150000)
   const eqRoot = clientFixture
   test.skip(!fs.existsSync(path.join(eqRoot, 'eqsage', 'zones', 'befallen.glb')),
     'requires local Sage generated zone assets')
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.stack || error.message))
-  await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}`)
+  if (fromHome) {
+    // Follow the Vue router link. A direct load exercises beforeunload instead.
+    await page.goto(previewBaseUrl + '/')
+    await page.evaluate(root => localStorage.setItem('eqdir', root), eqRoot)
+    await page.getByRole('link', { name: /\bSage$/ }).click()
+  } else {
+    await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}`)
+  }
   await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
   await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
   await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
@@ -628,6 +635,63 @@ test.describe('Sage preview UI', () => {
     await expect(closeButton).toBeFocused()
     await closeButton.click()
     await expect(selection).resolves.toBe('')
+  })
+
+  test('a slow first visit cannot replace the directory chosen on the next visit', async ({ page }) => {
+    const first = 'C:/FirstClient'
+    const second = 'C:/NextClient'
+    await page.goto(previewBaseUrl + '/')
+    const home = page.getByRole('link', { name: /\bSage$/ })
+    const validated: string[] = []
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const validate = '**/api/v1/app/sage-fs/validate'
+    await page.route(validate, async route => {
+      const { root } = route.request().postDataJSON()
+      validated.push(root)
+      if (root === first) await wait
+      await route.fulfill({ json: { root } })
+    })
+    const open = async (root: string) => {
+      await page.evaluate(value => localStorage.setItem('eqdir', value), root)
+      await home.click()
+    }
+    const response = page.waitForResponse(r => r.url().endsWith('/sage-fs/validate') &&
+      r.request().postDataJSON().root === first)
+    try {
+      await open(first)
+      await expect.poll(() => validated).toEqual([first])
+      await page.goBack()
+      await expect(home).toBeVisible()
+      await open(second)
+      await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
+    } finally {
+      release()
+    }
+    await (await response).finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    expect(validated).toEqual([first, second])
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(second)
+    expect(await page.evaluate(() => (window as any).electronAPI.getPath({}))).toBe(second)
+  })
+
+  test('a rejected client path never opens another installation from storage', async ({ page }) => {
+    const rejected = 'C:/MissingClient'
+    const saved = 'C:/SavedClient'
+    const validated: string[] = []
+    await page.addInitScript(root => localStorage.setItem('eqdir', root), saved)
+    await page.route('**/api/v1/app/sage-fs/validate', route => {
+      const { root } = route.request().postDataJSON()
+      validated.push(root)
+      return root === rejected
+        ? route.fulfill({ status: 400, json: { error: 'Directory unavailable' } })
+        : route.fulfill({ json: { root } })
+    })
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(rejected))
+    await expect(page.getByRole('dialog').first()).toBeVisible()
+    expect(validated).toEqual([rejected])
+    await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(saved)
   })
 
   test('validates the native directory selection and preserves it on cancel', async ({ page }) => {
@@ -6737,6 +6801,137 @@ test.describe('Sage preview UI', () => {
     await expect(add).toBeEnabled()
     expect(requests).toEqual(['add'])
     expect((await read()).pathgrid).toBe(linked)
+    expect(errors).toEqual([])
+  })
+
+  test('restores Spire scrolling, fonts and responsive zoom on browser Back and Forward', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(previewBaseUrl + '/')
+    const home = page.getByRole('link', { name: /\bSage$/ })
+    const layout = () => page.evaluate(() => {
+      const body = getComputedStyle(document.body)
+      return [body.fontFamily, body.zoom, body.overflowY, getComputedStyle(document.documentElement).overflowY]
+    })
+    await expect(home).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(850)
+    const original = await layout()
+    await page.evaluate(root => localStorage.setItem('eqdir', root), clientFixture)
+    await home.click()
+    for (let visit = 0; visit < 2; ++visit) {
+      if (visit) await page.goForward()
+      await expect(page.locator('.sage-root')).toBeVisible()
+      await expect(page.locator('#eqsage-embed-style')).toHaveCount(1)
+      await expect(page.getByRole('dialog').first()).toBeVisible({ timeout: 30000 })
+      await page.goBack()
+      await expect(home).toBeVisible()
+      await expect.poll(layout).toEqual(original)
+      await expect(page.locator('#eqsage-embed-style')).toHaveCount(0)
+      await page.mouse.move(660, 420)
+      await page.mouse.wheel(0, 420)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+      await page.evaluate(() => window.scrollTo(0, 0))
+    }
+  })
+
+  test('browser Back preserves a zone draft until discarded and clears the guard on exit', async ({ page }) => {
+    const errors = await openBefallen(page, { fromHome: true })
+    const home = page.getByRole('link', { name: /\bSage$/ })
+    await page.getByRole('button', { name: 'Zone', exact: true }).click()
+    const name = page.getByRole('textbox', { name: 'Long Name', exact: true })
+    await name.fill('Befallen Review')
+    const keep = page.getByRole('button', { name: 'Keep editing' })
+    for (const dismiss of [
+      () => keep.click(),
+      () => page.keyboard.press('Escape'),
+      () => page.mouse.click(12, 12), // Outside the confirmation dialog
+    ]) {
+      await page.goBack()
+      await expect(keep).toBeVisible()
+      await dismiss()
+      await expect(keep).toHaveCount(0)
+      await expect(page).toHaveURL(previewBaseUrl + '/sage')
+      await expect(name).toHaveValue('Befallen Review')
+    }
+    await page.goBack()
+    await page.getByRole('button', { name: 'Discard', exact: true }).click()
+    await expect(home).toBeVisible()
+    await expect(page.locator('.sage-root')).toHaveCount(0)
+    await page.goForward()
+    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible({ timeout: 30000 })
+    await page.goBack()
+    await expect(home).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('browser Back checks unsaved spawn properties and group entries', async ({ page }) => {
+    const errors = await openBefallen(page, { fromHome: true })
+    const [row] = await (await page.request.get(previewBaseUrl + '/api/v1/spawn_2s?where=zone__befallen')).json()
+    await selectSpawnFromScene(page, row.id)
+    const keep = async (field: Locator) => {
+      await field.fill('37')
+      await page.goBack()
+      await page.getByRole('button', { name: 'Keep editing' }).click()
+      await expect(page).toHaveURL(previewBaseUrl + '/sage')
+      await expect(field).toHaveValue('37')
+    }
+    await page.getByRole('button', { name: 'Rules', exact: true }).click()
+    await keep(page.getByLabel('Condition ID', { exact: true }))
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
+    await keep(page.getByRole('spinbutton', { name: / chance$/ }))
+    await page.goBack()
+    await page.getByRole('button', { name: 'Discard', exact: true }).click()
+    await expect(page.getByRole('link', { name: /\bSage$/ })).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('browser Back commits a focused door field before unloading the scene', async ({ page }) => {
+    const errors = await openBefallen(page, { fromHome: true })
+    const base = previewBaseUrl + '/api/v1/'
+    const [door] = await (await page.request.get(base + 'doors?where=zone__befallen')).json()
+    const read = async () => (await page.request.get(base + 'door/' + door.id)).json()
+    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await page.getByRole('combobox', { name: /Placed Doors/ }).click()
+    await page.getByRole('option', { name: /DOOR1/ }).click()
+    const x = page.getByRole('spinbutton', { name: 'Door X', exact: true })
+    await x.fill(String(door.pos_x + 3))
+    await expect(x).toBeFocused()
+    expect((await read()).pos_x).toBe(door.pos_x)
+    await page.goBack()
+    await expect(page.getByRole('link', { name: /\bSage$/ })).toBeVisible()
+    expect((await read()).pos_x).toBe(door.pos_x + 3)
+    expect(errors).toEqual([])
+  })
+
+  test('browser Back waits for a pending spawn save and stays on a failed write', async ({ page }) => {
+    const errors = await openBefallen(page, { fromHome: true })
+    const base = previewBaseUrl + '/api/v1'
+    const [row] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
+    await selectSpawnFromScene(page, row.id)
+    const x = page.getByRole('spinbutton', { name: 'Spawn X', exact: true })
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let writes = 0
+    await page.route('**/api/v1/sage-edit/spawn_2/' + row.id, async route => {
+      if (route.request().method() !== 'PATCH' || writes++) return route.continue()
+      await pending
+      await route.fulfill({ status: 503, json: { error: 'save failed' } })
+    })
+    try {
+      await x.fill(String(row.x + 4))
+      await expect.poll(() => writes).toBe(1)
+      await page.goBack()
+      await expect(x).toHaveValue(String(row.x + 4))
+    } finally {
+      release()
+    }
+    await expect(page).toHaveURL(previewBaseUrl + '/sage')
+    await expect(x).toHaveValue(String(row.x))
+    await x.fill(String(row.x + 7))
+    await page.goBack()
+    await expect(page.getByRole('link', { name: /\bSage$/ })).toBeVisible()
+    expect((await (await page.request.get(base + '/spawn_2/' + row.id)).json()).x).toBe(row.x + 7)
+    expect(writes).toBe(2)
     expect(errors).toEqual([])
   })
 

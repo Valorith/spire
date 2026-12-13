@@ -26,7 +26,7 @@ import { Zones } from "../../app/zones";
 import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
-import { loadEqSageEmbed } from "./eqsage-loader";
+import { loadEqSageEmbed, removeEqSageStyle } from "./eqsage-loader";
 
 export default {
   data() {
@@ -35,6 +35,7 @@ export default {
       mountAttempt: 0,
       tornDown: false,
       unmount: null,
+      canLeaveEditor: null,
       startupStage: "Loading EQ Sage shell...",
       startupDetail: "",
       startupUiVisible: false,
@@ -48,21 +49,40 @@ export default {
     },
   },
 
+  async beforeRouteLeave(to, from, next) {
+    // A history change inside Spire does not fire the browser's beforeunload.
+    let allowed = true
+    try {
+      if (this.canLeaveEditor) {
+        allowed = await this.canLeaveEditor()
+      }
+    } catch (error) {
+      console.error("Failed to finish Sage edits", error)
+      allowed = false
+    }
+    next(allowed ? undefined : false)
+  },
+
   beforeDestroy() {
     this.tornDown = true
     this.mountAttempt += 1
-    window.removeEventListener('resize', this.forceFullViewportHost)
-    this.restoreFullViewportHost()
     if (this.startupTimeout) {
       window.clearTimeout(this.startupTimeout)
       this.startupTimeout = null
     }
     this.teardownSage()
+    removeEqSageStyle()
   },
 
   methods: {
     getSpireBridge() {
       return {
+        registerRouteLeaveGuard: (guard) => {
+          this.canLeaveEditor = guard
+          return () => {
+            if (this.canLeaveEditor === guard) this.canLeaveEditor = null
+          }
+        },
         SpireApi,
         SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
@@ -82,7 +102,7 @@ export default {
     },
 
     handleSageStage(state) {
-      if (!state) {
+      if (this.tornDown || !state) {
         return
       }
 
@@ -112,61 +132,11 @@ export default {
         }
       }
     },
-
-    forceFullViewportHost() {
-      document.documentElement.classList.add('sage-fullscreen-route')
-      document.body.classList.add('sage-fullscreen-route')
-
-      for (const element of [
-        document.documentElement,
-        document.body,
-        document.getElementById('app'),
-        document.getElementById('app')?.firstElementChild,
-      ]) {
-        if (!element) {
-          continue
-        }
-        element.style.setProperty('zoom', '1', 'important')
-        element.style.setProperty('transform', 'none', 'important')
-        element.style.setProperty('transform-origin', '0 0', 'important')
-        element.style.setProperty('width', '100vw', 'important')
-        element.style.setProperty('height', '100vh', 'important')
-        element.style.setProperty('max-width', 'none', 'important')
-        element.style.setProperty('max-height', 'none', 'important')
-        element.style.setProperty('overflow', 'hidden', 'important')
-      }
-    },
-
-    restoreFullViewportHost() {
-      document.documentElement.classList.remove('sage-fullscreen-route')
-      document.body.classList.remove('sage-fullscreen-route')
-
-      for (const element of [
-        document.documentElement,
-        document.body,
-        document.getElementById('app'),
-        document.getElementById('app')?.firstElementChild,
-      ]) {
-        if (!element) {
-          continue
-        }
-        element.style.removeProperty('zoom')
-        element.style.removeProperty('transform')
-        element.style.removeProperty('transform-origin')
-        element.style.removeProperty('width')
-        element.style.removeProperty('height')
-        element.style.removeProperty('max-width')
-        element.style.removeProperty('max-height')
-        element.style.removeProperty('overflow')
-      }
-    },
   },
 
   async mounted() {
     const mountAttempt = ++this.mountAttempt
-    this.forceFullViewportHost()
-    window.addEventListener('resize', this.forceFullViewportHost)
-    window.requestAnimationFrame(() => this.forceFullViewportHost())
+    const isCurrent = () => !this.tornDown && mountAttempt === this.mountAttempt
     Navbar.collapse()
     this.startupStage = "Loading EQ Sage shell..."
     this.startupDetail = "Fetching embed bundle and startup state."
@@ -181,10 +151,11 @@ export default {
     try {
       this.startupStage = "Loading Sage loader..."
       this.startupDetail = "Resolving the embedded zone editor module."
-      const { mountSpireZoneEditor, unmountSpireZoneEditor } = await loadEqSageEmbed()
-      if (this.tornDown || mountAttempt !== this.mountAttempt) {
+      const embed = await loadEqSageEmbed(isCurrent)
+      if (!isCurrent() || !embed) {
         return
       }
+      const { mountSpireZoneEditor, unmountSpireZoneEditor } = embed
 
       const container = this.$refs["sage-root"]
       if (!(container instanceof HTMLElement)) {
@@ -193,20 +164,16 @@ export default {
 
       this.startupStage = "Mounting EQ Sage..."
       this.startupDetail = "Creating the embedded zone editor shell."
+      this.unmount = () => unmountSpireZoneEditor(container)
       await mountSpireZoneEditor(container, {
         spireBridge: this.getSpireBridge(),
         onStageChange: this.handleSageStage,
       })
-      if (this.tornDown || mountAttempt !== this.mountAttempt) {
-        unmountSpireZoneEditor(container)
-        return
-      }
-
-      this.unmount = () => {
+      if (!isCurrent()) {
         unmountSpireZoneEditor(container)
       }
     } catch (error) {
-      if (this.tornDown || mountAttempt !== this.mountAttempt) {
+      if (!isCurrent()) {
         return
       }
       console.error("Failed to mount EQ Sage embed", error)

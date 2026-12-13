@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Box, IconButton, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import TuneIcon from '@mui/icons-material/Tune';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { CommonDialog } from '../../dialogs/common';
+import { useDiscardGuard } from '../../provider';
 import { EntitySearch } from '../../entity-search';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
@@ -49,16 +50,7 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn }) => {
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(null);
   const dirty = draft !== entries;
-  useEffect(() => {
-    if (!dirty) {
-      return;
-    }
-    const prevent = (event) => {
-      event.preventDefault(); event.returnValue = true;
-    };
-    window.addEventListener('beforeunload', prevent);
-    return () => window.removeEventListener('beforeunload', prevent);
-  }, [dirty]);
+  useDiscardGuard('spawn entry', dirty, saving);
   const total = draft.reduce((sum, row) => sum + Number(row.chance), 0);
   const groupId = spawn.spawngroup_id;
   const valid = validChances(draft);

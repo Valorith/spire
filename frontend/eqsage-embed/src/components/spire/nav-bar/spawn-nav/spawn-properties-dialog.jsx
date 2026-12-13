@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Box, Button, LinearProgress, MenuItem, TextField } from '@mui/material';
 import { CommonDialog } from '../../dialogs/common';
+import { useDiscardGuard } from '../../provider';
 import { useMainContext } from '../../../main/context';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useAlertContext } from '../../../../context/alerts';
@@ -44,16 +45,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
     };
   }, [api, id, title, retry, spawn.id, flushSpawn]);
 
-  useEffect(() => {
-    if (!dirty) {
-      return;
-    }
-    const prevent = (event) => {
-      event.preventDefault(); event.returnValue = true;
-    };
-    window.addEventListener('beforeunload', prevent);
-    return () => window.removeEventListener('beforeunload', prevent);
-  }, [dirty]);
+  useDiscardGuard(kind === 'npc' ? 'NPC' : kind === 'group' ? 'spawn group' : 'spawn', dirty, saving);
 
   const publish = async (saved) => {
     const actors = gameController.SpawnController;

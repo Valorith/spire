@@ -30,8 +30,14 @@ const logPermissionStep = (message, extra) => {
   console.log(`[SagePermissions] ${message}`);
 };
 
-const getStoredDirectory = async (name) =>
-  hasElectronFileBridge() ? localStorage.getItem(name) : keyval.get(name);
+const getStoredDirectory = async (name) => {
+  if (!hasElectronFileBridge()) return keyval.get(name);
+  // A saved preference can differ from the path validated for this session.
+  if (name === 'eqdir' && window.electronAPI.getActiveEqDirectory) {
+    return window.electronAPI.getActiveEqDirectory();
+  }
+  return localStorage.getItem(name);
+};
 
 const setStoredDirectory = async (name, value) => {
   if (hasElectronFileBridge()) {

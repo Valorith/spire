@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useLayoutEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -75,7 +75,7 @@ export const SpireOverlay = ({ inZone }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
-  const { selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen } = useMainContext();
+  const { Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
   const [placement, setPlacement] = useState(null);
   useLayoutEffect(() => {
@@ -149,15 +149,23 @@ export const SpireOverlay = ({ inZone }) => {
     return () => setPanel(false);
   }, [inZone, panelOpen]);
 
-  const leaveEditor = async () => {
+  const leaveEditor = useCallback(async () => {
+    // Browser Back skips the focus change caused by clicking the toolbar.
+    // Commit fields that save on blur before waiting for outstanding writes.
+    const field = document.activeElement;
+    if (field?.matches('input, textarea')) field.blur();
     const zone = window.gameController?.ZoneController;
     zone?.activeRaycastCleanup?.(null);
     zone?.activeMeshEditCleanup?.(false);
-    if (!await closeDialogs()) {
+    if (!await flushEdits()) {
       return false;
     }
-    return flushEdits();
-  };
+    return closeDialogs();
+  }, [closeDialogs, flushEdits]);
+  useLayoutEffect(() => {
+    if (inZone) return Spire?.registerRouteLeaveGuard?.(leaveEditor);
+  }, [Spire, inZone, leaveEditor]);
+
   const goHome = async () => {
     if (!await leaveEditor()) {
       return;
