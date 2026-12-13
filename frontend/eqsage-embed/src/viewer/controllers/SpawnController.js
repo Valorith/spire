@@ -416,6 +416,7 @@ class SpawnController extends GameControllerChild {
     const radius = this.getSpawnSelectionRadius(babylonSpawn);
     const groundY = root ? this.getSpawnGroundY(babylonSpawn) : center.y;
     const path = this.getTargetRingPath(center, radius, groundY + 0.08);
+    const ringMaterial = this.getTargetRingMaterial();
     const ring = MeshBuilder.CreateTube(
       'spawn-target-ring',
       {
@@ -426,7 +427,7 @@ class SpawnController extends GameControllerChild {
       this.currentScene
     );
     ring.id = 'spawn-target-ring';
-    ring.material = this.getTargetRingMaterial();
+    ring.material = ringMaterial;
     ring.isPickable = false;
     ring.forceRenderingWhenOccluded = true;
     if (AbstractMesh?.OCCLUSION_TYPE_OPTIMISTIC !== undefined) {
@@ -760,9 +761,9 @@ class SpawnController extends GameControllerChild {
       'tubeMaterial',
       this.currentScene
     );
+    tube.material = tubeMaterial;
     tubeMaterial.disableLighting = true;
     tubeMaterial.emissiveColor = new Color3(0.06, 0.55, 0.92);
-    tube.material = tubeMaterial;
     this.ZoneController.glowLayer.addIncludedOnlyMesh(tube);
     tube.metadata = {
       emissiveColor: new Color3(0, 0.5, 1),

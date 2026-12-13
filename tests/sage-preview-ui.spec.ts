@@ -8,6 +8,8 @@ const { createPreviewServer } = require('../scripts/serve-sage-preview.js')
 let preview: ReturnType<typeof createPreviewServer>
 let previewBaseUrl = ''
 const clientFixture = process.env.SPIRE_SAGE_EQ_DIR || 'C:/EQEmuCW-Live'
+const webgpuChannel = process.env.SPIRE_SAGE_WEBGPU_CHANNEL
+if (webgpuChannel) test.use({ channel: webgpuChannel })
 
 async function withArchiveFixture(page: Page, archives: string[], run: (root: string) => Promise<void>) {
   test.skip(!archives.every(name => fs.existsSync(path.join(clientFixture, name))),
@@ -399,6 +401,35 @@ async function placementView(page: Page, doorId?: number) {
       width: canvas.clientWidth, height: max.y - min.y, distance, blocked: hit.hit,
     }
   }, doorId)
+}
+
+// Draw calls alone don't prove that the frame reached the browser. Sample
+// the composited skin and clothing, away from the UI and blue backdrop.
+async function expectWarmPixels(page: Page, clip: { x: number, y: number, width: number, height: number }) {
+  await expect.poll(async () => {
+    const png = await page.screenshot({ clip })
+    return page.evaluate(async encoded => {
+      const img = new Image()
+      img.src = 'data:image/png;base64,' + encoded
+      await img.decode()
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.canvas.width = img.width
+      ctx.canvas.height = img.height
+      ctx.drawImage(img, 0, 0)
+      const pixels = ctx.getImageData(0, 0, img.width, img.height).data
+      let warm = 0
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 68 && pixels[i] > pixels[i + 2] + 15) warm++
+      }
+      return warm
+    }, png.toString('base64'))
+  }, { timeout: 10000 }).toBeGreaterThan(1200)
+}
+
+function trackGpuErrors(page: Page, errors: string[]) {
+  page.on('console', msg => {
+    if (/GPUValidationError|uncaptured error|destroyed texture/i.test(msg.text())) errors.push(msg.text())
+  })
 }
 
 async function visibleTerrain(page: Page) {
@@ -4464,6 +4495,10 @@ test.describe('Sage preview UI', () => {
     test.setTimeout(150000)
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
+    trackGpuErrors(page, errors)
+    if (webgpuChannel) await page.addInitScript(() => {
+      localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu: true }))
+    })
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
     await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
     await page.getByRole('option', { name: / - erudsxing$/ }).click()
@@ -4481,6 +4516,7 @@ test.describe('Sage preview UI', () => {
       }
     })
     const first = await surface()
+    expect(await page.evaluate(() => (window as any).gameController.engine.isWebGPU)).toBe(Boolean(webgpuChannel))
     expect(first.visible).toBeGreaterThan(0)
     expect(first.solid).toBe(false)
     await expect.poll(async () => (await surface()).frame).not.toBe(first.frame)
@@ -4502,6 +4538,18 @@ test.describe('Sage preview UI', () => {
     expect(paused).toMatchObject({ ready: true, visible: first.visible, solid: false })
     await page.waitForTimeout(350)
     expect(await surface()).toEqual(paused)
+    // Translucent water should blend with the seabed, never the page behind the canvas.
+    const canvas = page.locator('#renderCanvas')
+    const { width, height } = page.viewportSize()!
+    const clip = { x: Math.floor(width * 0.4), y: Math.floor(height * 0.55), width: 40, height: 40 }
+    const sample = async (background: string) => {
+      await canvas.evaluate((el, color) => { el.style.backgroundColor = color }, background)
+      return page.screenshot({ clip })
+    }
+    const red = await sample('red')
+    const blue = await sample('blue')
+    await canvas.evaluate(el => { el.style.removeProperty('background-color') })
+    expect(red.equals(blue)).toBe(true)
     const layers = () => page.evaluate(() => {
       const zone = (window as any).gameController.ZoneController
       const boundaries = Array.from<any>(zone.boundaryMeshes)
@@ -4690,6 +4738,62 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('keeps the focused spawn visible through resizing and renderer switches', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const errors = await openBefallen(page)
+    trackGpuErrors(page, errors)
+    for (const webgpu of webgpuChannel ? [true, false] : [false]) {
+      if (webgpuChannel) {
+        await page.getByRole('button', { name: 'Settings', exact: true }).click()
+        await page.getByRole('checkbox', { name: 'WebGPU' }).setChecked(webgpu)
+        await page.getByRole('button', { name: 'Apply and Reload' }).click()
+        await page.waitForFunction(expected => (window as any).gameController?.engine?.isWebGPU === expected, webgpu)
+        await waitForRealZoneReadiness(page)
+        expect(await page.evaluate(() => JSON.parse(localStorage.getItem('eqsage-embed-options')!).webgpu)).toBe(webgpu)
+      }
+      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await page.getByRole('row').filter({ hasText: 'Dwarf' }).getByRole('button', { name: 'Edit' }).click()
+      await page.getByRole('button', { name: 'Focus spawn' }).click()
+      await page.evaluate(() => {
+        const w = window as any
+        w.processedResize = false
+        w.gameController.engine.onResizeObservable.addOnce(() => { w.processedResize = true })
+      })
+      await page.setViewportSize({ width: 1024, height: 768 })
+      await expectWarmPixels(page, { x: 275, y: 240, width: 360, height: 380 })
+      expect(await page.evaluate(() => (window as any).processedResize)).toBe(true)
+      await visibleTerrain(page)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await expectWarmPixels(page, { x: 420, y: 280, width: 380, height: 420 })
+      await page.getByRole('button', { name: 'Close spawn editor' }).click()
+      expect(errors).toEqual([])
+    }
+  })
+
+  test('renders colored pixels in model review after focusing and scrubbing a Coldain', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['cdm.eqg'], async root => {
+      const errors: string[] = []
+      page.on('pageerror', error => errors.push(error.message))
+      trackGpuErrors(page, errors)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.addInitScript(webgpu => {
+        localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu }))
+      }, Boolean(webgpuChannel))
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=cdm&sageModelTexture=1`)
+      await page.waitForFunction(() => {
+        const review = (window as any).__spireSageModelReview
+        return review?.ready && review.diagnostics?.pass && review.diagnostics.resolvedModel === 'cdm01'
+      }, null, { timeout: 90000 })
+      expect(await page.evaluate(() => (window as any).gameController.engine.isWebGPU)).toBe(Boolean(webgpuChannel))
+      await page.getByRole('button', { name: 'Face focus' }).click()
+      await page.getByRole('button', { name: 'Pause animation' }).click()
+      await page.getByRole('slider', { name: 'Animation frame' }).press('Home')
+      await expectWarmPixels(page, { x: 530, y: 380, width: 330, height: 330 })
+      expect(errors).toEqual([])
+    })
+  })
+
   test('opens model review in WebGL if WebGPU fails during initialization', async ({ page }) => {
     test.setTimeout(120000)
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'models', 'hum.glb')), 'requires a local human model')
@@ -4698,18 +4802,20 @@ test.describe('Sage preview UI', () => {
     await page.addInitScript(() => {
       localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu: true }))
       Object.defineProperty(navigator, 'gpu', { value: {
-        requestAdapter: async () => ({}), getPreferredCanvasFormat: () => 'bgra8unorm',
+        requestAdapter: async () => ({
+          info: {}, features: new Set(), limits: {},
+          requestDevice: async () => {
+            ;(window as any).deviceRequested = true
+            throw new Error('Device unavailable')
+          },
+        }),
+        getPreferredCanvasFormat: () => 'bgra8unorm',
       } })
-    })
-    let compilerRequested = false
-    await page.route('**/glslang/glslang.js*', route => {
-      compilerRequested = true
-      return route.abort()
     })
     await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}&sageModelReview=1&sageModel=hum`)
     await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 90000 })
     await expect(page.locator('#modelReviewCanvas')).toBeVisible()
-    expect(compilerRequested).toBe(true)
+    expect(await page.evaluate(() => (window as any).deviceRequested)).toBe(true)
     expect(await page.evaluate(() => {
       const gc = (window as any).gameController
       return [gc.engine.isWebGPU, JSON.parse(localStorage.getItem('eqsage-embed-options')!).webgpu,

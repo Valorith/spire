@@ -1,5 +1,6 @@
 import { canUseSceneShortcut } from '../common/shortcuts';
 import BABYLON from '@bjs';
+import { AbstractEngine } from '@babylonjs/core/Engines/abstractEngine';
 import { setGlobals } from 'sage-core';
 import { cameraController } from './CameraController';
 import { spawnController } from './SpawnController';
@@ -280,7 +281,7 @@ const concatUint8Arrays = (arrays, totalLength) => {
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const syncViewportCanvas = (canvas) => {
+const syncViewportCanvas = (canvas, engine) => {
   if (!canvas) {
     return;
   }
@@ -303,9 +304,6 @@ const syncViewportCanvas = (canvas) => {
     }
   }
 
-  const width = Math.max(1, Math.floor(window.innerWidth || 1));
-  const height = Math.max(1, Math.floor(window.innerHeight || 1));
-
   Object.assign(canvas.style, {
     bottom   : '0',
     display  : 'block',
@@ -320,8 +318,16 @@ const syncViewportCanvas = (canvas) => {
     top      : '0',
     width    : '100vw',
   });
-  canvas.width = width;
-  canvas.height = height;
+  if (engine) {
+    // Setting canvas.width first makes Babylon skip its resize, leaving
+    // WebGPU's depth and multisample textures at the previous size.
+    const scale = 1 / (window.devicePixelRatio || 1);
+    if (engine.getHardwareScalingLevel() !== scale) {
+      engine.setHardwareScalingLevel(scale);
+    } else {
+      engine.resize();
+    }
+  }
 
   if (window.__spireSagePreview) {
     const bounds = canvas.getBoundingClientRect();
@@ -988,25 +994,6 @@ export class GameController {
     this.sceneMouseUp = this.sceneMouseUp.bind(this);
     this.renderLoop = this.renderLoop.bind(this);
 
-    const orig = ThinEngine._FileToolsLoadImage;
-    ThinEngine._FileToolsLoadImage = function (
-      buffer,
-      onload,
-      onInternalError,
-      offlineProvider,
-      mimeType,
-      options
-    ) {
-      return orig.call(
-        undefined,
-        buffer,
-        onload,
-        onInternalError,
-        offlineProvider,
-        mimeType,
-        options
-      );
-    };
     const origCreate = ThinEngine.prototype.createTexture;
     ThinEngine.prototype.createTexture = function (
       url,
@@ -1064,8 +1051,8 @@ export class GameController {
       return internalTexture;
     };
 
-    // Override DB factory
-    Engine.OfflineProviderFactory = (
+    // Both WebGL and WebGPU load local assets through the base engine.
+    AbstractEngine.OfflineProviderFactory = (
       urlToScene,
       callbackManifestChecked,
       disableManifestCheck = false
@@ -1104,7 +1091,13 @@ export class GameController {
       const supported = await WebGPUEngine.IsSupportedAsync;
       if (generation !== this.engineGeneration) return;
       if (!supported) throw new Error('No WebGPU adapter available');
-      const engine = new WebGPUEngine(canvas);
+      // Babylon's modular WebGPU entry point omits the implementations
+      // for render targets and dynamic textures such as actor labels.
+      await import('@babylonjs/core/Engines/WebGPU/Extensions/index.js');
+      if (generation !== this.engineGeneration) return;
+      // The scene fills the window. Blend water and glass inside the scene,
+      // then present an opaque canvas so the menu artwork can't show through.
+      const engine = new WebGPUEngine(canvas, { premultipliedAlpha: false });
       const amd = window.define?.amd;
       try {
         if (window.define) {
@@ -1118,7 +1111,7 @@ export class GameController {
         try {
           engine.dispose();
         } catch {
-          Engine.prototype.dispose.call(engine);
+          AbstractEngine.prototype.dispose.call(engine);
         }
         throw error;
       } finally {
@@ -1132,10 +1125,9 @@ export class GameController {
       }
       this.engine = engine;
     } else {
-      this.engine = new Engine(canvas);
+      this.engine = new Engine(canvas, undefined, { alpha: false });
     }
     this.engineInitialized = true;
-    this.engine.setHardwareScalingLevel(1 / window.devicePixelRatio);
     this.engine.disableManifestCheck = true;
     this.engine.enableOfflineSupport = true;
     this.loading = false;
@@ -1157,8 +1149,7 @@ export class GameController {
   }
 
   resize() {
-    syncViewportCanvas(this.canvas);
-    this.engine?.resize();
+    syncViewportCanvas(this.canvas, this.engine);
     this.ZoneController.resizeOverview();
     this.CameraController.resizeSelection();
   }
@@ -1193,7 +1184,9 @@ export class GameController {
   startRenderLoop() {
     this.stopRenderLoop();
 
-    if (window.__spireSagePreview) {
+    // WebGPU only submits its commands at the end of an engine frame.
+    // Calling scene.render() on a timer leaves a transparent canvas.
+    if (window.__spireSagePreview && !this.engine.isWebGPU) {
       const tick = () => {
         this.previewRenderTimer = null;
         if (!this.engine) {

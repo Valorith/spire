@@ -1147,7 +1147,8 @@ test('runtime animation QA deduplicates expensive frame seeks without rendering 
   assert.match(probeSource, /observedModelAssets\.has\(modelAssetKey\)/);
   assert.match(probeSource, /spawn\.resolvedModelAsset/);
   assert.doesNotMatch(probeSource, /playingGroups\[0\]\?\.name/);
-  assert.equal((probeSource.match(/scene\?\.render\?\.\(\)/g) ?? []).length, 1);
+  assert.equal((probeSource.match(/renderFrame\(scene\)/g) ?? []).length, 1);
+  assert.doesNotMatch(probeSource, /scene\??\.render/);
 });
 
 test('zone QA isolates normal zones, fails fast on tab crashes, and guards memory between them', async () => {

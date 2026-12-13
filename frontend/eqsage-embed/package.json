@@ -88,11 +88,11 @@
     }
   },
   "dependencies": {
-    "@babylonjs/core": "7.2.1",
-    "@babylonjs/inspector": "7.2.1",
-    "@babylonjs/loaders": "7.2.1",
-    "@babylonjs/materials": "7.2.1",
-    "@babylonjs/serializers": "7.2.1",
+    "@babylonjs/core": "7.54.3",
+    "@babylonjs/inspector": "7.54.3",
+    "@babylonjs/loaders": "7.54.3",
+    "@babylonjs/materials": "7.54.3",
+    "@babylonjs/serializers": "7.54.3",
     "@base-ui-components/react": "^1.0.0-alpha.6",
     "@emotion/react": "^11.11.3",
     "@emotion/styled": "^11.11.0",

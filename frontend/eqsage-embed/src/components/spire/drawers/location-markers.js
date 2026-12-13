@@ -16,9 +16,11 @@ function makeMarker(scene, kind, selected) {
   const name = meshName(kind);
   const marker = MeshBuilder.CreatePolyhedron(name, { type: 1, size: 0.85 }, scene);
   const material = new StandardMaterial(name, scene);
+  // Changing lighting checks every mesh. Bind this one first so Babylon
+  // doesn't allocate a fallback material for the half-built marker.
+  marker.material = material;
   material.disableLighting = true;
   material.emissiveColor = selected ? active : colors[kind];
-  marker.material = material;
   return marker;
 }
 

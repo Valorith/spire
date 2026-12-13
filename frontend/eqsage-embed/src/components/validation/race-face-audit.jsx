@@ -4,6 +4,7 @@ import { Color3 } from '@babylonjs/core/Maths/math.color';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { PointLight } from '@babylonjs/core/Lights/pointLight';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import { renderFrame } from '../../viewer/helpers/renderFrame';
 import { writeEQFile } from 'sage-core/util/fileHandler';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import raceData from '../../viewer/common/raceData.json';
@@ -266,7 +267,7 @@ const getTransparentSentinelTextureDiagnostic = (material) => {
 const waitForTextures = async (textures) => {
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
-      window.gameController?.currentScene?.render?.();
+      renderFrame(window.gameController?.currentScene);
     } catch (_error) {}
     if (textures.every(isTextureReady)) {
       return;
@@ -550,7 +551,7 @@ export const RaceFaceAudit = () => {
             appearance.selectAppearanceParts(root);
             await appearance.applyTextureSwaps(root);
           }
-          gameController.currentScene.render();
+          renderFrame(gameController.currentScene);
           const renderedMeshes = getRenderedMeshes(appearanceInstance.rootNodes);
           const slots = getRenderedMaterialSlots(renderedMeshes);
           const texturedSlots = slots.filter((material) => getTexture(material));
@@ -1267,7 +1268,7 @@ export const RaceFaceAudit = () => {
               previewLight.intensity = 0.65;
               previewLight.range = Math.max(20, distance * 4);
               previewRef.current.previewLight = previewLight;
-              scene.render();
+              renderFrame(scene);
             }
           } else {
             previewResult.previewInitializationFailed = true;

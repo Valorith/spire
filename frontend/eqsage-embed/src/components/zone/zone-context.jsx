@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useZoneEdits } from './use-zone-edits';
+import { renderFrame } from '../../viewer/helpers/renderFrame';
 import { useMainContext } from '../main/context';
 import {
   getRenderableDoors,
@@ -145,7 +146,7 @@ const collectSpawnVisualStats = async (gameController, isCurrent) => {
     try {
       // Validation runs while the normal render loop is paused by loading.
       // Render explicitly so late textures can upload and animations advance.
-      gameController.currentScene?.render?.();
+      renderFrame(gameController.currentScene);
     } catch (_error) {}
     await wait(250);
     if (!isCurrent()) {
@@ -437,7 +438,7 @@ const collectRuntimeAnimationProbe = async (gameController) => {
     }
   }
   try {
-    scene?.render?.();
+    renderFrame(scene);
   } catch (_error) {}
   return {
     mode: 'deterministic-frame-seek',
@@ -809,8 +810,8 @@ const collectGeometryArtifactStats = (gameController) => {
 
 const validViewport = (canvasStats) =>
   !!canvasStats &&
-  canvasStats.attributeWidth === canvasStats.innerWidth &&
-  canvasStats.attributeHeight === canvasStats.innerHeight &&
+  Math.abs(canvasStats.attributeWidth - canvasStats.innerWidth * canvasStats.devicePixelRatio) <= 1 &&
+  Math.abs(canvasStats.attributeHeight - canvasStats.innerHeight * canvasStats.devicePixelRatio) <= 1 &&
   Math.abs((canvasStats.boundsWidth ?? 0) - canvasStats.innerWidth) <= 1 &&
   Math.abs((canvasStats.boundsHeight ?? 0) - canvasStats.innerHeight) <= 1 &&
   canvasStats.cssWidth === '100vw' &&

@@ -14,6 +14,7 @@ import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 
 import { useSettingsContext } from '../../context/settings';
 import { BabylonSpawn } from '../../viewer/models/BabylonSpawn';
+import { renderFrame } from '../../viewer/helpers/renderFrame';
 import { classicFaceModels } from '../../viewer/common/raceAppearancePolicies.json';
 import { useMainContext } from '../main/context';
 import { buildModelReviewInventory } from './model-review-data';
@@ -417,7 +418,7 @@ export const ModelReviewWorkspace = () => {
     if (window.__spireSageModelReview) {
       window.__spireSageModelReview.framing = framingRef.current;
     }
-    runtime.scene.render();
+    renderFrame(runtime.scene);
   }, []);
 
   const reframe = useCallback(() => {
@@ -471,7 +472,7 @@ export const ModelReviewWorkspace = () => {
     preview.normalizeAnimatedGroundPose?.();
     setAnimationFrame(getAnimationFrame(group));
     setAnimationPlaying(play && !isPose);
-    runtimeRef.current?.scene?.render?.();
+    renderFrame(runtimeRef.current?.scene);
   }, []);
 
   const selectModel = useCallback((model) => {
@@ -753,7 +754,7 @@ export const ModelReviewWorkspace = () => {
         attempt < 20 && nextDiagnostics.appearance.pendingTextureCount > 0;
         attempt++
       ) {
-        scene.render();
+        renderFrame(scene);
         await new Promise((resolve) => window.setTimeout(resolve, 75));
         if (loadToken !== loadTokenRef.current) {
           createdPreview.dispose();
