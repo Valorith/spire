@@ -6,6 +6,7 @@ import {
 
 export const SettingsContext = createContext({});
 export const useSettingsContext = () => useContext(SettingsContext);
+export const zoneReloadSettings = ['webgpu', 'forceReload', 'loadStaticObjects'];
 
 export const globalSettings = {
   flySpeed         : CAMERA_FLY_SPEED_DEFAULT,

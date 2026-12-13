@@ -43,6 +43,36 @@ class CameraController extends GameControllerChild {
     };
   }
 
+  captureReloadView() {
+    const overview = this.ZoneController.overviewPose;
+    const capture = (view) => view && ({
+      position: view.position.clone(),
+      rotation: view.rotation.clone(),
+      overview: overview && view.position.equalsWithEpsilon(overview.position) &&
+        view.rotation.equalsWithEpsilon(overview.rotation),
+    });
+    return {
+      current: capture(this.camera),
+      previous: capture(this.previousView),
+      clipForeground: !!this.safePointClip,
+    };
+  }
+
+  restoreReloadView({ current, previous, clipForeground }) {
+    // Newly visible scenery may change the overview bounds. Keep manual
+    // views exact, but use the new overview for either history entry.
+    const overview = this.ZoneController.overviewPose;
+    if (!current.overview || !overview) {
+      this.camera.position.copyFrom(current.position);
+      this.camera.rotation.copyFrom(current.rotation);
+    }
+    this.previousView = previous?.overview && overview ? overview : previous;
+    if (clipForeground) {
+      this.safePointClip = { ...current, minZ: this.camera.minZ };
+      this.camera.minZ = Math.max(this.camera.minZ, 2);
+    }
+  }
+
   goTo(position, target) {
     if (!this.camera || ![position.x, position.y, position.z].every(Number.isFinite)) {
       return;

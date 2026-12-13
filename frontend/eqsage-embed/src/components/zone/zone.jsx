@@ -3,7 +3,7 @@ import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { Box, Button, Stack, Typography } from '@mui/material';
 import { useMainContext } from '../main/context';
 import { OverlayProvider } from '../spire/provider';
-import { useSettingsContext } from '../../context/settings';
+import { useSettingsContext, zoneReloadSettings } from '../../context/settings';
 import { debugSageLog, markStage } from '../../debug-stage';
 
 const SpireOverlay = React.lazy(() =>
@@ -34,16 +34,22 @@ export const BabylonZone = () => {
   const [viewerReady, setViewerReady] = useState(false);
   const [viewerError, setViewerError] = useState(null);
   const zoneLoadRunRef = useRef(0);
+  const settingsView = useRef(null);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     if (!selectedZone || !gameController) {
+      settingsView.current = null;
       return;
     }
     const zoneLoadRun = ++zoneLoadRunRef.current;
     const abortController = new AbortController();
     let current = true;
     let ownedCanvas = null;
+    let loaded = false;
+    if (settingsView.current?.zone !== selectedZone || settingsView.current?.root !== rootFileSystemHandle) {
+      settingsView.current = null;
+    }
     const isCurrent = () =>
       current &&
       zoneLoadRun === zoneLoadRunRef.current &&
@@ -152,6 +158,11 @@ export const BabylonZone = () => {
         if (!isCurrent()) {
           return;
         }
+        if (settingsView.current) {
+          gameController.CameraController.restoreReloadView(settingsView.current.view);
+          settingsView.current = null;
+        }
+        loaded = true;
         gameController.setLoading(false);
         rendererPaused = false;
         setViewerStage('Zone ready');
@@ -198,6 +209,14 @@ export const BabylonZone = () => {
       abortController.abort();
       zoneLoadRunRef.current += 1;
       if (ownedCanvas && gameController.canvas === ownedCanvas) {
+        if (loaded && gameController.CameraController.camera &&
+          zoneReloadSettings.some(key => loadSettings[key] !== latestSettings.current[key])) {
+          settingsView.current = {
+            zone: selectedZone,
+            root: rootFileSystemHandle,
+            view: gameController.CameraController.captureReloadView(),
+          };
+        }
         gameController.dispose();
       }
       gameController.setLoading(false);

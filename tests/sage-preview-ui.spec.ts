@@ -4919,6 +4919,18 @@ test.describe('Sage preview UI', () => {
       }
     })
     expect((await state()).objects).toBe(0)
+    const pose = () => page.evaluate(() => {
+      const { camera } = (window as any).gameController.CameraController
+      return [...camera.position.asArray(), ...camera.rotation.asArray()]
+    })
+    const overview = await pose()
+    const point = await visibleTerrain(page)
+    await page.getByRole('button', { name: 'View', exact: true }).click()
+    await page.getByRole('button', { name: 'Pick terrain' }).click()
+    await page.mouse.click(point.clientX, point.clientY)
+    await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
+    const closeUp = await pose()
+    expect(closeUp).not.toEqual(overview)
     await open()
     await toggle('Static Objects')
     await toggle('Export Objects')
@@ -4926,6 +4938,13 @@ test.describe('Sage preview UI', () => {
     await expect.poll(async () => (await state()).objects, { timeout: 30000 }).toBeGreaterThan(0)
     await expect.poll(async () => (await state()).ready, { timeout: 30000 }).toBe(true)
     const loaded = await state()
+    expect(await pose()).toEqual(closeUp)
+    await page.getByRole('button', { name: 'View', exact: true }).click()
+    await page.getByRole('button', { name: 'Previous view' }).click()
+    expect(await page.evaluate(() => {
+      const { ZoneController: zone, CameraController: { camera } } = (window as any).gameController
+      return camera.position.equalsWithEpsilon(zone.overviewPose.position)
+    })).toBe(true)
     const triangles = async () => {
       const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 60000 }),

@@ -2,14 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Checkbox, FormControlLabel, Slider, Stack, TextField, Typography } from '@mui/material';
 import { useOverlayContext } from '../provider';
 import { CommonDialog } from './common';
-import { useSettingsContext } from '../../../context/settings';
+import { useSettingsContext, zoneReloadSettings } from '../../../context/settings';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import {
   CAMERA_FLY_SPEED_MAX, CAMERA_FLY_SPEED_MIN, CAMERA_FLY_SPEED_STEP,
 } from '../../../viewer/common/cameraSettings';
-
-const rebuild = ['webgpu', 'forceReload', 'loadStaticObjects'];
 
 export function SettingsDialog({ onClose }) {
   const settings = useSettingsContext();
@@ -21,7 +19,7 @@ export function SettingsDialog({ onClose }) {
   useEffect(() => registerCloseGuard(() => !applying.current), [registerCloseGuard]);
   const [pending, setPending] = useState({});
   const [busy, setBusy] = useState(false);
-  const reload = rebuild.some((key) => key in pending && pending[key] !== settings[key]);
+  const reload = zoneReloadSettings.some((key) => key in pending && pending[key] !== settings[key]);
   const values = { ...settings, ...pending };
   const finish = async (apply) => {
     if (applying.current) {
@@ -60,7 +58,7 @@ export function SettingsDialog({ onClose }) {
   const toggle = (key, label, disabled = false) => (
     <FormControlLabel label={label} disabled={disabled || busy}
       control={<Checkbox size="small" checked={!!values[key]} onChange={(_, checked) => {
-        if (rebuild.includes(key)) {
+        if (zoneReloadSettings.includes(key)) {
           setPending((draft) => ({ ...draft, [key]: checked }));
         } else if (key === 'exportObjects' && checked && !settings.loadStaticObjects) {
           setPending((draft) => ({ ...draft, exportObjects: true, loadStaticObjects: true }));
