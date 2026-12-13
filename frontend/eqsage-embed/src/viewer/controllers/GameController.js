@@ -803,6 +803,7 @@ export class GameController {
   engineGeneration = 0;
   /** @type {Scene} */
   #scene = null;
+  #lastRenderEnd = 0;
   /** @type {HTMLCanvasElement} */
   canvas = null;
 
@@ -1029,8 +1030,15 @@ export class GameController {
 
   renderLoop() {
     if (this.currentScene && this.currentScene?.activeCamera && !this.loading) {
+      // Drawing the old scene on every frame can starve texture decoding
+      // and uploads, especially in software WebGL. Keep the scene moving
+      // during a spawn load and show the replacement on the next frame.
+      if (this.SpawnController.spawnUpdates.size && performance.now() - this.#lastRenderEnd < 100) {
+        return;
+      }
       try {
         this.currentScene.render();
+        this.#lastRenderEnd = performance.now();
       } catch (e) {
         console.warn(e);
       }
