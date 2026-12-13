@@ -226,9 +226,9 @@ export class Lit {
   fileHandle;
 
   /**
-   * @type {[BoneAnimation]}
+   * @type {number[][] | null}
    */
-  lights = [];
+  #lights = null;
 
   /**
    *
@@ -236,32 +236,32 @@ export class Lit {
    * @param {import('../../model/file-handle').EQFileHandle} fileHandle
    */
   constructor(data, fileHandle, name) {
-    this.reader = new TypedArrayReader(data.buffer);
+    const bytes = data.byteOffset || data.byteLength !== data.buffer.byteLength
+      ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+      : data.buffer;
+    this.reader = new TypedArrayReader(bytes);
     this.fileHandle = fileHandle;
     this.name = name;
-    this.init();
   }
 
-  static write() {
-    const preamble = "EQGA";
-  }
-
-  init() {
+  // Zone previews usually need only the terrain. Avoid allocating a JS
+  // array per vertex for every prop in the archive until its colors are used.
+  get lights() {
+    if (this.#lights) return this.#lights;
+    this.#lights = [];
     const reader = this.reader;
-    const magic = reader.readString(4);
-    if (magic.slice(0, 3) !== "EQG") {
-      console.error("Model does not contain EQG header", magic);
-      return;
-
-    }
+    const length = reader.buffer.byteLength;
+    // A .lit file starts with either EQGP and a count, or just the count.
+    // Some client archives stop before all declared vertex colors are present.
+    if (length < 4) return this.#lights;
+    if (reader.readString(4) !== 'EQGP') reader.setCursor(0);
+    if (reader.getCursor() + 4 > length) return this.#lights;
     const count = reader.readUint32();
-    try {
-      for (let i = 0; i < count; i++) {
-        this.lights.push(reader.readManyUint8(4))
-      }
-    } catch(e) {
-      console.warn(`May have exceeded bounds for lights`)
+    const available = Math.floor((length - reader.getCursor()) / 4);
+    for (let i = 0; i < Math.min(available, count); i++) {
+      this.#lights.push(reader.readManyUint8(4));
     }
+    return this.#lights;
   }
 }
 

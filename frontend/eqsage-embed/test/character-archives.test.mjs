@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PFSArchive } from '../sage/lib/pfs/pfs.js';
 import { MDS } from '../sage/lib/eqg/model/mds.js';
-import { BoneAssignment } from '../sage/lib/eqg/model/model.js';
+import { BoneAssignment, Lit } from '../sage/lib/eqg/model/model.js';
 import { TypedArrayReader } from '../sage/lib/util/typed-array-reader.js';
 import { Animation } from '../sage/lib/s3d/animation/animation.js';
 import { TrackFragment } from '../sage/lib/s3d/animation/track.js';
@@ -41,6 +41,18 @@ test('Froglok tracks preserve both four-character and traditional motion prefixe
   assert.deepEqual(parse('O01AFRMHEHEAD_TRACK'), ['frm', 'o01', 'hehead']);
   assert.deepEqual(parse('P05AFRM_TRACK'), ['frm', 'p05', 'root']);
   assert.deepEqual(parse('P04FRM_PEBIP01_TRACK'), ['frm', 'p04', '_pebip01']);
+});
+
+test('zone lighting accepts counted and EQGP files and ignores incomplete colors', () => {
+  const header = Array.from(new TextEncoder().encode('EQGP'));
+  const colors = [[0, 2, 3, 255], [255, 254, 80, 0]];
+  const read = bytes => new Lit(Uint8Array.from([42, ...bytes, 13]).subarray(1, -1), null, 'prop.lit').lights;
+  for (const prefix of [[], header]) {
+    assert.deepEqual(read([...prefix, 2, 0, 0, 0, ...colors.flat()]), colors);
+    assert.deepEqual(read([...prefix, 2, 0, 0, 0, ...colors[0], 12, 7, 9]), [colors[0]]);
+    assert.deepEqual(read([...prefix, 0, 0, 0, 0, ...colors[0]]), []);
+    assert.deepEqual(read([...prefix, 2, 0]), []);
+  }
 });
 
 test('MOD and MDS consume the four slots but never skin a vertex with padding', () => {
