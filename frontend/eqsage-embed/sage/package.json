@@ -39,7 +39,7 @@
   "dependencies": {
     "@gltf-transform/core": "^4.1.1",
     "@gltf-transform/extensions": "^4.1.1",
-    "@gltf-transform/functions": "^3.10.0",
+    "@gltf-transform/functions": "^4.1.1",
     "buffer": "^6.0.3",
     "comlink": "^4.4.2",
     "draco3dgltf": "^1.5.7",
