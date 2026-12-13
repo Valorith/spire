@@ -406,7 +406,7 @@ class SpawnController extends GameControllerChild {
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
       const slope = normal && Math.abs(normal.y) > 0.7 ? (normal.x * x + normal.z * z) / normal.y : 0;
-      path.push(new Vector3(center.x + x, y - slope, center.z + z));
+      path.push(new Vector3(x, -slope, z));
     }
     return path;
   }
@@ -456,6 +456,7 @@ class SpawnController extends GameControllerChild {
       this.currentScene
     );
     ring.id = 'spawn-target-ring';
+    ring.position.set(center.x, groundY + 0.08, center.z);
     ring.material = ringMaterial;
     ring.isPickable = false;
     ring.forceRenderingWhenOccluded = true;
@@ -469,6 +470,7 @@ class SpawnController extends GameControllerChild {
     if (this.zoneSpawnsNode) {
       ring.parent = this.zoneSpawnsNode;
     }
+    ring.computeWorldMatrix(true);
     this.ZoneController?.glowLayer?.addIncludedOnlyMesh?.(ring);
     this.targetRing = ring;
   }

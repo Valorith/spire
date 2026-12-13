@@ -4434,6 +4434,40 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('fits the selected gnome and its ground ring after focusing and resizing', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { name: 'Warret_Darklight', race: 12, gender: 0, size: 3 })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await page.getByRole('row').filter({ hasText: 'Warret' }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Focus spawn' }).click()
+
+    for (const [width, height] of [[1280, 800], [320, 800], [390, 844], [768, 1024], [1280, 560]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(() => page.evaluate(async () => {
+        const { CameraController: view, SpawnController: actors } = (window as any).gameController
+        await new Promise<void>(resolve => view.camera.getScene().onAfterRenderObservable.addOnce(() => resolve()))
+        const ring = actors.targetRing
+        const { width, height } = view.canvas.getBoundingClientRect()
+        const projection = ring.getWorldMatrix().multiply(view.camera.getTransformationMatrix())
+        const V = ring.position.constructor
+        const positions = ring.getVerticesData('position')
+        let margin = Infinity
+        for (let i = 0; i < positions.length; i += 3) {
+          const point = V.TransformCoordinates(V.FromArray(positions, i), projection)
+          const x = (1 + point.x) * width / 2
+          const y = (1 - point.y) * height / 2
+          margin = Math.min(margin, x - (view.panelBelowCanvas ? 0 : 84),
+            width - x - (view.panelBelowCanvas ? 0 : 340), y, height - y)
+        }
+        return ring.scaling.x >= 0.5 && actors.spawns[actors.selectedSpawnId]?.modelName === 'gnm' ? margin : 0
+      }), { message: `Selection ring clearance at ${width} × ${height}` }).toBeGreaterThan(5)
+    }
+    expect(errors).toEqual([])
+  })
+
   test('measures a new rat against the paused idle pose outside the camera view', async ({ page }) => {
     const errors = await openBefallen(page)
     const status = await page.evaluate(async () => {

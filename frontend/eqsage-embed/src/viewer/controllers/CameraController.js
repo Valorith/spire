@@ -3,6 +3,7 @@ import BABYLON from '@bjs';
 import { GameControllerChild } from './GameControllerChild';
 import { eqtoBabylonVector } from '../util/vector';
 import { focusNameplate, nameplateZoom } from '../helpers/spawnNameplate';
+import { spawnRingScale } from '../helpers/spawnPlacement';
 import {
   CAMERA_SPEED_BOOST_MULTIPLIER,
   clampFlySpeed,
@@ -194,6 +195,23 @@ class CameraController extends GameControllerChild {
       const overflow = Math.max(...angles) - topLimit;
       const room = Math.min(...angles) + this.camera.fov / 2;
       this.camera.rotation.x -= Math.max(0, Math.min(overflow, room));
+    }
+    const ring = this.gc.SpawnController?.targetRing;
+    if (selection.spawnId != null && ring?.metadata?.spawnId === selection.spawnId &&
+        this.canvas.clientWidth && this.canvas.clientHeight) {
+      const { clientWidth: w, clientHeight: h } = this.canvas;
+      const sidePanel = panelWidth && !below;
+      // A resize refits before Babylon renders with the new aspect ratio.
+      this.camera.getViewMatrix(true);
+      this.camera.getProjectionMatrix();
+      const scale = spawnRingScale(ring.getVerticesData('position'), ring.position, this.camera.getTransformationMatrix(), {
+        left: -1 + 2 * ((sidePanel ? 84 : 0) + 8) / w,
+        right: 1 - 2 * ((sidePanel ? panelWidth : 0) + 8) / w,
+        top: 1 - 2 * (header + 8) / h,
+        bottom: -1 + 16 / h,
+      });
+      ring.scaling.setAll(scale);
+      ring.computeWorldMatrix(true);
     }
     this.selectionView = {
       selection, position: this.camera.position.clone(), rotation: this.camera.rotation.clone(),
