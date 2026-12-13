@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from './lib/args.mjs';
+import { stressReadTargets } from './lib/fs-stress.mjs';
 import { resolveEqDirectory } from './lib/profile.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -43,21 +44,13 @@ const request = async (operation, filePath, init = {}) => {
   return response;
 };
 
-const readTargets = [
-  'eqsage/textures/avifa0101.png',
-  'eqsage/textures/bknch0003.png',
-  'eqsage/textures/frmlg0002.png',
-  'eqsage/textures/orchn0201.png',
-  'eqsage/textures/peghe0001.png',
-  'eqsage/textures/wlmua0401.png',
-  'eqsage/textures/xegfa0001.png',
-  'eqsage/data/version.json',
-].map((relative) => `${eqDirectory.replaceAll('\\', '/')}/${relative}`);
+const readTargets = await stressReadTargets(eqDirectory);
 
 let failure = null;
 try {
   for (let round = 0; round < rounds; round += 1) {
-    await Promise.all(Array.from({ length: concurrency }, async (_, worker) => {
+    // Wait for every writer before removing the run folder, even on a failed read.
+    const results = await Promise.allSettled(Array.from({ length: concurrency }, async (_, worker) => {
       const existingPath = readTargets[(round * concurrency + worker) % readTargets.length];
       const existing = await request('read-file', existingPath, { method: 'GET' });
       if ((await existing.arrayBuffer()).byteLength === 0) {
@@ -72,6 +65,8 @@ try {
         throw new Error(`round-trip mismatch: ${filePath}`);
       }
     }));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 } catch (error) {
   failure = error;
