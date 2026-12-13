@@ -15,6 +15,14 @@ import { appendSkinWeights } from '../../util/character-geometry';
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+// Some copied material records point at another model or zone. Prefer
+// the matching image from the same archive when it is available.
+const localTextures = {
+  xhf: { c_xhm_head_s00_m01_c: 'c_xhf_head_s00_m01_c' },
+  i10: { sb_rock01_10n: 'i10_rock01_10n' },
+  unm: { c_unm_bd_s05_n: 'c_unm_sd_s05_n' },
+};
+
 export function markWaterMaterial(material, shader) {
   if (!/^Opaque_MaxWater(?:Fall)?\.fx$/i.test(shader)) return;
   material.setExtras({ ...material.getExtras(), spireWaterEffect: true });
@@ -127,8 +135,12 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
   scene.addChild(node);
   const materials = {};
   const decals = new Map();
+  // MDS shares a material table across bodies and attachments. Only
+  // reference textures for triangles in this part of the character.
+  const usedMaterials = new Set();
+  for (const polygon of mod.geometry.polys) usedMaterials.add(polygon.material);
   for (const [index, mat] of mod.geometry.mats.entries()) {
-    if (materials[mat.name]) {
+    if (!usedMaterials.has(index) || materials[mat.name]) {
       continue;
     }
 
@@ -163,7 +175,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       }
     }
     for (const prop of properties) {
-      if (prop.type !== 2) {
+      if (prop.type !== 2 || !/Diffuse|Normal|Detail/.test(prop.name)) {
         continue;
       }
       const layers = this.skinLayout?.materials[index];
@@ -171,14 +183,10 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         ? layers?.normal
         : prop.name.includes('Diffuse') ? layers?.diffuse : undefined;
       let name = variants?.[0] ?? prop.valueS.toLowerCase().split('.')[0];
-      // Some copied material records still reference the source character
-      // or zone. Use the map shipped with this particular mesh.
-      const localMap = this.name === 'xhf' && name === 'c_xhm_head_s00_m01_c'
-        ? 'c_xhf_head_s00_m01_c'
-        : this.name === 'i10' && name === 'sb_rock01_10n' ? 'i10_rock01_10n' : null;
+      const localMap = localTextures[this.name]?.[name];
       if (localMap && this.pfsArchive.files.has(`${localMap}.dds`)) name = localMap;
       if (
-        !name ||
+        !name || name === 'none' ||
         (mat.name.toLowerCase() === 'failsafeshader' && name === 'grid_standard')
       ) {
         continue;

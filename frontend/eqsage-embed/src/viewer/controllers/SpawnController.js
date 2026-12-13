@@ -955,7 +955,7 @@ class SpawnController extends GameControllerChild {
     const modelName = `${file ?? ''}`.replace(/\.glb$/i, '').toLowerCase();
     if (
       !window.__spireSagePreview ||
-      (!/^[a-z0-9]{3}$/.test(modelName) &&
+      (!/^[a-z0-9]{3}(?:\d{2})?$/.test(modelName) &&
         !PREVIEW_MODEL_SOURCE_FILES[modelName] && !PREVIEW_ZONE_OBJECT_SOURCES[modelName])
     ) {
       return null;
@@ -1000,7 +1000,8 @@ class SpawnController extends GameControllerChild {
     // A zone can bundle an older copy of a rig with the same model code.
     // Retry the preferred source once. Keep a targeted fallback when the
     // preferred archive is absent from this client.
-    if (policyExtras.spireCharacterSource && !policyExtras.spireTargetedCharacter) {
+    if (policyExtras.spireCharacterSource && !policyExtras.spireTargetedCharacter &&
+        !/^[a-z0-9]{3}\d{2}$/.test(modelName)) {
       let [preferred] = PREVIEW_ZONE_OBJECT_SOURCES[modelName] ?? characterModelSources(modelName);
       // Unlisted characters use the same dedicated archive fallback as a
       // cold load. Avoid reconverting zone-only characters on every visit.
@@ -1219,7 +1220,8 @@ class SpawnController extends GameControllerChild {
     // animation decision as the structural race audit.
     const extras = this.getCharacterContainerExtras(modelContainer);
     instanceContainer.__spireNativePoseOnly = extras.some((entry) => entry.spireNativePoseOnly === true);
-    instanceContainer.__spireHasSplitMesh = extras.some((entry) => entry.spireHasSplitMesh === true);
+    instanceContainer.__spireHasSplitMesh = extras.find((entry) =>
+      typeof entry.spireHasSplitMesh === 'boolean')?.spireHasSplitMesh;
     instanceContainer.__spireFixedAttachments = extras.some((entry) => entry.spireFixedAttachments === true);
     instanceContainer.__spireEqgSkinModels = extras.find((entry) => entry.spireEqgSkinModels)?.spireEqgSkinModels;
     const donor = modelContainer.__spirePreviewAnimationDonor ?? null;

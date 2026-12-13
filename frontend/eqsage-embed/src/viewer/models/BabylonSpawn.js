@@ -654,17 +654,25 @@ export class BabylonSpawn {
     this.headModelName = model;
     const split = this.instanceContainer?.__spireHasSplitMesh;
     const known = split || this.shouldAttachSecondaryHead(model);
+    // A freshly converted whole WLD can coexist with an unrelated HE00
+    // from an older zone. Keep probing when older files lack this flag.
+    if (split === false && !known && variation === '00') return null;
     // A newer integrated HESK body can coexist with stale classic HE files
     // (e.g. KEM/KEF). Numeric HE details on split rigs like CLM are partial.
     if (!split && this.hasIntegratedHeadMeshes({ skinOnly: known })) return null;
 
     // Some zones request a helm that the local archive doesn't supply.
     // A split rig still needs its default head in that case.
+    const controller = window.gameController.SpawnController;
+    const skin = Number(this.spawnEntry.texture);
     for (const suffix of new Set([variation, '00'])) {
       const name = `${model}he${suffix}`;
       if (!known && !(await getCachedModelExists(`${name}.glb`))) continue;
-      const container = await window.gameController.SpawnController
-        .getAssetContainer(name, true);
+      // EQG uses the helm number for the mesh and the body skin for its
+      // colors. A dark unicorn still uses HE00 for its mane and horn.
+      const container = skin > 0 && this.instanceContainer?.__spireEqgSkinModels?.[skin]
+        ? await controller.getCachedAssetContainer('models', `${name}.glb`, skin)
+        : await controller.getAssetContainer(name, true);
       if (container) {
         this.secondaryHeadAsset = name;
         return container;
@@ -2634,6 +2642,7 @@ export class BabylonSpawn {
       try {
         this.hasAttachedSecondaryHead =
           this.attachSecondaryMeshes(secondaryModel, instanceSkeleton).length > 0;
+        if (!this.hasAttachedSecondaryHead) this.secondaryHeadAsset = null;
         if (
           this.hasAttachedSecondaryHead &&
           SEPARATE_HEAD_MODELS.has(this.headModelName)

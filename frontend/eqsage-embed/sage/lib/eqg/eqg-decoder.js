@@ -19,9 +19,10 @@ const getImageProcessor = async () => {
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-// Some archives reference a texture supplied only by another client zone.
-// Read that file alone so the neighbor's models and terrain stay separate.
+// Read just the referenced bitmaps when an archive depends on another
+// character or zone. Do not export the neighbor's models or terrain.
 const sharedTextures = new Map([
+  ['alg.eqg', ['ala.eqg', 'c_ala_bd_s24_c.dds', 'c_ala_bd_s24_n.dds']],
   ['g05.eqg', ['globalgdb.eqg', 'c_gdb_flag1_s00_m00_n.dds']],
   ['cryptofshade.eqg', ['hillsofshade.eqg', 'di_hill_grass_muddy.dds']],
   ['valdeholm.eqg', ['icefall.eqg', 'di_sotg_ground_smooth.dds']],
@@ -94,10 +95,11 @@ export class EQGDecoder {
     this.files = {};
     const object = this.#options.eqgObjectModel;
     const archive = name.toLowerCase().replace(/\.eqg$/, '');
+    const characterPrefix = `c_${archive.replace(/^global/, '')}_`;
     const imageName = (file) => {
       if (!object && !this.#options.targetCharacter) return file;
       const stem = file.slice(0, -4);
-      if (stem.startsWith(`c_${archive}_`) || stem.startsWith(`${archive}_`)) return file;
+      if (stem.startsWith(characterPrefix) || stem.startsWith(`${archive}_`)) return file;
       const scoped = `${archive}__${stem}`;
       this.modelImages.set(stem, scoped);
       return scoped + file.slice(-4);
@@ -243,13 +245,15 @@ export class EQGDecoder {
       }
     }
     console.log(`Processed - ${name}`);
-    const [source, texture] = sharedTextures.get(name.toLowerCase()) ?? [];
-    if (source && !skipImages && !this.files[texture]) {
+    const [source, ...textures] = sharedTextures.get(name.toLowerCase()) ?? [];
+    const missing = textures.filter(texture => !this.files[texture]);
+    if (source && !skipImages && missing.length) {
       const file = await getEQRootDir()?.getFileHandle(source).catch(() => null);
       if (file) {
         const shared = new PFSArchive();
         shared.openFromFile(await (await file.getFile()).arrayBuffer());
-        if (shared.files.has(texture)) {
+        for (const texture of missing) {
+          if (!shared.files.has(texture)) continue;
           this.files[texture] = shared.getFile(texture);
           images.push({ name: texture, data: this.files[texture].buffer });
         }

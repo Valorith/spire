@@ -181,7 +181,9 @@ export class S3DDecoder {
     const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
     const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml)[a-z]{2,3}\d{4}|chr_eye\d+)$/i;
     const sharedProp = /^(?:gnom(?:deck|sh)\d*|binside|boatbot|barrel(?:top|side)g|wagon(?:top|frnt|side|bak)|cartwheel)$/i;
-    if (source && /_(chr|obj)\d*$/.test(source) && (sharedSkin.test(name) || sharedProp.test(name))) {
+    const spiritRobe = source === 'sif_chr' && /^slk04\d\d$/i.test(name);
+    if (source && /_(chr|obj)\d*$/.test(source) &&
+        (spiritRobe || sharedSkin.test(name) || sharedProp.test(name))) {
       return `${source}__`;
     }
     return '';

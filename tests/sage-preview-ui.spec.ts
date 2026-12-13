@@ -1431,6 +1431,48 @@ test.describe('Sage preview UI', () => {
     expect(fish.projectedHeight).toBeLessThan(0.95)
   })
 
+  test('applies EQG skin colors to split heads and loads the ghost outfit before its texture donor', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['alg.eqg', 'ala.eqg', 'unm.eqg'], async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=alg`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      const sample = async (model: string, texture: number) => {
+        const selection = { model, texture, helmTexture: 0, face: 0, view: 'side' }
+        expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+        await page.waitForFunction(s => {
+          const r = (window as any).__spireSageModelReview
+          return r?.ready && r.model === s.model && r.selection.texture === s.texture && r.diagnostics?.pass
+        }, selection, { timeout: 60000 })
+      }
+      await sample('alg', 1)
+      expect(await page.evaluate(() =>
+        (window as any).gameController.SpawnController.getMissingModelTextures('alg01.glb'))).toEqual([])
+      expect(await previewCacheFile(page, root, 'textures', 'c_ala_bd_s24_n.png')).toBeTruthy()
+      expect(await previewCacheFile(page, root, 'models', 'ala.glb')).toBeNull()
+
+      const coat = async (skin: number) => {
+        await sample('unm', skin)
+        const colors = await page.evaluate(async () => {
+          const scene = (window as any).gameController.currentScene
+          const parts = scene.meshes.filter((mesh: any) => mesh.isEnabled() && mesh.isVisible &&
+            mesh.material?.name === 'UNM_body')
+          return Promise.all(parts.map(async (mesh: any) => {
+            const pixels = await mesh.material.albedoTexture.readPixels()
+            let sum = 0
+            for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2]
+            return sum
+          }))
+        })
+        expect(colors).toHaveLength(2)
+        expect(colors[0]).toBe(colors[1])
+        return colors[0]
+      }
+      const white = await coat(0)
+      expect(await coat(2)).toBeLessThan(white)
+      expect(await coat(0)).toBe(white)
+    })
+  })
+
   test('keeps the correct animations, cutout depth and artwork after other archives are opened', async ({ page }) => {
     test.setTimeout(210000)
     const archives = ['globalelm_chr.s3d', 'global_chr.s3d', 'beholder_chr.s3d', 'cdm.eqg', 'b09.eqg',
