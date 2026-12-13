@@ -12,6 +12,7 @@ import {
   Checkbox,
   Chip,
   FormControl,
+  IconButton,
   InputLabel,
   ListItemText,
   MenuItem,
@@ -34,7 +35,6 @@ import {
   getEQFile,
   writeEQFile,
 } from 'sage-core/util/fileHandler';
-import { Flyout, FlyoutButton } from '../common/flyout';
 import { AboutDialog } from './about-dialog';
 import { assetUrl } from '../../embed-config';
 const sameZone = (a, b) => a.short_name === b.short_name &&
@@ -298,7 +298,7 @@ export const ZoneChooserDialog = ({ open }) => {
         display       : open ? 'flex' : 'none',
         alignItems    : 'center',
         justifyContent: 'center',
-        padding       : 3,
+        padding       : { xs: 1.5, sm: 3 },
         background    : 'rgba(4, 6, 10, 0.35)',
         pointerEvents : 'auto',
       }}
@@ -312,8 +312,9 @@ export const ZoneChooserDialog = ({ open }) => {
           position      : 'relative',
           width         : '100%',
           maxWidth      : 520,
-          minWidth      : 350,
-          minHeight     : 240,
+          minWidth      : 0,
+          maxHeight     : '100%',
+          overflowY     : 'auto',
           border        : '1px solid rgba(221, 208, 160, 0.7)',
           background    : 'linear-gradient(180deg, rgba(17, 24, 34, 0.98), rgba(9, 13, 19, 0.98))',
           boxShadow     : '0 18px 48px rgba(0, 0, 0, 0.55)',
@@ -323,31 +324,33 @@ export const ZoneChooserDialog = ({ open }) => {
           padding       : 2,
         }}
       >
-        <Typography
-          id="spire-zone-chooser-title"
-          className="ui-dialog-title"
-          sx={{ textAlign: 'center', marginBottom: 2 }}
-        >
-          EQ Sage: Zone Editor
-        </Typography>
-        <Flyout>
-          <FlyoutButton
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+          <IconButton
+            aria-label="About / Contact"
+            color="inherit"
             onClick={() => setAboutOpen(true)}
-            Icon={InfoIcon}
             title="About / Contact"
-          />
-          <FlyoutButton
+          >
+            <InfoIcon />
+          </IconButton>
+          <Typography id="spire-zone-chooser-title" className="ui-dialog-title" align="center">
+            EQ Sage: Zone Editor
+          </Typography>
+          <IconButton
+            aria-label="Unlink EQ Directory"
+            color="inherit"
             disabled={!!selectedZone}
             onClick={unlinkDir}
-            Icon={LinkOffIcon}
             title="Unlink EQ Directory"
-          />
-        </Flyout>
+          >
+            <LinkOffIcon />
+          </IconButton>
+        </Stack>
         <AboutDialog open={aboutOpen} setOpen={setAboutOpen} />
         <Stack alignContent={'center'} alignItems={'center'} direction={'column'}>
           <FormControl
             size="small"
-            sx={{ m: 1, width: 300, margin: '5px auto' }}
+            sx={{ width: '100%', maxWidth: 300, margin: '5px auto' }}
           >
             <InputLabel id="zone-filter-label">Expansion Filter</InputLabel>
             <Select
@@ -439,7 +442,6 @@ export const ZoneChooserDialog = ({ open }) => {
                   zone,
                 };
               })}
-              //  sx={{ width: 300 }}
               renderInput={(params) => (
                 <TextField
                   {...params}
@@ -453,7 +455,7 @@ export const ZoneChooserDialog = ({ open }) => {
               )}
             />
           </FormControl>
-          <FormControl sx={{ maxWidth: '400px' }}>
+          <FormControl sx={{ maxWidth: 'min(400px, 100%)' }}>
             <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
               {recentList.map((zone) => (
                 <Chip

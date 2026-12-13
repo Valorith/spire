@@ -1135,6 +1135,46 @@ test.describe('Sage preview UI', () => {
     }
   })
 
+  test('fits the zone chooser actions and keyboard links on narrow screens', async ({ page }) => {
+    await seedEqDirectory(page)
+    await page.goto(previewBaseUrl + '/sage')
+    const chooser = page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })
+    const about = chooser.getByRole('button', { name: 'About / Contact' })
+    const unlink = chooser.getByRole('button', { name: 'Unlink EQ Directory' })
+    const review = chooser.getByRole('button', { name: 'Open Model Review' })
+    for (const width of [320, 390, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 720 })
+      for (const action of [chooser, about, unlink, review]) {
+        await expect(action).toBeInViewport({ ratio: 1 })
+      }
+    }
+    await page.setViewportSize({ width: 320, height: 568 })
+    await about.click()
+    const info = page.getByRole('dialog', { name: 'About the Spire Zone Editor' })
+    await expect(info.getByRole('link')).toHaveCount(2)
+    const repo = info.getByRole('link', { name: 'Spire GitHub' })
+    const maps = info.getByRole('link', { name: 'EQ Advanced Maps' })
+    await expect(repo).toHaveAttribute('href', 'https://github.com/Valorith/spire')
+    await expect(maps).toHaveAttribute('href', 'https://eqmap.vercel.app')
+    const done = info.getByRole('button', { name: 'Done' })
+    await expect(done).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(repo).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(maps).toBeFocused()
+    await done.click()
+    await unlink.click()
+    const confirm = page.getByRole('dialog', { name: 'Unlink EQ Directory' })
+    await confirm.getByRole('button', { name: 'Cancel' }).click()
+    await expect(confirm).not.toBeVisible()
+    await page.setViewportSize({ width: 568, height: 280 })
+    await review.scrollIntoViewIfNeeded()
+    await expect(review).toBeInViewport({ ratio: 1 })
+    await expectElementTopmost(review)
+    await about.scrollIntoViewIfNeeded()
+    await expectElementTopmost(about)
+  })
+
   test('keeps unlink confirmation clickable above the zone chooser', async ({ page }) => {
     const eqRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
 
