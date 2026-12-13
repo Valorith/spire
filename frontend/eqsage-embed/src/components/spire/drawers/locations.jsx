@@ -247,7 +247,7 @@ function LocationPanel({ kind, setKind }) {
             <Button fullWidth disabled={locked} variant="outlined" onClick={move}>
               {position ? 'Move' : 'Place'}
             </Button>
-            <Button fullWidth disabled={locked || !position} onClick={focus}>Teleport</Button>
+            <Button fullWidth disabled={locked || !position} onClick={() => focus(mesh)}>Teleport</Button>
           </Stack>
           <Stack {...rowStyle}>{axis('x')}{axis('y')}{axis('z')}</Stack>
           {kind === 'zonePoint' && <ZonePointFields editor={editor} zones={destinations} />}

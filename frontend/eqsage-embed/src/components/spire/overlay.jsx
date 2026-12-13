@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useLayoutEffect, useState } from 'react';
 
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -34,12 +34,57 @@ const Drawer = React.lazy(() =>
   import('./drawer').then((module) => ({ default: module.Drawer }))
 );
 
+// A new deployment can invalidate a lazy panel bundle while a zone is open.
+// Keep the scene and other tools usable. Never reload over a pending edit.
+class PanelBoundary extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <Alert severity="error"
+        action={<>
+          <Button color="inherit" onClick={this.props.onClose}>Close</Button>
+          <Button color="inherit" onClick={this.props.onReload}>Reload Spire</Button>
+        </>}
+        sx={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto' }}>
+        Could not open panel
+      </Alert>
+    );
+  }
+}
+
+// Chromium can omit the synthesized click just after a drag or resize.
+// Accept a tap on release, only if the finger is still over that button.
+// Cancel the follow-up click so it cannot activate the restored toolbar.
+const placementButton = (activate) => ({
+  onClick: activate,
+  onTouchEnd(event) {
+    event.preventDefault();
+    if (event.touches.length || event.changedTouches.length !== 1) return;
+    const { clientX, clientY } = event.changedTouches[0];
+    if (event.currentTarget.contains(document.elementFromPoint(clientX, clientY))) activate();
+  },
+});
+
 export const SpireOverlay = ({ inZone }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
   const { selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
+  const [placement, setPlacement] = useState(null);
+  useLayoutEffect(() => {
+    const canvas = window.gameController?.canvas;
+    if (!canvas || !inZone) return;
+    const update = (event) => setPlacement(event.detail);
+    canvas.addEventListener('sage-placement', update);
+    return () => canvas.removeEventListener('sage-placement', update);
+  }, [inZone]);
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
@@ -87,6 +132,23 @@ export const SpireOverlay = ({ inZone }) => {
   }, [inZone, dialogState.doors, toggleDialog]);
 
   const panelOpen = Boolean(dialogState.doors || rightDrawerOpen || dialogState.items || dialogState.locations);
+  useLayoutEffect(() => {
+    const controller = window.gameController;
+    const canvas = controller?.canvas;
+    if (!canvas || !inZone || !panelOpen) return;
+    // On a narrow window the panel sits below the stage. Resize the actual
+    // rendering surface so pointer picks and the projection use the same rect.
+    const setPanel = (open) => {
+      const height = canvas.clientHeight;
+      canvas.classList.toggle('spire-zone-panel-open', open);
+      if (canvas.clientHeight !== height && controller.canvas === canvas) {
+        controller.resize();
+      }
+    };
+    setPanel(true);
+    return () => setPanel(false);
+  }, [inZone, panelOpen]);
+
   const leaveEditor = async () => {
     const zone = window.gameController?.ZoneController;
     zone?.activeRaycastCleanup?.(null);
@@ -150,6 +212,7 @@ export const SpireOverlay = ({ inZone }) => {
           sx={{ padding: '5px 10%', height: '100%' }}
         >
           <Stack
+            className="zone-toolbar"
             sx={{
               height : inZone ? '70px' : '100%',
               padding: 0,
@@ -177,7 +240,22 @@ export const SpireOverlay = ({ inZone }) => {
                 sx={{ background: 'rgba(180, 173, 134, 0.3)', margin: '5px 0' }}
               />
             ) : null}
-            {inZone ? (
+            {inZone && placement ? (
+              <Stack role="group" aria-label="Placement" direction="row" justifyContent="space-evenly"
+                sx={{ '& button': { minWidth: 44, px: '4px', height: 40, fontSize: 14 } }}>
+                {placement.modes.map(mode => (
+                  <Button key={mode} aria-pressed={placement.mode === mode}
+                    variant={placement.mode === mode ? 'outlined' : 'text'}
+                    {...placementButton(() => placement.select(mode))}>{mode}</Button>
+                ))}
+                <Button {...placementButton(() => placement.finish(false))}>Cancel</Button>
+                {placement.action && (
+                  <Button variant="contained" {...placementButton(() => placement.finish(true))}>
+                    {placement.action === 'apply' ? 'Apply' : 'Save'}
+                  </Button>
+                )}
+              </Stack>
+            ) : inZone ? (
               <Stack
                 className="zone-buttons"
                 justifyContent={'space-evenly'}
@@ -196,6 +274,7 @@ export const SpireOverlay = ({ inZone }) => {
                   <Typography>Reload</Typography>
                 </Button>
                 <Button
+                  aria-label="Export GLB"
                   onClick={() => {
                     window.gameController.ZoneController.exportZone(
                       selectedZone.short_name
@@ -204,9 +283,10 @@ export const SpireOverlay = ({ inZone }) => {
                   size="small"
                 >
                   <FileDownloadIcon />
-                  <Typography>Export GLB</Typography>
+                  <Typography><span>Export </span>GLB</Typography>
                 </Button>
                 <Button
+                  aria-label="Export STL"
                   onClick={() => {
                     window.gameController.ZoneController.exportSTL(
                       selectedZone.short_name
@@ -215,7 +295,7 @@ export const SpireOverlay = ({ inZone }) => {
                   size="small"
                 >
                   <FileDownloadIcon />
-                  <Typography>Export STL</Typography>
+                  <Typography><span>Export </span>STL</Typography>
                 </Button>
               </Stack>
             ) : null}
@@ -301,10 +381,16 @@ export const SpireOverlay = ({ inZone }) => {
           Could not load {loadFailures.join(', ')}
         </Alert>
       )}
-      <Suspense fallback={null}>
-        <OverlayDialogs />
-        <Drawer />
-      </Suspense>
+      <PanelBoundary key={Object.keys(dialogState).filter((key) => dialogState[key]).join(',')}
+        onClose={closeDialogs}
+        onReload={async () => {
+          if (await leaveEditor()) window.location.reload();
+        }}>
+        <Suspense fallback={null}>
+          <OverlayDialogs />
+          {(dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
+        </Suspense>
+      </PanelBoundary>
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
     </>
   );

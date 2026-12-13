@@ -54,7 +54,7 @@ export function ViewDialog({ onClose }) {
         <Button disabled={!validPoint(safe)} onClick={() => {
           const point = eqtoBabylonVector(...safe.map(Number));
           point.y += 2;
-          controller.goTo(point);
+          controller.goToSafePoint(point);
           onClose();
         }}>Safe point</Button>
         <Button onClick={() => {

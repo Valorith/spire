@@ -964,9 +964,15 @@ const emitZoneValidation = async ({
     )
   );
   const scene = gameController?.currentScene;
+  const beforeCollection = window.performance?.memory?.usedJSHeapSize;
+  if (window.__spireSageCollectGarbage) {
+    await window.__spireSageCollectGarbage();
+    if (!isCurrent()) return;
+  }
   const performanceMemory = window.performance?.memory;
   const runtimeMemory = performanceMemory
     ? {
+      jsHeapBeforeCollectionBytes: window.__spireSageCollectGarbage ? beforeCollection : undefined,
       jsHeapLimitBytes: Number(performanceMemory.jsHeapSizeLimit ?? 0),
       jsHeapTotalBytes: Number(performanceMemory.totalJSHeapSize ?? 0),
       jsHeapUsedBytes: Number(performanceMemory.usedJSHeapSize ?? 0),

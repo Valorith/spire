@@ -86,7 +86,7 @@ export function GroundSpawnsDrawer() {
             <Button fullWidth disabled={locked} variant="outlined" onClick={move}>
               {position ? 'Move Item' : 'Place Item'}
             </Button>
-            <Button fullWidth disabled={locked || !position} onClick={focus}>Teleport</Button>
+            <Button fullWidth disabled={locked || !position} onClick={() => focus()}>Teleport</Button>
           </Stack>
           <Stack direction="row" spacing={1}>
             <FormControlLabel label="Area" control={<Checkbox size="small" checked={area} disabled={locked}

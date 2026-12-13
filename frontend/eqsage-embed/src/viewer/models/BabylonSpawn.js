@@ -5,26 +5,37 @@ import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
 import { AnimationNames, mapAnimations } from '../helpers/animationUtils';
 import {
+  contactFrames,
   evaluateAnimatedBoundsSafety,
   evaluateHeadRotationSafety,
   inspectAnimationGroupVitality,
   inspectAnimationSetVitality,
   isNeutralIdleAnimationName,
   isStaticPoseOnlyCharacterModel,
+  isStaticProp,
   retargetDetachedAnimationTargets,
   selectPreferredVisualAnimationGroup,
   zoneSpawnCloneOptions,
 } from '../helpers/animationValidation';
-import { getCharacterBodyModelVariation } from '../common/raceModelResolution';
+import {
+  getCharacterBodyModelVariation,
+  PREVIEW_INVISIBLE_ACTOR_GUIDES,
+} from '../common/raceModelResolution';
 import raceModelMetadata from '../common/raceModelMetadata.json';
 import { evaluateNameplatePlacement } from '../helpers/nameplateValidation';
-import { defaultSkinSlot, isCharacterAppearanceMaterialName } from '../helpers/appearanceValidation';
+import { createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
+import {
+  defaultSkinSlot,
+  isCharacterAppearanceMaterialName,
+  isKnownEffectOnlyCharacterModel,
+} from '../helpers/appearanceValidation';
 import {
   getEQFile,
   getEQFileDirectoryRevision,
   getEQFileExists,
 } from 'sage-core/util/fileHandler';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
+import { BREAKABLE_MODELS, getSpawnScale, zoneSpawnScale } from 'sage-core/util/character-geometry';
 
 const {
   Color3,
@@ -34,12 +45,20 @@ const {
   AbstractMesh,
   StandardMaterial,
   PBRMaterial,
-  ParticleSystem,
   DynamicTexture,
   MeshBuilder,
   Ray,
-  VertexBuffer,
 } = BABYLON;
+
+// Approximate sRGB tints measured relative to untinted hair in Spire's
+// facial appearance sprites. The Luclin equipment textures are grayscale.
+const hairTints = [
+  '#573216', '#7d5028', '#925f3f', '#e19968', '#b4150a', '#fb6523',
+  '#ff9c56', '#e9ce34', '#fdfaa5', '#fffeb8', '#ffffd8', '#fffffc',
+  '#ffffff', '#fffffe', '#e1e0d7', '#c6e4e7', '#72a49c', '#4c746f',
+  '#212324', '#feffff', '#faffff', '#fff9ff', '#fcfff9', '#7dd76e',
+];
+const tintedMaterials = new WeakMap();
 
 const INVISIBLE_SPAWN_MODELS = new Set(['tpf', 'tpm', 'tpn']);
 const textureExistsCache = new Map();
@@ -49,26 +68,12 @@ const animationSafetyByAsset = new WeakMap();
 const pendingAppearanceMaterialsByScene = new WeakMap();
 const APPEARANCE_TEXTURE_DECODE_ATTEMPTS = 2;
 const APPEARANCE_TEXTURE_DECODE_TIMEOUT_MS = 10000;
-const DEFAULT_SPAWN_SCALE = 1.5;
-const SPAWN_SIZE_SCALE_DIVISOR = 6;
-const FOOT_MATERIAL_PATTERN = /ft\d{4}$/i;
+const FOOT_MATERIAL_PATTERN = /ft(?:\d{2}|sk)\d{2}$/i;
 const HEAD_MATERIAL_PATTERN = /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const HEAD_BONE_PATTERN = /^(?:he|ne|fa|head_point|hair_point)/i;
-const CLASSIC_MALE_LEG_SPIKE_MATERIAL_PATTERN = /^(?:bam|erm|hum)lg000[12]$/i;
 const BODY_VARIANT_CLOTHING_PREFIX_PATTERN = /(?:ch|fa|ua|lg|ft)$/i;
 const POSE_ANIMATION_PATTERN = /^(?:Clone of )?pos$/i;
-const NAMEPLATE_FONT_FAMILY = 'Arial, Helvetica, sans-serif';
-const NAMEPLATE_FONT_SIZE = 44;
-const NAMEPLATE_FONT = `700 ${NAMEPLATE_FONT_SIZE}px ${NAMEPLATE_FONT_FAMILY}`;
-const NAMEPLATE_LINE_HEIGHT = 56;
-const NAMEPLATE_PADDING_X = 26;
-const NAMEPLATE_PADDING_Y = 14;
-const NAMEPLATE_TEXT_COLOR = '#18d9df';
-const NAMEPLATE_OUTLINE_COLOR = '#001517';
-const NAMEPLATE_SHADOW_COLOR = 'rgba(0, 0, 0, 0.85)';
 const NAMEPLATE_HEAD_CLEARANCE = 0.12;
-const NAMEPLATE_MIN_HEIGHT = 0.42;
-const NAMEPLATE_LINE_HEIGHT_WORLD = 0.38;
 const ZONE_GROUND_SNAP_MAX_DROP = 14;
 const ZONE_GROUND_RAY_START_OFFSET = 1.5;
 const ZONE_GROUND_RAY_LENGTH = 64;
@@ -108,17 +113,16 @@ const ZONE_GROUND_SNAP_DISABLED_MODELS = new Set([
   'wel',
   'wil',
 ]);
-const ZONE_GROUND_SNAP_PARENT_IDS = new Set(['static-objects', 'doors']);
 const SEPARATE_HEAD_MODELS = new Set(['ghu', 'zof', 'zom']);
 const DOUBLE_SIDED_SPAWN_MODELS = new Set(['brf', 'frf', 'ghu', 'goj']);
-const COMPACT_NATIVE_ARM_NEUTRAL_ROTATIONS = new Map([
+const COMPACT_NATIVE_NEUTRAL_ROTATIONS = new Map([
   ['qcf', { axis: 'z', amount: 0.65 }],
   ['clm', { axis: 'z', amount: 0.15 }],
-  ['com', { axis: 'x', amount: 1 }],
-  ['cof', { axis: 'x', amount: 1 }],
+  ['com', { axis: 'x', amount: 1, thigh: 0.34 }],
+  ['cof', { axis: 'x', amount: 1, thigh: 0.4 }],
   // CLF's bicep nodes use a different local basis from CLM. Rotating around
   // local Z only twists the arms in depth; local X lowers them visibly.
-  ['clf', { axis: 'x', amount: 1 }],
+  ['clf', { axis: 'x', amount: 1, thigh: 0.4 }],
 ]);
 
 const getPendingAppearanceMaterials = (scene) => {
@@ -229,6 +233,12 @@ const startAppearanceTextureDecode = ({
 };
 
 const SECONDARY_HEAD_MODEL_PREFIXES = [
+  'all',
+  'avi',
+  'bea',
+  'bgm',
+  'brf',
+  'bri',
   'bam',
   'baf',
   'erm',
@@ -236,6 +246,7 @@ const SECONDARY_HEAD_MODEL_PREFIXES = [
   'elf',
   'elm',
   'frg',
+  'fro',
   'gnf',
   'gnm',
   'trf',
@@ -289,6 +300,14 @@ const markSecondaryHeadMaterial = (material) => {
     secondaryHead      : true,
     spireSecondaryHead: true,
   };
+  // Older split WLD exports used lowercase names and baked negative V
+  // coordinates into the secondary head without recording the conversion.
+  // A second runtime flip puts the eyes at the chin on those cached heads.
+  if (/^(all|bea|bgm|bri)he\d{4}$/.test(material.name) &&
+      material.metadata.gltf?.extras?.spireSkinnedVFlipped === undefined &&
+      material.metadata.extras?.spireSkinnedVFlipped === undefined) {
+    material.metadata.spireSkinnedVFlipped ??= true;
+  }
   material.subMaterials?.forEach?.(markSecondaryHeadMaterial);
 };
 
@@ -300,14 +319,6 @@ const isCharacterHeadMaterial = (material) =>
 
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
-
-const getNextPowerOfTwo = (value) => {
-  let size = 1;
-  while (size < value) {
-    size *= 2;
-  }
-  return size;
-};
 
 const getCachedTextureExists = async (fileName) => {
   const revision = getEQFileDirectoryRevision('textures');
@@ -491,6 +502,10 @@ const getCachedModelExists = async (fileName) => {
   return promise;
 };
 
+const texturePrefixFor = (material) =>
+  material?.metadata?.gltf?.extras?.spireTexturePrefix ??
+  material?.metadata?.extras?.spireTexturePrefix ?? '';
+
 const isTransparentSentinelMaterial = async (material) => {
   if (!material?.name) {
     return false;
@@ -499,7 +514,7 @@ const isTransparentSentinelMaterial = async (material) => {
     return true;
   }
   const isTransparentSentinel = await getCachedTransparentSentinelTexture(
-    `${material.name}.png`
+    `${texturePrefixFor(material)}${material.name}.png`
   );
   if (isTransparentSentinel) {
     material.metadata = {
@@ -629,15 +644,18 @@ export class BabylonSpawn {
   }
 
   async getSecondaryHeadContainer(variation) {
+    if (this.modelName === 'fis') return null;
+    if (this.instanceContainer?.__spireFixedAttachments) return null;
     // A substituted body can itself be a split rig. Only use heads belonging
     // to that body, never the requested race's incompatible skeleton.
     const resolved = String(this.resolvedModelAsset || this.modelName).toLowerCase();
     const model = resolved.startsWith(this.modelName) ? this.modelName : resolved;
     this.headModelName = model;
-    const known = this.shouldAttachSecondaryHead(model);
+    const split = this.instanceContainer?.__spireHasSplitMesh;
+    const known = split || this.shouldAttachSecondaryHead(model);
     // A newer integrated HESK body can coexist with stale classic HE files
     // (e.g. KEM/KEF). Numeric HE details on split rigs like CLM are partial.
-    if (this.hasIntegratedHeadMeshes({ skinOnly: known })) return null;
+    if (!split && this.hasIntegratedHeadMeshes({ skinOnly: known })) return null;
 
     // Some zones request a helm that the local archive doesn't supply.
     // A split rig still needs its default head in that case.
@@ -700,6 +718,7 @@ export class BabylonSpawn {
 
     let hiddenCount = 0;
     for (const mesh of meshes) {
+      if (this.effectGuide && mesh === this.rootNode && !mesh.getTotalVertices()) continue;
       if (!this.isInvisibleBoundaryMesh(mesh)) {
         continue;
       }
@@ -854,7 +873,7 @@ export class BabylonSpawn {
       newFullName,
       scene
     );
-    newMat.name = newFullName;
+    newMat.name = newFullName.slice(texturePrefixFor(material).length);
     if ('metallic' in newMat) {
       newMat.metallic = 0;
     }
@@ -944,7 +963,8 @@ export class BabylonSpawn {
         }
         continue;
       }
-      const prefix = material.name.slice(0, material.name.length - 4);
+      const texturePrefix = texturePrefixFor(material);
+      const prefix = texturePrefix + material.name.slice(0, material.name.length - 4);
       const suffix = material.name.slice(material.name.length - 4);
       const textVer = suffix.slice(0, 2);
       const textNum = suffix.slice(2, 4);
@@ -976,7 +996,14 @@ export class BabylonSpawn {
         }
 
         const headTextureCandidates = [];
-        if (helmTexture > 0) {
+        if (/^golhe$/i.test(prefix) && /^(?:gol|gom)$/.test(this.modelName)) {
+          // Golem heads and bodies are cut from the same stone texture set.
+          const stone = helmTexture || texture;
+          headTextureCandidates.push(`${prefix}${String(stone).padStart(2, '0')}${textNum}`);
+        } else if (texturePrefix) {
+          // Classic split heads use e.g. HUMHE0041 for face four, slot one.
+          headTextureCandidates.push(`${prefix}${textVer}${face}${textNum.slice(-1)}`);
+        } else if (helmTexture > 0) {
           headTextureCandidates.push(
             `${prefix}${helmTexture.toString().padStart(2, '0')}${textNum}`
           );
@@ -1057,7 +1084,7 @@ export class BabylonSpawn {
             : isVariationTexture
               ? texture - 10
               : texture;
-          if (material.name.startsWith('clk')) {
+          if (/^clk/i.test(material.name)) {
             text += 4;
           } else if (isVariationTexture && !useBodyVariantTextureFallback) {
             continue;
@@ -1139,7 +1166,7 @@ export class BabylonSpawn {
         }
       }
 
-      if (!newFullName || newFullName === material.name) {
+      if (!newFullName || newFullName === texturePrefix + material.name) {
         recordBodyVariantAssignment(newFullName);
         if (sourceIsTransparentSentinel) {
           suppressTransparentSentinelMaterial(material);
@@ -1181,7 +1208,8 @@ export class BabylonSpawn {
       }
 
       let existing = scene.materials.find((entry) =>
-        entry.name === newFullName && (!headSourceName || entry.metadata?.spireHeadSwapKey === pendingMaterialKey)
+        texturePrefixFor(entry) + entry.name === newFullName &&
+        (!headSourceName || entry.metadata?.spireHeadSwapKey === pendingMaterialKey)
       );
       // On a cache miss, do not yield until the creation promise is registered.
       // Otherwise every concurrent spawn of this model clones the same material.
@@ -1325,7 +1353,12 @@ export class BabylonSpawn {
   }
 
   getNameplateOffsetY(planeHeight = 0) {
-    const maximumY = this.getModelTopLocalY();
+    // Before the first rendered frame, the packed bind pose can be only
+    // waist high. Keep labels clear of the entire idle, including clones
+    // at different scales that share the same animation measurements.
+    const clipTop = this.getActiveAnimationBounds()?.topY;
+    // Small breathing and head motions can peak between sampled frames.
+    const maximumY = Number.isFinite(clipTop) ? clipTop + 0.05 : this.getModelTopLocalY();
     const scaleY = Math.abs(Number(this.rootNode?.scaling?.y ?? 1)) || 1;
     const halfPlaneHeight = Math.max(0, Number(planeHeight) || 0) / 2;
     return Number.isFinite(maximumY)
@@ -1342,9 +1375,9 @@ export class BabylonSpawn {
       return;
     }
 
-    this.nameplateMesh.position.y = this.getNameplateOffsetY(
-      this.nameplateMesh.metadata?.planeHeight
-    );
+    const plane = this.nameplateMesh;
+    plane.metadata.baseY = this.getNameplateOffsetY(plane.metadata.planeHeight);
+    zoomNameplate(plane, plane.scaling.y);
   }
 
   inspectNameplate() {
@@ -1356,7 +1389,7 @@ export class BabylonSpawn {
       material?._diffuseTexture ??
       material?.emissiveTexture ??
       material?._emissiveTexture;
-    const planeHeight = Number(plane?.metadata?.planeHeight ?? 0);
+    const planeHeight = Number(plane?.metadata?.planeHeight ?? 0) * (plane?.scaling.y ?? 1);
     const bodyTopLocalY = this.getModelTopLocalY();
     const placement = evaluateNameplatePlacement({
       bodyTopLocalY,
@@ -1439,8 +1472,10 @@ export class BabylonSpawn {
     const level = Number.isFinite(Number(npcType.level))
       ? Number(npcType.level)
       : '?';
-    const chance = spawnWeightLabel(entry, entries, true);
-    return [`${name} - Level ${level} - ${chance}`];
+    const details = `Level ${level} - ${spawnWeightLabel(entry, entries, true)}`;
+    const line = `${name} - ${details}`;
+    // Long labels otherwise run through walls or into the neighboring NPC.
+    return line.length > 44 ? [name, details] : [line];
   }
 
   getVisibleModelMeshes() {
@@ -1479,6 +1514,9 @@ export class BabylonSpawn {
   }
 
   isFootMesh(mesh) {
+    // In flight the wingtips can travel well below the feet. Use the
+    // lowest part of the entire cycle as the anchor for airborne actors.
+    if (this.spawnEntry.__spireSpawnId > 0 && !this.shouldSnapToZoneGround()) return false;
     return this.getMeshMaterialNames(mesh).some((name) =>
       FOOT_MATERIAL_PATTERN.test(name)
     );
@@ -1488,91 +1526,6 @@ export class BabylonSpawn {
     const meshes = this.getVisibleModelMeshes();
     const footMeshes = meshes.filter((mesh) => this.isFootMesh(mesh));
     return footMeshes.length > 0 ? footMeshes : meshes;
-  }
-
-  removeClassicMaleLegSpikes() {
-    const positionKind = VertexBuffer?.PositionKind ?? 'position';
-    const meshes = this.rootNode?.getChildMeshes?.(false) ?? [];
-
-    for (const mesh of meshes) {
-      if (
-        !this.getMeshMaterialNames(mesh).some((name) =>
-          CLASSIC_MALE_LEG_SPIKE_MATERIAL_PATTERN.test(name)
-        )
-      ) {
-        continue;
-      }
-
-      const positions = mesh.getVerticesData?.(positionKind);
-      const indices = mesh.getIndices?.();
-      const vertexCount = mesh.getTotalVertices?.() ?? 0;
-      if (!positions || !indices || vertexCount <= 0) {
-        continue;
-      }
-
-      const keptIndices = [];
-      let removedTriangles = 0;
-      for (let i = 0; i < indices.length; i += 3) {
-        const triangle = [indices[i], indices[i + 1], indices[i + 2]];
-        const hasSpikeVertex = triangle.some((index) => {
-          const offset = index * 3;
-          const y = positions[offset + 1];
-          const z = positions[offset + 2];
-          return Math.abs(y) > 5 || Math.abs(z) > 5;
-        });
-
-        if (hasSpikeVertex) {
-          removedTriangles++;
-          continue;
-        }
-
-        keptIndices.push(...triangle);
-      }
-
-      if (removedTriangles === 0) {
-        continue;
-      }
-
-      const vertexData = mesh.getVerticesDataKinds()
-        .map((kind) => {
-          const data = mesh.getVerticesData(kind);
-          const stride = data?.length / vertexCount;
-          return Number.isInteger(stride) && stride > 0
-            ? { kind, data, stride }
-            : null;
-        })
-        .filter(Boolean);
-
-      const remappedData = new Map(
-        vertexData.map(({ kind }) => [kind, []])
-      );
-      const remappedIndices = [];
-      for (const oldIndex of keptIndices) {
-        const newIndex = remappedIndices.length;
-        remappedIndices.push(newIndex);
-        for (const { kind, data, stride } of vertexData) {
-          const nextData = remappedData.get(kind);
-          const sourceOffset = oldIndex * stride;
-          for (let j = 0; j < stride; j++) {
-            nextData.push(data[sourceOffset + j]);
-          }
-        }
-      }
-
-      for (const { kind, data } of vertexData) {
-        const nextData = remappedData.get(kind);
-        const typedData = ArrayBuffer.isView(data)
-          ? new data.constructor(nextData)
-          : nextData;
-        mesh.setVerticesData(kind, typedData, false);
-      }
-      mesh.setIndices(remappedIndices);
-      mesh.refreshBoundingInfo?.(true, true);
-      mesh.metadata = {
-        ...mesh.metadata,
-        removedClassicLegSpikeTriangles: removedTriangles,
-      };
-    }
   }
 
   getGroundReferenceWorldY() {
@@ -1589,6 +1542,20 @@ export class BabylonSpawn {
       } catch (_error) {}
     }
     return Number.isFinite(minimumY) ? minimumY : null;
+  }
+
+  getActiveAnimationBounds() {
+    const safety = this.animationBoundsSafety;
+    return safety?.pass && this.animationGroups.some((group) => group.name === safety.clip && group.isPlaying)
+      ? safety
+      : null;
+  }
+
+  getAnimationGroundY() {
+    const groundY = this.getActiveAnimationBounds()?.groundY;
+    return Number.isFinite(groundY)
+      ? this.rootNode.position.y + groundY * this.rootNode.scaling.y
+      : null;
   }
 
   getLocalVerticalBounds() {
@@ -1645,6 +1612,7 @@ export class BabylonSpawn {
     if (this.nativePoseOnly) {
       return null;
     }
+    if (this.restingPose) return this.restingPose;
     return selectPreferredVisualAnimationGroup(this.animationGroups);
   }
 
@@ -1677,7 +1645,7 @@ export class BabylonSpawn {
     ).dynamicTargetCount > 0;
   }
 
-  synchronizeSkeletonPose() {
+  synchronizeSkeletonPose({ refreshBounds = true } = {}) {
     if (!this.rootNode) {
       return;
     }
@@ -1695,8 +1663,8 @@ export class BabylonSpawn {
     for (const skeleton of skeletons) {
       skeleton.prepare?.(true);
     }
-    for (const node of nodes) {
-      node.refreshBoundingInfo?.(true, true);
+    if (refreshBounds) {
+      for (const node of nodes) node.refreshBoundingInfo?.(true, true);
     }
   }
 
@@ -1722,6 +1690,7 @@ export class BabylonSpawn {
 
     const minimum = { x: Infinity, y: Infinity, z: Infinity };
     const maximum = { x: -Infinity, y: -Infinity, z: -Infinity };
+    let footY = Infinity;
     for (const mesh of meshes) {
       try {
         mesh.computeWorldMatrix?.(true);
@@ -1732,6 +1701,7 @@ export class BabylonSpawn {
         if (!minimumWorld || !maximumWorld) {
           continue;
         }
+        if (this.isFootMesh(mesh)) footY = Math.min(footY, minimumWorld.y);
         for (const axis of ['x', 'y', 'z']) {
           minimum[axis] = Math.min(minimum[axis], Number(minimumWorld[axis]));
           maximum[axis] = Math.max(maximum[axis], Number(maximumWorld[axis]));
@@ -1744,6 +1714,7 @@ export class BabylonSpawn {
     return {
       minimum,
       maximum,
+      groundY: Number.isFinite(footY) ? footY : minimum.y,
       width : maximum.x - minimum.x,
       height: maximum.y - minimum.y,
       depth : maximum.z - minimum.z,
@@ -1829,11 +1800,11 @@ export class BabylonSpawn {
     return appliedTargetCount;
   }
 
-  captureHeadReference(snapshot) {
+  captureHeadReference(snapshot, standing = null) {
     // EQ's POS clip defines the visible rest orientation. A neck and head
     // can counter-rotate by nearly 180 degrees (GHU), so compare the final
     // transform including the parent chain instead of either local track.
-    const pose = this.animationGroups.find((group) => this.isPoseAnimation(group));
+    const pose = this.animationGroups.find((group) => this.isPoseAnimation(group)) ?? standing;
     const reference = [];
     try {
       if (pose) this.applyAnimationGroupFrame(pose, Number(pose.from ?? 0));
@@ -1844,7 +1815,10 @@ export class BabylonSpawn {
         const world = pose && node.absoluteRotationQuaternion?.clone?.();
         const baselineQuaternion = world || properties.get('rotationQuaternion');
         if (baselineQuaternion) {
-          reference.push({ node, targetName, baselineQuaternion, world: !!world });
+          reference.push({
+            node, targetName, baselineQuaternion, world: !!world,
+            local: node.rotationQuaternion?.clone?.(),
+          });
         }
       }
     } finally {
@@ -1853,14 +1827,15 @@ export class BabylonSpawn {
     return reference;
   }
 
-  inspectPrimaryHeadRotationSafety(reference, allowYaw = false) {
+  inspectPrimaryHeadRotationSafety(reference, allowYaw = false, relativeToNeck = false) {
     const samples = [];
-    for (const { node, targetName, baselineQuaternion, world } of reference) {
-      if (world) node.computeWorldMatrix(true);
+    for (const { node, targetName, baselineQuaternion, world, local } of reference) {
+      const useWorld = world && !(relativeToNeck && local);
+      if (useWorld) node.computeWorldMatrix(true);
       const result = evaluateHeadRotationSafety({
-        baselineQuaternion,
-        currentQuaternion: world ? node.absoluteRotationQuaternion : node.rotationQuaternion,
-        allowWorldYaw: world && allowYaw,
+        baselineQuaternion: relativeToNeck && local ? local : baselineQuaternion,
+        currentQuaternion: useWorld ? node.absoluteRotationQuaternion : node.rotationQuaternion,
+        allowWorldYaw: useWorld && allowYaw,
       });
       if (result.measurable) {
         samples.push({ targetName, ...result });
@@ -1893,8 +1868,22 @@ export class BabylonSpawn {
       return result;
     }
     const snapshot = this.captureAnimationTargetValues();
-    const headReference = this.captureHeadReference(snapshot);
-    this.synchronizeSkeletonPose();
+    const native = !this.previewAnimationDonor?.expected;
+    const clip = animationGroup.name.replace(/^Clone of /i, '').toLowerCase();
+    // The dragon has no POS. Its articulated neck counter-rotates the skull
+    // during the second idle. Measure the final orientation against STND.
+    const standing = native && clip === 'idle_ba_2_mdr.ani-nooffset'
+      ? this.animationGroups.find((group) => /stnd_ba_1_mdr\.ani-nooffset$/i.test(group.name))
+      : null;
+    const headReference = this.captureHeadReference(snapshot, standing);
+    // NBT rolls its whole body and LEE curls up in its native idle. Still
+    // require an upright first frame, then check the head against the neck.
+    const rolls = native && clip === 'o01' && ['nbt', 'lee'].includes(this.modelName);
+    // Classic skeletons are packed close to the origin before their POS
+    // transforms are applied. Measure growth against the assembled model.
+    const pose = this.animationGroups.find((group) => this.isPoseAnimation(group));
+    if (pose) this.applyAnimationGroupFrame(pose, Number(pose.from ?? 0));
+    this.synchronizeSkeletonPose({ refreshBounds: false });
     const baselineBounds = this.getVisualBounds();
     const baselineMaxDimension = baselineBounds
       ? Math.max(baselineBounds.width, baselineBounds.height, baselineBounds.depth)
@@ -1929,6 +1918,22 @@ export class BabylonSpawn {
     const to = Number(animationGroup.to ?? from);
     const samples = [];
     let pass = true;
+    let lowestContact = Infinity;
+    let highestContact = -Infinity;
+    let lowestTop = Infinity;
+    const measureFrame = (frame) => {
+      this.applyAnimationGroupFrame(animationGroup, frame);
+      // getVisualBounds refreshes each visible mesh after the pose change.
+      this.synchronizeSkeletonPose({ refreshBounds: false });
+      const bounds = this.getVisualBounds();
+      if (bounds) {
+        lowestContact = Math.min(lowestContact, bounds.groundY);
+        highestContact = Math.max(highestContact, bounds.groundY);
+        lowestTop = Math.min(lowestTop, bounds.maximum.y);
+        mergeFramingBounds(bounds);
+      }
+      return bounds;
+    };
     try {
       // Include the midpoint because many EQ locomotion clips reach their
       // largest root translation there. The additional endpoint sample gives
@@ -1937,10 +1942,7 @@ export class BabylonSpawn {
         const frame = Number.isFinite(from) && Number.isFinite(to)
           ? from + (to - from) * fraction
           : 0;
-        this.applyAnimationGroupFrame(animationGroup, frame);
-        this.synchronizeSkeletonPose();
-        const currentBounds = this.getVisualBounds();
-        mergeFramingBounds(currentBounds);
+        const currentBounds = measureFrame(frame);
         const boundsResult = evaluateAnimatedBoundsSafety({
           baselineMaxDimension,
           currentMaxDimension: currentBounds
@@ -1951,7 +1953,8 @@ export class BabylonSpawn {
         // horizontally mid-clip (GDM). Donor clips retain the full check.
         const headRotation = this.inspectPrimaryHeadRotationSafety(
           headReference,
-          fraction > 0 && !this.previewAnimationDonor?.expected
+          fraction > 0 && native,
+          fraction > 0 && rolls
         );
         const samplePass = boundsResult.pass && headRotation.pass;
         samples.push({
@@ -1964,6 +1967,25 @@ export class BabylonSpawn {
         if (!samplePass) {
           pass = false;
           break;
+        }
+      }
+      // An Iksar's head can rise and fall entirely between safety samples.
+      // Measure the key poses once per rig before placing its nameplates.
+      const inZone = this.spawnEntry.__spireSpawnId > 0;
+      if (pass && inZone) {
+        for (const frame of contactFrames(animationGroup)) measureFrame(frame);
+      }
+      // Large articulated motions can peak between keys, even with still feet.
+      const scale = Math.abs(this.rootNode.scaling.y);
+      const footTravel = highestContact - lowestContact;
+      const topTravel = (framingBounds?.maximum.y ?? -Infinity) - lowestTop;
+      const largeMotion = footTravel > 0.75 * scale || topTravel > 2 * scale;
+      const measureLabel = inZone && (topTravel > 0.5 * scale || footTravel > 0.1 * scale);
+      if (pass && (largeMotion || measureLabel) && Number.isFinite(to - from) && to > from) {
+        const steps = largeMotion ? Math.min(512, Math.ceil((to - from) * 2))
+          : Math.min(96, Math.ceil(to - from));
+        for (let step = 1; step <= steps; step++) {
+          measureFrame(from + (to - from) * step / steps);
         }
       }
     } finally {
@@ -1995,6 +2017,15 @@ export class BabylonSpawn {
       measurable: samples.some((sample) => sample.measurable),
       baselineMaxDimension,
       framingBounds: relativeFramingBounds,
+      clip: animationGroup.name,
+      // Store the support point in model units. Clones can differ in size,
+      // heading and elevation while sharing the same validated idle clip.
+      groundY: Number.isFinite(lowestContact) && this.rootNode.scaling.y
+        ? (lowestContact - framingOrigin.y) / this.rootNode.scaling.y
+        : null,
+      topY: relativeFramingBounds && this.rootNode.scaling.y
+        ? relativeFramingBounds.maximum.y / this.rootNode.scaling.y
+        : null,
       headOrientationPass: samples.every((sample) => sample.headRotation?.pass !== false),
       samples,
     };
@@ -2087,7 +2118,7 @@ export class BabylonSpawn {
         .slice(0, 3)
         .toLowerCase();
       const compactArmRotation =
-        COMPACT_NATIVE_ARM_NEUTRAL_ROTATIONS.get(compactModelName);
+        COMPACT_NATIVE_NEUTRAL_ROTATIONS.get(compactModelName);
       if (compactArmRotation) {
         // Resolve the instantiated nodes, rather than relying only on the
         // animation target list. Imported pose tracks can target wrapper nodes
@@ -2127,6 +2158,17 @@ export class BabylonSpawn {
           this.compactNativeArmNeutralRotation = compactArmRotation.amount;
           this.compactNativeArmNeutralAxis = compactArmRotation.axis;
         }
+        // These three pose-only rigs also have splayed thighs in their bind
+        // pose. Bring the boots under the shoulders before measuring contact.
+        if (compactArmRotation.thigh) {
+          const left = findPoseTarget('th_l');
+          const right = findPoseTarget('th_r');
+          if (left?.rotate && right?.rotate) {
+            left.rotate(BABYLON.Axis.X, compactArmRotation.thigh, BABYLON.Space.LOCAL);
+            right.rotate(BABYLON.Axis.X, -compactArmRotation.thigh, BABYLON.Space.LOCAL);
+            appliedTargetCount += 2;
+          }
+        }
       }
       this.neutralSkeletonPoseApplied = appliedTargetCount > 0;
       this.staticPreviewPoseApplied = appliedTargetCount > 0;
@@ -2163,64 +2205,8 @@ export class BabylonSpawn {
     return true;
   }
 
-  calculateSpawnScale() {
-    if (this.modelName === 'fis') {
-      return 0.005;
-    }
-
-    const size = Number(this.spawn.size ?? 0);
-    if (size > 0) {
-      return size / SPAWN_SIZE_SCALE_DIVISOR;
-    }
-
-    if (size < 0) {
-      return size / 4;
-    }
-
-    return DEFAULT_SPAWN_SCALE;
-  }
-
   shouldSnapToZoneGround() {
     return !ZONE_GROUND_SNAP_DISABLED_MODELS.has(this.modelName);
-  }
-
-  isZoneGroundSnapMesh(mesh) {
-    if (
-      !mesh ||
-      mesh === this.rootNode ||
-      mesh.metadata?.spawn ||
-      mesh.metadata?.spawnRoot ||
-      mesh.metadata?.secondaryHead ||
-      mesh.metadata?.targetRing ||
-      mesh.name === 'skyBox' ||
-      mesh.id === 'skyBox' ||
-      mesh.name === 'nameplate' ||
-      mesh.id === 'textPlane' ||
-      mesh.metadata?.hiddenBoundary === true ||
-      mesh.isVisible === false ||
-      mesh.visibility === 0 ||
-      mesh.isEnabled?.() === false ||
-      typeof mesh.getTotalVertices !== 'function' ||
-      mesh.getTotalVertices() <= 0
-    ) {
-      return false;
-    }
-
-    if (mesh.name === 'zone') {
-      return true;
-    }
-
-    const parentId = mesh.parent?.id ?? mesh.parent?.name;
-    return (
-      mesh.metadata?.zoneObject === true ||
-      ZONE_GROUND_SNAP_PARENT_IDS.has(parentId)
-    );
-  }
-
-  getZoneGroundSnapMeshes(scene) {
-    return (scene?.meshes ?? []).filter((mesh) =>
-      this.isZoneGroundSnapMesh(mesh)
-    );
   }
 
   getZoneGroundWorldY(targetY) {
@@ -2233,14 +2219,8 @@ export class BabylonSpawn {
       return null;
     }
 
-    const scene = window.gameController?.currentScene;
-    if (!scene?.pickWithRay) {
-      return null;
-    }
-    const groundMeshes = this.getZoneGroundSnapMeshes(scene);
-    if (groundMeshes.length === 0) {
-      return null;
-    }
+    const zone = window.gameController?.ZoneController;
+    if (!zone?.scene || zone.scene !== this.rootNode.getScene()) return null;
 
     const origin = new Vector3(
       this.rootNode.position.x,
@@ -2252,24 +2232,7 @@ export class BabylonSpawn {
       new Vector3(0, -1, 0),
       ZONE_GROUND_RAY_LENGTH
     );
-    const pickableState = groundMeshes.map((mesh) => [
-      mesh,
-      mesh.isPickable,
-    ]);
-    let pickResults = [];
-    try {
-      for (const mesh of groundMeshes) {
-        mesh.isPickable = true;
-      }
-      const predicate = (mesh) => groundMeshes.includes(mesh);
-      pickResults = typeof scene.multiPickWithRay === 'function'
-        ? scene.multiPickWithRay(ray, predicate) ?? []
-        : [scene.pickWithRay(ray, predicate)].filter(Boolean);
-    } finally {
-      for (const [mesh, wasPickable] of pickableState) {
-        mesh.isPickable = wasPickable;
-      }
-    }
+    const pickResults = zone.surfaceIntersections(ray);
 
     const requestedY = Number(targetY);
     const groundY = pickResults
@@ -2295,13 +2258,14 @@ export class BabylonSpawn {
 
   normalizeToSpawnGround(
     targetY = this.rootNode?.position?.y,
-    { onlyRaise = false, clearance = 0, snapToZone = true } = {}
+    { clearance = 0, snapToZone = true } = {}
   ) {
     if (!this.rootNode || !Number.isFinite(Number(targetY))) {
       return 0;
     }
 
-    const minimumY = this.getGroundReferenceWorldY();
+    // A wing beat or lifted foot must not pull the entire actor up or down.
+    const minimumY = this.getAnimationGroundY() ?? this.getGroundReferenceWorldY();
     if (!Number.isFinite(minimumY)) {
       return 0;
     }
@@ -2316,18 +2280,6 @@ export class BabylonSpawn {
     const targetClearance = Math.max(0, Number(clearance) || 0);
     const offsetY = effectiveTargetY + targetClearance - minimumY;
     const previousGroundOffset = Number(this.rootNode.metadata?.groundOffsetY ?? 0);
-    if (onlyRaise && offsetY <= 0.001) {
-      this.rootNode.metadata = {
-        ...this.rootNode.metadata,
-        groundOffsetY        : previousGroundOffset,
-        groundClearanceY     : targetClearance,
-        lastGroundCorrectionY: 0,
-        requestedSpawnGroundY: requestedTargetY,
-        spawnGroundY         : effectiveTargetY,
-        zoneGroundY          : Number.isFinite(zoneGroundY) ? zoneGroundY : null,
-      };
-      return 0;
-    }
     this.rootNode.metadata = {
       ...this.rootNode.metadata,
       groundOffsetY        : Math.abs(offsetY) <= 0.001
@@ -2352,6 +2304,9 @@ export class BabylonSpawn {
 
   normalizeAnimatedGroundPose(options = {}) {
     this.normalizeToSpawnGround(this.spawn.z, {
+      // Leave room for numerical error in skinned poses. The zone loads
+      // terrain and doors before the actors, so this can be done once.
+      clearance: this.spawnEntry.__spireSpawnId > 0 ? 0.03 : 0,
       snapToZone: this.rootNode?.metadata?.preserveRequestedGroundY !== true,
       ...options,
     });
@@ -2465,16 +2420,21 @@ export class BabylonSpawn {
    * @returns {boolean}
    */
   async loadSpawnModel(zoneCrowd) {
-    const modelVariation = getCharacterBodyModelVariation(
-      this.modelName,
-      this.spawnEntry.texture
-    );
+    const guide = window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[this.modelName];
+    this.isInvisibleGuide = !!guide;
+    const baseModel = guide || this.modelName;
+    // EQG layouts use the whole skin number. Only WLD robes select a body
+    // variant by the tens digit (which can also match a stale EQG mesh).
+    const hasEqgSource = raceModelMetadata[baseModel]?.sourceFiles?.includes(`${baseModel}.eqg`);
+    const modelVariation = guide || hasEqgSource
+      ? baseModel
+      : getCharacterBodyModelVariation(baseModel, this.spawnEntry.texture, this.spawnEntry.helmtexture);
     this.requestedModelVariation = modelVariation;
     this.loadedModelVariation = null;
     this.bodyVariantFallback = false;
 
     let assetContainer = null;
-    if (window.__spireSagePreview && modelVariation !== this.modelName) {
+    if (window.__spireSagePreview && modelVariation !== baseModel) {
       assetContainer =
         await window.gameController.SpawnController.getAssetContainer(
           modelVariation,
@@ -2486,20 +2446,29 @@ export class BabylonSpawn {
       }
     }
     if (!assetContainer) {
-      const fallbackModelName =
-        modelVariation === this.modelName ? modelVariation : this.modelName;
       assetContainer =
         await window.gameController.SpawnController.getAssetContainer(
-          fallbackModelName
+          baseModel
         );
       if (assetContainer) {
-        this.loadedModelVariation = fallbackModelName;
-        this.bodyVariantFallback = fallbackModelName !== modelVariation;
+        this.loadedModelVariation = baseModel;
+        this.bodyVariantFallback = baseModel !== modelVariation;
       }
     }
     if (!assetContainer) {
       console.warn('Asset container not found for', modelVariation);
       return;
+    }
+    // EQG layouts index skins directly, independently of the classic WLD
+    // tens digit convention. Cache the resulting model by mesh AND skin.
+    const skin = await window.gameController.SpawnController.getEqgSkin(
+      assetContainer, this.spawnEntry.texture
+    );
+    if (skin) {
+      assetContainer = skin.container;
+      this.requestedModelVariation = skin.model;
+      this.loadedModelVariation = skin.model;
+      this.bodyVariantFallback = false;
     }
     // Cache only for clones of this exact imported rig. The same model code
     // can resolve to another archive, donor or skeleton on a zone change.
@@ -2520,6 +2489,12 @@ export class BabylonSpawn {
       this.instanceContainer.__spireResolvedModelAsset ??
       this.loadedModelVariation ??
       this.modelName;
+    // Only add a marker for a known effect with no visible character art.
+    this.effectGuide = !!window.__spireSagePreview &&
+      isKnownEffectOnlyCharacterModel(this.resolvedModelAsset) &&
+      assetContainer.materials?.length > 0 &&
+      assetContainer.materials.every((material) => this.isInvisibleBoundaryMaterial(material));
+    this.isInvisibleGuide ||= this.effectGuide;
     this.rootNode = this.instanceContainer.rootNodes[0];
 
     if (!this.rootNode) {
@@ -2537,6 +2512,16 @@ export class BabylonSpawn {
       [this.rootNode, ...(this.rootNode.getDescendants?.(false) ?? [])]
     );
     this.animationMap = mapAnimations(this.animationGroups);
+    // The first moving clip can be a destruction sequence. Leave props
+    // intact on load and keep those clips available in Model Review.
+    if (BREAKABLE_MODELS.has(this.resolvedModelAsset)) {
+      this.restingPose = this.animationGroups.find((group) => this.isPoseAnimation(group));
+    } else if (this.resolvedModelAsset === 'asm' ||
+        (this.animationGroups.some((group) => /^crmp_/i.test(this.getAnimationBaseName(group))) &&
+         /^crmp_/i.test(this.getAnimationBaseName(selectPreferredVisualAnimationGroup(this.animationGroups))))) {
+      // Many EQG props have a static STND and only move when they crumple.
+      this.restingPose = this.animationGroups.find((group) => /stnd_/i.test(group.name));
+    }
     const importedModelNodes = [
       this.rootNode,
       ...(this.rootNode.getDescendants?.(false) ?? []),
@@ -2550,7 +2535,9 @@ export class BabylonSpawn {
     const hasPlayablePreviewAnimationDonor =
       this.previewAnimationDonor?.expected === true &&
       this.previewAnimationDonor?.pass === true;
+    this.staticProp = this.effectGuide || isStaticProp(this.resolvedModelAsset, this.instanceContainer);
     this.nativePoseOnly =
+      this.staticProp ||
       staticPoseOnlyByPolicy ||
       (
         !hasPlayablePreviewAnimationDonor &&
@@ -2566,6 +2553,38 @@ export class BabylonSpawn {
     return true;
   }
 
+  selectAppearanceParts(root) {
+    for (const mesh of root.getChildMeshes(false)) {
+      const metadata = mesh.material?.metadata;
+      const part = (metadata?.gltf?.extras ?? metadata?.extras)?.spireAppearance;
+      if (!part) continue;
+      // Discard only this instance's unused primitives. Siblings in a crowd
+      // can have independent styles and still share materials and textures.
+      const fallback = part.field === 'luclin_hairstyle' ? 0 : 255;
+      if (Number(this.spawnEntry[part.field] ?? fallback) !== part.style) {
+        mesh.dispose(false, false);
+        continue;
+      }
+      const field = part.field === 'luclin_hairstyle' ? 'luclin_haircolor' : 'luclin_beardcolor';
+      const defaultTint = /^(?:dam|daf)$/.test(this.modelName) ? 12 : 0;
+      const tint = hairTints[this.spawnEntry[field]] ?? hairTints[defaultTint];
+      const source = mesh.material;
+      if (tint === '#ffffff' || !source.albedoColor) continue;
+      if (!tintedMaterials.has(source)) tintedMaterials.set(source, new Map());
+      const cache = tintedMaterials.get(source);
+      if (!cache.has(tint)) {
+        const material = source.clone(source.name);
+        const texture = material.albedoTexture;
+        material.albedoTexture = source.albedoTexture;
+        if (texture && texture !== source.albedoTexture && !material.hasTexture(texture)) texture.dispose();
+        material.albedoColor = Color3.FromHexString(tint).toLinearSpace();
+        material.metadata = source.metadata;
+        cache.set(tint, material);
+      }
+      mesh.material = cache.get(tint);
+    }
+  }
+
   async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate } = {}) {
     if (!await this.loadSpawnModel(zoneCrowd)) {
       return false;
@@ -2573,6 +2592,7 @@ export class BabylonSpawn {
     const spawnId = this.spawnEntry.__spireSpawnId ?? this.spawn.id;
     this.rootNode.id = `spawn_${spawnId}`;
     this.rootNode.name = this.spawn.name;
+    this.selectAppearanceParts(this.rootNode);
     for (const mesh of this.rootNode.getChildMeshes()) {
       mesh.checkCollisions = true;
       mesh.name = mesh.material?.name ?? mesh.name;
@@ -2580,7 +2600,6 @@ export class BabylonSpawn {
         spawn: this.metadata?.spawn ?? this.spawnEntry,
       };
     }
-    this.removeClassicMaleLegSpikes();
 
     this.rootNode.position.setAll(0);
     this.rootNode.scaling.setAll(1);
@@ -2612,18 +2631,23 @@ export class BabylonSpawn {
       }
     }
 
-    const scale = this.calculateSpawnScale();
+    // Standalone model previews use a synthetic size of six.
+    const scale = this.spawnEntry.__spireSpawnId > 0
+      ? await zoneSpawnScale(window.gameController.rootFileSystemHandle, this.spawn)
+      : getSpawnScale(this.spawn.size);
     this.scale = scale;
 
     const hasAnimatedPose = this.getPlayableAnimationGroups().length > 0;
-    const keepSkinnedHierarchy =
-      window.__spireSagePreview &&
-      !!instanceSkeleton &&
-      (hasAnimatedPose || this.nativePoseOnly);
-    const merged = keepSkinnedHierarchy
+    const childMeshes = this.rootNode.getChildMeshes(false);
+    // Babylon cannot merge vertex-colored details with textured primitives
+    // that have no color attribute. Keep their original materials intact.
+    const keepHierarchy = (!!instanceSkeleton && window.__spireSagePreview &&
+      (hasAnimatedPose || this.nativePoseOnly)) ||
+      childMeshes.some((mesh) => mesh.isVerticesDataPresent?.('color'));
+    const merged = keepHierarchy
       ? null
       : Mesh.MergeMeshes(
-        this.rootNode.getChildMeshes(false),
+        childMeshes,
         true,
         true,
         undefined,
@@ -2642,7 +2666,7 @@ export class BabylonSpawn {
 
       await this.applyTextureSwaps(merged, merged.material);
       this.applyMaterialRenderSettings(merged, merged.material);
-    } else if (keepSkinnedHierarchy) {
+    } else if (keepHierarchy) {
       this.rootNode.skeleton = instanceSkeleton;
       await this.applyTextureSwaps(this.rootNode);
       this.applyMaterialRenderSettings(this.rootNode);
@@ -2754,7 +2778,12 @@ export class BabylonSpawn {
       this.rootNode.occlusionType = AbstractMesh.OCCLUSION_TYPE_OPTIMISTIC;
     }
     this.hideInvisibleBoundaryMeshes();
-    this.normalizeToSpawnGround(this.spawn.z);
+    if (this.effectGuide) this.createEffectGuide();
+    else if (this.isInvisibleGuide) this.applyInvisibleGuide();
+    // Measure the selected pose before exposing the zone. Using the unposed
+    // limbs here leaves actors below the floor until a later render pass.
+    // The standalone reviewer primes the pose separately.
+    if (deferAnimation && !zoneCrowd) this.normalizeToSpawnGround(this.spawn.z);
     if (!this.isNameplateEligible()) {
       this.previewNameplateDeferred = false;
     } else if (!deferNameplate) {
@@ -2772,10 +2801,57 @@ export class BabylonSpawn {
     return true;
   }
 
-  startInitialAnimation({
-    skipGroundNormalization = false,
-    schedulePostInitialize = true,
-  } = {}) {
+  createEffectGuide() {
+    // Keep collision meshes hidden and unpickable. Give this spawn a
+    // separate, camera-facing marker with an unambiguous center.
+    const scene = this.currentScene;
+    const icon = new DynamicTexture('effect-guide', { width: 128, height: 128 }, scene, false);
+    const ctx = icon.getContext();
+    ctx.translate(64, 64);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = 'rgba(9, 30, 46, .84)';
+    ctx.fillRect(-42, -42, 84, 84);
+    ctx.strokeStyle = '#5ce6ff';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(-36, -36, 72, 72);
+    ctx.fillStyle = '#c0faff';
+    ctx.fillRect(-12, -12, 24, 24);
+    icon.hasAlpha = true;
+    icon.update();
+    const material = new StandardMaterial('effect-guide', scene);
+    material.disableLighting = true;
+    material.emissiveColor = Color3.White();
+    material.diffuseTexture = icon;
+    material.useAlphaFromDiffuseTexture = true;
+    material.backFaceCulling = false;
+    const marker = MeshBuilder.CreatePlane('effect-guide', { size: 1.6 }, scene);
+    marker.parent = this.rootNode;
+    marker.billboardMode = Mesh.BILLBOARDMODE_ALL;
+    marker.material = material;
+    marker.metadata = { spawn: this.spawnEntry };
+    marker.babylonSpawn = this;
+    this.effectMaterial = material;
+  }
+
+  applyInvisibleGuide() {
+    // Keep guide materials local to this instance. Never tint shared art.
+    this.guideMaterials = new Map();
+    for (const { material, assign } of this.getMaterialBindings(this.rootNode)) {
+      if (!this.guideMaterials.has(material)) {
+        const guide = new StandardMaterial(material.name, this.currentScene);
+        guide.metadata = material.metadata;
+        guide.diffuseTexture = this.getMaterialTexture(material);
+        guide.diffuseColor = new Color3(0.15, 0.7, 0.9);
+        guide.emissiveColor = new Color3(0.06, 0.42, 0.58);
+        guide.specularColor = Color3.Black();
+        guide.alpha = 0.46;
+        this.guideMaterials.set(material, guide);
+      }
+      assign(this.guideMaterials.get(material));
+    }
+  }
+
+  startInitialAnimation({ schedulePostInitialize = true } = {}) {
     if (this.disposed || !this.rootNode) {
       return;
     }
@@ -2799,17 +2875,10 @@ export class BabylonSpawn {
           boundsSafety.headOrientationPass === false;
         this.applyAnimationBoundsFallback();
       }
-      if (!skipGroundNormalization) {
-        this.normalizeAnimatedGroundPose();
-      }
-    } else {
-      if (!this.applyStaticAnimationPose()) {
-        this.applyNeutralSkeletonPose();
-      }
-      if (!skipGroundNormalization) {
-        this.normalizeAnimatedGroundPose();
-      }
+    } else if (!this.applyStaticAnimationPose()) {
+      this.applyNeutralSkeletonPose();
     }
+    this.normalizeAnimatedGroundPose();
     if (!schedulePostInitialize) {
       return;
     }
@@ -2889,7 +2958,8 @@ export class BabylonSpawn {
     }
     this.synchronizeSkeletonPose();
     this.previewAnimationDeferred = false;
-    this.staticPreviewPoseApplied = appliedTargetCount > 0 && maxValueDelta > 0.00001;
+    this.staticPreviewPoseApplied = appliedTargetCount > 0 &&
+      (maxValueDelta > 0.00001 || animationGroup === this.restingPose);
     this.staticPreviewPoseTargetCount = appliedTargetCount;
     this.staticPreviewPoseMaxDelta = maxValueDelta;
     if (this.staticPreviewPoseApplied) {
@@ -3093,6 +3163,10 @@ export class BabylonSpawn {
     // leaves the latter two registered with the scene across zone changes.
     this.instanceContainer?.dispose?.();
     this.instanceContainer = null;
+    this.effectMaterial?.dispose(false, true);
+    this.effectMaterial = null;
+    for (const material of this.guideMaterials?.values() ?? []) material.dispose();
+    this.guideMaterials = null;
     if (rootNode && !rootNode.isDisposed?.()) {
       rootNode.dispose();
     }
@@ -3104,14 +3178,6 @@ export class BabylonSpawn {
   }
 
   disposeNameplate() {
-    const material = this.nameplateMesh?.material;
-    const texture =
-      material?.diffuseTexture ??
-      material?._diffuseTexture ??
-      material?.emissiveTexture ??
-      material?._emissiveTexture;
-    texture?.dispose?.();
-    material?.dispose?.();
     this.nameplateMesh?.dispose?.();
     this.nameplateMesh = null;
   }
@@ -3142,95 +3208,11 @@ export class BabylonSpawn {
       return;
     }
 
-    const scene = window.gameController.currentScene;
-    const temp = new DynamicTexture(
-      'nameplate_measure',
-      { width: 64, height: 64 },
-      scene
+    this.nameplateMesh = createSpawnNameplate(
+      this.rootNode,
+      this.metadata?.spawn ?? this.spawnEntry,
+      textLines
     );
-    const tmpctx = temp.getContext();
-    tmpctx.font = NAMEPLATE_FONT;
-    const textWidth = Math.ceil(
-      textLines.reduce((acc, line) =>
-        Math.max(acc, tmpctx.measureText(line).width),
-      1)
-    );
-    temp.dispose();
-
-    const textureWidth = Math.min(
-      2048,
-      getNextPowerOfTwo(textWidth + NAMEPLATE_PADDING_X * 2)
-    );
-    const textureHeight = getNextPowerOfTwo(
-      textLines.length * NAMEPLATE_LINE_HEIGHT + NAMEPLATE_PADDING_Y * 2
-    );
-    const dynamicTexture = new DynamicTexture(
-      'nameplate_texture',
-      { width: textureWidth, height: textureHeight },
-      scene
-    );
-    dynamicTexture.hasAlpha = true;
-    const ctx = dynamicTexture.getContext();
-    ctx.clearRect(0, 0, textureWidth, textureHeight);
-    ctx.font = NAMEPLATE_FONT;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-
-    for (let i = 0; i < textLines.length; i++) {
-      const y = NAMEPLATE_PADDING_Y + NAMEPLATE_LINE_HEIGHT * (i + 0.5);
-      const x = textureWidth / 2;
-      ctx.fillStyle = NAMEPLATE_SHADOW_COLOR;
-      ctx.fillText(textLines[i], x + 3, y + 3);
-      ctx.lineWidth = 7;
-      ctx.strokeStyle = NAMEPLATE_OUTLINE_COLOR;
-      ctx.strokeText(textLines[i], x, y);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.95)';
-      ctx.strokeText(textLines[i], x, y);
-      ctx.fillStyle = NAMEPLATE_TEXT_COLOR;
-      ctx.fillText(textLines[i], x, y);
-    }
-    dynamicTexture.update();
-
-    const planeHeight = Math.max(
-      NAMEPLATE_MIN_HEIGHT,
-      NAMEPLATE_LINE_HEIGHT_WORLD * textLines.length + 0.08
-    );
-    const planeWidth = planeHeight * (textureWidth / textureHeight);
-    const plane = MeshBuilder.CreatePlane(
-      'textPlane',
-      { width: planeWidth, height: planeHeight },
-      scene
-    );
-    plane.addLODLevel(500, null);
-    plane.isPickable = false;
-    plane.billboardMode =
-      ParticleSystem?.BILLBOARDMODE_ALL ?? Mesh?.BILLBOARDMODE_ALL;
-    plane.parent = this.rootNode;
-    const material = new StandardMaterial(
-      'nameplate',
-      scene
-    );
-    plane.material = material;
-    material.diffuseTexture = dynamicTexture;
-    material.emissiveTexture = dynamicTexture;
-    material.diffuseTexture.hasAlpha = true;
-    material.useAlphaFromDiffuseTexture = true;
-    material.diffuseColor = Color3.White();
-    material.emissiveColor = Color3.White();
-    material.specularColor = new Color3(0, 0, 0);
-    material.backFaceCulling = false;
-    material.disableLighting = true;
-    plane.metadata = {
-      nameplate  : true,
-      planeHeight,
-      spawn      : this.metadata?.spawn ?? this.spawnEntry,
-      textLines  : [...textLines],
-    };
-
-    this.nameplateMesh = plane;
     this.updateNameplatePosition();
   }
 

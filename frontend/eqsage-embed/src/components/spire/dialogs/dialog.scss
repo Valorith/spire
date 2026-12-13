@@ -62,6 +62,18 @@
     margin: 10px 10px !important;
     padding-bottom: 0px;
   }
+  @media (max-width: 600px) {
+    .MuiDialog-paperFullWidth {
+      margin: 12px;
+      width: calc(100% - 24px);
+      max-width: calc(100% - 24px);
+      max-height: calc(100% - 32px);
+
+      .MuiDialogContent-root {
+        padding-inline: 2px;
+      }
+    }
+  }
   .ui-dialog-title-bg {
     position: absolute;
     width: 165px;

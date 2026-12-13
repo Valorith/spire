@@ -5,7 +5,6 @@ import {
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import { useConfirm } from 'material-ui-confirm';
-import BABYLON from '@bjs';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { canUseSceneShortcut } from '../../../viewer/common/shortcuts';
 import { useMainContext } from '../../main/context';
@@ -290,9 +289,7 @@ export function DoorsDrawer({ initialId }) {
 
   const teleport = () => {
     const { pos_x: z, pos_y: x, pos_z: y } = draft;
-    gameController.CameraController.goTo(
-      new BABYLON.Vector3(x + 8, y + 6, z + 8), new BABYLON.Vector3(x, y + 2, z), 350
-    );
+    gameController.CameraController.focusPlacement({ x, y, z }, { mesh });
   };
 
   const toggle = (key, label) => (

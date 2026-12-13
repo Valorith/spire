@@ -1,11 +1,11 @@
 import BABYLON from '@bjs';
 import { AnimationGroup } from '@babylonjs/core/Animations/animationGroup';
+import { repairCachedHipScale } from 'sage-core/util/character-geometry';
 import assimpjs from '../../modules/assimp';
 import raceData from '../common/raceData.json';
 import {
-  getCharacterArchiveBaseModelName,
-  PREVIEW_ALIAS_FIRST_MODELS,
   PREVIEW_CLIENT_FALLBACKS,
+  PREVIEW_INVISIBLE_ACTOR_GUIDES,
   PREVIEW_MODEL_ALIASES,
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
@@ -21,18 +21,21 @@ import {
   processGlobal,
 } from '../../components/zone/processZone';
 import { locateStaticAsset } from '../../static-assets';
-import { createGltfTransformIo, loadGltfTransformModules } from '../../util/gltf-transform';
+import { optimizeGlb } from '../../util/gltf-transform';
 import {
   inspectAnimationGroupVitality,
   inspectAnimationSetVitality,
+  isStaticProp,
 } from '../helpers/animationValidation';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import {
+  EQG_TEXTURE_CACHE_VERSION,
   PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
 } from 'sage-core/model/constants';
 
 const {
   AbstractMesh,
+  Ray,
   Color3,
   Vector3,
   DynamicTexture,
@@ -56,7 +59,6 @@ const isUsableWorldY = (value) =>
 const POSE_ANIMATION_PATTERN = /^(?:Clone of )?pos$/i;
 const normalizeAnimationTargetName = (value) =>
   `${value ?? ''}`.replace(/^Clone of /, '').trim().toLowerCase();
-const POST_LOAD_GROUND_CLEARANCE = 0.03;
 const T_POSE_VALIDATION_EXCLUDED_MODELS = new Set(['tpf', 'tpm', 'tpn']);
 const COMPACT_NATIVE_ARM_NORMALIZATION_MODELS = new Set([
   'qcf',
@@ -80,6 +82,7 @@ const PREVIEW_ANIMATION_DONORS = {
   fem: 'bgm',
   gff: 'gef',
   gfm: 'bgm',
+  tot: 'sca',
   // The female Shade archive contains geometry and its bind pose but no
   // playable clips. SDM has the identical 52-node skeleton, so use its clips
   // rather than leaving SDF collapsed in the imported bind pose.
@@ -89,6 +92,24 @@ const PREVIEW_ANIMATION_DONORS = {
   // as a complete model fallback because retargeting its collapsed source
   // geometry deforms the body.
   shn: 'shm',
+  // These variants include only the mesh and bind pose. The paired rig
+  // contains every named bone in the target. Keep the target geometry,
+  // proportions and materials while applying the shared motion tracks.
+  fel: 'ael',
+  wel: 'ael',
+  gmm: 'gmn',
+  spl: 'spd',
+  nyd: 'nym',
+  gfr: 'fgt',
+  gfs: 'fgt',
+  gul: 'gus',
+  gum: 'gus',
+  hnf: 'xhf',
+  hnm: 'xhm',
+  // The Vah Shir guards share the Luclin biped joints. Their additional
+  // tail and armor joints keep their original transforms.
+  vsg: 'hum',
+  vsk: 'hum',
 };
 
 // QA escape hatch for comparing a bind-pose-only character against its
@@ -177,7 +198,6 @@ class SpawnController extends GameControllerChild {
   selectedSpawnId = null;
   targetRing = null;
   targetRingMaterial = null;
-  postLoadGroundSnapTimers = [];
 
   addClickCallback = (cb) => {
     this.clickCallbacks.push(cb);
@@ -201,7 +221,6 @@ class SpawnController extends GameControllerChild {
     this.spawnUpdates.clear();
     this.clearAssetContainer();
     this.modelAvailabilityPromises = {};
-    this.clearPostLoadGroundSnapTimers();
     this.clearSpawnSelection();
     if (this.currentScene) {
       this.currentScene.unregisterBeforeRender(this.renderCallback);
@@ -224,74 +243,51 @@ class SpawnController extends GameControllerChild {
     this.zoneSpawnsNode = null;
   }
 
-  clearPostLoadGroundSnapTimers() {
-    for (const timer of this.postLoadGroundSnapTimers) {
-      clearTimeout(timer);
-    }
-    this.postLoadGroundSnapTimers = [];
-  }
-
-  normalizeLoadedSpawnsToGround(options = {}) {
+  // Day/night spawns can share a location. Separate their labels in world
+  // space and let each label select its own row without moving either NPC.
+  layoutSpawnNameplates() {
+    const locations = new Map();
     for (const spawn of Object.values(this.spawns)) {
-      if (!spawn?.rootNode || spawn.rootNode.isDisposed?.()) {
-        continue;
+      const plane = spawn.nameplateMesh;
+      const root = spawn.rootNode;
+      if (!root || !plane || plane.isDisposed()) continue;
+      const { baseY, planeHeight } = plane.metadata;
+      plane.metadata.stackOffset = 0;
+      plane.metadata.stack = null;
+      plane.scaling.setAll(1);
+      plane.position.y = baseY;
+      plane.isPickable = false;
+      const scale = Math.abs(root.scaling.y) || 1;
+      const bottom = root.position.y + (baseY - planeHeight / 2) * scale;
+      const key = `${root.position.x},${root.position.z}`;
+      if (!locations.has(key)) locations.set(key, []);
+      locations.get(key).push({ plane, bottom, scale, height: planeHeight * scale });
+    }
+    for (const labels of locations.values()) {
+      if (labels.length < 2) continue;
+      labels.sort((a, b) => a.bottom - b.bottom);
+      let top = -Infinity;
+      let previous;
+      for (const { plane, bottom, height, scale } of labels) {
+        const offset = Math.max(0, top - bottom);
+        if (offset > 0) {
+          plane.metadata.stackOffset = offset / scale;
+          plane.position.y += plane.metadata.stackOffset;
+          previous.isPickable = true;
+          plane.isPickable = true;
+          const stack = previous.metadata.stack ?? {};
+          stack.top = bottom + offset + height;
+          previous.metadata.stack = stack;
+          plane.metadata.stack = stack;
+        }
+        top = bottom + offset + height;
+        previous = plane;
       }
-      spawn.normalizeAnimatedGroundPose?.(options);
     }
-  }
-
-  normalizeLoadedSpawnsAfterRender(loadToken, options = {}) {
-    if (loadToken !== this.spawnLoadToken) {
-      return;
-    }
-
-    const normalize = () => {
-      if (loadToken !== this.spawnLoadToken) {
-        return;
-      }
-      this.normalizeLoadedSpawnsToGround(options);
-    };
-
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.requestAnimationFrame === 'function'
-    ) {
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(normalize);
-      });
-      return;
-    }
-
-    normalize();
-  }
-
-  schedulePostLoadGroundSnap(loadToken) {
-    this.clearPostLoadGroundSnapTimers();
-
-    const passes = [
-      { delay: 0, options: {} },
-      {
-        delay  : 250,
-        options: { clearance: POST_LOAD_GROUND_CLEARANCE, onlyRaise: true },
-      },
-      {
-        delay  : 1000,
-        options: { clearance: POST_LOAD_GROUND_CLEARANCE, onlyRaise: true },
-      },
-      {
-        delay  : 2500,
-        options: { clearance: POST_LOAD_GROUND_CLEARANCE, onlyRaise: true },
-      },
-    ];
-
-    this.postLoadGroundSnapTimers = passes.map(({ delay, options }) =>
-      setTimeout(() => {
-        this.normalizeLoadedSpawnsAfterRender(loadToken, options);
-      }, delay)
-    );
   }
 
   clearSpawnSelection({ clearPath = true } = {}) {
+    this.CameraController?.clearSpawnFocus();
     this.spawns[this.selectedSpawnId]?.demoteSelectedLiveAnimation?.();
     this.selectedSpawnId = null;
     if (this.targetRing) {
@@ -317,49 +313,24 @@ class SpawnController extends GameControllerChild {
   }
 
   getSpawnSelectionRadius(babylonSpawn) {
-    const meshes =
-      typeof babylonSpawn?.getVisibleModelMeshes === 'function'
-        ? babylonSpawn.getVisibleModelMeshes()
-        : [
-          babylonSpawn?.rootNode,
-          ...(babylonSpawn?.rootNode?.getChildMeshes?.(false) ?? []),
-        ].filter(Boolean);
-    let minX = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let minZ = Number.POSITIVE_INFINITY;
-    let maxZ = Number.NEGATIVE_INFINITY;
-
-    for (const mesh of meshes) {
-      try {
-        mesh.computeWorldMatrix?.(true);
-        mesh.refreshBoundingInfo?.(true, true);
-        const box = mesh.getBoundingInfo?.()?.boundingBox;
-        const minimum = box?.minimumWorld;
-        const maximum = box?.maximumWorld;
-        if (
-          Number.isFinite(minimum?.x) &&
-          Number.isFinite(maximum?.x) &&
-          Number.isFinite(minimum?.z) &&
-          Number.isFinite(maximum?.z)
-        ) {
-          minX = Math.min(minX, minimum.x);
-          maxX = Math.max(maxX, maximum.x);
-          minZ = Math.min(minZ, minimum.z);
-          maxZ = Math.max(maxZ, maximum.z);
-        }
-      } catch (_error) {}
-    }
-
-    const width = maxX - minX;
-    const depth = maxZ - minZ;
-    const measuredRadius = Math.max(width, depth) * 0.6;
-    if (!Number.isFinite(measuredRadius) || measuredRadius <= 0) {
-      return 4;
-    }
-    return Math.min(Math.max(measuredRadius, 2.5), 18);
+    const bounds = babylonSpawn?.getVisualBounds();
+    if (!bounds) return 4;
+    // Wings, tails and spider legs can stretch the footprint across a room.
+    // Keep the ring near the body even when the idle pose changes.
+    const pose = babylonSpawn.getActiveAnimationBounds();
+    const height = pose?.topY > pose?.groundY
+      ? (pose.topY - pose.groundY) * Math.abs(babylonSpawn.rootNode.scaling.y)
+      : bounds.height;
+    const radius = Math.max(bounds.width, bounds.depth) * 0.6;
+    return Math.max(1.25, Math.min(18, height * 0.8, Math.max(2.5, radius)));
   }
 
   getSpawnGroundY(babylonSpawn) {
+    // Selection can run before the first rendered pose of a replacement
+    // actor. At that point the foot bounds can still be in the bind pose.
+    // Use the same floor as placement, even on frames with a lifted foot.
+    const floor = babylonSpawn?.rootNode?.metadata?.spawnGroundY;
+    if (isUsableWorldY(floor)) return floor;
     const groundY =
       typeof babylonSpawn?.getGroundReferenceWorldY === 'function'
         ? babylonSpawn.getGroundReferenceWorldY()
@@ -367,25 +338,23 @@ class SpawnController extends GameControllerChild {
     if (isUsableWorldY(groundY)) {
       return groundY;
     }
-    const metadataGround = Number(babylonSpawn?.rootNode?.metadata?.spawnGroundY);
-    if (isUsableWorldY(metadataGround)) {
-      return metadataGround;
-    }
     const rootY = Number(babylonSpawn?.rootNode?.position?.y);
     return Number.isFinite(rootY) ? rootY : 0;
   }
 
   getTargetRingPath(center, radius, y, segments = 72) {
+    // Follow the local slope with a single floor pick. Keep a horizontal
+    // ring in the air and beside cliffs or near-vertical collision faces.
+    const ray = new Ray(new Vector3(center.x, y + 0.25, center.z), new Vector3(0, -1, 0), 0.6);
+    const [hit] = this.ZoneController.surfaceIntersections(ray);
+    const normal = hit?.getNormal(true, false);
     const path = [];
     for (let i = 0; i <= segments; i++) {
       const angle = (Math.PI * 2 * i) / segments;
-      path.push(
-        new Vector3(
-          center.x + Math.cos(angle) * radius,
-          y,
-          center.z + Math.sin(angle) * radius
-        )
-      );
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      const slope = normal && Math.abs(normal.y) > 0.7 ? (normal.x * x + normal.z * z) / normal.y : 0;
+      path.push(new Vector3(center.x + x, y - slope, center.z + z));
     }
     return path;
   }
@@ -428,7 +397,7 @@ class SpawnController extends GameControllerChild {
       'spawn-target-ring',
       {
         path,
-        radius         : 0.16,
+        radius         : 0.08,
         sideOrientation: Mesh.DOUBLESIDE,
       },
       this.currentScene
@@ -466,6 +435,7 @@ class SpawnController extends GameControllerChild {
     }
     this.selectedSpawnId = nextSelectedSpawnId;
     const selectedVisual = this.getSpawnVisual(spawn);
+    this.CameraController.clearSpawnFocus(selectedVisual?.nameplateMesh);
     if (selectedVisual?.staticPreviewPoseApplied) {
       void selectedVisual.promoteToLiveAnimation?.();
     }
@@ -556,20 +526,29 @@ class SpawnController extends GameControllerChild {
   }
 
   focusSpawn(spawn, panelOpen = true) {
-    const bounds = this.spawns[spawn.id]?.getVisualBounds?.();
-    const height = Math.max(3, bounds?.height ?? 6);
-    const extent = Math.max(height, bounds?.width ?? 0, bounds?.depth ?? 0);
+    const actor = this.getSpawnVisual(spawn);
+    const bounds = actor?.getVisualBounds?.();
+    const base = actor?.rootNode ? this.getSpawnGroundY(actor) : spawn.z;
+    const label = actor?.nameplateMesh;
+    const scale = Math.abs(actor?.rootNode?.scaling.y) || 1;
+    const labelY = label ? actor.rootNode.position.y +
+      (label.metadata.baseY + (label.metadata.stackOffset ?? 0)) * scale : base;
+    const top = label?.metadata.stack?.top ??
+      (labelY + (label?.metadata.planeHeight ?? 0) * scale / 2);
+    const height = Math.max(1, bounds?.height ?? 6, top - base);
+    const span = Math.max(bounds?.width ?? 0, bounds?.depth ?? 0);
+    const extent = Math.max(height, span);
     const camera = this.CameraController?.camera;
     if (!camera || !Number.isFinite(extent)) {
       return;
     }
-    const distance = Math.max(13, extent * 0.82 / Math.tan(camera.fov / 2));
+    const distance = Math.max(7, extent * 0.82 / Math.tan(camera.fov / 2));
     const heading = spawnYaw(spawn.heading) - Math.PI / 2;
-    const target = new Vector3(spawn.y, (bounds?.minimum.y ?? spawn.z) + height * 0.56, spawn.x);
-    this.CameraController.goTo(
-      target.add(new Vector3(Math.sin(heading) * distance, height * 0.35, Math.cos(heading) * distance)),
-      target, panelOpen ? 340 : 0
-    );
+    const target = new Vector3(spawn.y, base + height * 0.54, spawn.x);
+    this.CameraController.frameSelection({
+      target, heading, distance, height, panelWidth: panelOpen ? 340 : 0,
+      label, labelY, span,
+    });
   }
 
   dynamicPlanes = [];
@@ -580,9 +559,29 @@ class SpawnController extends GameControllerChild {
         performance.now() - this.lastDistanceCheck > 150) {
       this.setSpawnLOD(distance);
     }
+    if (!this.dynamicPlanes.length) return;
+    const selected = this.spawns[this.selectedSpawnId];
+    const actor = selected?.rootNode;
+    const floor = actor?.metadata?.spawnGroundY ?? actor?.position.y;
+    const top = actor && actor.position.y + (selected.nameplateMesh?.metadata.baseY ?? 0) * actor.scaling.y;
+    const camera = this.currentScene.activeCamera;
     for (const plane of this.dynamicPlanes) {
-      const distance = Vector3.Distance(this.currentScene.activeCamera.position, plane.getAbsolutePosition());
-      plane.scaling.setAll(Math.max(distance / 160, 0.5));
+      const distance = Vector3.Distance(camera.position, plane.getAbsolutePosition());
+      // The actor's pivot can be far below the first waypoint on a short
+      // race. Keep the handle pickable and its number beside the actor.
+      const box = plane.parent;
+      const overlaps = actor?.isEnabled() && box !== this.planeDragTarget &&
+        box.position.y >= floor - 0.4 && box.position.y <= top + 0.4 &&
+        Math.hypot(actor.position.x - box.position.x, actor.position.z - box.position.z) < 0.7;
+      box.visibility = overlaps ? 0.2 : 1;
+      plane.scaling.setAll(Math.max(distance / 160, overlaps ? 0.32 : 0.5));
+      if (overlaps) {
+        plane.position.copyFrom(camera.getDirection(BABYLON.Axis.X)).scaleInPlace(
+          Math.min(3, Math.max(1.1, 1.5 * actor.scaling.y))
+        );
+      } else {
+        plane.position.set(0, plane.metadata.offsetY, 0);
+      }
     }
   }
 
@@ -666,6 +665,7 @@ class SpawnController extends GameControllerChild {
     plane.material.backFaceCulling = false; // Ensure the texture is visible from all angles
     this.ZoneController.glowLayer.addIncludedOnlyMesh(plane);
     plane.metadata = {
+      offsetY: 1 + size,
       emissiveColor: selected ? new Color3(1, 0.5, 0) : new Color3(0, 0, 0),
       occludedColor: new Color3(1, 1, 1),
       spawn        : {
@@ -674,7 +674,7 @@ class SpawnController extends GameControllerChild {
     };
 
     // Position the plane above the box
-    plane.position = new Vector3(0, 1 + size, 0);
+    plane.position = new Vector3(0, plane.metadata.offsetY, 0);
     plane.parent = box;
     plane.billboardMode = Mesh.BILLBOARDMODE_ALL;
     plane.isPickable = true;
@@ -791,8 +791,8 @@ class SpawnController extends GameControllerChild {
    * @param {string} modelName
    * @returns {Promise<AssetContainer>}
    */
-  async loadAssetContainerFromEQ(folder, file, scene = this.currentScene) {
-    let fileBuffer = await this.gc.loadEQGltfFile?.(folder, file);
+  async loadAssetContainerFromEQ(folder, file, scene = this.currentScene, skin) {
+    let fileBuffer = await this.gc.loadEQGltfFile?.(folder, file, skin);
     if (!fileBuffer && folder === 'models') {
       fileBuffer = await this.gc.loadEQGltfFile?.('objects', file);
     }
@@ -802,21 +802,44 @@ class SpawnController extends GameControllerChild {
     const rawData = ArrayBuffer.isView(fileBuffer)
       ? fileBuffer
       : new Uint8Array(fileBuffer);
-    return SceneLoader.LoadAssetContainerAsync(
+    const container = await SceneLoader.LoadAssetContainerAsync(
       '',
       rawData,
       scene,
       undefined,
       '.glb'
     );
+    // Babylon starts the first clip on import. Cached template bones must
+    // stay at rest. Only the instances selected for display should animate.
+    for (const group of container.animationGroups) {
+      if (group.isStarted) group.stop();
+    }
+    if (folder === 'models') repairCachedHipScale(container.animationGroups);
+    return container;
   }
 
-  getCachedAssetContainer(folder, file) {
-    const key = `${folder}/${file}`;
+  getCachedAssetContainer(folder, file, skin) {
+    const key = `${folder}/${file}${skin ? `/skin/${skin}` : ''}`;
     const cache = this.assetContainers;
     if (!cache[key]) {
       const scene = this.currentScene;
-      const load = () => this.loadAssetContainerFromEQ(folder, file, scene);
+      const load = async () => {
+        const container = await this.loadAssetContainerFromEQ(folder, file, scene, skin);
+        if (!skin || folder !== 'models' || !/^[a-z0-9]{3}\d{2}\.glb$/.test(file)) return container;
+        const model = file.slice(0, -4);
+        if (this.getCharacterContainerExtras(container).some((extras) =>
+          extras.spireEqgTextureVersion === EQG_TEXTURE_CACHE_VERSION &&
+          extras.spireEqgSkinModels?.[skin] === model)) return container;
+
+        container?.dispose();
+        if (this.assetContainers !== cache || scene?.isDisposed) return null;
+        const generated = await processCharacterModelArchive(
+          model.slice(0, 3), this.gc.settings, this.gc.rootFileSystemHandle, null, [],
+          { eqgSkinModel: model }
+        );
+        if (!generated || this.assetContainers !== cache || scene?.isDisposed) return null;
+        return this.loadAssetContainerFromEQ(folder, file, scene, skin);
+      };
       cache[key] = (async () => {
         // The local file bridge can briefly fail while a zone archive is
         // being written. Retry existing files before substituting a model.
@@ -841,7 +864,7 @@ class SpawnController extends GameControllerChild {
 
   getStaleHeadOrientationMaterials(container) {
     return (container?.materials ?? []).filter((material) => {
-      const policy = getCharacterHeadOrientationPolicy(material?.name);
+      const policy = getCharacterHeadOrientationPolicy(material);
       if (!policy.isCharacterHead) {
         return false;
       }
@@ -875,6 +898,17 @@ class SpawnController extends GameControllerChild {
     );
   }
 
+  async getEqgSkin(container, texture) {
+    const skin = Number(texture);
+    if (!Number.isInteger(skin) || skin <= 0) return null;
+    const model = this.getCharacterContainerExtras(container)
+      .find((extras) => extras.spireEqgSkinModels)?.spireEqgSkinModels[skin];
+    if (!model || !/^[a-z0-9_]+$/.test(model)) return null;
+    const variant = await this.getCachedAssetContainer('models', `${model}.glb`, skin);
+    if (variant) await this.addPreviewAnimationDonor(model.slice(0, 3), variant);
+    return variant ? { model, container: variant } : null;
+  }
+
   getStaleCharacterModelPolicy(container, file) {
     const modelName = `${file ?? ''}`.replace(/\.glb$/i, '').toLowerCase();
     if (
@@ -889,6 +923,10 @@ class SpawnController extends GameControllerChild {
     const policyExtras = extras.find((entry) =>
       Object.prototype.hasOwnProperty.call(entry, 'spireNativePoseOnly')
     );
+    if (policyExtras?.spireEqgSkinningVersion &&
+        policyExtras.spireEqgTextureVersion !== EQG_TEXTURE_CACHE_VERSION) {
+      return 'stale-eqg-textures';
+    }
     const playableAnimationCount = (container?.animationGroups ?? []).filter(
       (animationGroup) =>
         !POSE_ANIMATION_PATTERN.test(`${animationGroup?.name ?? ''}`) &&
@@ -897,6 +935,8 @@ class SpawnController extends GameControllerChild {
 
     if (
       playableAnimationCount === 0 &&
+      !isStaticProp(modelName, container) &&
+      !PREVIEW_ANIMATION_DONORS[modelName] &&
       policyExtras?.spireNativePoseOnly !== true
     ) {
       return policyExtras
@@ -928,7 +968,6 @@ class SpawnController extends GameControllerChild {
 
   async getFirstAssetContainer(folder, files, originalName, options = {}) {
     const {
-      aliasFiles = [],
       generateIfMissing = false,
       optional = false,
       skipOrientationRefresh = false,
@@ -937,7 +976,6 @@ class SpawnController extends GameControllerChild {
       skipMissingRefresh = false,
     } = options;
     const requestedFile = `${originalName}.glb`;
-    const aliasFileSet = new Set(aliasFiles);
     for (const file of files) {
       const container = await this.getCachedAssetContainer(folder, file);
       if (container) {
@@ -1017,7 +1055,7 @@ class SpawnController extends GameControllerChild {
           delete this.missingAssets[originalName];
           this.resolvedModelAssets[originalName] = `${file}`.replace(/\.glb$/i, '');
         }
-        if (file !== requestedFile && !aliasFileSet.has(file)) {
+        if (file !== requestedFile) {
           this.assetFallbacks[originalName] = file;
           console.warn(
             `Using fallback asset ${file} for missing ${originalName}.glb`
@@ -1032,9 +1070,8 @@ class SpawnController extends GameControllerChild {
       window.__spireSagePreview &&
       folder === 'models'
     ) {
-      const archiveModelName = getCharacterArchiveBaseModelName(originalName);
       const generated = await processCharacterModelArchive(
-        archiveModelName,
+        originalName,
         generateIfMissing
           ? { ...this.gc.settings, forceReload: true }
           : this.gc.settings,
@@ -1120,14 +1157,17 @@ class SpawnController extends GameControllerChild {
     // AssetContainer clone path. Preserve the exporter-approved native-pose
     // policy on the instance explicitly so live zone spawns make the same
     // animation decision as the structural race audit.
-    instanceContainer.__spireNativePoseOnly =
-      this.getCharacterContainerExtras(modelContainer).some(
-        (entry) => entry.spireNativePoseOnly === true
-      );
+    const extras = this.getCharacterContainerExtras(modelContainer);
+    instanceContainer.__spireNativePoseOnly = extras.some((entry) => entry.spireNativePoseOnly === true);
+    instanceContainer.__spireHasSplitMesh = extras.some((entry) => entry.spireHasSplitMesh === true);
+    instanceContainer.__spireFixedAttachments = extras.some((entry) => entry.spireFixedAttachments === true);
+    instanceContainer.__spireEqgSkinModels = extras.find((entry) => entry.spireEqgSkinModels)?.spireEqgSkinModels;
     const donor = modelContainer.__spirePreviewAnimationDonor ?? null;
     const donorDisabled = previewAnimationDonorDisabled();
+    const donorExpected = !donorDisabled &&
+      !!(donor || modelContainer.__spirePreviewAnimationDonorFailureReason);
     const donorEvidence = {
-      expected: !!PREVIEW_ANIMATION_DONORS[modelName] && !donorDisabled,
+      expected: donorExpected,
       disabled: donorDisabled,
       donorName: donor?.donorName ?? PREVIEW_ANIMATION_DONORS[modelName] ?? null,
       failureReason:
@@ -1137,12 +1177,12 @@ class SpawnController extends GameControllerChild {
       bindRelativeTargetCount: 0,
       bindLockedRotationTargetNames: [],
       unmatchedTargetNames: [],
-      pass: !PREVIEW_ANIMATION_DONORS[modelName] || donorDisabled,
+      pass: !donorExpected,
     };
     instanceContainer.__spirePreviewAnimationDonor = donorEvidence;
     instanceContainer.__spireResolvedModelAsset =
       this.resolvedModelAssets[modelName] ?? modelName;
-    if (!donor?.donorContainer) {
+    if (!donor?.donorContainer || donorDisabled) {
       return instanceContainer;
     }
 
@@ -1195,6 +1235,18 @@ class SpawnController extends GameControllerChild {
       const poseGroup = (container.animationGroups ?? []).find((group) =>
         POSE_ANIMATION_PATTERN.test(`${group?.name ?? ''}`)
       );
+      // EQG stores its bind pose directly on the imported skeleton nodes.
+      // WLD supplies explicit POS keys, which take precedence below.
+      if (!poseGroup) {
+        for (const node of container.transformNodes ?? []) {
+          const name = normalizeAnimationTargetName(node.name);
+          for (const property of ['position', 'rotationQuaternion', 'scaling']) {
+            const value = node[property] ??
+              (property === 'rotationQuaternion' ? BABYLON.Quaternion.Identity() : null);
+            if (name && value) values.set(`${name}|${property}`, value.clone());
+          }
+        }
+      }
       const frame = Number(poseGroup?.from ?? 0);
       for (const targetedAnimation of poseGroup?.targetedAnimations ?? []) {
         const animation = targetedAnimation.animation;
@@ -1327,15 +1379,7 @@ class SpawnController extends GameControllerChild {
           ? PREVIEW_MODEL_ALIASES[modelName] ??
             PREVIEW_CLIENT_FALLBACKS[modelName]
           : null;
-      const previewAliasFirst =
-        previewAlias && PREVIEW_ALIAS_FIRST_MODELS.has(modelName);
-      const files = secondary
-        ? [`${modelName}.glb`]
-        : previewAlias
-          ? previewAliasFirst
-            ? [`${previewAlias}.glb`, `${modelName}.glb`]
-            : [`${modelName}.glb`, `${previewAlias}.glb`]
-        : allowFallbackModels
+      const files = !secondary && allowFallbackModels
           ? [
             `${modelName}.glb`,
             'hum.glb',
@@ -1349,38 +1393,36 @@ class SpawnController extends GameControllerChild {
           ? PREVIEW_OBJECT_MODEL_ALIASES[modelName]
           : null;
       this.assetContainers[key] = (async () => {
-        if (previewAliasFirst) {
-          const generatedAliasContainer = await this.getFirstAssetContainer(
+        // A cached substitute must not win just because the native archive
+        // hasn't been converted yet. Try each source, including conversion,
+        // before advancing to the next one.
+        const candidates = previewAlias ? [modelName, previewAlias] : [modelName];
+        let modelContainer;
+        for (const candidate of candidates) {
+          const substituted = candidate !== modelName;
+          modelContainer = await this.getFirstAssetContainer(
             'models',
-            [`${previewAlias}.glb`],
-            previewAlias,
+            substituted ? [`${candidate}.glb`] : files,
+            candidate,
             {
-              generateIfMissing: true,
-              optional: false,
+              generateIfMissing: !!options.generateIfMissing || (!!previewAlias && !options.optional),
+              optional: secondary || !!options.optional || !!previewAlias,
             }
           );
-          if (generatedAliasContainer) {
-            this.resolvedModelAssets[modelName] = previewAlias;
-            this.assetFallbacks[modelName] = `${previewAlias}.glb`;
-            await this.addPreviewAnimationDonor(
-              modelName,
-              generatedAliasContainer
-            );
-            return generatedAliasContainer;
+          if (!modelContainer) continue;
+          if (substituted) {
+            this.resolvedModelAssets[modelName] = candidate;
+            if (PREVIEW_CLIENT_FALLBACKS[modelName]) {
+              this.assetFallbacks[modelName] = `${candidate}.glb`;
+            }
           }
+          break;
         }
-        const modelContainer = await this.getFirstAssetContainer(
-          'models',
-          files,
-          modelName,
-          {
-            aliasFiles: previewAlias ? [`${previewAlias}.glb`] : [],
-            generateIfMissing: !!options.generateIfMissing,
-            optional         : secondary || !!options.optional,
-          }
-        );
+        if (!modelContainer && previewAlias && !options.optional) {
+          this.missingAssets[modelName] = candidates.map((name) => `${name}.glb`);
+        }
         if (!secondary && window.__spireSagePreview && modelContainer) {
-          await this.addPreviewAnimationDonor(modelName, modelContainer);
+          await this.addPreviewAnimationDonor(this.resolvedModelAssets[modelName] ?? modelName, modelContainer);
         }
         if (modelContainer || !previewObjectAlias) {
           return modelContainer;
@@ -1585,20 +1627,10 @@ class SpawnController extends GameControllerChild {
         GlobalStore.actions.setLoadingText('Applying GLB optimizations');
         const blob = Object.values(glb.glTFFiles)[0];
         const arr = new Uint8Array(await blob.arrayBuffer());
-        const io = await createGltfTransformIo();
-        const { dedup, prune, textureCompress } =
-          await loadGltfTransformModules();
-        const doc = await io.readBinary(arr);
-        await doc.transform(
-          dedup(),
-          prune(),
-          textureCompress({
-            targetFormat: imgCompression,
-          })
-        ).catch(e => {
-          console.log('Error optimizing glb', e);
+        const bin = await optimizeGlb(arr, imgCompression).catch(error => {
+          console.warn('Exporting original GLB without optimization', error);
+          return arr;
         });
-        const bin = await io.writeBinary(doc);
         if (download) {
           const assetBlob = new Blob([bin]);
           const assetUrl = URL.createObjectURL(assetBlob);
@@ -2072,6 +2104,7 @@ class SpawnController extends GameControllerChild {
     const existingSpawn = this.spawns[spawnId];
     existingSpawn?.dispose();
     delete this.spawns[spawnId];
+    this.layoutSpawnNameplates();
     if (this.selectedSpawnId === spawnId) {
       this.clearSpawnSelection();
     }
@@ -2130,6 +2163,9 @@ class SpawnController extends GameControllerChild {
   async resolveAvailableSpawnModel(npcType) {
     const candidates = this.getSpawnModelCandidates(npcType);
     for (const modelName of candidates) {
+      if (window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[modelName]) {
+        return modelName;
+      }
       this.modelAvailabilityPromises[modelName] ??= Promise.all([
         getEQFileExists('models', `${modelName}.glb`),
         getEQFileExists('objects', `${modelName}.glb`),
@@ -2177,6 +2213,7 @@ class SpawnController extends GameControllerChild {
       if (current() && !loaded) {
         throw new Error('Could not display NPC');
       }
+      if (current()) this.layoutSpawnNameplates();
       if (current() && this.selectedSpawnId === id && this.spawns[id]) {
         this.selectSpawn(entry, { showPath: false });
       }
@@ -2483,7 +2520,6 @@ class SpawnController extends GameControllerChild {
       if (spawn.nameplateRequired === true) {
         stats.nameplateExpectedCount++;
         modelStats.nameplateExpectedCount++;
-        spawn.updateNameplatePosition?.();
         const nameplate = spawn.inspectNameplate?.() ?? {
           present: false,
           visible: false,
@@ -2784,7 +2820,11 @@ class SpawnController extends GameControllerChild {
           }
         }
 
-        const floorGap = minimumWorldY - spawnGroundY;
+        // A hovering frame is only a placement gap if the validated clip
+        // also misses the floor at its lowest point. Penetration above is
+        // still tested on the live mesh, including between sampled frames.
+        const contactY = spawn.getAnimationGroundY?.();
+        const floorGap = Math.min(minimumWorldY, contactY ?? minimumWorldY) - spawnGroundY;
         if (Number.isFinite(floorGap) && floorGap > 0.25) {
           stats.aboveGroundSpawnCount++;
           modelStats.aboveGroundSpawnCount++;
@@ -2794,6 +2834,7 @@ class SpawnController extends GameControllerChild {
               modelName,
               name: spawn.spawn?.name ?? spawn.spawnEntry?.name,
               minimumWorldY,
+              contactY,
               spawnGroundY,
               floorGap,
               groundOffsetY: root.metadata?.groundOffsetY ?? null,
@@ -3068,7 +3109,6 @@ class SpawnController extends GameControllerChild {
     }
     this.zoneSpawnsNode.setEnabled(true);
     this.zoneSpawnsNode.id = 'zone-spawns';
-    this.clearPostLoadGroundSnapTimers();
     if (!skipDispose) {
       this.spawnUpdates.clear();
       this.clearSpawnSelection();
@@ -3129,12 +3169,12 @@ class SpawnController extends GameControllerChild {
     }
     const { spawnList, unresolvedModelSpawns, skippedNoNpcType, count } = grouped;
     this.actions.setLoading(true);
-    this.actions.setLoadingTitle('Loading Spawns');
     let loadedCount = 0;
-    this.actions.setLoadingText(`Loaded ${loadedCount} of ${count} spawns`);
-
-    // Preprocess globalload
-    this.actions.setLoadingTitle('Loading Global Dependencies');
+    const showProgress = () => {
+      this.actions.setLoadingTitle('Loading Spawns');
+      this.actions.setLoadingText(`Loaded ${loadedCount} of ${count} spawns`);
+    };
+    showProgress();
 
     const existingMetadata = await getEQFile('data', 'global.json', 'json');
 
@@ -3158,28 +3198,25 @@ class SpawnController extends GameControllerChild {
       );
     }
 
+    if (loadToken !== this.spawnLoadToken) return;
+    showProgress();
     const preview = Boolean(window.__spireSagePreview);
     const options = {
       zoneCrowd     : preview && !skipDispose,
       deferAnimation: preview,
-      deferNameplate: preview && new URLSearchParams(window.location.search).has('sageValidateZones'),
+      deferNameplate: preview,
     };
     try {
       for (const [modelName, models] of Object.entries(spawnList)) {
         if (loadToken !== this.spawnLoadToken) {
           return;
         }
-        this.actions.setLoadingText(
-          `Loaded ${loadedCount} of ${count} spawns`
-        );
         const loadedForModel = await this.addSpawn(modelName, models, loadToken, current, options);
         if (loadToken !== this.spawnLoadToken) {
           return;
         }
         loadedCount += loadedForModel;
-        this.actions.setLoadingText(
-          `Loaded ${loadedCount} of ${count} spawns`
-        );
+        showProgress();
         await yieldToBrowser();
       }
       if (typeof window !== 'undefined' && window.__spireSagePreview) {
@@ -3196,10 +3233,7 @@ class SpawnController extends GameControllerChild {
             }
             if (loadedSpawns[index].previewAnimationDeferred) {
               const loadedSpawn = loadedSpawns[index];
-              loadedSpawn.startInitialAnimation({
-                skipGroundNormalization: true,
-                schedulePostInitialize: false,
-              });
+              loadedSpawn.startInitialAnimation({ schedulePostInitialize: false });
             }
             if (loadedSpawns[index].previewNameplateDeferred) {
               loadedSpawns[index].createNameplate({
@@ -3230,6 +3264,7 @@ class SpawnController extends GameControllerChild {
             ? new Set(loadedSpawns.map((entry) => entry.modelName)).size
             : Object.keys(spawnList).length,
           loaded: currentSpawnCount,
+          invisibleGuideCount: loadedSpawns.filter((entry) => entry.isInvisibleGuide).length,
           lodProxyCount: sceneChildren.filter(
             (child) => child?.metadata?.onlyOccluded === false
           ).length,
@@ -3251,7 +3286,7 @@ class SpawnController extends GameControllerChild {
       if (loadToken === this.spawnLoadToken && loadedCount > 0) {
         this.zoneSpawnsNode.setEnabled(!!this.gc.settings.showSpawns);
         this.setSpawnLOD(this.gc.settings.spawnLOD);
-        this.schedulePostLoadGroundSnap(loadToken);
+        this.layoutSpawnNameplates();
       }
       if (loadToken === this.spawnLoadToken) {
         GlobalStore.actions.setLoading(false);
@@ -3313,13 +3348,26 @@ class SpawnController extends GameControllerChild {
         return;
       }
       spawn.rootNode.rotation.y = spawnYaw(infSpawn.heading);
-      spawn.rootNode.position.set(infSpawn.y, infSpawn.z, infSpawn.x);
-      spawn.instance?.position.copyFrom(spawn.rootNode.position);
-      spawn.rootNode.metadata = {
-        ...(spawn.rootNode.metadata ?? {}),
-        preserveRequestedGroundY: true,
-      };
-      spawn.normalizeToSpawnGround?.(infSpawn.z, { snapToZone: false });
+      const { position, metadata } = spawn.rootNode;
+      const requestedZ = metadata.requestedSpawnGroundY ?? position.y;
+      // The editor publishes entire rows, even for timer changes and save
+      // acknowledgements. Replacing the root on those updates lifts a
+      // floor-snapped NPC back to its database Z.
+      if (position.x !== infSpawn.y || position.z !== infSpawn.x || requestedZ !== infSpawn.z) {
+        if (!spawn.originalPlacement) {
+          spawn.originalPlacement = { x: position.z, y: position.x, z: requestedZ };
+        }
+        const original = spawn.originalPlacement;
+        const restored = original.x === infSpawn.x && original.y === infSpawn.y && original.z === infSpawn.z;
+        position.set(infSpawn.y, infSpawn.z, infSpawn.x);
+        spawn.instance?.position.copyFrom(position);
+        // Start a new correction relative to this location. A failed edit
+        // returning to the original row must restore its terrain snap too.
+        metadata.groundOffsetY = 0;
+        metadata.preserveRequestedGroundY = !restored;
+        spawn.normalizeToSpawnGround?.(infSpawn.z, { snapToZone: restored });
+        this.layoutSpawnNameplates();
+      }
       if (this.selectedSpawnId === infSpawn.id) {
         this.showTargetRing(infSpawn);
       }

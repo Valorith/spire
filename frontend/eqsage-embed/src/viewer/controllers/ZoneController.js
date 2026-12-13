@@ -4,7 +4,7 @@ import { optimizeBoundingBoxes } from 'sage-core/s3d/bsp/region-utils';
 import { getEQFile, writeEQFile } from 'sage-core/util/fileHandler';
 import { GlobalStore } from '../../state';
 import { assetUrl } from '../../embed-config';
-import { createGltfTransformIo, loadGltfTransformModules } from '../../util/gltf-transform';
+import { optimizeGlb } from '../../util/gltf-transform';
 import { createZoneGlow } from '../helpers/zoneGlow';
 import { placementControls } from '../helpers/scenePlacement';
 import { clampFlySpeed } from '../common/cameraSettings';
@@ -21,7 +21,6 @@ const {
   TransformNode,
   Mesh,
   StandardMaterial,
-  PointLight,
   HemisphericLight,
   PointerEventTypes,
   SceneLoader,
@@ -352,11 +351,8 @@ class ZoneController extends GameControllerChild {
         blob = Object.values(glb.glTFFiles)[0];
         try {
           GlobalStore.actions.setLoadingText('Optimizing textures');
-          const io = await createGltfTransformIo();
-          const { dedup, prune, textureCompress } = await loadGltfTransformModules();
-          const doc = await io.readBinary(new Uint8Array(await blob.arrayBuffer()));
-          await doc.transform(dedup(), prune(), textureCompress({ targetFormat: 'png' }));
-          blob = new Blob([await io.writeBinary(doc)], { type: 'model/gltf-binary' });
+          const optimized = await optimizeGlb(new Uint8Array(await blob.arrayBuffer()));
+          blob = new Blob([optimized], { type: 'model/gltf-binary' });
         } catch (error) {
           console.warn('Exporting original GLB without optimization', error);
         }
@@ -533,10 +529,6 @@ class ZoneController extends GameControllerChild {
       mouse.buttons = [2];
     }
     mesh.isPickable = false;
-    const light = new PointLight('door-edit-light', mesh.position, this.scene);
-    light.intensity = 500;
-    light.range = 300;
-    light.radius = 50;
 
     const finish = (commit) => {
       if (controls.signal.aborted) {
@@ -552,41 +544,49 @@ class ZoneController extends GameControllerChild {
         mesh.rotation.copyFrom(original.rotation);
         mesh.scaling.copyFrom(original.scaling);
       }
-      light.dispose();
       this.activeMeshEditCleanup = null;
       this.pickingRaycast = false;
       return callback?.(commit);
     };
     const controls = placementControls(this.canvas,
-      `Drag rotate · Shift + drag scale\nEnter / T ${action} · Esc cancel`, finish);
+      `Drag rotate · Shift + drag scale\nEnter / T ${action} · Esc cancel`, finish, { action, move });
     this.activeMeshEditCleanup = finish;
     const { signal } = controls;
     let drag = null;
+    const place = (event) => {
+      const point = this.pickZonePoint(event, { objects: true });
+      if (point) mesh.position.copyFrom(point);
+    };
     this.canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) {
+      if (event.button !== 0 || !event.isPrimary) {
         return;
       }
-      drag = { x: event.clientX, y: event.clientY };
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
       this.canvas.setPointerCapture?.(event.pointerId);
+      if (controls.mode === 'Move') place(event);
     }, { signal });
-    window.addEventListener('pointerup', () => {
-      drag = null;
+    window.addEventListener('pointerup', (event) => {
+      if (drag?.id === event.pointerId) drag = null;
     }, { signal });
-    window.addEventListener('pointercancel', () => finish(false), { signal });
+    window.addEventListener('pointercancel', (event) => {
+      // A scroll or cancelled tap on the toolbar is not a cancelled drag.
+      if (drag?.id === event.pointerId) finish(false);
+    }, { signal });
     this.canvas.addEventListener('pointermove', (event) => {
-      if (drag && event.buttons === 1) {
-        if (event.shiftKey) {
+      if (!event.isPrimary) return;
+      if (drag?.id === event.pointerId && event.buttons === 1) {
+        if (controls.mode === 'Move') {
+          place(event);
+        } else if (controls.mode === 'Scale' || event.shiftKey) {
           mesh.scaling.setAll(Math.max(0.01, mesh.scaling.y + (drag.y - event.clientY) / 50));
         } else {
           mesh.rotation.y += Tools.ToRadians(event.clientX - drag.x);
         }
-        drag = { x: event.clientX, y: event.clientY };
+        drag.x = event.clientX;
+        drag.y = event.clientY;
         event.preventDefault();
-      } else if (move && !event.buttons) {
-        const point = this.pickZonePoint(event, { objects: true });
-        if (point) {
-          mesh.position.copyFrom(point);
-        }
+      } else if (move && !event.buttons && !controls.mode) {
+        place(event);
       }
       controls.show(event, mesh.position);
     }, { signal });
@@ -650,6 +650,30 @@ class ZoneController extends GameControllerChild {
         finish(location);
       }
     }, { capture: true, signal });
+  }
+
+  // Camera and floor tests need the same solid surfaces. Avoid traversing
+  // the entire crowd or temporarily changing which meshes a user can pick.
+  getSurfaceMeshes(subject) {
+    return [
+      ...this.terrainMeshes,
+      ...(this.objectContainer?.getChildMeshes(true) ?? []),
+      ...(this.doorNode?.getChildMeshes(true) ?? []),
+    ].filter((mesh) => {
+      if (!mesh.isVisible || !mesh.visibility || !mesh.isEnabled() ||
+          mesh.metadata?.hiddenBoundary || !mesh.getTotalVertices() ||
+          (subject && (mesh === subject || mesh.isDescendantOf(subject)))) return false;
+      mesh.computeWorldMatrix();
+      return true;
+    });
+  }
+
+  surfaceIntersections(ray, meshes = this.getSurfaceMeshes()) {
+    const surfaces = meshes.filter((mesh) => {
+      const { minimumWorld, maximumWorld } = mesh.getBoundingInfo().boundingBox;
+      return ray.intersectsBoxMinMax(minimumWorld, maximumWorld);
+    });
+    return ray.intersectsMeshes(surfaces);
   }
 
   showOverview() {

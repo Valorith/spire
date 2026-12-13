@@ -345,7 +345,7 @@ const syncViewportCanvas = (canvas) => {
   }
 };
 
-const hydrateMissingGlbImages = async (url, fileBuffer) => {
+const hydrateMissingGlbImages = async (url, fileBuffer, skin) => {
   if (!url.endsWith('.glb')) {
     return fileBuffer;
   }
@@ -445,6 +445,12 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
   let hydrated = false;
 
   for (const [imageIndex, image] of images.entries()) {
+    const variant = image.extras?.spireEqgTextures?.[skin];
+    if (variant && image.bufferView === undefined) {
+      image.name = variant;
+      image.extras.name = variant;
+      delete image.uri;
+    }
     if (image.uri || image.bufferView !== undefined) {
       continue;
     }
@@ -875,7 +881,7 @@ const patchGltfImageLoader = (controller, loaderCandidate) => {
   return true;
 };
 
-const prepareGlbForLoad = async (url, folder, file, fileBuffer) => {
+const prepareGlbForLoad = async (url, folder, file, fileBuffer, skin) => {
   if (!/\.glb$/i.test(file)) {
     return fileBuffer;
   }
@@ -884,7 +890,7 @@ const prepareGlbForLoad = async (url, folder, file, fileBuffer) => {
     return await normalizeMissingGlbImageUris(url, fileBuffer);
   }
 
-  return await hydrateMissingGlbImages(url, fileBuffer);
+  return await hydrateMissingGlbImages(url, fileBuffer, skin);
 };
 
 const shouldPrepareGlbFile = (_folder, file) =>
@@ -973,6 +979,7 @@ class EQDatabase extends Database {
 export class GameController {
   /** @type {Engine & WebGPUEngine} */
   engine = null;
+  engineGeneration = 0;
   /** @type {Scene} */
   #scene = null;
   /** @type {HTMLCanvasElement} */
@@ -1128,25 +1135,42 @@ export class GameController {
 
   async loadEngine(canvas, webgpu = false) {
     this.dispose();
+    const generation = this.engineGeneration;
     this.canvas = canvas;
     syncViewportCanvas(this.canvas);
-    if (navigator.gpu && webgpu) {
+    if (webgpu) {
+      // Browsers may expose navigator.gpu even without a usable adapter.
+      // Check before creating an engine or fetching the shader compilers.
+      const supported = await WebGPUEngine.IsSupportedAsync;
+      if (generation !== this.engineGeneration) return;
+      if (!supported) throw new Error('No WebGPU adapter available');
       const engine = new WebGPUEngine(canvas);
-      this.engine = engine;
       const amd = window.define?.amd;
       try {
         if (window.define) {
           window.define.amd = undefined;
         }
         await engine.initAsync();
-        if (this.engine !== engine) {
-          return;
+      } catch (error) {
+        // Babylon 7's WebGPU dispose assumes that initAsync created the
+        // device and timestamp queries. Early failures still own the base
+        // engine's listeners and registry entry.
+        try {
+          engine.dispose();
+        } catch {
+          Engine.prototype.dispose.call(engine);
         }
+        throw error;
       } finally {
         if (window.define && amd !== undefined) {
           window.define.amd = amd;
         }
       }
+      if (generation !== this.engineGeneration) {
+        engine.dispose();
+        return;
+      }
+      this.engine = engine;
     } else {
       this.engine = new Engine(canvas);
     }
@@ -1159,7 +1183,7 @@ export class GameController {
     this.startRenderLoop();
   }
 
-  async loadEQGltfFile(folder, file) {
+  async loadEQGltfFile(folder, file, skin) {
     const url = `/eq/${folder}/${file}`;
     let fileBuffer =
       (await getEQFile(folder, file)) ||
@@ -1169,20 +1193,14 @@ export class GameController {
       return null;
     }
 
-    if (window.__spireSagePreview) {
-      if (shouldPrepareGlbFile(folder, file)) {
-        return await prepareGlbForLoad(url, folder, file, fileBuffer);
-      }
-      return fileBuffer;
-    }
-
-    return await prepareGlbForLoad(url, folder, file, fileBuffer);
+    return await prepareGlbForLoad(url, folder, file, fileBuffer, skin);
   }
 
   resize() {
     syncViewportCanvas(this.canvas);
     this.engine?.resize();
     this.ZoneController.resizeOverview();
+    this.CameraController.resizeSelection();
   }
 
   setLoading(val) {
@@ -1300,6 +1318,7 @@ export class GameController {
   }
 
   dispose() {
+    this.engineGeneration++;
     this.stopRenderLoop();
     this.ZoneController.cancelPendingLoad();
     if (this.ZoneController.scene) {

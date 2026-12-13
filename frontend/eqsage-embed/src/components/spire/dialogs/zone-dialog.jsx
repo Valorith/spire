@@ -6,6 +6,7 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { mergeRecord, patchRecord, RecordConflict } from '../record-edit';
 import { useDiscardGuard } from '../provider';
+import { numericDisplay } from '../numeric-field';
 
 const DuplicateZoneDialog = lazy(() => import('./duplicate-zone-dialog'));
 const identity = ['id', 'zoneidnumber', 'short_name', 'version'];
@@ -30,9 +31,10 @@ const valid = (row, key, value) => {
 };
 
 const ZoneField = memo(function ZoneField({ name, value, isNumber, invalid, disabled, change }) {
+  const display = numericDisplay(value, isNumber && /^safe_[xyz]$/.test(name));
   return (
-    <TextField size="small" label={title(name)} value={value ?? ''} type={isNumber ? 'number' : 'text'}
-      disabled={disabled} error={invalid} inputProps={isNumber ? { step: 'any' } : undefined}
+    <TextField size="small" label={title(name)} value={display.value} type={isNumber ? 'number' : 'text'}
+      disabled={disabled} error={invalid} inputProps={isNumber ? { step: 'any', title: display.title } : undefined}
       onChange={({ target }) => change(name, target.value)} />
   );
 });

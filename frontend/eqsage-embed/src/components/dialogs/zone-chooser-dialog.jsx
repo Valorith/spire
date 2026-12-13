@@ -199,6 +199,9 @@ export const ZoneChooserDialog = ({ open }) => {
       .then((rows) => {
         if (current) {
           setZoneList(rows);
+          // A briefly mounted chooser can close before the request finishes.
+          // Keep the last loaded catalog available to the active editor.
+          setZones(rows);
         }
       })
       .catch((error) => console.warn('Could not load zones', error))
@@ -211,9 +214,7 @@ export const ZoneChooserDialog = ({ open }) => {
       current = false;
       clearTimeout(focus);
     };
-  }, [open, Spire]);
-
-  useEffect(() => setZones(zoneList), [zoneList, setZones]);
+  }, [open, Spire, setZones]);
 
   const confirm = useConfirm();
 

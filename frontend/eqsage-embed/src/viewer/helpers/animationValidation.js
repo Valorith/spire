@@ -22,6 +22,24 @@ const getAnimationKeys = (targetedAnimation) =>
   targetedAnimation?.animation?._keys ??
   [];
 
+// Distinct joints can peak on different keys. The opening frame is already
+// checked by the pose validator. Bound the work for densely baked tracks.
+export function contactFrames(group) {
+  const { from, to } = group;
+  if (!Number.isFinite(to - from) || to <= from) return [];
+  const limit = 96;
+  const frames = new Set([to]);
+  for (const track of group.targetedAnimations) {
+    for (const { frame } of getAnimationKeys(track)) {
+      if (frame > from && frame < to) frames.add(frame);
+      if (frames.size > limit) {
+        return Array.from({ length: limit }, (_, index) => from + (to - from) * (index + 1) / limit);
+      }
+    }
+  }
+  return [...frames].sort((a, b) => a - b);
+}
+
 const valueComponents = (value) => {
   if (Number.isFinite(value)) {
     return [Number(value)];
@@ -146,6 +164,18 @@ export const inspectAnimationSetVitality = (animationGroups = []) => {
     groups,
   };
 };
+
+// Rigid scenery and the single-joint Eye have no motion tracks. Keep any
+// real motion in a different client and never infer this for an NPC rig.
+const RIGID_PROPS = new Set([
+  'b07', 'b08', 'btp', 'cak', 'eye', 'i10', 'i18', 'i19', 'i20', 'i21', 'i22',
+  'i27', 'i28', 'i30', 'shp',
+]);
+
+export const isStaticProp = (model, { skeletons = [], animationGroups = [] }) =>
+  RIGID_PROPS.has(model) && skeletons.length <= 1 &&
+  (!skeletons.length || skeletons[0].bones?.length <= 3) &&
+  inspectAnimationSetVitality(animationGroups).dynamicGroupCount === 0;
 
 export const evaluateCharacterAnimationReadiness = ({
   skeletonCount = 0,

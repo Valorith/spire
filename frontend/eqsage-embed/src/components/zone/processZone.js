@@ -4,11 +4,14 @@ import {
   ZONE_VERSION,
 } from 'sage-core/model/constants';
 import {
+  getCharacterArchiveBaseModelName,
   getCharacterSourceFamilyStem,
   orderCharacterModelSourceFiles,
   PREVIEW_MODEL_SOURCE_FILES,
+  PREVIEW_ZONE_OBJECT_SOURCES,
 } from '../../viewer/common/raceModelResolution';
 import raceModelMetadata from '../../viewer/common/raceModelMetadata.json';
+import { classicFaceModels } from '../../viewer/common/raceAppearancePolicies.json';
 
 export const GLOBAL_VERSION = 2.0;
 // Global/zone cache compatibility remains at the last successfully published
@@ -227,7 +230,8 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
       'global_chr',
       handles,
       rootFileSystemHandle,
-      settings
+      settings,
+      { classicFaceModels }
     );
     emitStage(reportStage, 'Initializing global dependency archive');
     logZoneStep('global', 'Initializing dependency archive');
@@ -279,14 +283,23 @@ export async function processCharacterModelArchive(
   rootFileSystemHandle,
   reportStage = null,
   sourceFiles = [],
-  { stopAfterFirstSuccessfulSource = false } = {}
+  { stopAfterFirstSuccessfulSource = false, eqgSkinModel = null } = {}
 ) {
-  const normalizedModelName = `${modelName ?? ''}`.trim().toLowerCase();
-  const requestedSourceFiles = orderCharacterModelSourceFiles(normalizedModelName, [
+  const requestedModel = `${modelName ?? ''}`.trim().toLowerCase();
+  const baseModel = getCharacterArchiveBaseModelName(requestedModel);
+  // Robed player bodies and their matching heads live in the shared classic
+  // archive. The dedicated player archive only supplies the newer base mesh.
+  const classicArchive = requestedModel === `${baseModel}01` && classicFaceModels.includes(baseModel)
+    ? raceModelMetadata[baseModel]?.sourceFiles?.find((file) => /^global4?_chr\.s3d$/i.test(file))
+    : null;
+  const normalizedModelName = eqgSkinModel ?? (classicArchive ? requestedModel : baseModel);
+  const zoneObjectSources = PREVIEW_ZONE_OBJECT_SOURCES[normalizedModelName];
+  const requestedSourceFiles = zoneObjectSources ?? (eqgSkinModel ? [`${baseModel}.eqg`] :
+    classicArchive ? [classicArchive] : orderCharacterModelSourceFiles(normalizedModelName, [
     ...sourceFiles,
     ...(raceModelMetadata[normalizedModelName]?.sourceFiles ?? []),
     ...(PREVIEW_MODEL_SOURCE_FILES[normalizedModelName] ?? []),
-  ]);
+  ]));
   emitStage(
     reportStage,
     'Character model archive request',
@@ -304,7 +317,8 @@ export async function processCharacterModelArchive(
     characterSourceArchivePromisesByRoot,
     rootFileSystemHandle
   );
-  const existingPromise = settings?.forceReload
+  const forceReload = settings?.forceReload && !classicArchive;
+  const existingPromise = forceReload
     ? null
     : characterArchivePromises.get(normalizedModelName);
   if (existingPromise) {
@@ -317,9 +331,15 @@ export async function processCharacterModelArchive(
     if (!sourceFile || !/\.(?:eqg|s3d)$/i.test(sourceFile)) {
       return false;
     }
-    const existingSourcePromise = settings?.forceReload
+    // A shared WLD can include an older version of another character (e.g.
+    // hohonora_chr includes both BKN and AAM). Refresh only the requested rig.
+    const targetCharacter = !classicArchive && (/^[a-z0-9]{3}$/.test(baseModel) || sourceFile.endsWith('.s3d') || zoneObjectSources)
+      ? baseModel : null;
+    const sourceKey = classicArchive ? `variants/${sourceFile}` :
+      targetCharacter ? `${normalizedModelName}/${sourceFile}` : sourceFile;
+    const existingSourcePromise = forceReload
       ? null
-      : characterSourceArchivePromises.get(sourceFile);
+      : characterSourceArchivePromises.get(sourceKey);
     if (existingSourcePromise) {
       emitStage(reportStage, 'Reusing character source archive', sourceFile);
       return existingSourcePromise;
@@ -345,14 +365,32 @@ export async function processCharacterModelArchive(
         return false;
       }
 
+      // The two golem rigs share GOL skins. The ice rig omits the stone
+      // bitmaps, and Plane of Fire supplies the metal and lava variants.
+      const golem = targetCharacter === 'gol' || targetCharacter === 'gom';
+      const supplementalTextures = golem
+        ? (await collectMatchingRootFiles(rootFileSystemHandle, /^(?:pofire|befallen)_chr\.s3d$/i))
+          .filter((file) => file.name.toLowerCase() !== sourceFile)
+          .map((file) => ({
+            file,
+            pattern: /^befallen/i.test(file.name)
+              ? /^gol[a-z]+00\d\d\.(?:bmp|dds)$/i
+              : /^gol[a-z]+0[2-5]\d\d\.(?:bmp|dds)$/i,
+          }))
+        : [];
       emitStage(reportStage, 'Loading character source archive', sourceFile);
       const archive = new EQFileHandle(
         archiveName,
-        handles,
+        zoneObjectSources ? handles.filter((h) => h.name.toLowerCase() === sourceFile) : handles,
         rootFileSystemHandle,
         {
           ...settings,
           forceReload: true,
+        },
+        {
+          classicFaceModels, classicVariantsOnly: !!classicArchive, targetCharacter, eqgSkinModel,
+          supplementalTextures,
+          eqgObjectModel: zoneObjectSources && sourceFile.endsWith('.eqg') ? baseModel : null,
         }
       );
       await archive.initialize();
@@ -369,21 +407,21 @@ export async function processCharacterModelArchive(
       (processed) => {
         if (
           !processed &&
-          characterSourceArchivePromises.get(sourceFile) === sourcePromise
+          characterSourceArchivePromises.get(sourceKey) === sourcePromise
         ) {
-          characterSourceArchivePromises.delete(sourceFile);
+          characterSourceArchivePromises.delete(sourceKey);
         }
         return processed;
       },
       (error) => {
-        if (characterSourceArchivePromises.get(sourceFile) === sourcePromise) {
-          characterSourceArchivePromises.delete(sourceFile);
+        if (characterSourceArchivePromises.get(sourceKey) === sourcePromise) {
+          characterSourceArchivePromises.delete(sourceKey);
         }
         throw error;
       }
     );
 
-    characterSourceArchivePromises.set(sourceFile, sourcePromise);
+    characterSourceArchivePromises.set(sourceKey, sourcePromise);
     characterArchiveQueue = sourcePromise.catch(() => false);
     return sourcePromise;
   };
@@ -396,7 +434,7 @@ export async function processCharacterModelArchive(
         expandedSourceFiles.push(sourceFile);
       }
       const familyStem = getCharacterSourceFamilyStem(sourceFile);
-      if (!familyStem) {
+      if (!familyStem || classicArchive) {
         continue;
       }
       const escapedFamilyStem = familyStem.replace(
@@ -441,8 +479,8 @@ export async function processCharacterModelArchive(
         );
       }
     }
-    if (processedAnySource) {
-      return true;
+    if (processedAnySource || classicArchive || eqgSkinModel) {
+      return processedAnySource;
     }
 
     const escapedName = normalizedModelName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
