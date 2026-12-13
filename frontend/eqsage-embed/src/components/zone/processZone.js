@@ -90,7 +90,20 @@ const logZoneStep = () => {};
 const isPreviewBridge = () =>
   typeof window !== 'undefined' && !!window.__spireSagePreview;
 
-const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
+// A single lookup can scan thousands of cached names in less than a frame.
+// Yield only when the work needs it. Inactive tabs can take a second per timer.
+const scanTimeSlice = () => {
+  let start = performance.now();
+  return async () => {
+    if (performance.now() - start < 8) return;
+    if (globalThis.scheduler?.yield) {
+      await globalThis.scheduler.yield();
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    start = performance.now();
+  };
+};
 
 const collectMatchingRootFiles = async (
   rootFileSystemHandle,
@@ -103,10 +116,11 @@ const collectMatchingRootFiles = async (
   if (!manifestPromise) {
     const pendingManifest = (async () => {
       const manifest = [];
+      const yieldIfBusy = scanTimeSlice();
       for await (const fileHandle of rootFileSystemHandle.values()) {
         manifest.push(fileHandle);
         if (manifest.length % 250 === 0) {
-          await yieldToBrowser();
+          await yieldIfBusy();
         }
       }
       return manifest;
@@ -122,11 +136,12 @@ const collectMatchingRootFiles = async (
   const manifest = await manifestPromise;
 
   let scanned = 0;
+  const yieldIfBusy = scanTimeSlice();
   for (const fileHandle of manifest) {
     scanned++;
     if (scanned % 250 === 0) {
       onProgress?.(scanned, handles.length, fileHandle.name);
-      await yieldToBrowser();
+      await yieldIfBusy();
     }
     if (fileHandle.kind !== 'file' || !nameCheck.test(fileHandle.name)) {
       continue;
