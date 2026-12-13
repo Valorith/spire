@@ -6,15 +6,11 @@ const crypto = require('crypto');
 const execFile = require('util').promisify(require('child_process').execFile);
 
 const defaultDistRoot = path.resolve(__dirname, '..', 'frontend', 'dist');
-const defaultIndexPath = path.join(defaultDistRoot, 'index.html');
 const defaultChangelogPath = path.resolve(__dirname, '..', 'CHANGELOG.md');
 const defaultPackagePath = path.resolve(__dirname, '..', 'package.json');
 const repoRoot = path.resolve(__dirname, '..');
-const builtZoneDataPath = path.join(defaultDistRoot, 'eqsage-embed', 'static', 'zoneData.json');
-// API-only runs can use the same zone catalog before the UI is built.
-const defaultZoneDataPath = fs.existsSync(builtZoneDataPath)
-  ? builtZoneDataPath
-  : path.join(repoRoot, 'frontend', 'eqsage-embed', 'public', 'static', 'zoneData.json');
+const builtZoneDataPath = (root) => path.join(root, 'eqsage-embed', 'static', 'zoneData.json');
+const sourceZoneDataPath = path.join(repoRoot, 'frontend', 'eqsage-embed', 'public', 'static', 'zoneData.json');
 
 const mimeTypes = {
   '.css' : 'text/css; charset=utf-8',
@@ -74,10 +70,18 @@ const getPreviewEnv = () => ({
   ...process.env,
 });
 
-const readZoneData = (zoneDataPath = defaultZoneDataPath) =>
-  fs.existsSync(zoneDataPath)
-    ? JSON.parse(fs.readFileSync(zoneDataPath, 'utf8'))
-    : [];
+// A rebuild can remove dist between two preview sessions in the same process.
+// Fall back to the source catalog only when the file is actually missing.
+const readZoneData = (zoneDataPath = builtZoneDataPath(defaultDistRoot)) => {
+  for (const file of [zoneDataPath, sourceZoneDataPath]) {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return [];
+};
 
 const readPreviewChangelog = (changelogPath = defaultChangelogPath) =>
   fs.existsSync(changelogPath)
@@ -1091,8 +1095,7 @@ const handleSageFsApiRequest = async (req, res, reqPath, reqUrl, fixture) => {
   }
 };
 
-const getPreviewZone = (shortName) => {
-  const zoneData = readZoneData();
+const getPreviewZone = (shortName, zoneData) => {
   return (
     zoneData.find((zone) => zone.short_name === shortName) ??
     zoneData.find((zone) => zone.short_name === 'tutorial') ??
@@ -1108,18 +1111,19 @@ const getPreviewZone = (shortName) => {
   );
 };
 
-const buildPreviewFsBootstrap = (reqUrl) => {
+const buildPreviewFsBootstrap = (reqUrl, zoneData) => {
   const eqDir = reqUrl.searchParams.get('sagePreviewEqDir');
   if (!eqDir) {
     return '';
   }
 
-  const zone = getPreviewZone(reqUrl.searchParams.get('sagePreviewZone') || 'tutorial');
+  const zone = getPreviewZone(reqUrl.searchParams.get('sagePreviewZone') || 'tutorial', zoneData);
+  const literal = value => JSON.stringify(value).replaceAll('<', '\\u003c');
   return `
 <script>
 (() => {
-  const root = ${JSON.stringify(eqDir)};
-  const zone = ${JSON.stringify(zone)};
+  const root = ${literal(eqDir)};
+  const zone = ${literal(zone)};
   const apiUrl = (operation, filePath) =>
     '/__sage-preview-fs/' + operation +
     '?root=' + encodeURIComponent(root) +
@@ -1196,7 +1200,7 @@ const serveIndex = (res, indexPath, bootstrap = '') => {
     return;
   }
 
-  const html = fs.readFileSync(indexPath, 'utf8').replace('</head>', `${bootstrap}</head>`);
+  const html = fs.readFileSync(indexPath, 'utf8').replace('</head>', () => `${bootstrap}</head>`);
   res.writeHead(200, {
     'Cache-Control': 'no-store, no-cache, must-revalidate',
     'Content-Type' : 'text/html; charset=utf-8',
@@ -1204,7 +1208,7 @@ const serveIndex = (res, indexPath, bootstrap = '') => {
   res.end(html);
 };
 
-const serveSpa = (res, reqUrl, distRoot, indexPath) => {
+const serveSpa = (res, reqUrl, distRoot, indexPath, zoneData) => {
   const normalized = decodeURIComponent(reqUrl.pathname || '/');
   const requestedPath = normalized === '/' ? '/index.html' : normalized;
   const absolutePath = path.join(distRoot, requestedPath);
@@ -1221,7 +1225,7 @@ const serveSpa = (res, reqUrl, distRoot, indexPath) => {
   const placeholders = usePreviewPlaceholderTextures
     ? '<script>window.__spireSagePlaceholderZoneTextures = true</script>'
     : '';
-  serveIndex(res, indexPath, placeholders + buildPreviewFsBootstrap(reqUrl));
+  serveIndex(res, indexPath, placeholders + buildPreviewFsBootstrap(reqUrl, zoneData));
 };
 
 const appEnvPayload = {
@@ -2348,8 +2352,8 @@ const createPreviewServer = ({
   databaseBridge = createPreviewDatabaseBridge(),
   distRoot = defaultDistRoot,
   host = '127.0.0.1',
-  indexPath = defaultIndexPath,
-  state = createPreviewState(),
+  indexPath = path.join(distRoot, 'index.html'),
+  state = createPreviewState({ zoneData: readZoneData(builtZoneDataPath(distRoot)) }),
   isolatedCache = false,
   isolatedCacheRoot = null,
 } = {}) => {
@@ -2375,7 +2379,7 @@ const createPreviewServer = ({
       return;
     }
 
-    serveSpa(res, reqUrl, distRoot, indexPath);
+    serveSpa(res, reqUrl, distRoot, indexPath, state.zoneData);
   });
 
   server.on('connection', (socket) => {

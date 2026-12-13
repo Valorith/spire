@@ -1,8 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPreviewDatabaseBridge } from '../../../scripts/serve-sage-preview.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createPreviewDatabaseBridge, createPreviewServer } from '../../../scripts/serve-sage-preview.js';
 
 const env = { SAGE_PREVIEW_USE_DB: '1' };
+
+test('the preview uses one build for the page and zone catalog, including during a rebuild', async (t) => {
+  const distRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-build-'));
+  t.after(() => fs.rm(distRoot, { recursive: true, force: true }));
+  const file = path.join(distRoot, 'eqsage-embed', 'static', 'zoneData.json');
+  const zone = { id: 123, zoneidnumber: 123, short_name: 'audit', long_name: 'Audit $& <Zone>' };
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify([zone]));
+  await fs.writeFile(path.join(distRoot, 'index.html'), '<head></head><body>Alternate build</body>');
+  const preview = createPreviewServer({ databaseBridge: null, distRoot });
+  assert.equal(preview.state.zoneData.length, 1);
+  assert.equal(preview.state.zoneData[0].short_name, 'audit');
+  await fs.unlink(file);
+  await new Promise(resolve => preview.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => preview.close());
+  const url = 'http://127.0.0.1:' + preview.server.address().port;
+  const page = await (await fetch(url + '/sage?sagePreviewEqDir=test&sagePreviewZone=audit')).text();
+  assert.match(page, /Alternate build/);
+  assert.match(page, /"short_name":"audit"/);
+  assert.ok(page.includes('Audit $& \\u003cZone>'));
+  const rebuilding = createPreviewServer({ databaseBridge: null, distRoot });
+  assert.ok(rebuilding.state.zoneData.some(row => row.short_name === 'befallen'));
+});
 
 test('a successful but truncated mysql pipe never populates the scene cache', async () => {
   const row = '10\t88\t0\t1\n';
