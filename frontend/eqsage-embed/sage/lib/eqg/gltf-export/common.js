@@ -139,6 +139,14 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
   // reference textures for triangles in this part of the character.
   const usedMaterials = new Set();
   for (const polygon of mod.geometry.polys) usedMaterials.add(polygon.material);
+  // Some MODs put an unused placeholder before the first LAY material.
+  // Only shift the slots when the first skin agrees with the next material.
+  const firstSkin = this.skinLayout?.materials[0]?.diffuse?.[0];
+  const offset = firstSkin && !usedMaterials.has(0) &&
+    mod.geometry.mats[0]?.name.toLowerCase() === 'failsafeshader' &&
+    mod.geometry.mats[1]?.properties.some(prop =>
+      prop.name.includes('Diffuse') && prop.valueS?.toLowerCase().split('.')[0] === firstSkin
+    ) ? 1 : 0;
   for (const [index, mat] of mod.geometry.mats.entries()) {
     if (!usedMaterials.has(index) || materials[mat.name]) {
       continue;
@@ -178,7 +186,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
       if (prop.type !== 2 || !/Diffuse|Normal|Detail/.test(prop.name)) {
         continue;
       }
-      const layers = this.skinLayout?.materials[index];
+      const layers = this.skinLayout?.materials[index - offset];
       const variants = prop.name.includes('Normal')
         ? layers?.normal
         : prop.name.includes('Diffuse') ? layers?.diffuse : undefined;

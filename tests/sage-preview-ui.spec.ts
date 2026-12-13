@@ -426,6 +426,28 @@ async function previewCacheFile(page: Page, root: string, ...parts: string[]) {
   return response.headers()['x-sage-preview-missing'] ? null : response.body()
 }
 
+async function measureModelProjection(page: Page) {
+  return page.evaluate(() => {
+    const scene = (window as any).gameController.currentScene
+    const camera = scene.activeCamera
+    const viewport = camera.viewport.toGlobal(scene.getEngine().getRenderWidth(), scene.getEngine().getRenderHeight())
+    const Vector = camera.position.constructor
+    let low = Infinity
+    let high = -Infinity
+    for (const mesh of scene.meshes) {
+      if (!mesh.isEnabled() || !mesh.isVisible || !mesh.visibility || !mesh.getTotalVertices()) continue
+      const p = mesh.getPositionData(true, true)
+      const world = mesh.computeWorldMatrix(true)
+      for (let i = 0; i < p.length; i += 3) {
+        const { y } = Vector.Project(new Vector(p[i], p[i + 1], p[i + 2]), world, scene.getTransformMatrix(), viewport)
+        low = Math.min(low, y)
+        high = Math.max(high, y)
+      }
+    }
+    return { height: (high - low) / viewport.height, elevation: camera.position.y - camera.target.y }
+  })
+}
+
 function inspectZoneGlb(bytes: Buffer) {
   expect(bytes.subarray(0, 4).toString()).toBe('glTF')
   expect(bytes.readUInt32LE(4)).toBe(2)
@@ -1379,21 +1401,6 @@ test.describe('Sage preview UI', () => {
         const materials = meshes.flatMap((m: any) => m.material?.subMaterials ?? m.material ?? [])
         const chest = materials.find((m: any) => m.name === 'GALCH0002')
         const pixels = await chest?.albedoTexture?.readPixels()
-        let projectedHeight = 0
-        if (spawn?.modelName === 'fis') {
-          const camera = scene.activeCamera
-          const Vector = camera.position.constructor
-          const viewport = camera.viewport.toGlobal(scene.getEngine().getRenderWidth(), scene.getEngine().getRenderHeight())
-          const ys = []
-          for (const mesh of meshes) {
-            const p = mesh.getPositionData(true, true)
-            for (let i = 0; i < p.length; i += 3) {
-              ys.push(Vector.Project(new Vector(p[i], p[i + 1], p[i + 2]), mesh.computeWorldMatrix(true),
-                scene.getTransformMatrix(), viewport).y)
-            }
-          }
-          projectedHeight = (Math.max(...ys) - Math.min(...ys)) / viewport.height
-        }
         return {
           model: spawn.resolvedModelAsset,
           head: spawn.secondaryHeadAsset,
@@ -1401,7 +1408,6 @@ test.describe('Sage preview UI', () => {
           materials: materials.map((m: any) => m.name),
           vertices: meshes.reduce((sum: number, m: any) => sum + m.getTotalVertices(), 0),
           chestAlpha: pixels?.[3],
-          projectedHeight,
         }
       })
     }
@@ -1426,9 +1432,57 @@ test.describe('Sage preview UI', () => {
     expect(spirit.model).toBe('sif01')
     expect(spirit.materials).toContain('SLK0401')
     expect(await sample('tpn')).toMatchObject({ guide: true, materials: ['effect-guide'] })
-    const fish = await sample('fis', 0, 'side')
-    expect(fish.projectedHeight).toBeGreaterThan(0.08)
-    expect(fish.projectedHeight).toBeLessThan(0.95)
+    await sample('fis', 0, 'side')
+    const fish = await measureModelProjection(page)
+    expect(fish.height).toBeGreaterThan(0.08)
+    expect(fish.height).toBeLessThan(0.95)
+  })
+
+  test('changes the rendered gnoll skin even with an unused leading material', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['gnl.eqg'], async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=gnl`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      const totals = new Set<number>()
+      for (const texture of [0, 1, 2, 3, 4]) {
+        expect(await page.evaluate(texture =>
+          (window as any).__spireSageModelReview.runQaStep({ model: 'gnl', texture }), texture)).toBeTruthy()
+        await page.waitForFunction(texture => {
+          const r = (window as any).__spireSageModelReview
+          return r?.ready && r.model === 'gnl' && r.selection.texture === texture && r.diagnostics?.pass
+        }, texture)
+        totals.add(await page.evaluate(async () => {
+          const scene = (window as any).gameController.currentScene
+          const body = scene.meshes.find((mesh: any) =>
+            mesh.isEnabled() && mesh.isVisible && mesh.material?.name === 'GNL_m00')
+          const pixels = await body.material.albedoTexture.readPixels()
+          let sum = 0
+          for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2]
+          return sum
+        }))
+      }
+      expect(totals.size).toBe(5)
+    })
+  })
+
+  test('frames a flat shadow above the horizon from every review angle', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['luc.eqg'], async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=luc`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      for (const view of ['front', 'side', 'back']) {
+        const selection = { model: 'luc', texture: 3, view }
+        expect(await page.evaluate(s => (window as any).__spireSageModelReview.runQaStep(s), selection)).toBeTruthy()
+        await page.waitForFunction(s => {
+          const r = (window as any).__spireSageModelReview
+          return r?.ready && r.model === s.model && r.selection.texture === s.texture && r.view === s.view
+        }, selection)
+        const rendered = await measureModelProjection(page)
+        expect(rendered.height).toBeGreaterThan(0.25)
+        expect(rendered.height).toBeLessThan(1)
+        expect(rendered.elevation).toBeGreaterThan(0)
+      }
+    })
   })
 
   test('applies EQG skin colors to split heads and loads the ghost outfit before its texture donor', async ({ page }) => {

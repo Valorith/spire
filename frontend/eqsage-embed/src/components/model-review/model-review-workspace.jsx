@@ -364,19 +364,27 @@ export const ModelReviewWorkspace = () => {
       Math.tan(verticalFov / 2) * aspectRatio
     );
     const horizontalSize = nextView === 'side' ? bounds.width : bounds.depth;
-    const viewDepth = nextView === 'side' ? bounds.depth : bounds.width;
+    const depth = nextView === 'side' ? bounds.depth : bounds.width;
+    // Ground decals disappear edge-on. Keep the selected azimuth and fit
+    // the projected extents of the tilted box, including its near edge.
+    const pitch = !headBounds && bounds.height < Math.min(bounds.width, bounds.depth) * 0.05
+      ? Math.PI / 3 : 0;
+    const viewHeight = bounds.height * Math.cos(pitch) + depth * Math.sin(pitch);
+    const viewDepth = depth * Math.cos(pitch) + bounds.height * Math.sin(pitch);
     const padding = focusOnFace ? 1.2 : 1.12;
     const distance = Math.max(
       0.02,
       viewDepth / 2 + Math.max(
-        (bounds.height * padding / 2) / Math.tan(verticalFov / 2),
+        (viewHeight * padding / 2) / Math.tan(verticalFov / 2),
         (horizontalSize * padding / 2) / Math.tan(horizontalFov / 2)
       )
     );
+    const offset = distance * Math.cos(pitch);
+    const eyeY = target.y + distance * Math.sin(pitch);
     const positions = {
-      front: new Vector3(target.x - distance, target.y, target.z),
-      side : new Vector3(target.x, target.y, target.z - distance),
-      back : new Vector3(target.x + distance, target.y, target.z),
+      front: new Vector3(target.x - offset, eyeY, target.z),
+      side : new Vector3(target.x, eyeY, target.z - offset),
+      back : new Vector3(target.x + offset, eyeY, target.z),
     };
     // ArcRotateCamera derives its angles and radius from the current target.
     // Set that target first so switching models cannot inherit the prior model's
