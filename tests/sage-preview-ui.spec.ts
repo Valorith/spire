@@ -1685,7 +1685,8 @@ test.describe('Sage preview UI', () => {
   test('keeps the correct animations, cutout depth and artwork after other archives are opened', async ({ page }) => {
     test.setTimeout(210000)
     const archives = ['globalelm_chr.s3d', 'global_chr.s3d', 'beholder_chr.s3d', 'cdm.eqg', 'b09.eqg',
-      'mansion.eqg', 'eastkarana_chr.s3d', 'global6_chr.s3d', 'eastwastes_chr.s3d']
+      'mansion.eqg', 'eastkarana_chr.s3d', 'global6_chr.s3d', 'eastwastes_chr.s3d',
+      'acrylia_chr.s3d', 'acrylia_chr2.s3d', 'kael_chr.s3d', 'befallen_chr.s3d']
     await withArchiveFixture(page, archives, async root => {
       await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=elm`)
       await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready, null, { timeout: 60000 })
@@ -1719,6 +1720,16 @@ test.describe('Sage preview UI', () => {
       const blimp = await load('obj_blimp')
       expect(engine.equals(await bitmap(blimp, 'engine_plain_c'))).toBe(false)
       expect(engine.equals(await bitmap(ship, 'engine_plain_c'))).toBe(true)
+
+      for (const [first, second, name] of [
+        ['gmf', 'gmm', 'gmmua0001'],
+        ['gam', 'gar', 'garhe0004'],
+      ]) {
+        const model = await load(first)
+        const original = await bitmap(model, name)
+        expect(original.equals(await bitmap(await load(second), name)), name).toBe(false)
+        expect(original.equals(await bitmap(model, name)), name).toBe(true)
+      }
 
       const wolf = await load('wol')
       const fur = await bitmap(wolf, 'wolch0001')
