@@ -62,6 +62,30 @@ const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 const selectZoneDetail = (mesh, camera) =>
   mesh.babylonSpawn?.bodyCulled ? null : mesh.getLOD(camera);
 
+// Babylon checks materials and computes world matrices before asking for
+// the LOD. Filter the scene's candidates earlier, keeping the LOD check
+// for offscreen render targets. Picking still uses the full scene.
+function installSpawnCulling(scene) {
+  const original = scene.getActiveMeshCandidates;
+  const filtered = { data: [], length: 0 };
+  const candidates = () => {
+    const source = original.call(scene);
+    let count = 0;
+    for (let i = 0; i < source.length; i++) {
+      const mesh = source.data[i];
+      if (!mesh.babylonSpawn?.bodyCulled) filtered.data[count++] = mesh;
+    }
+    filtered.data.length = filtered.length = count;
+    return filtered;
+  };
+  scene.getActiveMeshCandidates = candidates;
+  scene.customLODSelector = selectZoneDetail;
+  return () => {
+    if (scene.getActiveMeshCandidates === candidates) scene.getActiveMeshCandidates = original;
+    if (scene.customLODSelector === selectZoneDetail) scene.customLODSelector = null;
+  };
+}
+
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
 
@@ -226,6 +250,7 @@ class SpawnController extends GameControllerChild {
   }
 
   pointerObserver = null;
+  restoreSpawnCulling = null;
 
   disposeSpawnVisuals() {
     const spawns = Object.values(this.spawns);
@@ -250,11 +275,10 @@ class SpawnController extends GameControllerChild {
     this.clearAssetContainer();
     this.modelAvailabilityPromises = {};
     this.clearSpawnSelection();
+    this.restoreSpawnCulling?.();
+    this.restoreSpawnCulling = null;
     if (this.currentScene) {
       this.currentScene.unregisterBeforeRender(this.renderCallback);
-      if (this.currentScene.customLODSelector === selectZoneDetail) {
-        this.currentScene.customLODSelector = null;
-      }
       if (this.pointerObserver) {
         this.currentScene.onPointerObservable.remove(this.pointerObserver);
       }
@@ -489,7 +513,8 @@ class SpawnController extends GameControllerChild {
     this.currentScene.unregisterBeforeRender(this.renderCallback);
     this.currentScene.registerBeforeRender(this.renderCallback);
     if (window.__spireSagePreview && !this.currentScene.customLODSelector) {
-      this.currentScene.customLODSelector = selectZoneDetail;
+      this.restoreSpawnCulling?.();
+      this.restoreSpawnCulling = installSpawnCulling(this.currentScene);
     }
   }
 

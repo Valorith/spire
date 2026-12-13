@@ -4488,9 +4488,11 @@ test.describe('Sage preview UI', () => {
       const actor = actors.spawns[id]
       const idle = actor.animationGroups[0]
       const body = actor.rootNode.getChildMeshes().find((m: any) => m.isVisible && m.skeleton)
+      const candidates = scene.getActiveMeshCandidates()
       return {
         selected: actors.selectedSpawnId === id,
-        retained: actor.rootNode.isEnabled() && !actor.rootNode.isDisposed(),
+        retained: actor.rootNode.isEnabled() && !actor.rootNode.isDisposed() && scene.meshes.includes(body),
+        evaluated: candidates.data.slice(0, candidates.length).includes(body),
         drawn: scene.customLODSelector(body, scene.activeCamera) === body,
         playing: idle.isPlaying,
         frame: idle.animatables[0]?.masterFrame,
@@ -4501,19 +4503,19 @@ test.describe('Sage preview UI', () => {
     const { mesh } = await status()
     for (const select of [false, true]) {
       await move(9000)
-      await expect.poll(status).toMatchObject({ mesh, retained: true, drawn: false, playing: false })
+      await expect.poll(status).toMatchObject({ mesh, retained: true, evaluated: false, drawn: false, playing: false })
       if (select) {
         await page.getByRole('button', { name: 'Spawns', exact: true }).click()
         await page.getByRole('row').filter({ hasText: 'Iceblock' }).getByRole('button', { name: 'Edit' }).click()
       } else {
         await move(25)
       }
-      await expect.poll(status).toMatchObject({ mesh, selected: select, retained: true, drawn: true, playing: true })
+      await expect.poll(status).toMatchObject({ mesh, selected: select, retained: true, evaluated: true, drawn: true, playing: true })
       const { frame } = await status()
       await expect.poll(async () => (await status()).frame).not.toBe(frame)
     }
     await move(9000)
-    expect(await status()).toMatchObject({ selected: true, drawn: true, playing: true })
+    expect(await status()).toMatchObject({ selected: true, evaluated: true, drawn: true, playing: true })
     expect(errors).toEqual([])
   })
 
