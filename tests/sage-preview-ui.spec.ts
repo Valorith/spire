@@ -4831,6 +4831,19 @@ test.describe('Sage preview UI', () => {
         distance: c.play.distance, paused: c.play.paused, keys: c.movementKeys.size, speed: c.camera.speed,
       }
     })
+    // The OS can keep sending key repeats from the previous mode after a
+    // tool has released all the held keys. They must never start a new action.
+    const repeatHeldKeys = async () => {
+      const canvas = page.locator('#renderCanvas')
+      await canvas.focus()
+      const before = await view()
+      await canvas.evaluate(el => {
+        for (const [key, code] of [['Shift', 'ShiftLeft'], ['e', 'KeyE'], [' ', 'Space']]) {
+          el.dispatchEvent(new KeyboardEvent('keydown', { key, code, repeat: true, bubbles: true, cancelable: true }))
+        }
+      })
+      expect(await view()).toEqual(before)
+    }
     // Sample the synchronous first frame, before the human model resolves.
     const initial = await btn('Play').evaluate(el => {
       el.click()
@@ -4847,6 +4860,7 @@ test.describe('Sage preview UI', () => {
     await action('Move & turn')
     await page.mouse.click(365, 530)
     await expect(btn('Save')).toBeEnabled()
+    await repeatHeldKeys()
     await page.mouse.move(430, 460)
     await page.mouse.wheel(0, -100)
     await expect.poll(async () => (await view()).position).not.toEqual(start.position)
@@ -4857,12 +4871,18 @@ test.describe('Sage preview UI', () => {
     await page.mouse.up({ button: 'middle' })
     const pan = await view()
     expect(pan.position).not.toEqual(zoom.position)
+    await page.keyboard.down('Space')
+    await page.keyboard.down('Space')
+    await page.keyboard.up('Space')
+    const lifted = await view()
+    expect(lifted.position[1]).toBeCloseTo(pan.position[1] + 10, 3)
     await page.keyboard.down('Shift')
     await page.keyboard.down('e')
-    await expect.poll(async () => (await view()).position[1]).toBeGreaterThan(pan.position[1])
+    await expect.poll(async () => (await view()).position[1]).toBeGreaterThan(lifted.position[1])
     expect((await view()).feet).toEqual(start.feet)
     await page.keyboard.press('Escape')
     await expect(btn('Exit Play')).toBeVisible()
+    await repeatHeldKeys()
     await page.keyboard.up('e')
     await page.keyboard.up('Shift')
     await expect.poll(view).toEqual(start)

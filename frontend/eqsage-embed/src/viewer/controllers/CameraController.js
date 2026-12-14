@@ -1032,18 +1032,27 @@ class CameraController extends GameControllerChild {
         if (move || [' ', 'Shift', 'r', 'R', 'f', 'F'].includes(e.key)) {
           e.preventDefault();
         }
-        if (e.key.toLowerCase() === 'f' && !e.repeat) {
+        // A held key can keep repeating across a panel, blur or mode
+        // change. Only a fresh press may resume input after releaseInput.
+        if (e.repeat) {
+          return;
+        }
+        if (e.key.toLowerCase() === 'f') {
           this.play.useDoor();
         }
         if (e.key === ' ') {
           this.movementKeys.add('surface');
+          this.play.player.jump();
         }
-        if (move && !e.repeat) {
+        if (move) {
           this.movementKeys.add(move);
         }
-        if (e.key === 'Shift') this.movementKeys.add('sprint');
-        if (e.key === ' ' && !e.repeat) this.play.player.jump();
-        if (e.key.toLowerCase() === 'r' && !e.repeat) this.play.reset();
+        if (e.key === 'Shift') {
+          this.movementKeys.add('sprint');
+        }
+        if (e.key.toLowerCase() === 'r') {
+          this.play.reset();
+        }
       }
       return;
     }
@@ -1055,9 +1064,8 @@ class CameraController extends GameControllerChild {
     const movementKey = this.normalizeMovementKey(e.key, e.code);
     if (movementKey && this.shouldHandleCameraKey(e)) {
       e.preventDefault();
-      const wasMoving = this.movementKeys.has(movementKey);
-      this.movementKeys.add(movementKey);
-      if (!wasMoving) {
+      if (!e.repeat && !this.movementKeys.has(movementKey)) {
+        this.movementKeys.add(movementKey);
         this.applyKeyboardMovement(1);
       }
       return;
@@ -1065,9 +1073,13 @@ class CameraController extends GameControllerChild {
 
     if (e.key === ' ' && this.shouldHandleCameraKey(e)) {
       e.preventDefault();
-      this.camera.position.y += 5;
+      // Keep the editor's repeated upward nudges only for an active hold.
+      if (!e.repeat || this.movementKeys.has('surface')) {
+        this.movementKeys.add('surface');
+        this.camera.position.y += 5;
+      }
     }
-    if (e.key === 'Shift' && !this.speedModified && !this.ZoneController?.activeMeshEditCleanup &&
+    if (e.key === 'Shift' && !e.repeat && !this.speedModified && !this.ZoneController?.activeMeshEditCleanup &&
         this.shouldHandleCameraKey(e)) {
       this.speedModified = true;
       this.unmodifiedSpeed = clampFlySpeed(this.camera.speed);
@@ -1096,7 +1108,9 @@ class CameraController extends GameControllerChild {
   };
 
   keyPressHandler = (e) => {
-    if (this.play) return;
+    if (this.play || e.repeat) {
+      return;
+    }
     const movementKey = this.normalizeMovementKey(e.key, e.code);
     if (!movementKey || !this.shouldHandleCameraKey(e)) {
       return;
