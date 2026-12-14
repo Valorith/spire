@@ -12,6 +12,33 @@ import (
 
 func inventoryValue[T any](value T) *T { return &value }
 
+// Two editors (or a retry after a slow response) can submit the same
+// revision before either receives a reply. Only one may clone the list.
+func saveInventoryConcurrently(t *testing.T, server *echo.Echo, path string, edit inventoryEdit) {
+	t.Helper()
+	data, err := json.Marshal(edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const clients = 8
+	start := make(chan struct{})
+	responses := make(chan int, clients)
+	for range clients {
+		go func() {
+			<-start
+			responses <- sendEditorRequest(server, http.MethodPost, path, data).Code
+		}()
+	}
+	close(start)
+	counts := map[int]int{}
+	for range clients {
+		counts[<-responses]++
+	}
+	if counts[http.StatusOK] != 1 || counts[http.StatusConflict] != clients-1 {
+		t.Fatalf("%s concurrent results %v, want one save and %d conflicts", path, counts, clients-1)
+	}
+}
+
 func TestZoneEditorInventory(t *testing.T) {
 	db := zoneTestDatabase(t)
 	db.Config.DisableForeignKeyConstraintWhenMigrating = true
@@ -97,7 +124,7 @@ func TestZoneEditorInventory(t *testing.T) {
 	incomplete = change
 	incomplete.Chance = inventoryValue[float32](101)
 	request("POST", "/loot", incomplete, 400)
-	request("POST", "/loot", change, 200)
+	saveInventoryConcurrently(t, server, "/loot", change)
 	request("POST", "/loot", change, 409)
 	check("SELECT COUNT(*) FROM npc_types WHERE id=1 AND loottable_id<>5", 1)
 	check("SELECT COUNT(*) FROM lootdrop_entries WHERE lootdrop_id=9 AND item_id=1 AND chance=20", 1)
@@ -127,7 +154,7 @@ func TestZoneEditorInventory(t *testing.T) {
 		Level: inventoryValue[uint8](12), Probability: inventoryValue(75), Faction: inventoryValue[int16](-100)}
 	request("POST", "/merchant", item, 400)
 	item.AltCost = inventoryValue[uint16](0)
-	request("POST", "/merchant", item, 200)
+	saveInventoryConcurrently(t, server, "/merchant", item)
 	check("SELECT COUNT(*) FROM merchantlist WHERE merchantid=1", 2)
 	check("SELECT COUNT(*) FROM merchantlist WHERE merchantid<>1 AND slot=5 AND item=3 AND level_required=12 AND probability=75 AND faction_required=-100", 1)
 	check("SELECT COUNT(*) FROM merchantlist WHERE bucket_name='season'", 2)
