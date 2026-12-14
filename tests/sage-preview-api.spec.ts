@@ -491,18 +491,20 @@ test.describe('Sage preview API', () => {
       const source = { ...state.npcTypes[0] }
       const sizes = () => [state.npcTypes.length, state.spawns.length, state.spawngroups.length, state.spawnentries.length]
       const before = sizes()
-      const create = (name: string, expected = source.name) => request.post(url, { data: {
+      const create = (name: string, expected = source.name, npc_size?: number) => request.post(url, { data: {
+        npc_size,
         name: 'sentinels', npc_id: source.id, template_name: expected, npc_name: name,
         spawn: { zone: 'tutorial', version: -1, x: 100, y: 200, z: 35 },
       } })
       expect((await create('   ')).status()).toBe(400)
       expect((await create('Sentinel', 'Changed')).status()).toBe(409)
+      expect((await create('Sentinel', source.name, 0)).status()).toBe(400)
       expect(sizes()).toEqual(before)
-      const response = await create('  Temple   Sentinel ')
+      const response = await create('  Temple   Sentinel ', source.name, 7.5)
       expect(response.ok()).toBe(true)
       const { spawnentries: [entry] } = await response.json()
       expect(entry.npc_id).not.toBe(source.id)
-      expect(entry.npc_type).toMatchObject({ ...source, id: entry.npc_id, name: 'Temple_Sentinel' })
+      expect(entry.npc_type).toMatchObject({ ...source, id: entry.npc_id, name: 'Temple_Sentinel', size: 7.5 })
       expect((await create('Second Sentinel')).status()).toBe(409)
       expect(sizes()).toEqual(before.map(n => n + 1))
       expect(state.npcTypes[0]).toEqual(source)

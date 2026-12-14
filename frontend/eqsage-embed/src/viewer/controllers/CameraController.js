@@ -47,7 +47,8 @@ class CameraController extends GameControllerChild {
   }
 
   get editorPanelOpen() {
-    return this.canvas?.classList.contains('spire-zone-panel-open') || this.canvas?.classList.contains('sage-tool-open');
+    return this.canvas?.classList.contains('spire-zone-panel-open') || this.canvas?.classList.contains('sage-tool-open') ||
+      this.canvas?.classList.contains('sage-library-open');
   }
 
   // During a scene edit the camera can leave the paused player. Menus and

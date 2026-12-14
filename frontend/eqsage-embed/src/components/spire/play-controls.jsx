@@ -6,7 +6,8 @@ import Replay from '@mui/icons-material/Replay';
 import Stop from '@mui/icons-material/Stop';
 import SwitchCamera from '@mui/icons-material/SwitchCamera';
 import Search from '@mui/icons-material/Search';
-import AddLocationAlt from '@mui/icons-material/AddLocationAlt';
+import ArrowDropDown from '@mui/icons-material/ArrowDropDown';
+import Add from '@mui/icons-material/Add';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
 import { PlaySession } from '../../viewer/controllers/PlaySession';
 import { eqtoBabylonVector } from '../../viewer/util/vector';
@@ -94,8 +95,10 @@ function SceneButtons() {
   return <>
     <button type="button" title="Find in zone (Ctrl+K)" aria-label="Find in zone"
       onClick={event => open('find', event)}><Search /></button>
-    <button type="button" title="Place content" aria-label="Place content"
-      onClick={event => open('create', event)}><AddLocationAlt /></button>
+    <button type="button" title="Add to scene (Insert)" aria-label="Add to scene" className="sage-add-entity"
+      onClick={event => open('library', event)}><Add />Add</button>
+    <button type="button" title="Pick a location first" aria-label="Place content" className="sage-place-menu"
+      onClick={event => open('create', event)}><ArrowDropDown /></button>
   </>;
 }
 

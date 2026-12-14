@@ -1,0 +1,97 @@
+import React from 'react';
+import { TextField } from '@mui/material';
+import OpenWith from '@mui/icons-material/OpenWith';
+import RotateRight from '@mui/icons-material/RotateRight';
+import OpenInFull from '@mui/icons-material/OpenInFull';
+import CenterFocusStrong from '@mui/icons-material/CenterFocusStrong';
+import Grid4x4 from '@mui/icons-material/Grid4x4';
+import Undo from '@mui/icons-material/Undo';
+import Redo from '@mui/icons-material/Redo';
+import Tune from '@mui/icons-material/Tune';
+import Repeat from '@mui/icons-material/Repeat';
+import Check from '@mui/icons-material/Check';
+import Close from '@mui/icons-material/Close';
+import { NumericField } from '../../numeric-field';
+import { canScale, copyName } from './placement';
+import { labelFor } from './asset-drawer';
+
+const modes = [
+  ['move', OpenWith, 'Move (1)'], ['rotate', RotateRight, 'Rotate (2)'], ['scale', OpenInFull, 'Scale (3)'],
+];
+
+function Tool({ icon: Icon, title, pressed, disabled, action }) {
+  return <button type="button" aria-label={title.split(' (')[0]} title={title}
+    disabled={disabled} aria-pressed={pressed} onClick={action}><Icon /></button>;
+}
+
+export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, toggleSnap, focus, repeat,
+  toggleRepeat, details, toggleDetails, cancel, save, error, disabled, loading, reportInvalid }) {
+  const { entry, point, scale, heading } = pose;
+  const copy = copyName(pose) !== undefined;
+  const npc = entry.kind === 'npc';
+  const prop = entry.kind === 'door' || entry.kind === 'object';
+  const change = (field, value) => history.set(current => ({ ...current, [field]: value }), field);
+  const number = (field, label, min, max, step = 1) => <NumericField label={label}
+    min={min} max={max} step={step} value={pose[field]} disabled={busy} reportInvalid={reportInvalid}
+    onValue={v => change(field, v)} />;
+  const metric = mode === 'rotate' ? (heading * 360 / 512).toFixed(1) + '°' : mode === 'scale' ? scale + '%'
+    : ['z', 'x', 'y'].map((axis, i) => 'XYZ'[i] + ' ' + point[axis].toFixed(1)).join('   ');
+
+  return <>
+    {details && <div className="placement-fields" role="group" aria-label="Placement properties">
+      {['z', 'x', 'y'].map((axis, i) => <NumericField key={axis} label={'XYZ'[i]} value={point[axis]}
+        disabled={busy} reportInvalid={reportInvalid} onValue={value => {
+          const next = point.clone();
+          next[axis] = value;
+          change('point', next);
+        }} />)}
+      {number('heading', 'Heading', 0, 512, 'any')}
+      {canScale(entry) && number('scale', 'Size (%)', 1, 65535)}
+      {prop && number('incline', 'Incline', -32768, 32767)}
+      {entry.kind === 'door' && <>
+        {number('closeTimer', 'Close (ms)', 0, 65535)}
+        <label><input type="checkbox" checked={pose.stayOpen} disabled={busy}
+          onChange={e => change('stayOpen', e.target.checked)} />Stay open</label>
+      </>}
+      {!prop && number('timer', 'Respawn (s)', 0, 4294967295)}
+      {npc && <label><input type="checkbox" disabled={busy || scale !== 100} checked={copy}
+        onChange={e => change('copy', e.target.checked)} />New NPC copy</label>}
+      {entry.kind === 'object' && <TextField size="small" label="Display name" value={pose.displayName}
+        inputProps={{ maxLength: 64 }} disabled={busy} onChange={e => change('displayName', e.target.value)} />}
+    </div>}
+    <div className="placement-controls">
+      {error && <div className="placement-alert" role="alert">{error}</div>}
+      <div className="placement-readout">
+        {copy ? <input aria-label="NPC copy name" value={pose.name} maxLength={64} disabled={busy}
+          onChange={e => change('name', e.target.value)} /> : <strong>{labelFor(entry)}</strong>}
+        <output>{loading ? 'Loading…' : metric}</output>
+      </div>
+      <div className="placement-actions" role="group" aria-label="Placement tools"
+        onMouseDown={e => {
+          e.preventDefault();
+          if (document.activeElement?.closest('.placement-fields, .placement-readout')) document.activeElement.blur();
+        }}>
+        <div>
+          {modes.map(([key, icon, title]) => (key !== 'scale' || canScale(entry)) &&
+            <Tool key={key} icon={icon} title={title} pressed={mode === key}
+              disabled={busy} action={() => setMode(key)} />)}
+        </div>
+        <div>
+          <Tool icon={Grid4x4} title="Snap (Shift · 1 unit, 15°, 10%)" pressed={snap} disabled={busy} action={toggleSnap} />
+          <Tool icon={CenterFocusStrong} title="Frame selection (F)" disabled={busy} action={focus} />
+          <Tool icon={Tune} title="Properties" pressed={details} disabled={busy} action={toggleDetails} />
+          <Tool icon={Repeat} title="Repeat placement" pressed={repeat} disabled={busy} action={toggleRepeat} />
+        </div>
+        <div>
+          <Tool icon={Undo} title="Undo (Ctrl+Z)" disabled={busy || !history.undo} action={history.undo} />
+          <Tool icon={Redo} title="Redo (Ctrl+Shift+Z)" disabled={busy || !history.redo} action={history.redo} />
+        </div>
+        <div>
+          <Tool icon={Close} title="Cancel placement (Esc)" action={cancel} disabled={busy} />
+          <button type="button" className="placement-save" disabled={disabled || busy} onClick={save}
+            title="Place (Enter)"><Check />{busy ? 'Saving…' : copy ? 'Place NPC copy' : 'Place'}</button>
+        </div>
+      </div>
+    </div>
+  </>;
+}

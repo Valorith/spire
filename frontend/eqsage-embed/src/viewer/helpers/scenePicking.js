@@ -14,6 +14,12 @@ export function sceneSubject(controller, event) {
   const scene = zone.scene;
   const ray = scene.createPickingRay(event.clientX - rect.left, event.clientY - rect.top, null, scene.activeCamera);
   const [hit] = zone.surfaceIntersections(ray);
+  if (event.button === 2) {
+    const location = scene.pickWithRay(ray, mesh => mesh.metadata?.sceneLocation && mesh.isEnabled() && mesh.isVisible);
+    if (location?.hit && (!hit || location.distance < hit.distance + 0.01)) {
+      return { location: location.pickedMesh.metadata.sceneLocation };
+    }
+  }
   if (zone.doorNode && hit?.pickedMesh?.parent === zone.doorNode) {
     return { door: hit.pickedMesh.dataReference?.id };
   }

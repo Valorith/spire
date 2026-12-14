@@ -3,11 +3,11 @@ import { postEdit } from '../record-edit';
 import { spawnPayload } from '../nav-bar/spawn-nav/spawn-edits';
 import { entryPayload, makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 
-export async function createSpawn(Spire, zone, npc, point, { heading = 0, respawntime = 1200, variance = 0, newName } = {}) {
+export async function createSpawn(Spire, zone, npc, point, { heading = 0, respawntime = 1200, variance = 0, newName, size } = {}) {
   const template = newName !== undefined;
   const created = await postEdit(Spire, template ? 'spawn_template' : 'spawn_2', {
     name  : v4(), npc_id: npc.id,
-    ...(template && { template_name: npc.name, npc_name: newName }),
+    ...(template && { template_name: npc.name, npc_name: newName, npc_size: size }),
     spawn : {
       _condition   : 0, cond_value   : 1, heading, max_expansion: -1, min_expansion: -1,
       pathgrid     : 0, respawntime, variance,

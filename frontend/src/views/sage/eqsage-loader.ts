@@ -20,7 +20,7 @@ const cssId = 'eqsage-embed-style'
 let embedCacheKey: string | null = null
 // This revision is part of the dynamic-import URL, so a rebuilt embed cannot be
 // mistaken for a previously cached entry module when a tester reloads Sage.
-const embedRuntimeRevision = 'zone-models-v28'
+const embedRuntimeRevision = 'zone-models-v29'
 
 const defaultEqDir = 'C:/EQEmuCW-Live'
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])

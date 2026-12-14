@@ -6,6 +6,7 @@ import { EntitySearch } from '../entity-search';
 import { useItemTooltip, previewHighlightedItem } from '../item-tooltip';
 import { NumericField } from '../numeric-field';
 import { newGroundSpawn } from './ground-spawn';
+import { itemModel } from './location-data';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { usePlacedRecords } from './use-placed-records';
 import { PlacementActions } from './placement-fields';
@@ -21,8 +22,8 @@ export function GroundSpawnsDrawer({ initialPoint, initialId }) {
   const [items, setItems] = useState({});
   const [area, setArea] = useState(false);
   // An area represents possible drops, with no single model position.
-  const item = !area && !coversArea(draft) && draft?.name?.trim().match(/^(it\d+)(?:_ACTORDEF)?$/i)?.[1];
-  const mesh = useObjectPreview(item ? item.toLowerCase() : null, draft, 'items');
+  const item = !area && !coversArea(draft) ? itemModel(draft?.name) : null;
+  const mesh = useObjectPreview(item, draft, 'items');
   useLocationMarkers('groundSpawn', rows, draft, select, mesh);
   const editing = Boolean(draft);
   useEffect(() => setArea(coversArea(saved)), [saved, editing]);

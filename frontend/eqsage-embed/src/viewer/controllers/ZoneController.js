@@ -590,7 +590,7 @@ class ZoneController extends GameControllerChild {
     return this.pickZoneSurface(event, options)?.pickedPoint ?? null;
   }
 
-  pickZoneSurface(event, { objects = false, actors = false, water = false } = {}) {
+  pickZoneSurface(event, { objects = false, actors = false, water = false, extraSurface } = {}) {
     if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       return null;
     }
@@ -601,6 +601,7 @@ class ZoneController extends GameControllerChild {
       return null;
     }
     const result = this.scene.pick(x, y, (candidate) => this.terrainMeshes.has(candidate) ||
+      extraSurface?.(candidate) ||
       (water && this.waterMeshes.has(candidate) && candidate.isEnabled()) ||
       (candidate.isPickable && candidate.isVisible && candidate.isEnabled() &&
         (actors || (objects && this.objectContainer && candidate.parent === this.objectContainer))),

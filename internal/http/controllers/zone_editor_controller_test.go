@@ -445,7 +445,7 @@ func TestZoneEditorIntegration(t *testing.T) {
 	exec("CREATE TABLE doors (id INT PRIMARY KEY, zone VARCHAR(32), version INT, doorid INT, name VARCHAR(32), opentype INT, pos_x FLOAT) ENGINE=InnoDB")
 	exec("INSERT INTO doors VALUES (1,'befallen',-1,7,'DOOR1',50,7.5)")
 	exec(`CREATE TABLE npc_types (
-		id INT PRIMARY KEY, name VARCHAR(64), level INT,
+		id INT PRIMARY KEY, name VARCHAR(64), level INT, size FLOAT NOT NULL DEFAULT 6,
 		luclin_hairstyle INT UNSIGNED NOT NULL DEFAULT 1, luclin_haircolor INT UNSIGNED NOT NULL DEFAULT 1,
 		luclin_beard INT UNSIGNED NOT NULL DEFAULT 0, luclin_beardcolor INT UNSIGNED NOT NULL DEFAULT 1
 	) ENGINE=InnoDB`)
@@ -600,6 +600,10 @@ func TestZoneEditorIntegration(t *testing.T) {
 	check("SELECT COUNT(*) FROM spawngroup", 0)
 	exec("DROP TRIGGER fail_entry")
 	t.Run("new NPC and spawn from template", func(t *testing.T) {
+		template["npc_size"] = 0
+		post("/spawn_template", template, 400, nil)
+		template["npc_size"] = 7.5
+		post("/spawn_2", template, 400, nil)
 		template["npc_name"] = "   "
 		post("/spawn_template", template, 400, nil)
 		template["npc_name"] = "  Orc   Lookout  "
@@ -615,11 +619,11 @@ func TestZoneEditorIntegration(t *testing.T) {
 		entry := placed.Spawnentries[0]
 		created := entry.NpcType
 		if created.ID <= 51 || created.ID != entry.NpcID || entry.SpawngroupID != placed.SpawngroupID ||
-			entry.Chance != 100 || created.Level != 12 || created.Name != "Orc_Lookout" {
+			entry.Chance != 100 || created.Level != 12 || created.Name != "Orc_Lookout" || created.Size != 7.5 {
 			t.Fatalf("unexpected template result: %#v", entry)
 		}
 		check("SELECT COUNT(*) FROM npc_types WHERE name='Orc_Lookout' AND custom=111", 1)
-		check("SELECT COUNT(*) FROM npc_types WHERE id=47 AND name='an_orc'", 1)
+		check("SELECT COUNT(*) FROM npc_types WHERE id=47 AND name='an_orc' AND size=6", 1)
 		exec(fmt.Sprintf("DELETE FROM spawnentry WHERE spawngroupID=%d", placed.SpawngroupID))
 		exec(fmt.Sprintf("DELETE FROM spawn2 WHERE id=%d", placed.ID))
 		exec(fmt.Sprintf("DELETE FROM spawngroup WHERE id=%d", placed.SpawngroupID))

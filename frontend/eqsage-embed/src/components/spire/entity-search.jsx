@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Autocomplete, TextField } from '@mui/material';
 import { useMainContext } from '../main/context';
 import { useAlertContext } from '../../context/alerts';
+import { queryEntities } from './entity-query';
 import { useItemTooltip, previewHighlightedItem } from './item-tooltip';
 
 const npcLabel = (npc) => `${npc.name} - Level ${npc.level ?? '?'} (#${npc.id})`;
@@ -30,27 +31,7 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const builder = new Spire.SpireQueryBuilder();
-        if (/^\d+$/.test(query)) {
-          builder.where('id', '=', query);
-        } else {
-          // Spire separates filters with periods and uses backslash as the escape.
-          const term = query.replace(/\\/g, '\\\\').replace(/\./g, '\\.');
-          builder.where('name', 'like', term);
-          if (kind === 'NPC') {
-            const stored = term.replace(/\s+/g, '_');
-            if (stored !== term) {
-              builder.whereOr('name', 'like', stored);
-            }
-            builder.whereOr('lastname', 'like', term);
-          }
-        }
-        const params = builder.orderBy(['name', 'id']).limit(limit).get();
-        const { ItemApi, NpcTypeApi, SpellsNewApi } = Spire.SpireApiTypes;
-        const config = Spire.SpireApi.cfg();
-        const { data } = await (kind === 'Item' ? new ItemApi(...config).listItems(params)
-          : kind === 'Spell' ? new SpellsNewApi(...config).listSpellsNews(params)
-            : new NpcTypeApi(...config).listNpcTypes(params));
+        const data = await queryEntities(Spire, kind, query, limit);
         if (current) {
           setOptions(data ?? []);
         }
