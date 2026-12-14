@@ -5929,8 +5929,21 @@ test.describe('Sage preview UI', () => {
     const read = () => preview.state.doors.find((row: any) => row.id === door.id)
     await clickDoor('right')
     await expect(dialog).toContainText('Charred Bone Key')
+    const viewport = page.viewportSize()!
+    await page.setViewportSize({ width: 320, height: 568 })
+    const lockpick = dialog.locator('label').filter({ hasText: 'Lockpick skill' })
+    await expect.poll(() => lockpick.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
     await dialog.getByRole('combobox').fill('Wooden')
     await page.getByRole('option', { name: /Splintered Wooden Key/ }).click()
+    await expect(dialog).toContainText('Splintered Wooden Key')
+    const keyRing = dialog.getByText('No Key Ring', { exact: true })
+    expect(await keyRing.evaluate(el => {
+      const text = document.createRange()
+      text.selectNodeContents(el)
+      return text.getClientRects().length
+    })).toBe(1)
+    expect(await dialog.locator('.MuiDialogContent-root').evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+    await page.setViewportSize(viewport)
     await dialog.getByRole('spinbutton').fill('32768')
     await expect(save).toBeDisabled()
     await dialog.getByRole('spinbutton').fill('75')
@@ -6833,6 +6846,59 @@ test.describe('Sage preview UI', () => {
       })
     })
   }
+
+  test('repairs only missing door actors from a secondary archive and reuses them on return', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['iceclad.s3d', 'iceclad_obj.s3d', 'iceclad_2_obj.s3d'], async root => {
+      const actors = ['ICROCK202A', 'ICROCK202C', 'ICROCK205C']
+      await page.route('**/api/v1/doors?*', route => route.fulfill({
+        json: actors.map((name, i) => ({
+          id: i + 1, doorid: i + 1, name, zone: 'iceclad', version: 0, opentype: 58, size: 100,
+          pos_x: i * 50, pos_y: 100, pos_z: 10, heading: 0, incline: 0,
+        })),
+      }))
+      const enter = async () => {
+        await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('iceclad')
+        await page.getByRole('option', { name: / - iceclad$/ }).click()
+        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await waitForRealZoneReadiness(page)
+        expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
+          pass: true, requested: 3, sceneDoorCount: 3, missingModels: [],
+        })
+      }
+      await enter()
+      await page.goto('about:blank')
+      const missing = [['objects', 'icrock202a.glb'], ['objects', 'icrock202c.glb']]
+      if (process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES !== '1' && process.env.SAGE_PREVIEW_FULL_TEXTURES !== '0') {
+        missing.push(['textures', 'icsnow1.png'])
+      }
+      for (const parts of missing) {
+        expect(await previewCacheFile(page, root, ...parts)).toBeTruthy()
+        const params = new URLSearchParams({ root, path: path.join(root, 'eqsage', ...parts) })
+        expect((await page.request.delete(`${previewBaseUrl}/api/v1/app/sage-fs/delete-file?${params}`)).ok()).toBeTruthy()
+        expect(await previewCacheFile(page, root, ...parts)).toBeNull()
+      }
+
+      const archives: string[] = []
+      const saved: string[] = []
+      page.on('request', request => {
+        const url = new URL(request.url())
+        const name = path.basename((url.searchParams.get('path') ?? '').replaceAll('\\', '/'))
+        if (url.pathname.endsWith('/read-file') && /^iceclad.*\.s3d$/.test(name)) archives.push(name)
+        if (url.pathname.endsWith('/write-file') && name.endsWith('.glb')) saved.push(name)
+      })
+      await enter()
+      expect(saved.sort()).toEqual(['icrock202a.glb', 'icrock202c.glb'])
+      expect(archives).not.toContain('iceclad.s3d')
+      expect(archives.filter(name => name === 'iceclad_2_obj.s3d')).toHaveLength(1)
+      for (const parts of missing) expect(await previewCacheFile(page, root, ...parts)).toBeTruthy()
+      saved.length = archives.length = 0
+      await enter()
+      expect(saved).toEqual([])
+      expect(archives).toEqual([])
+    })
+  })
 
   test('rebuilds incomplete cached terrain and reads a healthy zone GLB only once', async ({ page }) => {
     test.setTimeout(150000)

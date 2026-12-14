@@ -22,7 +22,19 @@
 .MuiPaper-root.sage-key-panel {
   width: min(408px, calc(100vw - 24px));
   margin: 12px;
-  .MuiDialogTitle-root { text-align: center; color: #ffdb8c; font: 21px Georgia, serif; padding: 19px; }
+  .MuiDialogTitle-root { text-align: center; color: #ffdb8c; font: 21px Georgia, serif; padding: 19px; overflow-wrap: anywhere; }
+  .sage-key-settings {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    .MuiTextField-root { flex: 1 1 116px; }
+    .MuiFormControlLabel-root { margin: 0; white-space: nowrap; }
+  }
+  @media (max-width: 379px) {
+    .MuiDialogContent-root { padding-inline: 14px; }
+    .sage-key-current { gap: 8px; }
+  }
   .sage-key-current {
     display: flex;
     gap: 12px;
@@ -48,6 +60,7 @@
 
 .MuiPaper-root.sage-key-options {
   .MuiAutocomplete-option {
+    overflow-wrap: anywhere;
     gap: 10px;
     padding: 7px 12px;
     font: 16px Georgia, serif;

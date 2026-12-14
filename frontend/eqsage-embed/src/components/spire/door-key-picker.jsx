@@ -113,13 +113,13 @@ function DoorKeyDialog({ door, node, session, close }) {
             renderOption={(props, row) => <li {...props} key={row.id}>
               <KeyIcon item={row} />{row.name}<small>#{row.id}</small>
             </li>} />
-          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+          <div className="sage-key-settings">
             <TextField label="Lockpick skill" type="number" size="small" disabled={saving}
               value={skill} error={!valid} onChange={event => setSkill(event.target.value)}
-              inputProps={{ min: 0, max: 32767, step: 1 }} sx={{ width: '42%' }} />
+              inputProps={{ min: 0, max: 32767, step: 1 }} />
             <FormControlLabel label="No Key Ring" control={<Checkbox checked={noRing}
               disabled={saving || (!item && !noRing)} onChange={(_, value) => setNoRing(value)} />} />
-          </Stack>
+          </div>
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>

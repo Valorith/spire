@@ -553,9 +553,43 @@ export async function prepareGroundItem(model, root, isCancelled) {
   for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
     if (isCancelled()) return false;
     const decoder = new S3DDecoder({ rootFileHandle: root }, { targetItem: model });
-    if (await decoder.exportGroundItem(file, isCancelled)) return true;
+    if ((await decoder.exportRequestedActors(file, isCancelled)).length) {
+      return true;
+    }
   }
   return false;
+}
+
+// An older or partial zone cache can contain the terrain and static scenery
+// but omit actors used only by database doors. Read just those actors and
+// their bitmaps, including secondary archives such as iceclad_2_obj.s3d.
+export async function prepareDoorModels(zone, models, root, isCancelled) {
+  if (!root || !/^[a-z0-9_]+$/i.test(zone) || isCancelled()) {
+    return;
+  }
+  const targetObjects = new Set(models.map(model => `${model}_actordef`));
+  const files = await collectMatchingRootFiles(root, new RegExp(`^${zone}(?:_\\d+)?_obj\\d*\\.s3d$`, 'i'));
+  if (!files.length || isCancelled()) {
+    return;
+  }
+  const { S3DDecoder } = await import('sage-core/s3d/s3d-decoder');
+  for (const file of files) {
+    if (isCancelled() || !targetObjects.size) {
+      break;
+    }
+    const decoder = new S3DDecoder({ rootFileHandle: root }, { targetObjects });
+    try {
+      const exported = await decoder.exportRequestedActors(file, isCancelled);
+      for (const name of exported) {
+        targetObjects.delete(name);
+      }
+    } catch (error) {
+      // A damaged archive must not take the other doors out of the scene.
+      if (!isCancelled()) {
+        console.warn(`Could not restore doors from ${file.name}`, error);
+      }
+    }
+  }
 }
 
 export async function processEquip(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {

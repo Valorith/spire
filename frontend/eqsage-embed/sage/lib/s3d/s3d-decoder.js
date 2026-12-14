@@ -194,6 +194,9 @@ export class S3DDecoder {
   requestedMesh(name) {
     // Item numbers share prefixes. IT6 must never import IT60 through IT69.
     if (this.options.targetItem) return name.toLowerCase() === `${this.options.targetItem}_actordef`;
+    if (this.options.targetObjects) {
+      return this.options.targetObjects.has(name.toLowerCase());
+    }
     if (this.options.classicVariantsOnly) {
       return this.options.classicFaceModels.includes(name.slice(0, 3).toLowerCase()) &&
         /^[a-z0-9]{3}(?:01|he\d\d)(?:_|$)/i.test(name);
@@ -216,7 +219,8 @@ export class S3DDecoder {
     this.files = {};
     const images = [];
     const requestedImages = new Map();
-    const selective = this.options.classicVariantsOnly || this.options.targetCharacter || this.options.targetItem;
+    const staticActors = this.options.targetItem || this.options.targetObjects;
+    const selective = this.options.classicVariantsOnly || this.options.targetCharacter || staticActors;
     // Preprocess images
     this.shaderMap = {};
     // Read the material lists before inflating any bitmaps. A single model
@@ -225,7 +229,9 @@ export class S3DDecoder {
     if (selective) names.sort((a, b) => Number(b.endsWith('.wld')) - Number(a.endsWith('.wld')));
     for (const fileName of names) {
       if (selective && !fileName.endsWith('.wld') && !requestedImages.has(fileName.split('.')[0])) {
-        if (this.options.targetItem) continue;
+        if (staticActors) {
+          continue;
+        }
         const variant = this.options.classicVariantsOnly
           ? /^(?:clk|[a-z0-9]{3}he)/i.test(fileName)
           : fileName.startsWith(this.options.targetCharacter) ||
@@ -1373,17 +1379,29 @@ export class S3DDecoder {
     }
   }
 
-  async exportGroundItem(file, isCancelled) {
+  async exportRequestedActors(file, isCancelled) {
     await this.processS3D(file);
+    const exported = [];
     for (const wld of this.wldFiles) {
-      if (isCancelled()) return false;
-      const actor = wld.objects.find(obj => obj.actorType === ActorType.STATIC && this.requestedMesh(obj.name));
-      const mesh = actor?.fragments[0]?.reference;
-      if (!mesh) continue;
-      await this.exportStaticActor(wld, mesh, actor.name, 'items');
-      return true;
+      for (const actor of wld.objects) {
+        if (isCancelled()) {
+          return exported;
+        }
+        if (actor.actorType !== ActorType.STATIC || !this.requestedMesh(actor.name)) {
+          continue;
+        }
+        const mesh = actor.fragments[0]?.reference;
+        if (!mesh) {
+          continue;
+        }
+        await this.exportStaticActor(wld, mesh, actor.name, this.options.targetItem ? 'items' : 'objects');
+        exported.push(actor.name.toLowerCase());
+        if (this.options.targetItem) {
+          return exported;
+        }
+      }
     }
-    return false;
+    return exported;
   }
 
   /**

@@ -30,32 +30,49 @@ export function doorEdits(node) {
       },
       async flush() {
         // A drawer can be reopened and another field queued during a save.
-        while (changes.size) {
-          await pending;
-        }
+        // Only wait again if a new request actually joined the chain.
+        let tail;
+        do {
+          tail = pending;
+          await tail;
+        } while (tail !== pending);
       },
       save(door, fields, request, render) {
-        const queue = changes.get(door.id) ?? [];
+        const queue = changes.get(door.id) ?? new Set();
         changes.set(door.id, queue);
-        queue.push(fields);
-        render(draft(door));
+        const change = { ...fields };
+        queue.add(change);
+        const remove = () => {
+          queue.delete(change);
+          if (!queue.size) {
+            changes.delete(door.id);
+          }
+        };
         const result = pending.then(async () => {
+          if (!queue.has(change)) {
+            return;
+          }
           try {
             // Merge against the last acknowledged row. A rejected change to
             // one field must not be resubmitted by a later unrelated edit.
-            const payload = stripDoorEditorFields({ ...door, ...fields });
+            const payload = stripDoorEditorFields({ ...door, ...change });
             const { data } = await request(payload);
             Object.assign(door, payload, Array.isArray(data) ? data[0] : data);
             return door;
           } finally {
-            queue.shift();
-            if (!queue.length) {
-              changes.delete(door.id);
-            }
+            remove();
             render(draft(door));
           }
         });
+        // Reserve the save order before rendering. A failed preview must
+        // neither make a request nor leave a permanent change in the draft.
         pending = result.catch(() => {});
+        try {
+          render(draft(door));
+        } catch (error) {
+          remove();
+          return Promise.reject(error);
+        }
         return result;
       },
     });

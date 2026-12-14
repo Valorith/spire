@@ -1,10 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { patchDoor } from '../src/components/spire/door-edits.js';
+import { doorEdits, patchDoor } from '../src/components/spire/door-edits.js';
 import { RecordConflict } from '../src/components/spire/record-edit.js';
 import { patrolRoute, patrolSample } from '../src/viewer/helpers/patrol.js';
 import { spawnYaw } from '../src/viewer/helpers/spawnPlacement.js';
 import { projectNameplate, separateNameplates, sizeWorldNameplate } from '../src/viewer/helpers/spawnNameplateLayout.js';
+
+test('an exception drawing a door drops just that preview and never sends its edit', async () => {
+  const edits = doorEdits({});
+  const door = { id: 9, lockpick: 10, keyitem: 4 };
+  const sent = [];
+  const save = async payload => {
+    sent.push(payload);
+    return { data: payload };
+  };
+  const first = edits.save(door, { keyitem: 25 }, save, () => {});
+  const broken = edits.save(door, { lockpick: 60 }, save, () => { throw new Error('mesh disposed'); });
+  assert.deepEqual(edits.draft(door), { ...door, keyitem: 25 });
+  await assert.rejects(broken, /mesh disposed/);
+  await first;
+  assert.equal(edits.saving, false);
+  await edits.flush();
+  assert.deepEqual(sent, [{ id: 9, lockpick: 10, keyitem: 25 }]);
+  assert.deepEqual(edits.draft(door), sent[0]);
+});
+
+test('Play waits for edits added during a door redraw even if a nested preview fails', async () => {
+  const edits = doorEdits({});
+  const door = { id: 7, lockpick: 0, keyitem: 0 };
+  let rejected, next;
+  const save = async payload => ({ data: payload });
+  const first = edits.save(door, { keyitem: 2 }, save, () => {
+    if (door.keyitem !== 2) return;
+    rejected = assert.rejects(edits.save(door, { keyitem: 8 }, save, () => {
+      throw new Error('preview unavailable');
+    }), /preview unavailable/);
+    next = edits.save(door, { lockpick: 20 }, save, () => {});
+  });
+  await edits.flush();
+  assert.equal(edits.saving, false);
+  assert.deepEqual(door, { id: 7, lockpick: 20, keyitem: 2 });
+  await Promise.all([first, rejected, next]);
+});
 
 test('retrying an acknowledged key edit is idempotent and guards the rest of the lock', async () => {
   const door = { id: 9, name: 'DOOR', zone: 'befallen', version: 0, doorid: 3, opentype: 0,

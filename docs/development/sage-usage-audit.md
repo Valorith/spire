@@ -403,6 +403,19 @@ skeleton without opening the Spawns panel. The cyan names have a dark
 outline and scale with camera distance to stay readable. Nearby names
 can move up to two rows to reduce overlap.
 
+### Missing doors in a cached zone
+
+A complete terrain cache can still lack models used only by database doors.
+In a partial cache, one visible door in Crushbone, 13 in Kaesora and 15
+in Iceclad were missing. Sage now checks the zone’s S3D object archives
+for the missing models and their textures before placing any doors.
+All 57 visible placements in those three zones loaded with their textures.
+
+To repeat the Iceclad check, the browser test removes two rock models
+and their snow texture from an isolated cache. It verifies that Sage reads
+the secondary object archive once, leaves the terrain and the third model
+alone, and reuses the repaired files on the next visit.
+
 ## Door keys
 
 Right-click a visible door in the editor or Play Mode. You can also use
