@@ -13,6 +13,7 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { pickSceneSpawn } from '../helpers/spawnPicking';
+import { sizeWorldNameplate, separateNameplates, zoomNameplate } from '../helpers/spawnNameplate';
 import { influencingBoneNames } from '../helpers/headSkinning';
 import { usesEffectGuide } from '../helpers/appearanceValidation';
 import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
@@ -223,6 +224,7 @@ class SpawnController extends GameControllerChild {
    * @type {Mesh}
    */
   zoneSpawnsNode = null;
+  nameplateStacks = [];
 
   tubePath = [];
   pathPoints = [];
@@ -264,6 +266,7 @@ class SpawnController extends GameControllerChild {
     }
     for (const spawn of spawns) spawn.dispose();
     this.spawns = {};
+    this.nameplateStacks = [];
     for (const marker of this.missingSpawnMarkers.values()) marker.dispose();
     this.missingSpawnMarkers.clear();
     this.missingSpawnTemplate?.dispose(false, true);
@@ -307,8 +310,7 @@ class SpawnController extends GameControllerChild {
       const { baseY, planeHeight } = plane.metadata;
       plane.metadata.stackOffset = 0;
       plane.metadata.stack = null;
-      plane.scaling.setAll(1);
-      plane.position.y = baseY;
+      zoomNameplate(plane, plane.scaling.y);
       plane.isPickable = false;
       const scale = Math.abs(root.scaling.y) || 1;
       const bottom = root.position.y + (baseY - planeHeight / 2) * scale;
@@ -316,24 +318,35 @@ class SpawnController extends GameControllerChild {
       if (!locations.has(key)) locations.set(key, []);
       locations.get(key).push({ plane, bottom, scale, height: planeHeight * scale });
     }
-    for (const labels of locations.values()) {
-      if (labels.length < 2) continue;
+    this.nameplateStacks = [...locations.values()].filter(labels => labels.length > 1);
+    for (const labels of this.nameplateStacks) {
       labels.sort((a, b) => a.bottom - b.bottom);
+    }
+    this.spaceNameplateStacks();
+  }
+
+  spaceNameplateStacks() {
+    for (const labels of this.nameplateStacks) {
       let top = -Infinity;
       let previous;
       for (const { plane, bottom, height, scale } of labels) {
+        if (plane.isDisposed()) continue;
         const offset = Math.max(0, top - bottom);
-        if (offset > 0) {
+        plane.metadata.stack = null;
+        plane.isPickable = false;
+        if (plane.metadata.stackOffset !== offset / scale) {
           plane.metadata.stackOffset = offset / scale;
-          plane.position.y += plane.metadata.stackOffset;
+          zoomNameplate(plane, plane.scaling.y);
+        }
+        top = bottom + offset + height * plane.scaling.y;
+        if (offset > 0) {
           previous.isPickable = true;
           plane.isPickable = true;
           const stack = previous.metadata.stack ?? {};
-          stack.top = bottom + offset + height;
+          stack.top = top;
           previous.metadata.stack = stack;
           plane.metadata.stack = stack;
         }
-        top = bottom + offset + height;
         previous = plane;
       }
     }
@@ -631,6 +644,9 @@ class SpawnController extends GameControllerChild {
       const focalPixels = scene.getEngine().getRenderHeight() * camera.viewport.height *
         Math.abs(camera.getProjectionMatrix().m[5]) / 2;
       const view = camera.getViewMatrix().m;
+      const { clientWidth: width, clientHeight: height } = this.canvas;
+      const focal = height * Math.abs(camera.getProjectionMatrix().m[5]) / 2;
+      const labels = [];
       const selected = this.spawns[this.selectedSpawnId];
       const allow = !this.gc.settings.glow && camera.mode === 0;
       for (const spawn of Object.values(this.spawns)) {
@@ -638,11 +654,15 @@ class SpawnController extends GameControllerChild {
         if (!root || root.isDisposed()) continue;
         const p = root.position;
         const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
+        const label = spawn.nameplateMesh;
+        if (label) sizeWorldNameplate(label, view, focal, width, height, labels);
         spawn.setBodyCulled(spawn !== selected && spawn.animationBoundsSafety?.pass === true &&
           (!camera.isInFrustum(spawn) ||
             (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
       }
+      separateNameplates(labels, view[5]);
     }
+    this.spaceNameplateStacks();
     if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
         performance.now() - this.lastDistanceCheck > 150) {
       this.setSpawnLOD(distance);
@@ -858,7 +878,11 @@ class SpawnController extends GameControllerChild {
     if (drag?.button !== 0 || drag.pointerId !== event.pointerId) return;
     drag.onClick = () => {
       if (zone.pickingRaycast || !zone.scene || document.querySelector('[role="dialog"]')) return;
-      const row = pickSceneSpawn(zone, this.canvas, event);
+      const row = pickSceneSpawn(zone, this.canvas, event, (spawn) => {
+        this.canvas.dispatchEvent(new CustomEvent('sage-spawn-group', {
+          detail: { id: spawn.__spireSpawnId ?? spawn.id, left: event.clientX, top: event.clientY },
+        }));
+      });
       if (row) this.editSpawn(row);
     };
   }

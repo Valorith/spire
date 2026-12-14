@@ -51,7 +51,7 @@ export function PlayLauncher({ onChange }) {
     };
     const pick = (e) => {
       if (document.elementFromPoint(e.clientX, e.clientY) !== canvas) return null;
-      const hit = zone.pickZoneSurface(e, { objects: true });
+      const hit = zone.pickZoneSurface(e, { objects: true, water: true });
       return hit?.getNormal(true, false)?.y >= 0.65 ? hit.pickedPoint : null;
     };
     const preview = (feet) => {

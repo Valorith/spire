@@ -12,9 +12,10 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { useOverlayContext } from '../provider';
 import { NumericField } from '../numeric-field';
-import { deleteRecord, mergeRecord, patchRecord, RecordConflict } from '../record-edit';
+import { deleteRecord, RecordConflict } from '../record-edit';
 import { useLocationMarkers } from './location-markers';
-import { doorEdits, newDoor, nextDoorNumber } from '../door-edits';
+import { doorEdits, newDoor, nextDoorNumber, patchDoor } from '../door-edits';
+import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import {
   applyDoorPlacement, collectDoorLifecycleStats, fetchDoorsForZone, getRenderableDoors, isInvisibleDoor,
   loadDoorModelCatalog, loadDoorsForZone, stripDoorEditorFields, toDoorPayload,
@@ -110,12 +111,7 @@ export function DoorsDrawer({ initialId }) {
   }, [mesh, edits, selectedId, controller]);
 
   const persist = (fields) => {
-    const result = edits.save(door, fields, async () => {
-      const { data } = await api.getDoor({ id: door.id });
-      const identity = ['id', 'zone', 'version', 'doorid', 'name', 'opentype'];
-      mergeRecord(door, data, fields, identity);
-      return { data: await patchRecord(Spire, 'door', door.id, data, fields, identity) };
-    }, (current) => {
+    const result = edits.save(door, fields, () => patchDoor(Spire, api, door, fields), (current) => {
       if (controller.doorNode !== node || node.isDisposed()) {
         return;
       }
@@ -327,6 +323,10 @@ export function DoorsDrawer({ initialId }) {
               {mesh ? 'Move/Rotate/Scale [R]' : 'Move [R]'}
             </Button>
             <Button disabled={locked} onClick={teleport}>Teleport</Button>
+            <IconButton disabled={locked} title="Door key" aria-label="Door key"
+              onClick={() => gameController.canvas.dispatchEvent(new CustomEvent('sage-door-key', { detail: door.id }))}>
+              <VpnKeyIcon />
+            </IconButton>
           </Stack>
           <Stack direction="row" spacing={1}>
             {numeric('pos_x', 'X')}{numeric('pos_y', 'Y')}{numeric('pos_z', 'Z')}

@@ -582,6 +582,24 @@ class CameraController extends GameControllerChild {
       button: event.button, pointerId: event.pointerId,
       startX: event.clientX, startY: event.clientY, moved: false,
     };
+    if (this.play && event.button === 0) {
+      drag.onClick = () => this.play?.useDoor(event);
+    }
+    if (event.button === 2 && this.ZoneController?.doorNode) {
+      // Pointer lock freezes client coordinates. Pick at the press position
+      // only after release confirms this wasn't a camera turn.
+      drag.onClick = () => {
+        const zone = this.ZoneController;
+        if (!zone.doorNode || zone.pickingRaycast || document.querySelector('[role="dialog"]')) return;
+        const rect = canvas.getBoundingClientRect();
+        const surfaces = new Set(zone.getSurfaceMeshes());
+        const hit = this.currentScene.pick(drag.startX - rect.left, drag.startY - rect.top,
+          mesh => surfaces.has(mesh), false, this.camera);
+        if (hit?.pickedMesh?.parent === zone.doorNode) {
+          canvas.dispatchEvent(new CustomEvent('sage-door-key', { detail: hit.pickedMesh.dataReference.id }));
+        }
+      };
+    }
     event.preventDefault();
     if (event.button === 1) {
       // Keep the point under the hand at the same depth throughout the pan.
@@ -646,6 +664,11 @@ class CameraController extends GameControllerChild {
         (this.ZoneController?.pickingRaycast && drag.button === 0)) return;
     let dx = event.movementX ?? 0;
     let dy = event.movementY ?? 0;
+    if (drag.button === 2 && !drag.moved) {
+      dx = drag.dx = (drag.dx ?? 0) + dx;
+      dy = drag.dy = (drag.dy ?? 0) + dy;
+      if (Math.hypot(dx, dy) <= CLICK_SLOP) return;
+    }
     if (drag.button === 0 && !drag.moved) {
       dx = event.clientX - drag.startX;
       dy = event.clientY - drag.startY;
@@ -673,7 +696,7 @@ class CameraController extends GameControllerChild {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     this.endDrag();
-    if (!drag.moved && event.button === 0 &&
+    if (!drag.moved && event.button === drag.button &&
         Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <= CLICK_SLOP) {
       drag.onClick?.();
     }
@@ -723,7 +746,7 @@ class CameraController extends GameControllerChild {
     this.keyboardMoveObserver =
       this.currentScene.onBeforeRenderObservable.add(() => {
         if (this.play) {
-          this.play.update(this.engine.getDeltaTime() / 1000);
+          if (!this.play.paused) this.play.update(this.engine.getDeltaTime() / 1000);
           return;
         }
         if (this.pendingWheel) {
@@ -959,12 +982,15 @@ class CameraController extends GameControllerChild {
 
   keyDownHandler = (e) => {
     if (this.play) {
+      if (this.play.paused) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         this.play.exit();
       } else if (this.shouldHandleCameraKey(e)) {
         const move = this.normalizeMovementKey(e.key, e.code);
-        if (move || [' ', 'Shift', 'r', 'R'].includes(e.key)) e.preventDefault();
+        if (move || [' ', 'Shift', 'r', 'R', 'f', 'F'].includes(e.key)) e.preventDefault();
+        if (e.key.toLowerCase() === 'f' && !e.repeat) this.play.useDoor();
+        if (e.key === ' ') this.movementKeys.add('surface');
         if (move) this.movementKeys.add(move);
         if (e.key === 'Shift') this.movementKeys.add('sprint');
         if (e.key === ' ' && !e.repeat) this.play.player.jump();
@@ -1003,6 +1029,7 @@ class CameraController extends GameControllerChild {
   };
 
   keyUpHandler = (e) => {
+    if (e.key === ' ') this.movementKeys.delete('surface');
     if (this.play && e.key === 'Shift') this.movementKeys.delete('sprint');
     const movementKey = this.normalizeMovementKey(e.key, e.code);
     if (movementKey) {

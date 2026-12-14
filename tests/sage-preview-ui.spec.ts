@@ -3283,7 +3283,7 @@ test.describe('Sage preview UI', () => {
       }
     })
     expect(rejectedPose).toEqual({
-      nameplate: ['Guard Test - Level 12 - 25% Chance'],
+      nameplate: ['Guard Test'],
       rotation: { x: 0, y: 0, z: 0, w: 1 },
       safe: false, reportedSafe: false, neutral: false, applied: false, targets: 0, delta: 0,
     })
@@ -4621,7 +4621,7 @@ test.describe('Sage preview UI', () => {
   })
 
 
-  test('keeps a wide animal’s focused name legible without enlarging other labels or changing its size', async ({ page }) => {
+  test('keeps a wide animal’s name legible both focused and roaming without changing its size', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
     const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
@@ -4642,18 +4642,19 @@ test.describe('Sage preview UI', () => {
       return {
         model: actor.modelName, scale: actor.rootNode.scaling.y, zoom: plane.scaling.y,
         layer: plane.renderingGroupId, cutoffs: plane.getLODLevels().length,
-        fontPixels: Math.abs(projectY(1) - projectY(-1)) * 44 / 128,
+        fontPixels: Math.abs(projectY(1) - projectY(-1)) * 44 / 64,
         others: Object.values(actors.spawns).filter(other => other !== actor)
-          .map((other: any) => other.nameplateMesh.scaling.y),
+          .map((other: any) => other.nameplateMesh.renderingGroupId),
       }
     }, row.id)
     await expect.poll(async () => (await label()).fontPixels).toBeGreaterThan(10)
-    expect(await label()).toMatchObject({ model: 'spi', scale: 0.5, layer: 1, cutoffs: 0, others: [1, 1] })
+    expect(await label()).toMatchObject({ model: 'spi', scale: 0.5, layer: 1, cutoffs: 0, others: [0, 0] })
     await page.setViewportSize({ width: 1050, height: 720 })
     await expect.poll(async () => (await label()).fontPixels).toBeGreaterThan(10)
     await page.mouse.move(380, 326)
     await page.mouse.wheel(0, -100)
-    await expect.poll(async () => (await label()).zoom).toBe(1)
+    await expect.poll(async () => (await label()).layer).toBe(0)
+    await expect.poll(async () => (await label()).fontPixels).toBeGreaterThan(14)
     expect(await label()).toMatchObject({ scale: 0.5, layer: 0, cutoffs: 1 })
     expect(errors).toEqual([])
   })
@@ -4701,7 +4702,7 @@ test.describe('Sage preview UI', () => {
       const top = project(new V(-plane.metadata.textWidth / 2, plane.metadata.planeHeight / 2, 0), plane)
       const bottom = project(new V(plane.metadata.textWidth / 2, -plane.metadata.planeHeight / 2, 0), plane)
       const feet = project(V.Zero(), actor.rootNode)
-      return (bottom.y - top.y) * 44 / 128 > 10 && [top, bottom, feet].every(p =>
+      return (bottom.y - top.y) * 44 / 64 > 10 && [top, bottom, feet].every(p =>
         document.elementFromPoint(rect.left + p.x, rect.top + p.y) === canvas)
     })
     for (const [width, height] of [[390, 800], [568, 320], [812, 375], [1280, 720]]) {
@@ -4771,6 +4772,101 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await expect(button('Play')).toBeVisible()
     await expect.poll(state).toEqual(before)
+    expect(errors).toEqual([])
+  })
+
+  test('right-click edits door keys in the editor and Play Mode without moving the door', async ({ page }) => {
+    const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
+    Object.assign(door, {
+      name: 'DOOR1', opentype: 0, pos_x: -180.835, pos_y: -851.728, pos_z: -69.971,
+      heading: 127.54, size: 100, disable_timer: 1, keyitem: 8001, nokeyring: 0, lockpick: 25,
+    })
+    Object.assign(preview.state.items[0], { name: 'Charred Bone Key' })
+    Object.assign(preview.state.items[1], { name: 'Splintered Wooden Key' })
+    const errors = await openBefallen(page)
+    await page.evaluate(() => {
+      const { camera } = (window as any).gameController.CameraController
+      camera.position.set(-846.7, -64.9, -169)
+      camera.rotation.set(0.1, Math.PI, 0)
+    })
+    const clickDoor = async (button: 'left' | 'right') => {
+      const point = await page.evaluate(async id => {
+        const { ZoneController: zone, currentScene: scene, canvas } = (window as any).gameController
+        await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+        const mesh = zone.doorNode.getChildMeshes(true).find((m: any) => m.dataReference?.id === id)
+        const center = mesh.getBoundingInfo().boundingBox.centerWorld
+        const rect = canvas.getBoundingClientRect()
+        const point = center.constructor.Project(center, mesh.getWorldMatrix().constructor.Identity(),
+          scene.getTransformMatrix(), scene.activeCamera.viewport.toGlobal(rect.width, rect.height))
+        return { x: rect.left + point.x, y: rect.top + point.y }
+      }, door.id)
+      await page.mouse.click(point.x, point.y, { button })
+    }
+    const dialog = page.getByRole('dialog', { name: /Door #/ })
+    const save = dialog.getByRole('button', { name: 'Save door' })
+    const read = () => preview.state.doors.find((row: any) => row.id === door.id)
+    await clickDoor('right')
+    await expect(dialog).toContainText('Charred Bone Key')
+    await dialog.getByRole('combobox').fill('Wooden')
+    await page.getByRole('option', { name: /Splintered Wooden Key/ }).click()
+    await dialog.getByRole('spinbutton').fill('75')
+    await dialog.getByRole('checkbox', { name: 'No Key Ring' }).check()
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    expect(read()).toMatchObject({ keyitem: 8002, lockpick: 75, nokeyring: 1, heading: 127.54 })
+    await page.getByRole('button', { name: 'Play', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await clickDoor('right')
+    await expect(dialog).toContainText('Splintered Wooden Key')
+    await dialog.getByRole('combobox').fill('8001')
+    await page.getByRole('option', { name: /Charred Bone Key/ }).click()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    expect(read().keyitem).toBe(8002)
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await clickDoor('right')
+    await dialog.getByRole('button', { name: 'Remove key' }).click()
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    expect(read()).toMatchObject({ keyitem: 0, nokeyring: 0, lockpick: 75, heading: 127.54 })
+    await clickDoor('left')
+    await expect.poll(() => page.evaluate(() => {
+      const { doors } = (window as any).gameController.CameraController.play.player.world
+      return Math.abs(doors.leaves.values().next().value.angle)
+    })).toBeCloseTo(Math.PI / 2)
+    await page.keyboard.press('Escape')
+    expect(errors).toEqual([])
+  })
+
+  test('Play Mode opens a hinged door, walks through it and restores the editor door', async ({ page }) => {
+    const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
+    Object.assign(door, {
+      name: 'DOOR1', opentype: 0, pos_x: -180.835, pos_y: -851.728, pos_z: -69.971,
+      heading: 127.54, size: 100, disable_timer: 1,
+    })
+    const saved = { ...door }
+    const errors = await openBefallen(page)
+    await page.evaluate(() => {
+      const { camera } = (window as any).gameController.CameraController
+      camera.position.set(-846.7, -64.9, -169)
+      camera.rotation.set(0.1, Math.PI, 0)
+    })
+    const yaw = () => page.evaluate(id => {
+      const meshes = (window as any).gameController.ZoneController.doorNode.getChildMeshes(true)
+      return meshes.find((mesh: any) => mesh.dataReference?.id === id).rotation.y
+    }, door.id)
+    const closed = await yaw()
+    await page.getByRole('button', { name: 'Play', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await page.keyboard.press('f')
+    await expect.poll(async () => Math.abs(await yaw() - closed)).toBeCloseTo(Math.PI / 2)
+    await page.keyboard.down('w')
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).gameController.CameraController.play.player.feet.z)).toBeLessThan(-183)
+    await page.keyboard.up('w')
+    await page.keyboard.press('Escape')
+    await expect.poll(yaw).toBe(closed)
+    expect(door).toEqual(saved)
     expect(errors).toEqual([])
   })
 
@@ -6675,11 +6771,35 @@ test.describe('Sage preview UI', () => {
     })
     expect(created.ok()).toBeTruthy()
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, first.id)
     const requests: string[] = []
     page.on('request', (request) => {
       if (['PATCH', 'PUT', 'DELETE'].includes(request.method())) requests.push(request.url())
     })
+    const icon = await page.evaluate(async id => {
+      const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
+      const actor = actors.spawns[id]
+      actors.focusSpawn(actor.spawnEntry, false)
+      await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+      const plane = actor.nameplateMesh
+      const rect = canvas.getBoundingClientRect()
+      const V = plane.position.constructor
+      const u = plane.metadata.groupU
+      const x = (u - 0.5) * plane.getBoundingInfo().boundingBox.extendSize.x * 2
+      const projected = V.Project(new V(x, 0, 0), plane.computeWorldMatrix(true), scene.getTransformMatrix(),
+        scene.activeCamera.viewport.toGlobal(rect.width, rect.height))
+      return { x: rect.left + projected.x, y: rect.top + projected.y, u }
+    }, first.id)
+    expect(icon.u).not.toBeNull()
+    await page.mouse.click(icon.x, icon.y)
+    await expect(page.getByRole('menuitemradio', { checked: true })).toContainText('70%')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await page.mouse.click(icon.x, icon.y)
+    await page.getByRole('menuitemradio').filter({ hasText: '30%' }).click()
+    await expect.poll(() => page.evaluate(id =>
+      (window as any).gameController.SpawnController.spawns[id]?.spawnEntry.npcTypeId, first.id)).toBe(other.id)
+    await expect(page.getByRole('complementary', { name: 'Spawn editor' })).toHaveCount(0)
+    await selectSpawnFromScene(page, first.id)
     const choose = async (npc: any) => {
       const group = page.getByRole('combobox', { name: new RegExp('Group #' + first.spawngroup_id) })
       await group.click()
@@ -6689,8 +6809,7 @@ test.describe('Sage preview UI', () => {
         const visual = controller.spawns[id]
         return [controller.selectedSpawnId, visual?.spawnEntry.npcTypeId, visual?.spawnEntry.name,
           visual?.nameplateMesh?.metadata?.textLines?.join(' - ')]
-      }, first.id)).toEqual([first.id, npc.id, npc.name,
-        npc.name + ' - Level ' + npc.level + ' - ' + (npc.id === other.id ? '30' : '70') + '% Chance'])
+      }, first.id)).toEqual([first.id, npc.id, npc.name, npc.name.replace(/_/g, ' ')])
       await expect(group).toBeEnabled()
     }
     const resources = () => page.evaluate(() => {
@@ -6698,6 +6817,7 @@ test.describe('Sage preview UI', () => {
       return [scene.meshes.length, scene.skeletons.length, scene.animationGroups.length,
         scene.materials.length, scene.multiMaterials.length, scene.textures.length, scene.transformNodes.length]
     })
+    await choose(npc_type)
     await choose(other)
     await choose(npc_type)
     const before = await resources()

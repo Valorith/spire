@@ -200,6 +200,7 @@ class ZoneController extends GameControllerChild {
   terrainMeshes = new Set();
   effectMeshes = new Set();
   boundaryMeshes = new Set();
+  waterMeshes = new Set();
   exportJob = null;
 
   loadCallbacks = [];
@@ -237,6 +238,7 @@ class ZoneController extends GameControllerChild {
     this.terrainMeshes.clear();
     this.effectMeshes.clear();
     this.boundaryMeshes.clear();
+    this.waterMeshes.clear();
     this.activeMeshEditCleanup?.(false);
     this.activeMeshEditCleanup = null;
     this.activeRaycastCleanup?.(null);
@@ -456,15 +458,27 @@ class ZoneController extends GameControllerChild {
     this.regionsShown = value;
     const node = this.regionNode;
     node?.setEnabled(value);
+    if (!value) return;
+    if (node?.metadata?.pendingBoxes) {
+      this.addRegionBoxes(this.metadata.regions);
+      delete node.metadata.pendingBoxes;
+    }
+    this.ensureRegions();
+  }
+
+  ensureRegions() {
+    const node = this.regionNode;
     const archive = node?.metadata?.archive;
-    if (!value || !archive) return;
+    if (!archive) return;
     // A second toggle while the file is loading should only change visibility.
     delete node.metadata.archive;
     readZoneRegions(archive).then((regions) => {
       if (node !== this.regionNode || node.isDisposed()) return;
       this.metadata.regions = regions;
       this.metadata.spireRegionsBuilt = true;
-      this.addRegionBoxes(regions);
+      // Swimming needs the volumes, but only the editor overlay needs meshes.
+      if (this.regionsShown) this.addRegionBoxes(regions);
+      else node.metadata.pendingBoxes = true;
     }).catch(() => {
       if (node !== this.regionNode || node.isDisposed()) return;
       node.metadata.archive = archive;
@@ -555,7 +569,7 @@ class ZoneController extends GameControllerChild {
     return this.pickZoneSurface(event, options)?.pickedPoint ?? null;
   }
 
-  pickZoneSurface(event, { objects = false, actors = false } = {}) {
+  pickZoneSurface(event, { objects = false, actors = false, water = false } = {}) {
     if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       return null;
     }
@@ -566,6 +580,7 @@ class ZoneController extends GameControllerChild {
       return null;
     }
     const result = this.scene.pick(x, y, (candidate) => this.terrainMeshes.has(candidate) ||
+      (water && this.waterMeshes.has(candidate) && candidate.isEnabled()) ||
       (candidate.isPickable && candidate.isVisible && candidate.isEnabled() &&
         (actors || (objects && this.objectContainer && candidate.parent === this.objectContainer))),
     false, this.CameraController.camera,
@@ -1007,6 +1022,11 @@ class ZoneController extends GameControllerChild {
         } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) && mesh.getTotalVertices() &&
             (isWaterMaterial(mesh) || (Array.isArray(frames) && frames.length > 1))) {
           this.addZoneOverlay(mesh);
+          // WLD oceans use animated W1/WATER materials. Other pass-through
+          // animations include fires and lava, which are not swimmable.
+          if (isWaterMaterial(mesh) || /^(?:w\d+|water\w*|ocean\w*)$/i.test(mesh.material?.name)) {
+            this.waterMeshes.add(mesh);
+          }
         } else {
           hiddenZoneMeshes.push(mesh);
         }

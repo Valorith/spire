@@ -1,7 +1,10 @@
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+import { Color3 } from '@babylonjs/core/Maths/math.color.js';
+import { Scene } from '@babylonjs/core/scene.js';
 import { PlayWorld } from '../helpers/playWorld';
 import { PlayMovement } from '../helpers/playMovement';
 import { makePlayAvatar } from '../helpers/playAvatar';
+import { showGroupIcons } from '../helpers/spawnNameplate';
 
 export class PlaySession {
   distance = 0;
@@ -12,12 +15,14 @@ export class PlaySession {
     const camera = controller.camera;
     if (!zone.zoneLoaded || !camera || controller.play || zone.pickingRaycast ||
         controller.SpawnController.planeDragTarget) return null;
+    zone.ensureRegions();
     const world = new PlayWorld(zone);
     const overview = zone.overviewPose;
     const fromOverview = overview && camera.position.equalsWithEpsilon(overview.position);
     const candidates = fromOverview ? [safe, camera.position] : [camera.position, safe];
     const start = PlayMovement.findStart(world, drop ? [drop] : candidates);
-    if (!start || (drop && Math.abs(start.y - drop.y) > 0.2)) {
+    const onWater = start && drop && Math.abs((world.waterLevel(start) ?? Infinity) - drop.y) < 0.2;
+    if (!start || (drop && !onWater && Math.abs(start.y - drop.y) > 0.2)) {
       controller.gc.openAlert?.('No walkable floor here. Move the camera and try again.', 'warning');
       return null;
     }
@@ -37,6 +42,7 @@ export class PlaySession {
       }
     }
     controller.play = session;
+    showGroupIcons(controller.currentScene, false);
     session.zoom(16, preview);
     session.reset();
     return session;
@@ -57,6 +63,8 @@ export class PlaySession {
   reset() {
     const { controller } = this;
     controller.releaseInput();
+    this.player.world.doors.reset();
+    this.player.world.refreshDoors();
     this.player.reset();
     controller.camera.rotation.set(0.14, this.heading, 0);
     controller.canvas.focus({ preventScroll: true });
@@ -78,14 +86,45 @@ export class PlaySession {
     }
   }
 
+  useDoor(event) {
+    const { controller, player } = this;
+    const rect = controller.canvas.getBoundingClientRect();
+    const ray = event && controller.currentScene.createPickingRay(
+      event.clientX - rect.left, event.clientY - rect.top, null, controller.camera
+    );
+    player.world.doors.use(player.world, player.feet, controller.camera.rotation.y, ray);
+  }
+
   update(seconds) {
     const { controller, player, avatar } = this;
     const { camera, movementKeys } = controller;
     const { x: pitch, y: yaw } = camera.rotation;
-    player.advance(seconds, movementKeys, yaw);
+    if (player.world.doors.update(Math.min(seconds, 0.15), player.feet)) player.world.refreshDoors();
+    player.advance(seconds, movementKeys, yaw, pitch);
     camera.position.copyFrom(player.feet);
     camera.position.y += 5.1;
-    if (!avatar?.ready) return;
+    if (avatar?.ready) this.follow(pitch, yaw);
+    this.setUnderwater(player.world.waterLevel(camera.position) != null);
+  }
+
+  setUnderwater(underwater) {
+    if (!!this.fog === underwater) return;
+    const scene = this.controller.currentScene;
+    if (!scene || scene.isDisposed) return;
+    if (underwater) {
+      const { fogMode, fogDensity, fogColor } = scene;
+      this.fog = { fogMode, fogDensity, fogColor };
+      scene.fogColor = new Color3(0.035, 0.24, 0.32);
+      scene.fogDensity = 0.019;
+      scene.fogMode = Scene.FOGMODE_EXP;
+    } else {
+      Object.assign(scene, this.fog);
+      this.fog = null;
+    }
+  }
+
+  follow(pitch, yaw) {
+    const { controller: { camera }, player, avatar } = this;
 
     // Pull the camera in before a wall or low ceiling. Hide the body when
     // the camera would be inside it, preserving the requested zoom outdoors.
@@ -103,6 +142,9 @@ export class PlaySession {
     const { controller, saved } = this;
     if (controller.play !== this) return;
     controller.play = null;
+    showGroupIcons(controller.currentScene, true);
+    this.player.world.doors.reset();
+    this.setUnderwater(false);
     controller.releaseInput();
     this.avatar?.dispose();
     controller.camera.position.copyFrom(saved.position);

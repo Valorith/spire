@@ -1,4 +1,12 @@
 import { stripDoorEditorFields } from './door-placement.js';
+import { mergeRecord, patchRecord } from './record-edit.js';
+
+export async function patchDoor(Spire, api, door, fields, guards = []) {
+  const { data } = await api.getDoor({ id: door.id });
+  const identity = ['id', 'zone', 'version', 'doorid', 'name', 'opentype', ...guards];
+  mergeRecord(door, data, fields, identity);
+  return { data: await patchRecord(Spire, 'door', door.id, data, fields, identity) };
+}
 
 // The scene and its fetched door records outlive individual drawer mounts.
 const sessions = new WeakMap();

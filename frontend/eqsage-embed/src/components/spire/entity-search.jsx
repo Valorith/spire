@@ -66,9 +66,9 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
 
   return (
     <Autocomplete
-      {...props}
       size="small"
       disablePortal
+      {...props}
       value={selected}
       inputValue={input ?? (selected ? getLabel(selected) : '')}
       options={options.filter((row) => !excluded.has(row.id)).slice(0, 50)}

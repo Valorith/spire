@@ -10,6 +10,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { useConfirm } from 'material-ui-confirm';
 import { AddEditSpawnDialog } from './add-edit-spawn-dialog';
 import { SpawnGrid } from './spawn-grid';
+import { SpawnGroupMenu } from './spawn-group-menu';
 import { deleteSpawn, PositionSaveFailed } from './spawn-edits';
 import { RecordConflict } from '../../record-edit';
 import { SpawnPropertiesDialog } from './spawn-properties-dialog';
@@ -31,6 +32,7 @@ export default function SpawnNavBar({ loadingRecords }) {
   const [editor, setEditor] = useState(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [group, setGroup] = useState(null);
   const cancelPick = useRef(null);
   const preview = useRef(null);
   const { openAlert } = useAlertContext();
@@ -44,6 +46,7 @@ export default function SpawnNavBar({ loadingRecords }) {
   const controller = gameController.SpawnController;
 
   const close = useCallback(() => {
+    setGroup(null);
     cancelPick.current?.(null);
     preview.current = null;
     setSelectedId(null);
@@ -145,17 +148,22 @@ export default function SpawnNavBar({ loadingRecords }) {
     return () => window.removeEventListener('keydown', handleKey);
   }, [close, dialogState, spawn, editor, move]);
 
-  if (!spawn) {
-    return null;
-  }
   const locked = busy || picking || Boolean(editor);
-  const previewNpc = async (nextId) => {
+  useEffect(() => {
+    const canvas = gameController.canvas;
+    if (!canvas || loadingRecords || locked) return;
+    const show = (event) => setGroup(event.detail);
+    canvas.addEventListener('sage-spawn-group', show);
+    return () => canvas.removeEventListener('sage-spawn-group', show);
+  }, [loadingRecords, locked]);
+
+  const previewNpc = async (row, nextId) => {
     const request = Symbol();
     preview.current = request;
     setBusy(true);
     try {
-      await controller.updateSpawn(spawn, nextId);
-      if (preview.current === request) {
+      await controller.updateSpawn(row, nextId);
+      if (preview.current === request && controller.selectedSpawnId === row.id) {
         setNpcId(nextId);
       }
     } catch {
@@ -166,6 +174,14 @@ export default function SpawnNavBar({ loadingRecords }) {
       setBusy(false);
     }
   };
+  const groupSpawn = group && spawns.find(row => row.id === group.id);
+  const menu = groupSpawn && (
+    <SpawnGroupMenu anchor={group} row={groupSpawn}
+      currentId={controller.spawns[group.id]?.spawnEntry.npcTypeId}
+      onChoose={previewNpc} onClose={() => setGroup(null)} />
+  );
+  if (!spawn) return menu || null;
+
   const remove = async () => {
     try {
       await confirm({ title: 'Delete Spawn', description: `Delete spawn #${spawn.id}?` });
@@ -193,6 +209,7 @@ export default function SpawnNavBar({ loadingRecords }) {
 
   return (
     <>
+      {menu}
       {editor && editor !== 'entries' && (
         <SpawnPropertiesDialog spawn={spawn} npc={npc} kind={editor} onClose={() => setEditor(null)} />
       )}
@@ -229,7 +246,7 @@ export default function SpawnNavBar({ loadingRecords }) {
               size="small" select fullWidth disabled={!entries.length || locked}
               label={`Group #${spawn.spawngroup_id}`}
               value={npc?.npc_id ?? ''}
-              onChange={(event) => previewNpc(event.target.value)}
+              onChange={(event) => previewNpc(spawn, event.target.value)}
             >
               {entries.map((entry) => (
                 <MenuItem key={entry.npc_id} value={entry.npc_id} disabled={!entry.npc_type}>

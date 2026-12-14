@@ -294,6 +294,33 @@ the scene. The terrain spans 1,024 pixels in a 1,280-pixel window.
 | --- | --- |
 | ![The island occupies the top of the screen](images/sage/theater-before.jpg) | ![The island and its towers fill the space beside the tools](images/sage/theater-after.jpg) |
 
+## Preview a spawn group
+
+In the zone editor, click the gold chevron to the left of an NPC's name.
+It appears when the spawn has multiple NPCs to preview. Choose an entry
+by name, level and chance. The check mark follows the current model.
+Escape dismisses the menu. Clicking the name or body still selects the NPC.
+Previewing a member changes only that spawn on screen. It leaves the group,
+its chances and other spawns that share the group unchanged.
+
+In Befallen, I switched a level 16 necro acolyte to a level 12 greater
+skeleton without opening the Spawns panel. The cyan names have a dark
+outline and scale with camera distance to stay readable. Nearby names
+can move up to two rows to reduce overlap.
+
+## Door keys
+
+Right-click a visible door in the editor or Play Mode. You can also use
+the key button in the Doors panel. The picker shows the required item
+and its ID. Search by item name or ID to replace it, or use **Remove key**
+to clear the requirement. Removing a key clears **No Key Ring** and keeps
+the lockpick skill. Cancel or press Escape to discard a change.
+
+**Save door** writes the changed fields to the database, even in Play Mode.
+The player and door timers pause while the picker is open. Right-dragging
+still turns the camera. Left-clicking a hinged door in Play Mode previews
+its movement regardless of the saved key.
+
 ## Play Mode
 
 Close any open editor panel. Select **Play** below the compass to start at
@@ -307,6 +334,11 @@ drop. A red figure marks an invalid surface.
 | W A S D or arrow keys | Walk and strafe |
 | Hold Shift | Run |
 | Space | Jump from the ground |
+| Click a nearby door or face it and press F | Open or close a hinged door |
+| Swim forward while looking up or down | Change depth |
+| Q / E | Dive / rise |
+| Hold Space underwater | Return to the surface |
+| Press Space at the surface | Jump onto a bank |
 | Hold right mouse and move | Turn and look up or down |
 | Wheel or Switch camera | Zoom between first and third person |
 | R or Restart | Return to the starting spot |
@@ -316,10 +348,19 @@ The compass reports the player's position at ground level. Third person
 uses the local client's human male model. You can move in first person
 while the model loads or if it is unavailable.
 
+In Befallen, I opened a door, walked through and exited Play Mode.
+Door collision follows the moving leaf. Restart and exit restore the
+original door positions. Only hinged types 0 and 6 move. The preview
+doesn't simulate locks, triggers or teleports.
+
+At the Butcherblock docks, I dropped the figure onto the ocean, swam
+forward, dived and resurfaced. Deep water supports swimming and treading.
+The underwater tint follows the camera. Shallow water lets you walk.
+Water detection uses horizontal water surfaces and available water regions.
+
 This is a local walkthrough. It uses scene geometry for floors, stairs,
-walls, and headroom. Doors stay in place, water has no swimming physics,
-and NPCs do not interact with the player. Walking through a zone creates
-no spawn records and sends no movement to a game server.
+walls and headroom. It doesn't simulate drowning or NPC encounters.
+Walking through a zone creates no records and sends no movement to a server.
 
 ## Scene layers
 

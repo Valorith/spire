@@ -1,6 +1,6 @@
 import BABYLON from '@bjs';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
-import { spawnPreviewEntry, spawnWeightLabel, spawnYaw } from '../helpers/spawnPlacement';
+import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { createPoseBoundsSampler } from '../helpers/poseBounds';
 import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
@@ -1461,15 +1461,8 @@ export class BabylonSpawn {
       return ['No Associated Spawns'];
     }
 
-    const npcType = entry.npc_type;
-    const name = this.getCleanNameplateName(npcType.name) || 'Unknown NPC';
-    const level = Number.isFinite(Number(npcType.level))
-      ? Number(npcType.level)
-      : '?';
-    const details = `Level ${level} - ${spawnWeightLabel(entry, entries, true)}`;
-    const line = `${name} - ${details}`;
-    // Long labels otherwise run through walls or into the neighboring NPC.
-    return line.length > 44 ? [name, details] : [line];
+    // Keep level and spawn odds in the editor, off the in-world label.
+    return [this.getCleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
   }
 
   getVisibleModelMeshes() {

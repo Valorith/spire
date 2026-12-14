@@ -15,6 +15,7 @@ import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar } from './play-controls';
+import { DoorKeyPicker } from './door-key-picker';
 import { OverlayDialogs } from './dialogs/dialogs';
 import SpawnNavBar from './nav-bar/spawn-nav/spawn-nav';
 import { useSettingsHook } from './hooks';
@@ -113,7 +114,7 @@ export const SpireOverlay = ({ inZone }) => {
     const keyHandler = (e) => {
       if (
         e.key === 'Escape' && !e.defaultPrevented &&
-        !document.querySelector('[role="listbox"]') &&
+        !document.querySelector('[role="listbox"], [role="dialog"]') &&
         !window.gameController?.ZoneController?.pickingRaycast
       ) {
         closeDialogs();
@@ -196,6 +197,7 @@ export const SpireOverlay = ({ inZone }) => {
   if (inZone && session) {
     return <>
       <PlayToolbar session={session} />
+      <DoorKeyPicker session={session} />
       <Suspense fallback={null}><Compass /></Suspense>
     </>;
   }
@@ -417,6 +419,7 @@ export const SpireOverlay = ({ inZone }) => {
         </Suspense>
       </PanelBoundary>
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
+      {inZone && !loadingRecords && <DoorKeyPicker />}
     </>
   );
 };
