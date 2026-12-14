@@ -31,10 +31,10 @@ export class PlayWorld {
     this.collect(this.doors.leaves.keys(), this.triangles);
   }
 
-  collect(meshes, target) {
+  collect(meshes, target, reach = 48) {
     const { x, z } = this.center;
     // Allow another 24 units for the chase camera outside the inner square.
-    const left = x - 48, right = x + 48, near = z - 48, far = z + 48;
+    const left = x - reach, right = x + reach, near = z - reach, far = z + reach;
     for (const mesh of meshes) {
       if (mesh.isDisposed()) continue;
       const world = mesh.computeWorldMatrix();

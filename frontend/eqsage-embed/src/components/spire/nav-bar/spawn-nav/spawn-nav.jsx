@@ -4,6 +4,7 @@ import {
   Box, Button, Divider, IconButton, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
+import MoreHoriz from '@mui/icons-material/MoreHoriz';
 import DeleteIcon from '@mui/icons-material/Delete';
 import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
@@ -154,8 +155,12 @@ export default function SpawnNavBar({ loadingRecords }) {
     if (!canvas || loadingRecords || locked) return;
     const show = (event) => setGroup(event.detail);
     canvas.addEventListener('sage-spawn-group', show);
-    return () => canvas.removeEventListener('sage-spawn-group', show);
-  }, [loadingRecords, locked]);
+    canvas.addEventListener('sage-close-spawn', close);
+    return () => {
+      canvas.removeEventListener('sage-spawn-group', show);
+      canvas.removeEventListener('sage-close-spawn', close);
+    };
+  }, [loadingRecords, locked, close]);
 
   const previewNpc = async (row, nextId) => {
     const request = Symbol();
@@ -230,6 +235,15 @@ export default function SpawnNavBar({ loadingRecords }) {
         <Stack key={spawn.id} spacing={1.5}>
           <Stack direction="row" alignItems="center">
             <Typography variant="h6" sx={{ flex: 1 }}>Spawn #{spawn.id}</Typography>
+            <IconButton aria-label="Spawn actions" title="Spawn actions" disabled={locked || !npc}
+              onClick={event => {
+                const { left, bottom } = event.currentTarget.getBoundingClientRect();
+                gameController.canvas.dispatchEvent(new CustomEvent('sage-spawn-tools', {
+                  detail: { id: spawn.id, left, top: bottom },
+                }));
+              }}>
+              <MoreHoriz />
+            </IconButton>
             <IconButton aria-label="Focus spawn" title="Focus spawn" disabled={locked}
               onClick={() => controller.focusSpawn(spawn)}>
               <CenterFocusStrongIcon />

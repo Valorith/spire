@@ -11,10 +11,10 @@ import { PlacementActions } from './placement-fields';
 
 const coversArea = (row) => !!row && (row.max_x !== row.min_x || row.max_y !== row.min_y);
 
-export function GroundSpawnsDrawer() {
+export function GroundSpawnsDrawer({ initialPoint, initialId }) {
   const { selectedZone, Spire } = useMainContext();
   const { openAlert } = useAlertContext();
-  const editor = usePlacedRecords('groundSpawn');
+  const editor = usePlacedRecords('groundSpawn', initialPoint, initialId);
   const { rows, draft, saved, select, change, locked, position, status, move, focus } = editor;
   const [items, setItems] = useState({});
   const [area, setArea] = useState(false);

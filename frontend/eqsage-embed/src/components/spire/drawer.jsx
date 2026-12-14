@@ -43,8 +43,9 @@ export const Drawer = () => {
         </IconButton>
       </Stack>
       <Box sx={{ overflowY: 'auto', overflowX: 'hidden', px: 1, py: 1, flex: 1 }}>
-        {dialogState.doors ? <DoorsDrawer initialId={dialogState.doors.id} />
-          : dialogState.items ? <GroundSpawnsDrawer /> : <LocationsDrawer />}
+        {dialogState.doors ? <DoorsDrawer initialId={dialogState.doors.id} initialPoint={dialogState.doors.point} />
+          : dialogState.items ? <GroundSpawnsDrawer initialPoint={dialogState.items.point} initialId={dialogState.items.id} />
+            : <LocationsDrawer initial={dialogState.locations} />}
       </Box>
     </Box>
   );

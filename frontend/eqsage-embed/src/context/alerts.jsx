@@ -1,6 +1,7 @@
 import React, { createContext, useState, useCallback, useContext, useEffect } from 'react';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
+import Portal from '@mui/material/Portal';
 
 export const AlertContext = createContext({});
 export const useAlertContext = () => useContext(AlertContext);
@@ -42,30 +43,28 @@ export const AlertProvider = ({ children }) => {
         openAlert,
       }}
     >
-      <Snackbar
-        open={open}
-        autoHideDuration={3000}
-        onClose={handleClose}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-        sx={{
-          zIndex       : 200100,
-          pointerEvents: 'none',
-          maxWidth     : 'calc(100vw - 32px)',
-        }}
-      >
-        <Alert
+      {/* Spire sizes direct children of the Sage root to fill the viewport.
+          A fixed notice must stay at its edge, clear of the selected NPC. */}
+      <Portal>
+        <Snackbar
+          key={message}
+          className="sage-notice"
+          open={open}
+          autoHideDuration={3000}
           onClose={handleClose}
-          severity={severity}
-          variant="filled"
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
           sx={{
-            width        : 'auto',
-            maxWidth     : 560,
-            pointerEvents: 'auto',
+            zIndex       : 200100,
+            pointerEvents: 'none',
+            maxWidth     : 'calc(100vw - 32px)',
           }}
         >
-          {message}
-        </Alert>
-      </Snackbar>
+          <Alert onClose={handleClose} severity={severity} variant="filled"
+            sx={{ width: 'auto', maxWidth: 560, pointerEvents: 'auto' }}>
+            {message}
+          </Alert>
+        </Snackbar>
+      </Portal>
       {children}
     </AlertContext.Provider>
   );

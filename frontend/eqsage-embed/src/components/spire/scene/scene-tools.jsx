@@ -1,0 +1,245 @@
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import Close from '@mui/icons-material/Close';
+import MoreHoriz from '@mui/icons-material/MoreHoriz';
+import { gameController } from '../../../viewer/controllers/GameController';
+import { sceneSubject, nextVisibleSpawn } from '../../../viewer/helpers/scenePicking';
+import { spawnPreviewEntry } from '../../../viewer/helpers/spawnPlacement';
+import { canUseSceneShortcut, isEditingText } from '../../../viewer/common/shortcuts';
+import { useAlertContext } from '../../../context/alerts';
+import { useZoneContext } from '../../zone/zone-context';
+import { useOverlayContext } from '../provider';
+import { SpawnGroupMenu } from '../nav-bar/spawn-nav/spawn-group-menu';
+import { SpawnPropertiesDialog } from '../nav-bar/spawn-nav/spawn-properties-dialog';
+import { AddEditSpawnDialog } from '../nav-bar/spawn-nav/add-edit-spawn-dialog';
+import { startPlay } from '../play-controls';
+import { SceneMenu, sceneName } from './scene-menu';
+import { SpawnPlacement } from './spawn-placement';
+import { Patrol } from './patrol';
+import { NPCInventory } from './npc-inventory';
+import { ZoneFinder } from './zone-finder';
+import './scene.scss';
+
+const activeNpc = row => spawnPreviewEntry(row?.spawnentries, gameController.SpawnController.spawns[row?.id]?.spawnEntry.npcTypeId);
+const drawerFor = kind => kind === 'groundSpawn' ? 'items' : kind === 'door' ? 'doors' : 'locations';
+
+export function SceneTools({ session, onPlay }) {
+  const { openAlert } = useAlertContext();
+  const { spawns } = useZoneContext();
+  const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
+  const [target, setTarget] = useState(null);
+  const [placed, setPlaced] = useState(null);
+  const [tool, setTool] = useState(null);
+  const [switching, setSwitching] = useState(false);
+  const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
+  const row = tool?.id && spawns.find(s => s.id === tool.id);
+  const entry = activeNpc(row);
+  const npc = entry?.npc_type;
+  const selected = target && spawns.find(s => s.id === target);
+  const selectedNpc = activeNpc(selected)?.npc_type;
+  const close = () => setTool(null);
+  // The previous editor's busy guard is released by its unmount effect.
+  // Select the saved row only once that has happened.
+  useEffect(() => {
+    if (!placed || tool) return;
+    setPlaced(null);
+    if (session) {
+      actors.selectSpawn(placed, { showPath: false });
+      setTarget(placed.id);
+    } else actors.editSpawn(placed);
+  }, [actors, placed, session, tool]);
+  const select = useCallback(id => {
+    const spawn = spawns.find(s => s.id === id);
+    if (spawn) actors.selectSpawn(spawn, { showPath: false });
+    else actors.clearSpawnSelection();
+    setTarget(spawn?.id ?? null);
+  }, [spawns]);
+
+  useLayoutEffect(() => {
+    if (!tool && !switching) return;
+    gameController.CameraController.releaseInput();
+    return session?.pause();
+  }, [session, !!tool, switching]);
+
+  useEffect(() => {
+    if (!canvas || tool || switching) return;
+    const show = ({ detail }) => {
+      const { id, left, top } = detail;
+      setTool({ kind: 'menu', id, left, top });
+    };
+    const click = ({ detail: event }) => {
+      if (zone.pickingRaycast || !zone.scene || session?.paused) return;
+      const subject = sceneSubject(gameController, event);
+      if (session && event.button === 0) {
+        if (subject?.door) session.useDoor(event);
+        else select(subject?.id);
+        return;
+      }
+      if (subject?.door) {
+        canvas.dispatchEvent(new CustomEvent('sage-door-key', { detail: subject.door }));
+      } else if (subject) {
+        if (session && subject.id) select(subject.id);
+        setTool({ kind: 'menu', left: event.clientX, top: event.clientY, ...subject });
+      }
+    };
+    const quick = async ({ detail }) => {
+      if (zone.pickingRaycast || session?.paused || document.querySelector('[role=dialog],[role=menu]')) return;
+      if (Object.values(dialogState).some(Boolean) && !await closeDialogs()) return;
+      if (!session) canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
+      setTool(detail.action === 'find' ? { kind: 'find' } : { ...detail, kind: 'menu' });
+    };
+    const key = event => {
+      if (zone.pickingRaycast || session?.paused || event.defaultPrevented) return;
+      if (event.key === 'F8' && session && canUseSceneShortcut(event)) {
+        event.preventDefault();
+        select(nextVisibleSpawn(gameController, target));
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat ||
+          isEditingText(event) || document.querySelector('[role=dialog],[role=menu],[role=listbox]')) return;
+      const id = session ? target : actors.selectedSpawnId;
+      if (event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        event.stopPropagation();
+        quick({ detail: { action: 'find' } });
+      } else if (id && event.key.toLowerCase() === 'd') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!session) canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
+        setTool({ kind: 'duplicate', id });
+      }
+    };
+    canvas.addEventListener('sage-scene-click', click);
+    canvas.addEventListener('sage-spawn-tools', show);
+    canvas.addEventListener('sage-quick-tool', quick);
+    // Handle the two editor chords before the host's document shortcuts.
+    window.addEventListener('keydown', key, true);
+    return () => {
+      canvas.removeEventListener('sage-scene-click', click);
+      canvas.removeEventListener('sage-spawn-tools', show);
+      canvas.removeEventListener('sage-quick-tool', quick);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [session, canvas, zone, tool, switching, target, select, dialogState, closeDialogs]);
+
+  useEffect(() => {
+    if (tool?.kind !== 'pick' || !zone.scene) return;
+    let current = true;
+    const { placement } = tool;
+    zone.pickRaycastForLoc(point => {
+      if (!current) return;
+      if (point && placement === 'create') setTool({ kind: placement, point });
+      else {
+        setTool(null);
+        if (point) toggleDialog(drawerFor(placement), { kind: placement, point });
+      }
+    });
+    const cancel = zone.activeRaycastCleanup;
+    return () => { current = false; cancel?.(null); };
+  }, [tool, zone, toggleDialog]);
+
+  const choose = async kind => {
+    const { point } = tool;
+    if (kind === 'copy') {
+      close();
+      const coords = [point.z, point.x, point.y].map(v => v.toFixed(2)).join(', ');
+      try {
+        await navigator.clipboard.writeText(coords);
+        openAlert('Copied ' + coords);
+      } catch {
+        openAlert(coords);
+      }
+      return;
+    }
+    if (kind === 'inspect') {
+      close();
+      actors.editSpawn(row);
+      return;
+    }
+    if (kind === 'groupPreview' && !session) {
+      close();
+      canvas.dispatchEvent(new CustomEvent('sage-spawn-group', { detail: tool }));
+      return;
+    }
+    if (Object.values(dialogState).some(Boolean) && !await closeDialogs()) return close();
+    if (tool.action === 'create') {
+      setTool({ kind: 'pick', placement: kind });
+      return;
+    }
+    if (['groundSpawn', 'object', 'trap', 'zonePoint', 'door'].includes(kind)) {
+      close();
+      await toggleDialog(drawerFor(kind), { kind, point });
+      return;
+    }
+    if (!session) canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
+    if (kind === 'play') {
+      close();
+      startPlay(onPlay, point);
+      return;
+    }
+    setTool({ ...tool, kind });
+  };
+  const preview = async (spawn, id) => {
+    setSwitching(true);
+    try {
+      await actors.updateSpawn(spawn, id);
+    } catch {
+      openAlert('Could not preview this NPC', 'warning');
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  if (tool?.kind === 'pick') return null;
+  if (tool?.kind === 'find') {
+    return <ZoneFinder onClose={close} select={async ({ record, kind, actor }) => {
+      if (switching) return;
+      if (!actor) {
+        if (await toggleDialog(drawerFor(kind), { id: record.id, kind })) close();
+        return;
+      }
+      if (actor.id !== activeNpc(record)?.npc_id) {
+        await preview(record, actor.id);
+        if (actors.spawns[record.id]?.spawnEntry.npcTypeId !== actor.id) return;
+      }
+      if (session) select(record.id);
+      setTool({ kind: 'menu', id: record.id, left: window.innerWidth - 12, top: window.innerHeight / 3 });
+    }} />;
+  }
+  if (tool?.kind === 'menu') {
+    return <SceneMenu anchor={tool} row={row} npc={npc} playing={!!session} choose={choose} close={close} />;
+  }
+  if (tool?.kind === 'groupPreview' && row) {
+    return <SpawnGroupMenu anchor={tool} row={row} currentId={entry?.npc_id} onChoose={preview} onClose={close} />;
+  }
+  if (['merchant', 'loot'].includes(tool?.kind) && npc) {
+    return <NPCInventory kind={tool.kind} npc={npc} onClose={close} />;
+  }
+  if (tool?.kind === 'patrol' && row) {
+    return <Patrol spawn={row} npc={npc} onClose={close} />;
+  }
+  if (tool?.kind === 'entries' && row) {
+    return <AddEditSpawnDialog spawn={row} entries={row.spawnentries} onClose={close} />;
+  }
+  if (['appearance', 'ranges', 'roam'].includes(tool?.kind) && row) {
+    return <SpawnPropertiesDialog spawn={row} npc={entry} kind={tool.kind === 'roam' ? 'group' : 'npc'}
+      view={tool.kind} onClose={close} />;
+  }
+  if (['npc', 'spawn', 'group'].includes(tool?.kind) && row) {
+    return <SpawnPropertiesDialog spawn={row} npc={entry} kind={tool.kind} onClose={close} />;
+  }
+  if (['create', 'move', 'duplicate'].includes(tool?.kind)) {
+    return <SpawnPlacement tool={tool} spawn={row} npc={npc} onClose={close}
+      onPlaced={spawn => { setPlaced(spawn); close(); }} />;
+  }
+  if (!selected || !session || switching || Object.values(dialogState).some(Boolean)) return null;
+  return <div className="sage-target" role="group" aria-label="Target">
+    <button type="button" aria-label="Target actions" onClick={event => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      setTool({ kind: 'menu', id: target, left: rect.left, top: rect.bottom + 16 });
+    }}>
+      <span>{sceneName(selectedNpc)}</span>
+      {selectedNpc?.level != null && <small>Lv. {selectedNpc.level}</small>}
+      <MoreHoriz />
+    </button>
+    <button type="button" aria-label="Clear target" onClick={() => select(null)}><Close /></button>
+  </div>;
+}

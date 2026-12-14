@@ -1,5 +1,5 @@
 .MuiPaper-root.sage-key-panel,
-.MuiPaper-root.sage-key-options {
+.MuiPaper-root.sage-key-options, .sage-tool:has(.scene-items, .scene-item) {
   color: #f5ebcd;
   background-color: #101923;
   border: 1px solid #c4a663;
@@ -52,7 +52,7 @@
     padding: 7px 12px;
     font: 16px Georgia, serif;
     &.Mui-focused { background: #354c63; }
-    small { margin-left: auto; }
+    small { margin-left: auto; white-space: nowrap; }
   }
 }
 

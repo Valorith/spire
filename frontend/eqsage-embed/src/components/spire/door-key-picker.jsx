@@ -38,10 +38,7 @@ function DoorKeyDialog({ door, node, session, close }) {
 
   useLayoutEffect(() => {
     gameController.CameraController.releaseInput();
-    if (session) session.paused = true;
-    return () => {
-      if (session) session.paused = false;
-    };
+    return session?.pause();
   }, [session]);
 
   useEffect(() => {

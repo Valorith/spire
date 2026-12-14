@@ -4,9 +4,35 @@ import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
 import Stop from '@mui/icons-material/Stop';
 import SwitchCamera from '@mui/icons-material/SwitchCamera';
+import Search from '@mui/icons-material/Search';
+import AddLocationAlt from '@mui/icons-material/AddLocationAlt';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
 import { PlaySession } from '../../viewer/controllers/PlaySession';
 import { eqtoBabylonVector } from '../../viewer/util/vector';
+
+export function startPlay(onChange, drop, preview) {
+  const controller = window.gameController.CameraController;
+  const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
+  const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
+  const session = PlaySession.start(controller, safe, () => onChange(null), drop, preview);
+  if (session) onChange(session);
+  return session;
+}
+
+function SceneButtons() {
+  const open = (action, event) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    window.gameController.canvas.dispatchEvent(new CustomEvent('sage-quick-tool', {
+      detail: { action, left: rect.left, top: rect.bottom + 18 },
+    }));
+  };
+  return <>
+    <button type="button" title="Find in zone (Ctrl+K)" aria-label="Find in zone"
+      onClick={event => open('find', event)}><Search /></button>
+    <button type="button" title="Place content" aria-label="Place content"
+      onClick={event => open('create', event)}><AddLocationAlt /></button>
+  </>;
+}
 
 export function PlayLauncher({ onChange }) {
   const [armed, setArmed] = useState(false);
@@ -14,14 +40,7 @@ export function PlayLauncher({ onChange }) {
   const marker = useRef(null);
   useEffect(() => () => cancel.current?.(), []);
 
-  const start = (drop, preview) => {
-    const controller = window.gameController.CameraController;
-    const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
-    const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
-    const session = PlaySession.start(controller, safe, () => onChange(null), drop, preview);
-    if (session) onChange(session);
-    return session;
-  };
+  const start = (drop, preview) => startPlay(onChange, drop, preview);
 
   // A tap arms the next canvas click. A drag places on release. Own the
   // gesture before Babylon sees it so dropping never also selects an actor.
@@ -113,6 +132,7 @@ export function PlayLauncher({ onChange }) {
         onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
         <AccessibilityNew />
       </button>
+      <SceneButtons />
     </div>
     <div hidden ref={marker} className="sage-drop-marker"><AccessibilityNew /></div>
   </>;
@@ -126,5 +146,6 @@ export function PlayToolbar({ session }) {
       session.zoom(session.distance >= 3 ? -session.distance : 14);
       session.controller.canvas.focus({ preventScroll: true });
     }}><SwitchCamera /></button>
+    <SceneButtons />
   </div>;
 }

@@ -3,8 +3,13 @@ import { mergeRecord, patchRecord } from './record-edit.js';
 
 export async function patchDoor(Spire, api, door, fields, guards = []) {
   const { data } = await api.getDoor({ id: door.id });
-  const identity = ['id', 'zone', 'version', 'doorid', 'name', 'opentype', ...guards];
+  // A lost response may already have committed the requested key. Let the
+  // normal three-way comparison accept that value, while still guarding the
+  // other lock settings that were not part of this edit.
+  const identity = ['id', 'zone', 'version', 'doorid', 'name', 'opentype',
+    ...guards.filter(key => !Object.hasOwn(fields, key))];
   mergeRecord(door, data, fields, identity);
+  if (Object.keys(fields).every(key => data[key] === fields[key])) return { data };
   return { data: await patchRecord(Spire, 'door', door.id, data, fields, identity) };
 }
 

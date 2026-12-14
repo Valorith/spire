@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { patchDoor } from '../src/components/spire/door-edits.js';
+import { RecordConflict } from '../src/components/spire/record-edit.js';
+import { patrolRoute, patrolSample } from '../src/viewer/helpers/patrol.js';
+import { projectNameplate, separateNameplates, sizeWorldNameplate } from '../src/viewer/helpers/spawnNameplateLayout.js';
+
+test('retrying an acknowledged key edit is idempotent and guards the rest of the lock', async () => {
+  const door = { id: 9, name: 'DOOR', zone: 'befallen', version: 0, doorid: 3, opentype: 0,
+    keyitem: 4, lockpick: 35, nokeyring: 0 };
+  let current = { ...door };
+  let writes = 0;
+  const read = { getDoor: async () => ({ data: current }) };
+  const api = { SpireApi: { v1: () => ({
+    async patch(path, { expected, changes }) {
+      writes++;
+      assert.equal(path, 'sage-edit/door/9');
+      assert.deepEqual(expected, door);
+      current = { ...door, ...changes };
+      throw new Error('response lost');
+    },
+  }) } };
+  const save = () => patchDoor(api, read, door, { keyitem: 24, lockpick: 0 }, ['keyitem', 'nokeyring', 'lockpick']);
+  await assert.rejects(save, /response lost/);
+  assert.equal((await save()).data.keyitem, 24);
+  for (const changes of [{ keyitem: 25 }, { nokeyring: 1 }, { name: 'OTHER' }]) {
+    current = { ...door, ...changes };
+    await assert.rejects(save, RecordConflict);
+  }
+  assert.equal(writes, 1);
+});
+
+test('label projection uses the final billboard center for zoom, stacked names and camera pitch', () => {
+  const plane = {
+    parent: { position: { x: 0, y: 2, z: 80 }, scaling: { y: 2 }, isEnabled: () => true },
+    scaling: { setAll(n) { this.y = n; } }, position: {}, metadata: { baseY: 3, stackOffset: 1, textWidth: 3 },
+    isDisposed: () => false, renderingGroupId: 0,
+  };
+  const view = [1,0,0,0, 0,0.8,0.6,0, 0,-0.6,0.8,0, 0,0,0,1];
+  const planes = [];
+  sizeWorldNameplate(plane, view, 800, 1200, planes);
+  assert.equal(planes.length, 1);
+  const y = 2 + 2 * plane.position.y;
+  assert.ok(y > 10);
+  const { top, depth } = projectNameplate(plane, view, 800);
+  assert.equal(depth, 0.6 * y + 0.8 * 80);
+  assert.ok(Math.abs(top - (0.8 * y - 0.6 * 80) * 800 / depth) < 1e-6);
+  const other = { ...plane, position: { ...plane.position } };
+  separateNameplates([plane, other], view, 800, 1200, 1200);
+  assert.ok(other.position.y > plane.position.y);
+});
+
+test('patrol leg timing, heading, repeat points, pauses and return path', () => {
+  const a = { x: 0, y: 0, z: 0, number: 1, pause: 0 };
+  const b = { x: -10, y: 0, z: 0, number: 2, pause: 4, heading: 73 };
+  const c = { x: -10, y: 3, z: 4, number: 3, pause: 0, heading: -1 };
+  const route = patrolRoute([a, b, c], 3, 5, true);
+  assert.equal(route.duration, 14);
+  assert.deepEqual(patrolSample(route, 1), { x: -5, y: 0, z: 0, moving: true, number: 2, heading: 128 });
+  assert.equal(patrolSample(route, 3).heading, 73);
+  assert.equal(patrolSample(route, 6.5).z, 2);
+  assert.equal(patrolSample(route, 14).number, 1);
+  assert.equal(patrolSample(route, 14).moving, false);
+  assert.equal(patrolRoute([a,b,c], 4, 5, false).duration, 3);
+  assert.equal(patrolRoute([a,b], 0, 5, false).duration, 4);
+  assert.equal(patrolSample(patrolRoute([a,a], 0, 5, true), 0), null);
+});

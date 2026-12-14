@@ -13,8 +13,9 @@ import { useAlertContext } from '../../../context/alerts';
 import { useOverlayContext } from '../provider';
 import { NumericField } from '../numeric-field';
 import { deleteRecord, RecordConflict } from '../record-edit';
-import { useLocationMarkers } from './location-markers';
+import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { doorEdits, newDoor, nextDoorNumber, patchDoor } from '../door-edits';
+import { useGroundMarker } from '../scene/ground-marker';
 import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import {
   applyDoorPlacement, collectDoorLifecycleStats, fetchDoorsForZone, getRenderableDoors, isInvisibleDoor,
@@ -25,7 +26,7 @@ const filterOptions = createFilterOptions({ limit: 100 });
 const doorLabel = (door) =>
   `#${door.doorid} · ${door.name} (${door.id})${door.version === -1 ? ' · All versions' : ''}`;
 
-export function DoorsDrawer({ initialId }) {
+export function DoorsDrawer({ initialId, initialPoint }) {
   const { openAlert } = useAlertContext();
   const { selectedZone, Spire } = useMainContext();
   const { doors, setDoors, trackEdit } = useZoneContext();
@@ -34,12 +35,23 @@ export function DoorsDrawer({ initialId }) {
   const controller = gameController.ZoneController;
   const node = controller.doorNode;
   const edits = node && doorEdits(node);
-  const [selectedId, setSelectedId] = useState(initialId ?? edits?.selection ?? null);
+  const [selectedId, setSelectedId] = useState(initialPoint ? null : initialId ?? edits?.selection ?? null);
+  const [placement, setPlacement] = useState(initialPoint);
+  const [pose, setPose] = useState({ heading: 0, size: 100 });
+  useGroundMarker(placement, -pose.heading * Math.PI / 256);
+  useEffect(() => {
+    if (selectedId != null) setPlacement(null);
+  }, [selectedId]);
   const [model, setModel] = useState(null);
+  const previewRow = useMemo(() => placement && {
+    pos_x: placement.z, pos_y: placement.x, pos_z: placement.y, ...pose,
+  }, [placement, pose]);
+  const preview = useObjectPreview(model?.name, previewRow, 'objects', 'door');
   const [models, setModels] = useState([]);
   const [status, setStatus] = useState('loading');
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
+  const mutation = useRef(null);
   const [placing, setPlacing] = useState(false);
   const cancelPlacement = useRef(null);
   const loaded = useRef(null);
@@ -101,7 +113,13 @@ export function DoorsDrawer({ initialId }) {
     };
   }, [load, openAlert, retry]);
 
-  useEffect(() => registerCloseGuard(() => !busy), [busy, registerCloseGuard]);
+  // Closing can follow a field blur or arrive while the saved model is
+  // reloading. Resume Play only after its collision meshes are up to date.
+  useEffect(() => registerCloseGuard(async () => {
+    if (mutation.current && !await mutation.current) return false;
+    await edits?.flush();
+    return true;
+  }), [edits, registerCloseGuard]);
 
   useEffect(() => {
     if (edits) {
@@ -140,16 +158,19 @@ export function DoorsDrawer({ initialId }) {
   // Reload the scene after a structural change. A failed refresh should never
   // invite a second create or delete after the write already succeeded.
   const mutate = (action, operation) => {
+    if (mutation.current) return mutation.current;
     setBusy(true);
-    return trackEdit((async () => {
+    mutation.current = trackEdit((async () => {
       await edits.flush();
       const nextId = await operation();
       setSelectedId(nextId);
       try {
         await load(true);
+        return true;
       } catch {
         setStatus('error');
         openAlert('Door saved. Could not refresh the scene', 'warning');
+        return false;
       }
     })()).catch((error) => {
       if (error instanceof RecordConflict) {
@@ -157,7 +178,12 @@ export function DoorsDrawer({ initialId }) {
       } else {
         openAlert(`Could not ${action} door`, 'warning');
       }
-    }).finally(() => setBusy(false));
+      return false;
+    }).finally(() => {
+      mutation.current = null;
+      setBusy(false);
+    });
+    return mutation.current;
   };
 
   const saveField = (field, value) => {
@@ -231,12 +257,26 @@ export function DoorsDrawer({ initialId }) {
     });
   };
 
+  const adjustPreview = () => {
+    if (locked || !preview || controller.pickingRaycast) return;
+    setPlacing(true);
+    controller.editMesh(preview, commit => {
+      cancelPlacement.current = null;
+      setPlacing(false);
+      if (!commit) return;
+      const { heading, size } = toDoorPayload(previewRow, selectedZone, preview);
+      setPose({ heading, size: Math.min(size, 65535) });
+      setPlacement(preview.position.clone());
+    }, { action: 'apply' });
+    const finish = controller.activeMeshEditCleanup;
+    cancelPlacement.current = () => finish?.(false);
+  };
+
   const add = () => {
     if (!model || locked || controller.pickingRaycast) {
       return;
     }
-    setPlacing(true);
-    controller.pickRaycastForLoc((point) => {
+    const create = (point) => {
       cancelPlacement.current = null;
       setPlacing(false);
       if (!point) {
@@ -244,12 +284,18 @@ export function DoorsDrawer({ initialId }) {
       }
       return mutate('create', async () => {
         const latest = await fetchDoorsForZone(Spire, selectedZone);
-        const { data } = await api.createDoor({ door: newDoor(selectedZone, model.name, latest, point) });
+        const door = newDoor(selectedZone, model.name, latest, point);
+        if (placement) Object.assign(door, pose);
+        const { data } = await api.createDoor({ door });
         const created = Array.isArray(data) ? data[0] : data;
+        setPlacement(null);
         openAlert(`Created ${model.name}`);
         return created.id;
       });
-    });
+    };
+    if (placement) return create(placement);
+    setPlacing(true);
+    controller.pickRaycastForLoc(create);
     const finish = controller.activeRaycastCleanup;
     cancelPlacement.current = () => finish?.(null);
   };
@@ -422,8 +468,17 @@ export function DoorsDrawer({ initialId }) {
         </Button>
       )}
       {!canAdd && <Alert severity="warning">No free door numbers</Alert>}
+      {placement && model && <Stack spacing={1.5}>
+        <Stack direction="row" spacing={1}>
+          <NumericField label="Heading" value={pose.heading} min={0} max={512} disabled={locked}
+            onCommit={heading => setPose(state => ({ ...state, heading }))} />
+          <NumericField label="Size (%)" value={pose.size} min={1} max={65535} step={1} disabled={locked}
+            onCommit={size => setPose(state => ({ ...state, size }))} />
+        </Stack>
+        <Button variant="outlined" disabled={!preview || locked} onClick={adjustPreview}>Move / Rotate / Scale</Button>
+      </Stack>}
       <Button variant="outlined" disabled={!model || locked || !canAdd} onClick={add}>
-        {model ? `Add Door [${model.name}]` : 'Add Door'}
+        {placement ? 'Add door here' : model ? `Add Door [${model.name}]` : 'Add Door'}
       </Button>
     </Stack>
   );

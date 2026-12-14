@@ -482,6 +482,35 @@ test.describe('Sage preview API', () => {
     }
   })
 
+  test('template placement only commits a new NPC and group together', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/spawn_template'
+      const state = preview.state
+      const source = { ...state.npcTypes[0] }
+      const sizes = () => [state.npcTypes.length, state.spawns.length, state.spawngroups.length, state.spawnentries.length]
+      const before = sizes()
+      const create = (name: string, expected = source.name) => request.post(url, { data: {
+        name: 'sentinels', npc_id: source.id, template_name: expected, npc_name: name,
+        spawn: { zone: 'tutorial', version: -1, x: 100, y: 200, z: 35 },
+      } })
+      expect((await create('   ')).status()).toBe(400)
+      expect((await create('Sentinel', 'Changed')).status()).toBe(409)
+      expect(sizes()).toEqual(before)
+      const response = await create('  Temple   Sentinel ')
+      expect(response.ok()).toBe(true)
+      const { spawnentries: [entry] } = await response.json()
+      expect(entry.npc_id).not.toBe(source.id)
+      expect(entry.npc_type).toMatchObject({ ...source, id: entry.npc_id, name: 'Temple_Sentinel' })
+      expect((await create('Second Sentinel')).status()).toBe(409)
+      expect(sizes()).toEqual(before.map(n => n + 1))
+      expect(state.npcTypes[0]).toEqual(source)
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('keeps preview paths available for reattachment alongside database grids', async ({ request }) => {
     const zoneid = 183
     const source = { id: 3002, zoneid, type: 1, type_2: 1 }

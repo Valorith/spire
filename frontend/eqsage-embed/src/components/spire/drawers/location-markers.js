@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import BABYLON from '@bjs';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { prepareGroundItem } from '../../zone/processZone';
-import { eqHeadingToDegrees } from '../door-placement';
+import { eqHeadingToDegrees, toDoorPlacement } from '../door-placement';
 import { objectPlacement, positionOf } from './location-data';
 
 const { Color3, MeshBuilder, StandardMaterial, Vector3 } = BABYLON;
@@ -121,17 +121,17 @@ export function useLocationMarkers(kind, rows, draft, select, preview = null) {
 
 // Load a detailed model only for the selected placement. Keep it separate from
 // static zone geometry and live door meshes so it can't be exported or saved as either.
-export function useObjectPreview(model, row, folder = 'objects') {
+export function useObjectPreview(model, row, folder = 'objects', kind = 'object') {
   const zone = gameController.ZoneController;
   const scene = zone.scene;
   const [mesh, setMesh] = useState(null);
   const item = folder === 'items';
-  const point = positionOf(item ? 'groundSpawn' : 'object', row);
+  const point = positionOf(item ? 'groundSpawn' : kind, row);
   const placed = !!point;
   const latestPlacement = useRef(null);
   latestPlacement.current = !placed ? null : item
     ? { ...point, rotateX: 0, rotateY: eqHeadingToDegrees(row.heading), rotateZ: 0, scale: 1 }
-    : objectPlacement(row);
+    : kind === 'door' ? toDoorPlacement(row) : objectPlacement(row);
   useEffect(() => {
     setMesh(null);
     if (!model || !placed || !scene || scene.isDisposed) {
@@ -151,7 +151,7 @@ export function useObjectPreview(model, row, folder = 'objects') {
       current = result;
       current.isPickable = false;
       current.checkCollisions = false;
-      current.name = item ? 'ground-item-preview' : 'location-object-preview';
+      current.name = item ? 'ground-item-preview' : kind === 'door' ? 'door-preview' : 'location-object-preview';
       setMesh(current);
     };
     const preview = () => load().catch(() => { /* Keep the marker for unreadable or missing local models. */ });
@@ -163,7 +163,7 @@ export function useObjectPreview(model, row, folder = 'objects') {
       cancelled = true;
       current?.dispose();
     };
-  }, [zone, scene, model, placed, folder, item]);
+  }, [zone, scene, model, placed, folder, item, kind]);
   useEffect(() => {
     if (!mesh || mesh.isDisposed() || !placed) {
       return;

@@ -16,6 +16,7 @@ import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar } from './play-controls';
 import { DoorKeyPicker } from './door-key-picker';
+import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
 import SpawnNavBar from './nav-bar/spawn-nav/spawn-nav';
 import { useSettingsHook } from './hooks';
@@ -142,6 +143,12 @@ export const SpireOverlay = ({ inZone }) => {
 
   const panelOpen = Boolean(dialogState.doors || rightDrawerOpen || dialogState.items || dialogState.locations);
   useLayoutEffect(() => {
+    if (session && panelOpen) return session.pause();
+  }, [session, panelOpen]);
+  useLayoutEffect(() => {
+    if (session && dialogState.doors) return session.editDoors();
+  }, [session, !!dialogState.doors]);
+  useLayoutEffect(() => {
     const controller = window.gameController;
     const canvas = controller?.canvas;
     if (!canvas || !inZone || !panelOpen) return;
@@ -196,8 +203,10 @@ export const SpireOverlay = ({ inZone }) => {
   };
   if (inZone && session) {
     return <>
-      <PlayToolbar session={session} />
+      {!panelOpen && <PlayToolbar session={session} />}
+      <SceneTools session={session} />
       <DoorKeyPicker session={session} />
+      {panelOpen && <Suspense fallback={null}><Drawer /></Suspense>}
       <Suspense fallback={null}><Compass /></Suspense>
     </>;
   }
@@ -420,6 +429,7 @@ export const SpireOverlay = ({ inZone }) => {
       </PanelBoundary>
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
       {inZone && !loadingRecords && <DoorKeyPicker />}
+      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`} onPlay={setSession} />}
     </>
   );
 };

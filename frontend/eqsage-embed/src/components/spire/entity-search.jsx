@@ -7,8 +7,8 @@ const npcLabel = (npc) => `${npc.name} - Level ${npc.level ?? '?'} (#${npc.id})`
 
 const itemLabel = (item) => `${item.name} (#${item.id})`;
 
-export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], label, ...props }) {
-  const getLabel = kind === 'NPC' ? npcLabel : itemLabel;
+export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], label,
+  getOptionLabel: getLabel = kind === 'NPC' ? npcLabel : itemLabel, ...props }) {
   const { Spire } = useMainContext();
   const { openAlert } = useAlertContext();
   const [input, setInput] = useState(null);
@@ -36,6 +36,8 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
           const term = query.replace(/\\/g, '\\\\').replace(/\./g, '\\.');
           builder.where('name', 'like', term);
           if (kind === 'NPC') {
+            const stored = term.replace(/\s+/g, '_');
+            if (stored !== term) builder.whereOr('name', 'like', stored);
             builder.whereOr('lastname', 'like', term);
           }
         }

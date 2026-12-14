@@ -2685,7 +2685,7 @@ export class BabylonSpawn {
     return true;
   }
 
-  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate } = {}) {
+  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate, patrol = false } = {}) {
     if (!await this.initializeCharacter(zoneCrowd)) return false;
     const spawnId = this.spawnEntry.__spireSpawnId ?? this.spawn.id;
     const scale = this.scale;
@@ -2812,7 +2812,9 @@ export class BabylonSpawn {
     if (deferAnimation) {
       this.previewAnimationDeferred = true;
     } else {
-      this.startInitialAnimation();
+      // Measure the posed skeleton and nameplate before walking. Once the
+      // route owns this character a delayed idle reset would move it back.
+      this.startInitialAnimation({ keepClips: patrol, schedulePostInitialize: !patrol });
     }
 
     return true;
@@ -2894,7 +2896,7 @@ export class BabylonSpawn {
     }
   }
 
-  startInitialAnimation({ schedulePostInitialize = true } = {}) {
+  startInitialAnimation({ schedulePostInitialize = true, keepClips = false } = {}) {
     if (this.disposed || !this.rootNode) {
       return;
     }
@@ -2904,7 +2906,7 @@ export class BabylonSpawn {
     if (anim && this.isDynamicVisualAnimationGroup(anim)) {
       const boundsSafety = this.validateAnimationBounds(anim);
       if (boundsSafety.pass) {
-        this.retainSelectedVisualAnimationResources(anim);
+        if (!keepClips) this.retainSelectedVisualAnimationResources(anim);
         this.disableLoopedAnimation();
         anim.play(true);
       } else {

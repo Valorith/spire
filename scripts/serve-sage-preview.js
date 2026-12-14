@@ -1529,6 +1529,7 @@ const buildSeedState = (zoneData) => {
     doors,
     gridEntries,
     grids,
+    inventories: {},
     groundSpawns: [],
     zonePoints: [],
     objects: [],

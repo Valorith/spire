@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,7 @@ import (
 func editorServer(db *database.Resolver) *echo.Echo {
 	e := echo.New()
 	z := NewZoneEditorController(db, nil, nil)
-	e.GET("/:resource/:id", z.readPath)
+	e.GET("/:resource/:id", z.readSceneRecord)
 	e.PATCH("/:resource/:id", z.mutate)
 	e.DELETE("/:resource/:id", z.mutate)
 	e.POST("/:resource", z.mutate)
@@ -589,9 +590,41 @@ func TestZoneEditorIntegration(t *testing.T) {
 	// A failure in the last statement must undo even the generated IDs' rows.
 	exec("CREATE TRIGGER fail_entry BEFORE INSERT ON spawnentry FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cannot insert entry'")
 	post("/spawn_2", create, 500, nil)
+	template := echo.Map{"spawn": spawn, "npc_id": 47, "name": "watch", "template_name": "an_orc", "npc_name": "  Orc   Lookout  "}
+	post("/spawn_template", template, 409, nil)
+	exec("ALTER TABLE npc_types MODIFY id INT NOT NULL AUTO_INCREMENT, ADD custom INT DEFAULT 42")
+	exec("UPDATE npc_types SET custom=111 WHERE id=47")
+	post("/spawn_template", template, 500, nil)
+	check("SELECT COUNT(*) FROM npc_types", 2)
 	check("SELECT COUNT(*) FROM spawn2", 0)
 	check("SELECT COUNT(*) FROM spawngroup", 0)
 	exec("DROP TRIGGER fail_entry")
+	t.Run("new NPC and spawn from template", func(t *testing.T) {
+		template["npc_name"] = "   "
+		post("/spawn_template", template, 400, nil)
+		template["npc_name"] = "  Orc   Lookout  "
+		template["template_name"] = "a_rat"
+		post("/spawn_template", template, 409, nil)
+		check("SELECT COUNT(*) FROM npc_types", 2)
+		template["template_name"] = "an_orc"
+		var placed models.Spawn2
+		post("/spawn_template", template, 200, &placed)
+		if len(placed.Spawnentries) != 1 || placed.Spawnentries[0].NpcType == nil {
+			t.Fatal("missing NPC on newly created spawn")
+		}
+		entry := placed.Spawnentries[0]
+		created := entry.NpcType
+		if created.ID <= 51 || created.ID != entry.NpcID || entry.SpawngroupID != placed.SpawngroupID ||
+			entry.Chance != 100 || created.Level != 12 || created.Name != "Orc_Lookout" {
+			t.Fatalf("unexpected template result: %#v", entry)
+		}
+		check("SELECT COUNT(*) FROM npc_types WHERE name='Orc_Lookout' AND custom=111", 1)
+		check("SELECT COUNT(*) FROM npc_types WHERE id=47 AND name='an_orc'", 1)
+		exec(fmt.Sprintf("DELETE FROM spawnentry WHERE spawngroupID=%d", placed.SpawngroupID))
+		exec(fmt.Sprintf("DELETE FROM spawn2 WHERE id=%d", placed.ID))
+		exec(fmt.Sprintf("DELETE FROM spawngroup WHERE id=%d", placed.SpawngroupID))
+		exec(fmt.Sprintf("DELETE FROM npc_types WHERE id=%d", created.ID))
+	})
 	var created models.Spawn2
 	post("/spawn_2", create, 200, &created)
 	if created.ID <= 0 || created.SpawngroupID <= 0 {
@@ -614,6 +647,33 @@ func TestZoneEditorIntegration(t *testing.T) {
 	post("/spawnentry", batch, 409, nil)
 	check("SELECT chance FROM spawnentry WHERE npcID=47 AND custom=19", 40)
 	check("SELECT chance FROM spawnentry WHERE npcID=51", 60)
+	t.Run("duplicate or link spawn group", func(t *testing.T) {
+		snapshot := created
+		snapshot.Spawnentries = batch.Entries
+		copyRequest := echo.Map{"mode": "link", "source": snapshot, "position": echo.Map{"x": 23, "y": 10, "z": -2, "heading": 96}}
+		var linked, independent models.Spawn2
+		post("/spawn_copy", copyRequest, 200, &linked)
+		if linked.SpawngroupID != created.SpawngroupID || linked.X != 23 || linked.ID == created.ID || linked.Heading != 96 {
+			t.Fatal("invalid linked spawn")
+		}
+		copyRequest["mode"], copyRequest["name"] = "copy", "group-b"
+		exec("CREATE TRIGGER block_copy BEFORE INSERT ON spawn2 FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='failed'")
+		post("/spawn_copy", copyRequest, 500, nil)
+		check("SELECT COUNT(*) FROM spawngroup", 1)
+		check("SELECT COUNT(*) FROM spawnentry", 2)
+		exec("DROP TRIGGER block_copy")
+		post("/spawn_copy", copyRequest, 200, &independent)
+		if independent.SpawngroupID == linked.SpawngroupID || independent.Respawntime != 1200 || len(independent.Spawnentries) != 2 ||
+			independent.Spawnentries[0].Chance != 40 || independent.Spawnentries[1].Chance != 60 {
+			t.Fatal("invalid independent spawn")
+		}
+		snapshot.Spawnentries = entries
+		copyRequest["source"] = snapshot
+		post("/spawn_copy", copyRequest, 409, nil)
+		exec(fmt.Sprintf("DELETE FROM spawn2 WHERE id IN (%d, %d)", linked.ID, independent.ID))
+		exec(fmt.Sprintf("DELETE FROM spawnentry WHERE spawngroupID=%d", independent.SpawngroupID))
+		exec(fmt.Sprintf("DELETE FROM spawngroup WHERE id=%d", independent.SpawngroupID))
+	})
 	batch.Expected = batch.Entries
 	batch.Entries = []models.Spawnentry{added}
 	post("/spawnentry", batch, 200, nil)

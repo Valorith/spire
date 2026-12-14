@@ -7,32 +7,16 @@ import {
 import AddCircleIcon from '@mui/icons-material/AddCircle';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import { v4 } from 'uuid';
 import { CommonDialog } from './common';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
-import { editRejectionMessage, postEdit } from '../record-edit';
+import { editRejectionMessage } from '../record-edit';
 import { EntitySearch } from '../entity-search';
-import { makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
+import { createSpawn } from '../scene/create-spawn';
 
 const pageSize = 50;
-
-async function createSpawn(Spire, zone, npc, point) {
-  const created = await postEdit(Spire, 'spawn_2', {
-    name  : v4(),
-    npc_id: npc.id,
-    spawn : {
-      _condition   : 0, cond_value   : 1, heading      : 0, max_expansion: -1, min_expansion: -1,
-      pathgrid     : 0, respawntime  : 1200, variance     : 0,
-      version      : Number(zone.version ?? 0), zone         : zone.short_name,
-      x            : point.z, y            : point.x, z            : point.y,
-    },
-  });
-  const entry = makeSpawnEntry(created.spawngroup_id, npc);
-  return { ...created, spawnentries: [{ ...entry, npc_type: npc }] };
-}
 
 export const NpcDialog = ({ onClose }) => {
   const compact = useMediaQuery('(max-width: 700px)');

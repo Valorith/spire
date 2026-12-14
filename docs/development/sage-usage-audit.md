@@ -294,6 +294,81 @@ the scene. The terrain spans 1,024 pixels in a 1,280-pixel window.
 | --- | --- |
 | ![The island occupies the top of the screen](images/sage/theater-before.jpg) | ![The island and its towers fill the space beside the tools](images/sage/theater-after.jpg) |
 
+## Edit from the scene
+
+Right-click an NPC or its name to edit it. Right-click a walkable surface
+to place content there. A right drag still turns the camera. In Play Mode,
+opening a tool pauses movement and door timers. Closing it returns you to
+the same position and facing, even if you inspected a distant record.
+**Saving changes writes to the connected database in either mode.**
+
+| Action | How to use it |
+| --- | --- |
+| Find content | Press **Ctrl+K** or use the magnifying glass. Search by name or ID and filter by type. Results are ordered by distance from where you opened the search. |
+| Inspect a result | Use the crosshair or press Enter to frame the first match. Click a row or map pin to edit it. Pins can reveal triggers, exits and objects behind walls. |
+| Target in Play | Left-click an NPC or press **F8** to cycle through nearby visible NPCs. Click the target name for actions or the X to clear it. |
+| Place content | Use **Place content** and pick a point, or right-click the floor first. Choose an NPC, door, ground item, object, trap or zone point. |
+| Create an NPC | Choose **Place NPC → New from template**, search for a starting model and type a name. Check the nameplate and facing, then choose **Create & place**. |
+| Place another NPC | Search for an existing NPC by name or ID. Enable **Repeat** to reuse that NPC at several points. Each **Place** saves one spawn. |
+| Move a spawn | Choose **Move & turn**. Click or drag on the floor, then adjust the heading or use **Face me**. The gold arrow shows the facing. |
+| Duplicate | Choose **Duplicate** or press **Ctrl+D** with a spawn selected. Click the destination, review the model and select **Place**. |
+| Undo a draft | Use **Ctrl+Z** and **Ctrl+Shift+Z** or the arrow buttons in placement, appearance, range and roam tools. A drag counts as one change. Saved records are outside this history. |
+
+**Copy group and chances** creates a separate group with the original entries
+and moves its roam bounds with it. **Share group** links the points to the
+same entries and group settings. **New group with one NPC** starts a single
+entry at 100%. All three reuse NPC types and begin without a patrol grid.
+
+**New NPC from template** creates a separate NPC type with its own ID.
+The new type, spawn group and first spawn save together. Appearance and
+stats can then change independently. Loot, merchant stock, spells and
+faction still reference the template's lists. **Repeat** places more
+instances of the new type, each with its own group. The template's name
+and appearance stay unchanged.
+
+### NPC appearance and movement
+
+- **Appearance** frames the character. Change race, gender, face, body,
+  head or size. Turn the preview and use **Show original** to compare.
+  Saving edits the NPC type everywhere it is used. The turn buttons only
+  rotate the preview. Use **Move & turn** to change the spawn's heading.
+- **Aggro & assist** draws two colored rings and a small overhead map.
+  Select the crosshair beside a range, then click the ground to measure
+  from the NPC. The map includes nearby spawns on the same floor.
+- **Spawn settings → Roam area** lets you draw opposite corners of a
+  rectangle. The bounds and distance belong to the spawn group.
+- **Patrol** edits the assigned grid. Waypoint operations save as you go.
+  With two distinct points, choose **Walk waypoints** to preview the
+  route. Pause, scrub, change speed or skip pauses. The preview uses a
+  temporary actor and never moves the stored spawn. Timing is approximate.
+  Random paths run in waypoint order so you can check every segment.
+
+### Loot and merchant stock
+
+Open **Loot** on an NPC or **Merchant stock** on a merchant. Filter the
+list or search the item database by name or ID. Loot shows item chance
+separately from the containing drop's roll. Merchant items support minimum
+level, faction, availability and alternate currency cost.
+
+Use **Replace item** to swap in a different item while keeping its slot
+or drop, filters and settings. A reference without a matching item record
+appears as **Missing item** with the ID. Choose **Undo replacement** to
+keep the original, or **Replace** to save the swap.
+
+**This NPC** applies to the NPC type, including every spawn of that type.
+When other NPCs, loot tables or global rules share data, it copies the
+affected list or drop before editing. The other option edits the shared
+data explicitly. Changes are transactional. If another editor changes the
+list, use **Reload** to inspect the current contents before trying again.
+
+In a disposable database I copied Befallen's spawn 7036, changed the
+Damask Sash chance on NPC 36011 and verified the other nine NPCs kept
+their original loot table. I also edited Alga Bruntbuckler's stock at
+Butcherblock, added an item and removed it again. In East Freeport,
+I replaced a missing item for Groflah Steadirt while keeping the
+original list intact for 70 other NPC types. These checks used the
+same HTTP handlers and table layouts as the local editor.
+
 ## Preview a spawn group
 
 In the zone editor, click the gold chevron to the left of an NPC's name.
@@ -334,6 +409,9 @@ drop. A red figure marks an invalid surface.
 | W A S D or arrow keys | Walk and strafe |
 | Hold Shift | Run |
 | Space | Jump from the ground |
+| Left-click an NPC or press F8 | Target a nearby NPC |
+| Right-click an NPC, door or floor | Open editing actions |
+| Ctrl+K | Find content in the current zone |
 | Click a nearby door or face it and press F | Open or close a hinged door |
 | Swim forward while looking up or down | Change depth |
 | Q / E | Dive / rise |

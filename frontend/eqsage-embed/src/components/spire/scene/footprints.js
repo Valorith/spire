@@ -1,0 +1,72 @@
+import { useEffect, useMemo } from 'react';
+import BABYLON from '@bjs';
+import { PlayWorld } from '../../../viewer/helpers/playWorld';
+import { gameController } from '../../../viewer/controllers/GameController';
+
+const { Color3, Mesh, MeshBuilder, StandardMaterial, Vector3 } = BABYLON;
+
+export const radii = [
+  { key: 'aggroradius', label: 'Aggro', color: '#ff8d66' },
+  { key: 'assistradius', label: 'Assist', color: '#55dcff' },
+];
+export const roamColor = '#f7cc70';
+
+export function groundFor(spawn) {
+  const actors = gameController.SpawnController;
+  const actor = actors.spawns[spawn.id];
+  return new Vector3(spawn.y, actor ? actors.getSpawnGroundY(actor) : spawn.z, spawn.x);
+}
+
+function outline(center, shape) {
+  const { radius, min_x, min_y, max_x, max_y } = shape;
+  if (radius > 0) return Array.from({ length: 97 }, (_, i) => {
+    const angle = i * Math.PI / 48;
+    return new Vector3(center.x + Math.sin(angle) * radius, center.y, center.z + Math.cos(angle) * radius);
+  });
+  if (!(min_x < max_x && min_y < max_y)) return [];
+  const corners = [[min_y, min_x], [min_y, max_x], [max_y, max_x], [max_y, min_x]];
+  const points = corners.flatMap(([x, z], i) => {
+    const [x2, z2] = corners[(i + 1) % 4];
+    return Array.from({ length: 24 }, (_, j) => new Vector3(x + (x2 - x) * j / 24, center.y, z + (z2 - z) * j / 24));
+  });
+  return [...points, points[0].clone()];
+}
+
+// One bounded terrain query per tool, independent of the player's own
+// collision cache. Stay on this floor rather than jumping to a roof above it.
+export function useFootprints(center, shapes) {
+  const { currentScene: scene, ZoneController: zone } = gameController;
+  const terrain = useMemo(() => {
+    const world = new PlayWorld(zone);
+    world.center = center;
+    world.collect(zone.terrainMeshes, world.triangles, 220);
+    return world;
+  }, [zone, center]);
+  useEffect(() => {
+    const down = Vector3.Down();
+    const meshes = [];
+    for (const shape of shapes) {
+      const path = outline(center, shape);
+      if (!path.length) continue;
+      for (const point of path) {
+        point.y += 4;
+        const floor = terrain.cast(point, down, 10);
+        point.y = center.y + 0.14 + (floor && Math.abs(floor.normal.y) > 0.45 ? 4 - floor.distance : 0);
+      }
+      // Alternate the two colors around an identical circumference. Two
+      // coplanar opaque tubes otherwise flicker or show only one range.
+      const same = shapes.length > 1 && shapes[0].radius === shapes[1].radius;
+      const mesh = MeshBuilder.CreateTube('spawn-footprint', {
+        path, radius: 0.085, tessellation: 6, sideOrientation: Mesh.DOUBLESIDE,
+        radiusFunction: same ? index => (Math.floor(index / 3) % 2 === shapes.indexOf(shape) ? 0.085 : 0) : undefined,
+      }, scene);
+      const material = new StandardMaterial('footprint', scene);
+      material.emissiveColor = Color3.FromHexString(shape.color);
+      material.disableLighting = true;
+      mesh.material = material;
+      mesh.isPickable = false;
+      meshes.push(mesh);
+    }
+    return () => meshes.forEach(mesh => mesh.dispose(false, true));
+  }, [scene, center, terrain, shapes]);
+}

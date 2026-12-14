@@ -2799,10 +2799,12 @@ test.describe('Sage preview UI', () => {
       return {
         outsideBlocked: element === outside || element.contains(outside),
         width: rect.width,
+        bottomGap: window.innerHeight - rect.bottom,
       }
     })
     expect(alertMetrics.width).toBeLessThanOrEqual(600)
     expect(alertMetrics.outsideBlocked).toBe(false)
+    expect(alertMetrics.bottomGap).toBeLessThan(80)
     await expect(alert).not.toBeVisible({ timeout: 5000 })
   })
 
@@ -4709,6 +4711,482 @@ test.describe('Sage preview UI', () => {
       await page.setViewportSize({ width, height })
       await expect.poll(visible, { message: `Focused name and feet at ${width} × ${height}` }).toBe(true)
     }
+    expect(errors).toEqual([])
+  })
+
+  async function openSceneTools(page: Page) {
+    const source = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === source.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { name: 'a_necro_acolyte', level: 16, aggroradius: 15, assistradius: 25 })
+    Object.assign(source, { x: -127, y: -837, z: -68, heading: 53 })
+    const errors = await openBefallen(page)
+    await page.evaluate(() => {
+      const camera = (window as any).gameController.CameraController.camera
+      camera.position.set(-841.6, -66, -97.2)
+      camera.rotation.set(0.024, 3.15, 0)
+    })
+    const target = async (button: 'left' | 'right' = 'right') => {
+      const point = await page.evaluate(async id => {
+        const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
+        await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+        const plane = actors.spawns[id].nameplateMesh
+        const rect = canvas.getBoundingClientRect()
+        const V = plane.position.constructor
+        const p = V.Project(V.Zero(), plane.computeWorldMatrix(true), scene.getTransformMatrix(),
+          scene.activeCamera.viewport.toGlobal(rect.width, rect.height))
+        return { x: rect.left + p.x, y: rect.top + p.y }
+      }, source.id)
+      await page.mouse.click(point.x, point.y, { button })
+    }
+    const action = (name: string) => page.getByRole('menuitem', { name: new RegExp('^' + name) }).click()
+    const btn = (name: string) => page.getByRole('button', { name, exact: true })
+    return { errors, source, npc, target, action, btn }
+  }
+
+  test('scene tools place independent and linked copies and restore a canceled move', async ({ page }) => {
+    const { errors, source, target, action, btn } = await openSceneTools(page)
+    const count = preview.state.spawns.length
+    const groups = preview.state.spawngroups.length
+    const original = { ...source }
+    const models = () => page.evaluate(() => Object.keys((window as any).gameController.SpawnController.spawns).length)
+    const before = await models()
+    await target()
+    await action('Move & turn')
+    await expect.poll(models).toBe(before + 1)
+    const position = () => page.evaluate(id => {
+      const actors = (window as any).gameController.SpawnController
+      actors.setSpawnLOD(200)
+      return {
+        position: actors.spawns[Number.MAX_SAFE_INTEGER]?.rootNode.position.asArray(),
+        body: actors.spawns[id].rootNode.isEnabled(),
+      }
+    }, source.id)
+    await expect.poll(position).toMatchObject({ body: false })
+    const start = await position()
+    await page.mouse.move(410, 570)
+    await page.mouse.down()
+    await page.mouse.move(810, 490, { steps: 8 })
+    await page.mouse.up()
+    await expect.poll(position).not.toEqual(start)
+    const moved = await position()
+    await page.keyboard.press('Control+z')
+    await expect.poll(position).toEqual(start)
+    await expect(btn('Undo change')).toBeDisabled()
+    await btn('Redo change').click()
+    await expect.poll(position).toEqual(moved)
+    await btn('Face me').click()
+    await btn('Cancel').click()
+    await expect.poll(models).toBe(before)
+    await expect.poll(position).toMatchObject({ body: true })
+    expect(source).toEqual(original)
+    for (const link of [false, true]) {
+      await target()
+      await action('Duplicate')
+      if (link) {
+        await page.getByRole('combobox', { name: 'Spawn group' }).click()
+        await page.getByRole('option', { name: /Share group/ }).click()
+        await expect(page.locator('.MuiMenu-root')).toHaveCount(0)
+      }
+      await expect(btn('Place')).toBeDisabled()
+      await page.mouse.click(link ? 635 : 815, 540)
+      await expect.poll(models).toBe(before + (link ? 2 : 1))
+      await page.getByRole('spinbutton', { name: 'Facing' }).fill('176')
+      await btn('Place').click()
+      await expect(btn('Close spawn editor')).toBeVisible()
+      await btn('Close spawn editor').click()
+      expect(preview.state.spawns).toHaveLength(count + (link ? 2 : 1))
+      expect(preview.state.spawngroups).toHaveLength(groups + 1)
+      const copy = preview.state.spawns.at(-1)
+      expect(copy.heading).toBe(176)
+      expect(copy.pathgrid).toBe(0)
+      expect(copy.spawngroup_id === source.spawngroup_id).toBe(link)
+      expect(copy.x).not.toBe(source.x)
+      expect(source).toEqual(original)
+    }
+    await expect(btn('Play')).toHaveCount(1)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools target in Play Mode and prefill drafts from a terrain click', async ({ page }) => {
+    const { errors, source, target, btn, action } = await openSceneTools(page)
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const state = () => page.evaluate(() => {
+      const { CameraController: camera, SpawnController: actors } = (window as any).gameController
+      return { paused: camera.play?.paused, ring: actors.targetRing?.metadata.spawnId ?? null }
+    })
+    await target('left')
+    await expect.poll(state).toEqual({ paused: false, ring: source.id })
+    await btn('Clear target').click()
+    await page.keyboard.press('F8')
+    await expect.poll(state).toEqual({ paused: false, ring: source.id })
+    const ring = () => page.evaluate(() => (window as any).gameController.SpawnController.targetRing?.isEnabled())
+    await target()
+    await action('Move & turn')
+    await expect.poll(ring).toBe(false)
+    await btn('Cancel').click()
+    await expect.poll(ring).toBe(true)
+    await target()
+    await expect.poll(state).toEqual({ paused: true, ring: source.id })
+    await action('Edit NPC')
+    await expect(page.getByRole('dialog', { name: /NPC #/ })).toBeVisible()
+    await btn('Cancel').click()
+    await expect.poll(state).toEqual({ paused: false, ring: source.id })
+    await page.mouse.click(835, 520, { button: 'right' })
+    await action('Ground item')
+    const panel = page.getByRole('complementary', { name: 'Ground Items' })
+    await expect(panel.getByRole('button', { name: 'Move Item' })).toBeVisible()
+    await expect(btn('Play')).toHaveCount(0)
+    await btn('Close Ground Items').click()
+    await btn('Discard').click()
+    await expect.poll(state).toEqual({ paused: false, ring: source.id })
+    await page.keyboard.press('Escape')
+    await expect(btn('Play')).toHaveCount(1)
+    expect((await state()).ring).toBeNull()
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools restore a model preview, save appearance and draw ranges and roam boxes', async ({ page }) => {
+    const { source, npc, target, btn, action, errors } = await openSceneTools(page)
+    const number = (name: string) => page.getByRole('spinbutton', { name, exact: true })
+    const camera = () => page.evaluate(() => {
+      const controller = (window as any).gameController.CameraController
+      return [...controller.camera.position.asArray(), ...controller.camera.rotation.asArray()]
+    })
+    const visual = () => page.evaluate(id => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      return {
+        active: actors.spawns[id].rootNode.isEnabled(),
+        face: actors.spawns[id].spawnEntry.face ?? 0,
+        draft: actors.spawns[Number.MAX_SAFE_INTEGER]?.spawnEntry.face ?? null,
+        paths: scene.meshes.filter((m: any) => m.name === 'spawn-footprint').length,
+      }
+    }, source.id)
+    const initial = await camera()
+    const face = npc.face || 0
+    await target()
+    await action('Appearance')
+    await btn('Next Face').click()
+    await expect.poll(visual).toMatchObject({ active: false, draft: face + 1 })
+    await btn('Undo change').click()
+    await expect.poll(visual).toMatchObject({ active: true, draft: null })
+    await page.keyboard.press('Control+Shift+z')
+    await expect.poll(visual).toMatchObject({ active: false, draft: face + 1 })
+    await btn('Show original').click()
+    await expect.poll(visual).toMatchObject({ active: true, draft: null })
+    const viewport = page.viewportSize()!
+    await page.setViewportSize({ width: 390, height: 800 })
+    const appearance = page.getByRole('complementary', { name: 'Appearance' })
+    await expect.poll(() => appearance.evaluate(panel => {
+      const canvas = document.querySelector('#renderCanvas')!
+      return canvas.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top &&
+        panel.scrollWidth === panel.clientWidth && panel.scrollHeight === panel.clientHeight
+    })).toBe(true)
+    await page.setViewportSize(viewport)
+    await btn('Cancel').click()
+    await expect.poll(camera).toEqual(initial)
+    expect(npc.face || 0).toBe(face)
+    await target()
+    await action('Appearance')
+    await btn('Next Face').click()
+    await btn('Save').click()
+    await expect.poll(visual).toMatchObject({ active: true, face: face + 1, draft: null })
+    await expect.poll(camera).toEqual(initial)
+    await target()
+    await action('Aggro & assist')
+    await expect.poll(visual).toMatchObject({ paths: 2 })
+    await page.mouse.click(562, 497)
+    await expect(number('Aggro')).not.toHaveValue('15')
+    await number('Assist').fill('17')
+    await btn('Save').click()
+    await expect.poll(visual).toMatchObject({ paths: 0 })
+    expect(preview.state.npcTypes.find((n: any) => n.id === npc.id).assistradius).toBe(17)
+    await target()
+    await action('Spawn settings')
+    await action('Roam area')
+    await btn('Draw on ground').click()
+    await page.mouse.click(351, 488)
+    await expect(btn('Pick opposite corner')).toBeVisible()
+    await page.mouse.click(714, 587)
+    await expect.poll(visual).toMatchObject({ paths: 1 })
+    const minX = Number(await number('Min X').inputValue())
+    expect(minX).toBeLessThan(Number(await number('Max X').inputValue()))
+    await btn('Save').click()
+    await expect.poll(visual).toMatchObject({ paths: 0 })
+    expect(preview.state.spawngroups.find((g: any) => g.id === source.spawngroup_id).min_x).toBe(minX)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools walk a patrol in Play Mode and return to the unmodified spawn', async ({ page }) => {
+    const { source, target, action, btn, errors } = await openSceneTools(page)
+    const original = [source.x, source.y, source.z, source.heading]
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target()
+    await action('Patrol')
+    const panel = page.getByRole('complementary', { name: 'Patrol' })
+    if (source.pathgrid) {
+      await btn('Detach grid').click()
+      await page.getByRole('dialog').getByRole('button').last().click()
+    }
+    for (const [x, y] of [[350, 520], [750, 535]]) {
+      await btn('Place waypoint').click()
+      await expect(page.getByText('Pick a point on the ground')).toBeVisible()
+      await page.mouse.click(x, y)
+      await expect(btn('Place waypoint')).toBeEnabled()
+    }
+    await btn('Walk waypoints').click()
+    const state = () => page.evaluate(id => {
+      const { SpawnController: actors, CameraController: camera } = (window as any).gameController
+      const draft = actors.spawns[Number.MAX_SAFE_INTEGER]
+      return { paused: camera.play?.paused, body: actors.spawns[id].rootNode.isEnabled(),
+        draft: draft?.rootNode.position.asArray() ?? null, markers: actors.dynamicPlanes.length }
+    }, source.id)
+    await expect.poll(state).toMatchObject({ paused: true, body: false, markers: 2 })
+    await expect.poll(() => page.evaluate(() => {
+      const actor = (window as any).gameController.SpawnController.spawns[Number.MAX_SAFE_INTEGER]
+      const feet = actor.rootNode.metadata.spawnGroundY
+      return actor.rootNode.position.y - feet > 1 &&
+        actor.animationGroups.some((g: any) => g.isPlaying && actor.getAnimationBaseName(g) === 'l01')
+    })).toBe(true)
+    await btn('Pause route').click()
+    const start = (await state()).draft
+    await page.getByRole('slider', { name: 'Route position' }).press('End')
+    await expect.poll(async () => (await state()).draft).not.toEqual(start)
+    await btn('Restart route').click()
+    await btn('Back').click()
+    await expect(panel).toBeVisible()
+    await btn('Close').click()
+    await expect.poll(state).toEqual({ paused: false, body: true, draft: null, markers: 0 })
+    const row = preview.state.spawns.find((s: any) => s.id === source.id)
+    expect([row.x, row.y, row.z, row.heading]).toEqual(original)
+    expect(row.pathgrid).toBeGreaterThan(0)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools keep loot private, handle concurrent edits and manage merchant stock', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const owner = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    const other = preview.state.npcTypes.find((n: any) => n.id !== owner.id)
+    Object.assign(owner, { loottable_id: 11, class: 41 })
+    other.loottable_id = 11
+    const original = preview.state.inventories['loot:11'] = {
+      revision: 'initial', links: [{ lootdrop_id: 9, probability: 50, multiplier: 1 }],
+      drops: [{ id: 9, name: 'Gems' }], stock: [],
+      loot: [{ item_id: 8001, lootdrop_id: 9, chance: 25, item_charges: 1, equip_item: 0, multiplier: 1 }],
+    }
+    const { btn, target, action, errors } = await openSceneTools(page)
+    const number = (name: string) => page.getByRole('spinbutton', { name, exact: true })
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target()
+    await action('Loot')
+    const ruby = page.getByRole('button', { name: /Preview Ruby/ })
+    await ruby.click()
+    await expect(btn('This NPC')).toHaveAttribute('aria-pressed', 'true')
+    await number('Chance (%)').fill('16.25')
+    original.revision = 'outside-change'
+    await btn('Save').click()
+    await expect(page.getByRole('alert')).toContainText('Record changed')
+    await btn('Reload').click()
+    await ruby.click()
+    await number('Chance (%)').fill('16.25')
+    await btn('Save').click()
+    await expect(ruby).toContainText('16.25%')
+    expect(owner.loottable_id).not.toBe(other.loottable_id)
+    expect(original.loot[0].chance).toBe(25)
+    await ruby.click()
+    const findItem = page.getByRole('combobox', { name: 'Find item by name or ID' })
+    const emerald = page.getByRole('button', { name: /Preview Emerald/ })
+    await btn('Replace item').click()
+    await findItem.fill('8002')
+    await page.getByRole('option', { name: /Preview Emerald/ }).click()
+    await btn('Undo replacement').click()
+    await expect(btn('Save')).toBeDisabled()
+    await btn('Replace item').click()
+    await findItem.fill('8002')
+    await page.getByRole('option', { name: /Preview Emerald/ }).click()
+    await btn('Replace').click()
+    await expect(emerald).toContainText('16.25%')
+    expect(original.loot[0].item_id).toBe(8001)
+    await emerald.click()
+    await btn('Remove item').click()
+    await btn('Cancel').click()
+    await btn('Remove item').click()
+    await btn('Remove').click()
+    await expect(btn('Add first drop')).toBeVisible()
+    await page.getByRole('complementary', { name: 'Loot' }).getByRole('button', { name: 'Close' }).click()
+    await target()
+    await action('Merchant stock')
+    await btn('Add item').click()
+    await page.getByRole('combobox', { name: 'Find item by name or ID' }).fill('8002')
+    await page.getByRole('option', { name: /Preview Emerald/ }).click()
+    await number('Min level').fill('15')
+    await btn('Add').click()
+    await page.getByRole('button', { name: /Preview Emerald/ }).click()
+    await expect(number('Min level')).toHaveValue('15')
+    await number('Stock chance (%)').fill('110')
+    await expect(btn('Save')).toBeDisabled()
+    await number('Stock chance (%)').fill('75')
+    await btn('Save').click()
+    await emerald.click()
+    await btn('Replace item').click()
+    await findItem.fill('8001')
+    await page.getByRole('option', { name: /Preview Ruby/ }).click()
+    await btn('Replace').click()
+    await expect(ruby).toContainText('Slot 1')
+    await page.getByRole('complementary', { name: 'Merchant stock' }).getByRole('button', { name: 'Close' }).click()
+    expect(preview.state.inventories['merchant:' + owner.merchant_id].stock).toMatchObject([
+      { item: 8001, slot: 1, level_required: 15, probability: 75 },
+    ])
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.CameraController.play.paused)).toBe(false)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools find placed content, frame remote targets and create from the Play toolbar', async ({ page }) => {
+    const { source, btn, action, errors } = await openSceneTools(page)
+    const zone = preview.state.zoneData.find((z: any) => z.short_name === 'befallen')
+    preview.state.groundSpawns.push({
+      id: 6701, zoneid: zone.zoneidnumber, item: 8002, name: 'IT64_ACTORDEF', version: -1,
+      min_x: -126, max_x: -126, min_y: -840, max_y: -840, max_z: -70, max_allowed: 1,
+      respawn_timer: 100, heading: 0, min_expansion: -1, max_expansion: -1, fix_z: 0,
+    })
+    const panel = page.getByRole('complementary', { name: 'Find in zone' })
+    const find = panel.getByRole('searchbox')
+    await btn('Find in zone').click()
+    await find.fill('emerald')
+    const pin = page.locator('.scene-pins button:visible')
+    await expect(pin).toHaveCount(1)
+    await pin.click()
+    const drawer = page.getByRole('complementary', { name: 'Ground Items' })
+    await expect(drawer.getByRole('combobox', { name: /Ground Items/ })).toHaveValue(/6701/)
+    await btn('Close Ground Items').click()
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const state = () => page.evaluate(() => {
+      const c = (window as any).gameController.CameraController
+      return { facing: c.camera.rotation.y, feet: c.play?.player.feet.asArray(), paused: c.play?.paused }
+    })
+    const initial = await state()
+    await page.keyboard.press('Control+k')
+    await find.fill('acolyte')
+    await btn('Focus a necro acolyte').first().click()
+    expect((await state()).paused).toBe(true)
+    await panel.getByRole('button', { name: /^a necro acolyte/ }).first().click()
+    await expect(page.getByRole('menuitem', { name: 'Appearance' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect.poll(state).toEqual(initial)
+    await expect(page.getByRole('group', { name: 'Target', exact: true })).toContainText('a necro acolyte')
+    await page.keyboard.press('Control+d')
+    await expect(page.getByRole('complementary', { name: 'Duplicate spawn' })).toBeVisible()
+    await btn('Cancel').click()
+    await btn('Place content').click()
+    await action('Door')
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.ZoneController.pickingRaycast)).toBe(true)
+    await page.mouse.click(735, 585)
+    await expect(btn('Add door here')).toBeVisible()
+    const doorCount = preview.state.doors.length
+    const ghost = () => page.evaluate(() => {
+      const mesh = (window as any).gameController.currentScene.getMeshByName('door-preview')
+      return mesh && { rotation: mesh.rotation.y, pickable: mesh.isPickable, solid: mesh.checkCollisions }
+    })
+    await page.getByRole('combobox', { name: 'Select Door' }).fill('door1')
+    await page.getByRole('option', { name: /\bdoor1$/i }).first().click()
+    await expect.poll(ghost).toMatchObject({ pickable: false, solid: false })
+    const initialDoor = await ghost()
+    const heading = page.getByRole('spinbutton', { name: 'Heading', exact: true })
+    await heading.fill('48')
+    await heading.press('Enter')
+    await expect.poll(ghost).not.toEqual(initialDoor)
+    expect(preview.state.doors).toHaveLength(doorCount)
+    await btn('Add door here').click()
+    await expect.poll(() => preview.state.doors.length).toBe(doorCount + 1)
+    const door = preview.state.doors.at(-1)
+    expect(door.heading).toBe(48)
+    await expect.poll(ghost).toBeNull()
+    await btn('Close Doors').click()
+    await expect.poll(state).toEqual(initial)
+    await expect.poll(() => page.evaluate(id => {
+      const { CameraController, ZoneController } = (window as any).gameController
+      const mesh = ZoneController.doorNode.getChildren().find((m: any) => m.dataReference?.id === id)
+      return CameraController.play.player.world.doors.leaves.has(mesh)
+    }, door.id)).toBe(true)
+    expect(preview.state.spawns.find((s: any) => s.id === source.id).heading).toBe(53)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools search by displayed name and repeat placement with independent groups in Play Mode', async ({ page }) => {
+    const { errors, npc, btn, action } = await openSceneTools(page)
+    const before = preview.state.spawns.length
+    const groups = preview.state.spawngroups.length
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await page.mouse.click(815, 540, { button: 'right' })
+    await action('Place NPC')
+    const search = page.getByRole('combobox', { name: 'NPC name or ID' })
+    await search.fill('a necro acolyte')
+    await page.getByRole('option', { name: new RegExp('a necro acolyte.*#' + npc.id) }).click()
+    await expect(search).toHaveValue('a necro acolyte #' + npc.id)
+    await page.getByRole('checkbox', { name: 'Repeat' }).check()
+    await btn('Place').click()
+    await expect.poll(() => preview.state.spawns.length).toBe(before + 1)
+    await expect(page.locator('.sage-tool .MuiLinearProgress-root')).toHaveCount(0)
+    await expect(btn('Place')).toBeDisabled()
+    await page.mouse.click(385, 540)
+    await btn('Face me').click()
+    await btn('Place').click()
+    await expect.poll(() => preview.state.spawns.length).toBe(before + 2)
+    await btn('Cancel').click()
+    const copies = preview.state.spawns.slice(before)
+    expect(copies[0].spawngroup_id).not.toBe(copies[1].spawngroup_id)
+    expect(preview.state.spawngroups).toHaveLength(groups + 2)
+    for (const copy of copies) {
+      const entries = preview.state.spawnentries.filter((e: any) => e.spawngroup_id === copy.spawngroup_id)
+      expect(entries).toMatchObject([{ npc_id: npc.id, chance: 100 }])
+    }
+    await expect.poll(() => page.evaluate(() => {
+      const { CameraController: camera, SpawnController: actors } = (window as any).gameController
+      return { paused: camera.play.paused, preview: !!actors.spawns[Number.MAX_SAFE_INTEGER] }
+    })).toEqual({ paused: false, preview: false })
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools name a new NPC from a template and repeat only its placement', async ({ page }) => {
+    const { errors, npc, btn, action } = await openSceneTools(page)
+    const count = preview.state.npcTypes.length
+    const before = preview.state.spawns.length
+    const source = { ...npc }
+    await page.mouse.click(815, 540, { button: 'right' })
+    await action('Place NPC')
+    await btn('New from template').click()
+    await page.getByRole('combobox', { name: 'NPC template' }).fill(String(npc.id))
+    await page.getByRole('option', { name: new RegExp('#' + npc.id) }).click()
+    const name = page.getByRole('textbox', { name: 'New NPC name' })
+    await name.fill('    ')
+    await expect(btn('Create & place')).toBeDisabled()
+    await name.fill('Temple   Warden')
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).gameController.SpawnController.spawns[Number.MAX_SAFE_INTEGER]?.nameplateMesh?.metadata.textLines[0]
+    )).toBe('Temple Warden')
+    expect(preview.state.npcTypes).toHaveLength(count)
+    await page.getByRole('checkbox', { name: 'Repeat' }).check()
+    await btn('Create & place').click()
+    await expect(btn('Existing NPC')).toHaveAttribute('aria-pressed', 'true')
+    const created = preview.state.npcTypes[count]
+    expect(created).toMatchObject({ name: 'Temple_Warden', level: npc.level, race: npc.race })
+    expect(created.id).not.toBe(npc.id)
+    await expect(page.getByRole('combobox', { name: 'NPC name or ID' })).toHaveValue('Temple Warden #' + created.id)
+    await page.mouse.click(385, 540)
+    await btn('Place').click()
+    await expect.poll(() => preview.state.spawns.length).toBe(before + 2)
+    await btn('Cancel').click()
+    for (const row of preview.state.spawns.slice(before)) {
+      expect(preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)?.npc_id).toBe(created.id)
+    }
+    expect(preview.state.npcTypes).toHaveLength(count + 1)
+    expect(preview.state.npcTypes.find((n: any) => n.id === npc.id)).toEqual(source)
     expect(errors).toEqual([])
   })
 

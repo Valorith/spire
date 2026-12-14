@@ -3,8 +3,10 @@ package controllers
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
@@ -14,17 +16,35 @@ import (
 
 func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 	var in struct {
-		Name  string        `json:"name"`
-		NPCID int           `json:"npc_id"`
-		Spawn models.Spawn2 `json:"spawn"`
+		Name         string        `json:"name"`
+		NPCID        int           `json:"npc_id"`
+		Spawn        models.Spawn2 `json:"spawn"`
+		NPCName      string        `json:"npc_name"`
+		TemplateName string        `json:"template_name"`
 	}
 	if c.Bind(&in) != nil || strings.TrimSpace(in.Name) == "" || len(in.Name) > 64 || in.NPCID <= 0 ||
 		in.Spawn.ID != 0 || in.Spawn.Pathgrid != 0 || in.Spawn.Zone.String == "" {
 		return zoneEdit{}, errors.New("Invalid spawn")
 	}
+	template := c.Param("resource") == "spawn_template"
+	writes := []string{"spawngroup", "spawn_2", "spawnentry"}
+	reads := []string{"zone"}
+	description := fmt.Sprintf("Created spawn for NPC %d in %s, group %s", in.NPCID, in.Spawn.Zone.String, in.Name)
+	if template {
+		if in.TemplateName == "" || strings.IndexFunc(in.NPCName, unicode.IsControl) >= 0 {
+			return zoneEdit{}, errors.New("Invalid NPC template or name")
+		}
+		in.NPCName = strings.Join(strings.Fields(in.NPCName), "_")
+		if len(in.NPCName) > 64 || strings.Trim(in.NPCName, "_#0123456789") == "" {
+			return zoneEdit{}, errors.New("Invalid NPC name")
+		}
+		writes = append(writes, "npc_type")
+		description = fmt.Sprintf("Created NPC %s from template %d in %s, group %s", in.NPCName, in.NPCID, in.Spawn.Zone.String, in.Name)
+	} else {
+		reads = append(reads, "npc_type")
+	}
 	return zoneEdit{
-		resources: []string{"spawngroup", "spawn_2", "spawnentry"}, readOnly: []string{"zone", "npc_type"},
-		description: fmt.Sprintf("Created spawn for NPC %d in %s, group %s", in.NPCID, in.Spawn.Zone.String, in.Name),
+		resources: writes, readOnly: reads, description: description,
 		apply: func(tx *gorm.DB) (any, error) {
 			// A shared spawn (-1) needs any version. Otherwise protect the
 			// selected version against a rename or delete until commit.
@@ -39,6 +59,16 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 			if err := requireNPC(tx, in.NPCID); err != nil {
 				return nil, err
 			}
+			npcID := in.NPCID
+			var npc *models.NpcType
+			if template {
+				var err error
+				npc, err = createNPCFromTemplate(tx, in.NPCID, in.TemplateName, in.NPCName)
+				if err != nil {
+					return nil, err
+				}
+				npcID = npc.ID
+			}
 			group := models.Spawngroup{Name: in.Name}
 			if err := tx.Omit(clause.Associations).Create(&group).Error; err != nil {
 				return nil, err
@@ -49,13 +79,152 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 			if err := tx.Omit(clause.Associations).Create(&spawn).Error; err != nil {
 				return nil, err
 			}
-			entry := models.Spawnentry{SpawngroupID: group.ID, NpcID: in.NPCID, Chance: 100, ConditionValueFilter: 1, MinExpansion: -1, MaxExpansion: -1}
+			entry := models.Spawnentry{SpawngroupID: group.ID, NpcID: npcID, Chance: 100, ConditionValueFilter: 1, MinExpansion: -1, MaxExpansion: -1}
 			if err := tx.Omit(clause.Associations).Create(&entry).Error; err != nil {
 				return nil, err
+			}
+			if template {
+				entry.NpcType = npc
+				spawn.Spawnentries = []models.Spawnentry{entry}
 			}
 			return spawn, nil
 		},
 	}, nil
+}
+
+// Copy the locked row, including server-specific fields. The database assigns
+// the ID. Loot and merchant lists stay linked until edited for this NPC.
+func createNPCFromTemplate(tx *gorm.DB, id int, expected, name string) (*models.NpcType, error) {
+	columns, err := copyableColumns(tx, []string{"npc_types"})
+	if err != nil {
+		return nil, err
+	}
+	targets, values := []string{"name"}, []string{"?"}
+	for _, field := range columns["npc_types"] {
+		switch strings.ToLower(field) {
+		case "name":
+			continue
+		case "id":
+			return nil, operationalEditorConflict("NPC IDs must support automatic allocation.")
+		}
+		quoted := copyIdentifier(field)
+		targets, values = append(targets, quoted), append(values, quoted)
+	}
+	stmt := "INSERT INTO npc_types (" + strings.Join(targets, ",") + ") SELECT " +
+		strings.Join(values, ",") + " FROM npc_types WHERE id = ? AND BINARY name = ?"
+	insert := tx.Exec(stmt, name, id, expected)
+	if insert.Error != nil {
+		return nil, insert.Error
+	}
+	if insert.RowsAffected != 1 {
+		return nil, operationalEditorConflict("NPC template changed. Select it again.")
+	}
+	var created models.NpcType
+	if err := tx.Where("id = LAST_INSERT_ID()").Take(&created).Error; err != nil {
+		return nil, err
+	}
+	if created.ID <= 0 || created.ID == id || created.Name != name {
+		return nil, operationalEditorConflict("Could not confirm the new NPC.")
+	}
+	return &created, nil
+}
+
+// Copy an existing point, never a caller-supplied list of group settings.
+// Keep instance-specific filters and timers but leave assigned patrols behind.
+func parseSpawnCopy(c echo.Context) (zoneEdit, error) {
+	var in struct {
+		Source   models.Spawn2 `json:"source"`
+		Position *struct {
+			X, Y, Z, Heading *float32
+		} `json:"position"`
+		Version int16  `json:"version"`
+		Mode    string `json:"mode"`
+		Name    string `json:"name"`
+	}
+	if c.Bind(&in) != nil || in.Source.ID <= 0 || in.Source.SpawngroupID <= 0 || in.Source.Zone.String == "" ||
+		(in.Source.Version != -1 && in.Version != in.Source.Version) || in.Position == nil ||
+		in.Position.X == nil || in.Position.Y == nil || in.Position.Z == nil || in.Position.Heading == nil ||
+		*in.Position.Heading < 0 || *in.Position.Heading > 512 ||
+		(in.Mode != "link" && in.Mode != "copy") || (in.Mode == "copy" && (strings.TrimSpace(in.Name) == "" || len(in.Name) > 64)) {
+		return zoneEdit{}, errors.New("Invalid spawn copy")
+	}
+	expected, err := entryMap(in.Source.SpawngroupID, in.Source.Spawnentries)
+	if err != nil || len(expected) == 0 {
+		return zoneEdit{}, errors.New("Missing or invalid source entries")
+	}
+	in.Source.Spawngroup, in.Source.Spawnentries = nil, nil
+	edit := zoneEdit{resources: []string{"spawn_2"}, readOnly: []string{"zone", "npc_type"},
+		description: fmt.Sprintf("Duplicated spawn %d in %s (%s group)", in.Source.ID, in.Source.Zone.String, in.Mode)}
+	if in.Mode == "link" {
+		edit.readOnly = append(edit.readOnly, "spawngroup", "spawnentry")
+	} else {
+		edit.resources = append(edit.resources, "spawngroup", "spawnentry")
+	}
+	edit.apply = func(tx *gorm.DB) (any, error) {
+		var zoneID int
+		if err := tx.Raw("SELECT id FROM zone WHERE short_name=? AND version=? LIMIT 1 LOCK IN SHARE MODE",
+			in.Source.Zone.String, in.Version).Scan(&zoneID).Error; err != nil {
+			return nil, err
+		}
+		if zoneID == 0 {
+			return nil, operationalEditorConflict("Zone no longer exists")
+		}
+		ids := make([]int, 0, len(expected))
+		for id := range expected {
+			ids = append(ids, id)
+		}
+		sort.Ints(ids)
+		for _, id := range ids {
+			if err := requireNPC(tx, id); err != nil {
+				return nil, err
+			}
+		}
+		var source models.Spawn2
+		if err := tx.Clauses(lockRow).Take(&source, in.Source.ID).Error; err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(source, in.Source) {
+			return nil, operationalEditorConflict("Source spawn changed. Reload the zone.")
+		}
+		var group models.Spawngroup
+		if err := tx.Clauses(lockRow).Take(&group, source.SpawngroupID).Error; err != nil {
+			return nil, err
+		}
+		var entries []models.Spawnentry
+		if err := tx.Clauses(lockRow).Where("spawngroupID=?", group.ID).Order("npcID").Find(&entries).Error; err != nil {
+			return nil, err
+		}
+		actual, err := entryMap(group.ID, entries)
+		if err != nil || !reflect.DeepEqual(actual, expected) {
+			return nil, operationalEditorConflict("Source group changed. Reload the zone.")
+		}
+		p := in.Position
+		if in.Mode == "copy" {
+			group.ID, group.Name = 0, in.Name
+			if group.MaxX > group.MinX && group.MaxY > group.MinY {
+				dx, dy := *p.X-source.X, *p.Y-source.Y
+				group.MinX, group.MaxX = group.MinX+dx, group.MaxX+dx
+				group.MinY, group.MaxY = group.MinY+dy, group.MaxY+dy
+			}
+			if err := tx.Omit(clause.Associations).Create(&group).Error; err != nil {
+				return nil, err
+			}
+			for i := range entries {
+				entries[i].SpawngroupID = group.ID
+			}
+			if err := tx.Omit(clause.Associations).Create(&entries).Error; err != nil {
+				return nil, err
+			}
+		}
+		source.ID, source.SpawngroupID, source.Version, source.Pathgrid = 0, group.ID, in.Version, 0
+		source.X, source.Y, source.Z, source.Heading = *p.X, *p.Y, *p.Z, *p.Heading
+		if err := tx.Omit(clause.Associations).Create(&source).Error; err != nil {
+			return nil, err
+		}
+		source.Spawngroup, source.Spawnentries = &group, entries
+		return source, nil
+	}
+	return edit, nil
 }
 
 func requireNPC(tx *gorm.DB, id int) error {

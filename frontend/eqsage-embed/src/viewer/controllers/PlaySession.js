@@ -9,6 +9,38 @@ import { showGroupIcons } from '../helpers/spawnNameplate';
 export class PlaySession {
   distance = 0;
   avatar = null;
+  pauses = new Set();
+
+  get paused() {
+    return this.pauses.size > 0;
+  }
+
+  pause() {
+    const token = Symbol();
+    if (!this.paused) this.editView = this.controller.captureReloadView();
+    this.pauses.add(token);
+    this.controller.releaseInput();
+    return () => {
+      if (!this.pauses.delete(token) || this.paused || this.controller.play !== this) return;
+      // Editors may frame a remote door, item or NPC. Resume from the
+      // player's original viewpoint and preserve the free camera history.
+      this.controller.clearSelectionView();
+      this.controller.restoreReloadView(this.editView);
+      this.editView = null;
+    };
+  }
+
+  editDoors() {
+    // An open leaf is temporarily rotated away from its stored heading.
+    // Edit from the authored pose, then rebuild after additions, reloads,
+    // moves or deletes so the player collides with the new geometry.
+    this.player.world.doors.reset();
+    return () => {
+      if (this.controller.play !== this || !this.controller.ZoneController.zoneLoaded) return;
+      this.player.world = new PlayWorld(this.controller.ZoneController);
+      this.player.world.prepare(this.player.feet);
+    };
+  }
 
   static start(controller, safe, onExit, drop = null, preview = null) {
     const zone = controller.ZoneController;
@@ -142,6 +174,7 @@ export class PlaySession {
     const { controller, saved } = this;
     if (controller.play !== this) return;
     controller.play = null;
+    controller.SpawnController.clearSpawnSelection();
     showGroupIcons(controller.currentScene, true);
     this.player.world.doors.reset();
     this.setUnderwater(false);

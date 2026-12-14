@@ -149,7 +149,8 @@ class CameraController extends GameControllerChild {
     // a model must never undo a manual turn or move.
     if (!selection || !this.camera?.position.equalsWithEpsilon(position) ||
         !this.camera.rotation.equalsWithEpsilon(rotation) || selection.subject?.isDisposed() || selection.label?.isDisposed() ||
-        (selection.panelWidth && !this.canvas?.classList.contains('spire-zone-panel-open'))) {
+        (selection.panelWidth && !this.canvas?.classList.contains('spire-zone-panel-open') &&
+          !this.canvas?.classList.contains('sage-appearance'))) {
       this.clearSelectionView();
       return;
     }
@@ -582,22 +583,12 @@ class CameraController extends GameControllerChild {
       button: event.button, pointerId: event.pointerId,
       startX: event.clientX, startY: event.clientY, moved: false,
     };
-    if (this.play && event.button === 0) {
-      drag.onClick = () => this.play?.useDoor(event);
-    }
-    if (event.button === 2 && this.ZoneController?.doorNode) {
+    if (event.button === 2 || (this.play && event.button === 0)) {
       // Pointer lock freezes client coordinates. Pick at the press position
       // only after release confirms this wasn't a camera turn.
       drag.onClick = () => {
-        const zone = this.ZoneController;
-        if (!zone.doorNode || zone.pickingRaycast || document.querySelector('[role="dialog"]')) return;
-        const rect = canvas.getBoundingClientRect();
-        const surfaces = new Set(zone.getSurfaceMeshes());
-        const hit = this.currentScene.pick(drag.startX - rect.left, drag.startY - rect.top,
-          mesh => surfaces.has(mesh), false, this.camera);
-        if (hit?.pickedMesh?.parent === zone.doorNode) {
-          canvas.dispatchEvent(new CustomEvent('sage-door-key', { detail: hit.pickedMesh.dataReference.id }));
-        }
+        if (this.ZoneController?.pickingRaycast || document.querySelector('[role="dialog"], [role="menu"]')) return;
+        canvas.dispatchEvent(new CustomEvent('sage-scene-click', { detail: event }));
       };
     }
     event.preventDefault();
@@ -892,6 +883,7 @@ class CameraController extends GameControllerChild {
     }
     event.preventDefault();
     if (this.play) {
+      if (this.play.paused) return;
       const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.canvas.clientHeight : 1;
       this.play.zoom(event.deltaY * units * 0.04);
       return;

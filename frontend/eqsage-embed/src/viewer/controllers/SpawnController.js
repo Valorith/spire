@@ -306,7 +306,7 @@ class SpawnController extends GameControllerChild {
     for (const spawn of Object.values(this.spawns)) {
       const plane = spawn.nameplateMesh;
       const root = spawn.rootNode;
-      if (!root || !plane || plane.isDisposed()) continue;
+      if (!root?.isEnabled() || !plane || plane.isDisposed()) continue;
       const { baseY, planeHeight } = plane.metadata;
       plane.metadata.stackOffset = 0;
       plane.metadata.stack = null;
@@ -655,14 +655,14 @@ class SpawnController extends GameControllerChild {
         const p = root.position;
         const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
         const label = spawn.nameplateMesh;
-        if (label) sizeWorldNameplate(label, view, focal, width, height, labels);
-        spawn.setBodyCulled(spawn !== selected && spawn.animationBoundsSafety?.pass === true &&
+        if (label) sizeWorldNameplate(label, view, focal, width, labels);
+        spawn.setBodyCulled(spawn !== selected && !spawn.isDraft && spawn.animationBoundsSafety?.pass === true &&
           (!camera.isInFrustum(spawn) ||
             (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
       }
-      separateNameplates(labels, view[5]);
-    }
-    this.spaceNameplateStacks();
+      this.spaceNameplateStacks();
+      separateNameplates(labels, view, focal, width, height);
+    } else this.spaceNameplateStacks();
     if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
         performance.now() - this.lastDistanceCheck > 150) {
       this.setSpawnLOD(distance);
@@ -2413,7 +2413,7 @@ class SpawnController extends GameControllerChild {
     return candidates[0] ?? (window.__spireSagePreview ? null : 'hum');
   }
 
-  async updateSpawn(spawn, npcId = null) {
+  async updateSpawn(spawn, npcId = null, options = {}) {
     const firstSpawn = npcId === null ? spawnPreviewEntry(spawn.spawnentries)?.npc_type
       : spawn.spawnentries?.find((entry) => entry?.npc_id === npcId)?.npc_type;
     if (npcId !== null && !firstSpawn) {
@@ -2445,7 +2445,7 @@ class SpawnController extends GameControllerChild {
         throw new Error('NPC model unavailable');
       }
       const entry = { ...firstSpawn, ...spawn, npcTypeId: firstSpawn.id, __spireSpawnId: id };
-      const loaded = await this.addSpawn(realModel, [entry], token, current);
+      const loaded = await this.addSpawn(realModel, [entry], token, current, options);
       if (current() && !loaded) {
         throw new Error('Could not display NPC');
       }
@@ -3553,8 +3553,9 @@ class SpawnController extends GameControllerChild {
       if (!root || root.isDisposed()) {
         continue;
       }
-      const visible = value >= 50000 || spawn.spawnEntry.id === this.selectedSpawnId ||
-        Vector3.DistanceSquared(camera.position, root.position) <= value * value;
+      const visible = !spawn.showingDraft && (spawn.isDraft || value >= 50000 ||
+        spawn.spawnEntry.id === this.selectedSpawnId ||
+        Vector3.DistanceSquared(camera.position, root.position) <= value * value);
       if (root.isEnabled(false) !== visible) {
         root.setEnabled(visible);
       }
@@ -3608,7 +3609,10 @@ class SpawnController extends GameControllerChild {
         // returning to the original row must restore its terrain snap too.
         metadata.groundOffsetY = 0;
         metadata.preserveRequestedGroundY = !restored;
-        spawn.normalizeToSpawnGround?.(infSpawn.z, { snapToZone: restored });
+        spawn.normalizeToSpawnGround?.(infSpawn.z, {
+          snapToZone: restored,
+          clearance: metadata.groundClearanceY ?? 0,
+        });
         this.layoutSpawnNameplates();
       }
       if (this.selectedSpawnId === infSpawn.id) {

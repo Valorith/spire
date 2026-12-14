@@ -160,8 +160,57 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
   return ok({ grid, point: added, points: [...points, added], revision: advancePath(state, zoneid, gridid) });
 }
 
+function inventory(state, method, kind, id, body) {
+  const owner = state.npcTypes.find(row => row.id === (id ?? body.npc_id));
+  if (!owner) return conflict();
+  const loot = kind === 'loot';
+  const field = loot ? 'loottable_id' : 'merchant_id';
+  const listId = owner[field] || 0;
+  const users = listId ? state.npcTypes.filter(row => row[field] === listId).length : 0;
+  const key = kind + ':' + (listId || 'new-' + owner.id);
+  const lists = state.inventories;
+  const data = lists[key] ??= { revision: randomUUID(), loot: [], stock: [], drops: [], links: [] };
+  if (method === 'GET') return ok({ ...data, npc_id: id, list_id: listId, users,
+    items: Object.fromEntries(state.items.map(item => [item.id, item])) });
+  if (method !== 'POST' || body.revision !== data.revision) return conflict();
+  const item = body.item_id;
+  const replacement = body.action === 'replace' ? body.replacement_id : item;
+  if (['add', 'replace'].includes(body.action) && !state.items.some(row => row.id === replacement)) return conflict();
+  let drop = body.drop_id;
+  const next = structuredClone(data);
+  const adding = body.action === 'add';
+  if (loot && adding && !drop) {
+    drop = 1 + Math.max(0, ...next.drops.map(row => row.id));
+    next.drops.push({ id: drop, name: owner.name });
+    next.links.push({ lootdrop_id: drop, probability: 100, multiplier: 1 });
+  }
+  const rows = loot ? next.loot : next.stock;
+  const index = rows.findIndex(row => loot ? row.lootdrop_id === drop && row.item_id === item :
+    row.item === item && (adding || row.slot === body.slot));
+  if (adding !== (index < 0)) return conflict();
+  if (body.action === 'replace' && rows.some(row => loot
+    ? row.lootdrop_id === drop && row.item_id === replacement : row.item === replacement)) return conflict();
+  if (body.action === 'remove') rows.splice(index, 1);
+  else {
+    const fields = loot ? { item_id: replacement, lootdrop_id: drop, chance: body.chance, item_charges: body.charges,
+      equip_item: Number(body.equip), multiplier: body.multiplier } : {
+      item: replacement, slot: adding ? 1 + Math.max(0, ...rows.map(row => row.slot)) : body.slot, probability: body.probability,
+      level_required: body.level, alt_currency_cost: body.alt_cost, faction_required: body.faction,
+    };
+    if (adding) rows.push(fields);
+    else Object.assign(rows[index], fields);
+  }
+  if (!listId || (users > 1 && body.scope === 'npc')) {
+    owner[field] = 1 + Math.max(0, ...state.npcTypes.map(row => row[field] || 0));
+  }
+  next.revision = randomUUID();
+  lists[kind + ':' + owner[field]] = next;
+  return ok({ list_id: owner[field], drop_id: drop });
+}
+
 function editPreview(state, method, resource, id, body, allocation = state) {
   if (!body || typeof body !== 'object') return invalid();
+  if (resource === 'loot' || resource === 'merchant') return inventory(state, method, resource, id, body);
   if (method === 'GET' && resource === 'grid_entry') {
     const { zoneid } = body;
     if (!(id > 0) || !Number.isSafeInteger(zoneid) || zoneid <= 0) return invalid();
@@ -177,6 +226,29 @@ function editPreview(state, method, resource, id, body, allocation = state) {
   }
   if (method !== 'POST' || id != null) return invalid();
   if (resource === 'spawnentry') return editEntries(state, body);
+  if (resource === 'spawn_copy') {
+    const { source, mode, name, position, version } = body;
+    const row = state.spawns.find(s => s.id === source?.id);
+    const group = state.spawngroups.find(g => g.id === row?.spawngroup_id);
+    if (!row || !group || !same(row, source, ['zone', 'version', 'spawngroup_id', 'x', 'y', 'z', 'heading']) ||
+        (version !== row.version && row.version !== -1)) return conflict();
+    const entries = state.spawnentries.filter(entry => entry.spawngroup_id === group.id);
+    if (!entries.length || entries.length !== source.spawnentries?.length || entries.some(entry =>
+      !source.spawnentries.some(expected => same(entry, expected, Object.keys(expected))))) return conflict();
+    let next = group;
+    if (mode === 'copy') {
+      next = { ...group, id: state.nextSpawngroupId++, name };
+      if (next.max_x > next.min_x && next.max_y > next.min_y) {
+        for (const key of ['min_x', 'max_x']) next[key] += position.x - row.x;
+        for (const key of ['min_y', 'max_y']) next[key] += position.y - row.y;
+      }
+      state.spawngroups.push(next);
+      state.spawnentries.push(...entries.map(entry => ({ ...entry, spawngroup_id: next.id })));
+    } else if (mode !== 'link') return invalid();
+    const created = { ...row, ...position, version, id: state.nextSpawnId++, spawngroup_id: next.id, pathgrid: 0 };
+    state.spawns.push(created);
+    return ok({ ...created, spawngroup: next, spawnentries: state.spawnentries.filter(s => s.spawngroup_id === next.id) });
+  }
   if (resource === 'grid_entry') return editPath(state, body, allocation);
   if (resource === 'zone_point') {
     if (!body.zone || !body.target_zone_id || body.id) return invalid();
@@ -187,24 +259,38 @@ function editPreview(state, method, resource, id, body, allocation = state) {
     state.zonePoints.push(row);
     return ok(row);
   }
-  if (resource === 'spawn_2') {
-    const { name, npc_id, spawn } = body;
+  if (resource === 'spawn_2' || resource === 'spawn_template') {
+    const { name, spawn } = body;
+    let { npc_id } = body;
     if (!name || !spawn?.zone || spawn.id || spawn.pathgrid) return invalid();
     if (!state.zoneData.some((row) => row.short_name === spawn.zone &&
         (spawn.version === -1 || (row.version ?? 0) === (spawn.version ?? 0)))) {
       return conflict('Zone no longer exists. Reload the zone.');
     }
-    if (!state.npcTypes.some((row) => row.id === npc_id) || state.spawngroups.some((row) => row.name === name)) {
+    const source = state.npcTypes.find(row => row.id === npc_id);
+    if (!source || state.spawngroups.some((row) => row.name === name)) {
       return conflict();
+    }
+    let npc;
+    if (resource === 'spawn_template') {
+      if (typeof body.npc_name !== 'string' || /\p{Cc}/u.test(body.npc_name)) return invalid();
+      const npcName = body.npc_name.trim().replace(/\s+/g, '_');
+      if (!/[^_#0-9]/.test(npcName) || Buffer.byteLength(npcName) > 64) return invalid();
+      if (source.name !== body.template_name) return conflict('NPC template changed. Select it again.');
+      npc_id = state.npcTypes.reduce((id, row) => Math.max(id, row.id), 0) + 1;
+      npc = { ...source, id: npc_id, name: npcName };
+      state.npcTypes.push(npc);
     }
     const spawngroup_id = state.nextSpawngroupId++;
     const created = { ...spawn, spawngroup_id, id: state.nextSpawnId++, pathgrid: 0 };
     state.spawngroups.push({ id: spawngroup_id, name });
     state.spawns.push(created);
-    state.spawnentries.push({
+    const entry = {
       spawngroup_id, npc_id, chance: 100, condition_value_filter: 1, min_time: 0, max_time: 0,
       min_expansion: -1, max_expansion: -1, content_flags: null, content_flags_disabled: null,
-    });
+    };
+    state.spawnentries.push(entry);
+    if (npc) return ok({ ...created, spawnentries: [{ ...entry, npc_type: npc }] });
     return ok(created);
   }
   return invalid();

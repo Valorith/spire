@@ -1,86 +1,20 @@
 import BABYLON from '@bjs';
 
+import { FONT_SIZE, HEIGHT, PLANE_HEIGHT, LABEL_DISTANCE } from './spawnNameplateLayout';
+export { focusNameplate, nameplateZoom, sizeWorldNameplate, separateNameplates, zoomNameplate } from './spawnNameplateLayout';
+
 const { Color3, DynamicTexture, Mesh, MeshBuilder, StandardMaterial } = BABYLON;
-const FONT_SIZE = 44;
 const FONT = `bold ${FONT_SIZE}px "Arial", sans-serif`;
 const PADDING = 26;
-const HEIGHT = 64;
-const PLANE_HEIGHT = 0.46;
-const LABEL_DISTANCE = 160;
-
-// Keep the bottom of the billboard anchored above the idle animation.
-// Use CSS pixels so small races, distant NPCs and high-DPI displays get
-// the same readable lettering, without changing actor transforms.
-export const nameplateZoom = (plane, unitsPerPixel, availableWidth, pixels = 19) => {
-  if (!plane || !unitsPerPixel) return 1;
-  const units = unitsPerPixel / (Math.abs(plane.parent.scaling.y) || 1);
-  const readable = pixels * units / (PLANE_HEIGHT * FONT_SIZE / HEIGHT);
-  const fits = availableWidth * 0.9 * units / plane.metadata.textWidth;
-  return Math.min(readable, fits);
-};
-
-export function sizeWorldNameplate(plane, view, focal, width, height, labels) {
-  const root = plane.parent;
-  const { x, z } = root.position;
-  const scale = Math.abs(root.scaling.y) || 1;
-  const y = root.position.y + plane.metadata.baseY * scale;
-  const depth = view[2] * x + view[6] * y + view[10] * z + view[14];
-  if (depth <= 0 || depth > LABEL_DISTANCE + 10 || !focal || !root.isEnabled()) return;
-  const pixels = focal / depth;
-  if (!plane.renderingGroupId) {
-    const zoom = nameplateZoom(plane, 1 / pixels, width, Math.max(15, 19 - depth / 35));
-    zoomNameplate(plane, zoom);
-  }
-  // Work in CSS pixels relative to the center of the canvas. Keep the
-  // existing day/night stacks together at their shared world location.
-  const left = (view[0] * x + view[4] * y + view[8] * z + view[12]) * pixels;
-  const top = (view[1] * x + view[5] * y + view[9] * z + view[13]) * pixels;
-  const half = plane.metadata.textWidth * scale * plane.scaling.y * pixels / 2;
-  if (Math.abs(left) > width / 2 + half || Math.abs(top) > height / 2 + 32) return;
-  labels.push({ plane, depth, left, top, half, units: pixels * scale });
-}
-
-export function separateNameplates(labels, vertical) {
-  if (vertical < 0.45) return;
-  labels.sort((a, b) => b.plane.renderingGroupId - a.plane.renderingGroupId || a.depth - b.depth);
-  for (const [index, item] of labels.entries()) {
-    if (item.plane.renderingGroupId || item.plane.metadata.stack) continue;
-    // Let the nearer name keep its place. Limit the shift so the name
-    // stays visually connected to its actor, even in a crowd.
-    for (let row = 0; row < 2; row++) {
-      const overlap = labels.some((other, j) => j < index &&
-        Math.abs(other.left - item.left) < other.half + item.half + 8 &&
-        Math.abs(other.top - item.top) < 21);
-      if (!overlap) break;
-      item.top += 24;
-      item.plane.position.y += 24 / (vertical * item.units);
-    }
-  }
-}
-
-export const zoomNameplate = (plane, zoom = 1) => {
-  if (!plane || plane.isDisposed()) return;
-  const { baseY, stackOffset = 0 } = plane.metadata;
-  plane.scaling.setAll(zoom);
-  plane.position.y = baseY + stackOffset + PLANE_HEIGHT * (zoom - 1) / 2;
-};
-
-// A ship's framing distance can exceed the regular label cutoff. A spawn
-// beneath an arch can also have the label itself inside the terrain.
-export const focusNameplate = (plane, zoom) => {
-  if (!plane || plane.isDisposed()) return;
-  const focused = zoom !== undefined;
-  if (focused && !plane.renderingGroupId) plane.removeLODLevel(null);
-  if (!focused && plane.renderingGroupId) plane.addLODLevel(LABEL_DISTANCE, null);
-  plane.renderingGroupId = focused ? 1 : 0;
-  zoomNameplate(plane, zoom);
-};
 
 // Many spawn points use the same NPC. Share the artwork
 // within a scene, but keep the transform and picking metadata per spawn.
 const scenes = new WeakMap();
+const hiddenIcons = new WeakSet();
 
 export function showGroupIcons(scene, visible) {
+  if (visible) hiddenIcons.delete(scene);
+  else hiddenIcons.add(scene);
   for (const label of scenes.get(scene)?.labels.values() ?? []) label.icon?.(visible);
 }
 
@@ -125,7 +59,7 @@ const drawLabel = (scene, measure, line, group) => {
     }
     texture.update();
   } : null;
-  if (icon) icon(true);
+  if (icon) icon(!hiddenIcons.has(scene));
   else texture.update();
 
   const material = new StandardMaterial('nameplate', scene);
