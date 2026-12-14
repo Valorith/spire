@@ -234,7 +234,9 @@ export const SpireOverlay = ({ inZone }) => {
     <PanelBoundary key={Object.keys(dialogState).filter((key) => dialogState[key]).join(',')}
       onClose={closeDialogs}
       onReload={async () => {
-        if (await leaveEditor()) window.location.reload();
+        if (await leaveEditor()) {
+          window.location.reload();
+        }
       }}>
       <Suspense fallback={null}>
         {!session && <OverlayDialogs />}

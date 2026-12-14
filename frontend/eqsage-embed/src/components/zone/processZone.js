@@ -609,7 +609,9 @@ export async function prepareDoorModels(zone, models, root, isCancelled) {
     try {
       await decoder.exportRequestedActors(file, isCancelled);
     } catch (error) {
-      if (isCancelled() || error?.name === 'AbortError') return;
+      if (isCancelled() || error?.name === 'AbortError') {
+        return;
+      }
       // A damaged archive must not take the other doors out of the scene.
       console.warn(`Could not restore doors from ${file.name}`, error);
     }

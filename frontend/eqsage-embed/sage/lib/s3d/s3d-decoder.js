@@ -1400,9 +1400,13 @@ export class S3DDecoder {
             continue;
           }
         } catch (error) {
-          if (isCancelled()) return exported;
+          if (isCancelled()) {
+            return exported;
+          }
           this.assetWriter.assertCurrent();
-          if (error?.name === 'AbortError') throw error;
+          if (error?.name === 'AbortError') {
+            throw error;
+          }
           console.warn(`Could not export ${actor.name} from ${file.name}`, error);
           continue;
         }
