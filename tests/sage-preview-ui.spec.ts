@@ -4711,6 +4711,131 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('turns past the viewport edge, releases mouse look and pans without turning', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const camera = () => page.evaluate(() => {
+      const { CameraController: c, canvas } = (window as any).gameController
+      return {
+        yaw: c.camera.rotation.y, pitch: c.camera.rotation.x, position: c.camera.position.asArray(),
+        looking: c.mouseLookActive, locked: document.pointerLockElement === canvas,
+      }
+    })
+    const { mouse, keyboard } = page
+    const x = page.viewportSize()!.width - 20
+    const before = await camera()
+    await mouse.move(x, 360)
+    await mouse.down({ button: 'right' })
+    await expect.poll(camera).toMatchObject({ looking: true, locked: true })
+    await mouse.move(x + 2800, 360, { steps: 8 })
+    expect((await camera()).yaw - before.yaw).toBeCloseTo(7, 3)
+    await mouse.up({ button: 'right' })
+    await expect.poll(camera).toMatchObject({ looking: false, locked: false })
+
+    await mouse.move(500, 360)
+    await mouse.down({ button: 'right' })
+    await expect.poll(camera).toMatchObject({ locked: true })
+    await keyboard.press('Escape')
+    await expect.poll(camera).toMatchObject({ looking: false, locked: false })
+    await mouse.up({ button: 'right' })
+    // A new press can arrive before the previous lock has been released.
+    for (let i = 0; i < 6; i++) await mouse.click(500, 360, { button: 'right' })
+    await expect.poll(camera).toMatchObject({ looking: false, locked: false })
+    const turned = await camera()
+    await mouse.down({ button: 'middle' })
+    await mouse.move(580, 400, { steps: 4 })
+    await mouse.up({ button: 'middle' })
+    const panned = await camera()
+    expect(panned.position).not.toEqual(turned.position)
+    expect(panned).toMatchObject({ yaw: turned.yaw, pitch: turned.pitch, locked: false })
+    await keyboard.press('e')
+    const raised = await camera()
+    expect(raised.position[1]).toBeGreaterThan(panned.position[1])
+    await keyboard.press('q')
+    expect((await camera()).position[1]).toBeLessThan(raised.position[1])
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('slider', { name: 'Mouse Sensitivity' }).press('Home')
+    await page.getByRole('button', { name: 'Done', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await page.evaluate(() => {
+      const canvas = (window as any).gameController.canvas
+      canvas.requestPointerLock = () => Promise.reject(new DOMException('Denied', 'NotAllowedError'))
+    })
+    await mouse.move(500, 360)
+    await mouse.down({ button: 'right' })
+    await mouse.move(580, 360, { steps: 4 })
+    expect((await camera()).yaw - turned.yaw).toBeCloseTo(80 * 0.0025 * 0.25, 3)
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    await mouse.move(620, 360)
+    expect((await camera()).yaw - turned.yaw).toBeCloseTo(0.05, 3)
+    await mouse.up({ button: 'right' })
+    expect(errors).toEqual([])
+  })
+
+  test('selects visible actors by silhouette or nameplate, ignoring camera drags and walls', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const ring = () => page.evaluate(() =>
+      (window as any).gameController.SpawnController.targetRing?.metadata.spawnId ?? null)
+    const frame = () => page.evaluate(async () => {
+      const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
+      const actor: any = Object.values(actors.spawns)[0]
+      const id = actor.spawnEntry.id
+      actors.focusSpawn(actor.spawnEntry, false)
+      const draw = () => new Promise<void>(resolve => scene.onAfterRenderObservable.addOnce(() => resolve()))
+      await draw()
+      await draw()
+      const label = actor.nameplateMesh.getAbsolutePosition()
+      const rect = canvas.getBoundingClientRect()
+      const matrix = scene.getTransformMatrix()
+      const projected = label.constructor.Project(label, matrix.constructor.Identity(), matrix,
+        { x: 0, y: 0, width: rect.width, height: rect.height })
+      const x = Math.round(projected.x)
+      const pick = (y: number) => scene.pick(x, y)?.pickedMesh?.metadata?.spawn?.id === id
+      // Use the real silhouette. The row immediately above the head misses
+      // Babylon's exact triangle pick and should still select this actor.
+      for (let y = Math.ceil(projected.y); y < rect.height; y++) {
+        if (pick(y) && !pick(y - 2)) {
+          return { id, x: x + rect.left, head: y + rect.top, label: projected.y + rect.top }
+        }
+      }
+      throw new Error('No visible actor beneath the label')
+    })
+    const { mouse } = page
+    const first = await frame()
+    await mouse.move(first.x, first.head + 4)
+    await mouse.down()
+    await mouse.move(first.x + 80, first.head + 4, { steps: 4 })
+    await mouse.up()
+    expect(await ring()).toBeNull()
+    const target = await frame()
+    await mouse.click(target.x, target.head - 2)
+    await expect.poll(ring).toBe(target.id)
+    await page.keyboard.press('Escape')
+    await expect.poll(ring).toBeNull()
+    const name = await frame()
+    await mouse.click(name.x, name.label)
+    await expect.poll(ring).toBe(name.id)
+    await page.keyboard.press('Escape')
+    await expect.poll(ring).toBeNull()
+    const blocked = await frame()
+    await page.evaluate(async () => {
+      const { SpawnController: actors, ZoneController: zone } = (window as any).gameController
+      const actor: any = Object.values(actors.spawns)[0]
+      const camera = zone.scene.activeCamera
+      const wall = actor.nameplateMesh.clone('test-occluder')
+      wall.parent = null
+      wall.metadata = null
+      wall.position.copyFrom(camera.getForwardRay(2).direction.scale(2).add(camera.position))
+      wall.scaling.setAll(20)
+      wall.isPickable = false
+      zone.terrainMeshes.add(wall)
+      await new Promise<void>(resolve => zone.scene.onAfterRenderObservable.addOnce(() => resolve()))
+    })
+    await mouse.click(blocked.x, blocked.head + 4)
+    expect(await ring()).toBeNull()
+    expect(errors).toEqual([])
+  })
+
   test('places a spawn on rendered terrain by mouse, cancels a second move and releases camera input', async ({ page }) => {
     const errors = await openBefallen(page)
     const [spawn] = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()
@@ -5927,7 +6052,36 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
-  test('loads static objects on demand and includes only the requested scene geometry in exports', async ({ page }) => {
+  test('restores Butcherblock dock buildings for profiles with the old scenery default', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['butcher.s3d', 'butcher_obj.s3d', 'butcher_2_obj.s3d'], async root => {
+      await page.addInitScript(() => localStorage.setItem('eqsage-embed-options', JSON.stringify({
+        __spireZoneEditorSettingsVersion: 3, loadStaticObjects: false, flySpeed: 3.5, spawnLOD: 750,
+      })))
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('butcher')
+      await page.getByRole('option', { name: 'Butcherblock Mountains - butcher', exact: true }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await page.waitForFunction(() => (window as any).gameController?.ZoneController?.zoneLoaded,
+        null, { timeout: 90000 })
+      const docks = await page.evaluate(async () => {
+        const { ZoneController: zone, CameraController: { camera }, settings } = (window as any).gameController
+        camera.position.set(1304.6, 28, 2861.9)
+        camera.rotation.set(0.199, 2.21, 0)
+        await new Promise<void>(resolve => zone.scene.onAfterRenderObservable.addOnce(() => resolve()))
+        return {
+          buildings: zone.objectContainer.getChildMeshes(true)
+            .filter((m: any) => m.isEnabled() && m.isVisible && m.visibility && camera.isInFrustum(m))
+            .map((m: any) => m.name),
+          flySpeed: settings.flySpeed, spawnLOD: settings.spawnLOD, exportObjects: settings.exportObjects,
+        }
+      })
+      expect(docks.buildings).toEqual(expect.arrayContaining(['fayinn_0', 'fayhouse_0']))
+      expect(docks).toMatchObject({ flySpeed: 3.5, spawnLOD: 750, exportObjects: false })
+    })
+  })
+
+  test('shows scenery by default and includes only the requested scene geometry in exports', async ({ page }) => {
     const errors = await openBefallen(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
     const toggle = (name: string) => settings.getByRole('checkbox', { name, exact: true }).click()
@@ -5942,7 +6096,12 @@ test.describe('Sage preview UI', () => {
         objectTriangles: objects.reduce((n: number, mesh: any) => n + mesh.getTotalIndices() / 3, 0),
       }
     })
-    expect((await state()).objects).toBe(0)
+    expect((await state()).objects).toBeGreaterThan(0)
+    await open()
+    await expect(settings.getByRole('checkbox', { name: 'Export Objects' })).not.toBeChecked()
+    await toggle('Static Objects')
+    await settings.getByRole('button', { name: 'Apply and Reload' }).click()
+    await expect.poll(state, { timeout: 30000 }).toMatchObject({ ready: true, objects: 0 })
     const pose = () => page.evaluate(() => {
       const { camera } = (window as any).gameController.CameraController
       return [...camera.position.asArray(), ...camera.rotation.asArray()]
@@ -5997,6 +6156,8 @@ test.describe('Sage preview UI', () => {
     await toggle('Static Objects')
     await settings.getByRole('button', { name: 'Apply and Reload' }).click()
     await expect.poll(state, { timeout: 30000 }).toEqual({ ...loaded, objects: 0, objectTriangles: 0 })
+    await openBefallen(page)
+    expect(await state()).toMatchObject({ ready: true, objects: 0 })
     expect(errors).toEqual([])
   })
 
@@ -7114,12 +7275,23 @@ test.describe('Sage preview UI', () => {
     await viewAction('Pick terrain')
     await page.mouse.click(point.clientX, point.clientY)
     await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
-    expect(await distance()).toBeCloseTo(12, 1)
+    // The camera normally stops 12 units out. With scenery enabled a wall
+    // or prop can limit that approach. Verify the actual clearance as well.
+    const range = await distance()
+    const clearance = await page.evaluate(({ x, y, z }) => {
+      const { CameraController: { camera }, ZoneController: zone } = (window as any).gameController
+      const ray = camera.getForwardRay(12)
+      ray.direction.scaleInPlace(-1)
+      ray.origin.set(y, z, x).addInPlace(ray.direction.scale(0.05))
+      const [hit] = zone.surfaceIntersections(ray)
+      return hit ? hit.distance - 0.4 : 12
+    }, point)
+    expect(range).toBeCloseTo(clearance, 1)
     const viewport = page.viewportSize()!
     await page.mouse.move(viewport.width / 2, viewport.height / 2)
     await page.mouse.wheel(0, -100)
-    await expect.poll(distance).toBeLessThan(12)
-    expect(await distance()).toBeGreaterThan(6)
+    await expect.poll(distance).toBeLessThan(range)
+    expect(await distance()).toBeGreaterThan(range / 2)
     await viewAction('Previous view')
     expect(await position()).toEqual(start)
     expect(errors).toEqual([])
@@ -7952,13 +8124,13 @@ test.describe('Sage preview UI', () => {
       await x.fill(String(spawn.x + 50))
       await incoming
       await page.getByRole('button', { name: 'Settings', exact: true }).click()
-      await objects.check()
+      await objects.uncheck()
       await apply.click()
       await expect(apply).toBeDisabled()
       // The parent can trigger a dialog switch independently of the modal's controls.
       await view!.evaluate(button => (button as HTMLElement).click())
       await expect(settings).toBeVisible()
-      await expect(objects).toBeChecked()
+      await expect(objects).not.toBeChecked()
     } finally {
       release()
       await view?.dispose()
@@ -7966,11 +8138,11 @@ test.describe('Sage preview UI', () => {
     expect((await (await readBack).json()).x).toBe(spawn.x)
     expect(attempts).toBe(1)
     await expect(apply).toBeEnabled()
-    await expect(objects).toBeChecked()
+    await expect(objects).not.toBeChecked()
     await settings.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(settings).toHaveCount(0)
     await expect(x).toHaveValue(String(spawn.x))
-    expect(await page.evaluate(() => (window as any).gameController.settings.loadStaticObjects)).toBeFalsy()
+    expect(await page.evaluate(() => (window as any).gameController.settings.loadStaticObjects)).toBeTruthy()
     expect(errors).toEqual([])
   })
 

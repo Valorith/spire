@@ -74,6 +74,7 @@ export function SettingsDialog({ onClose }) {
       doneText={reload ? 'Apply and Reload' : 'Done'} cancelButton={reload}>
       <Stack sx={{ width: 'min(440px, 72vw)', pt: 1 }}>
         {slider('flySpeed', 'Camera Fly Speed', CAMERA_FLY_SPEED_MIN, CAMERA_FLY_SPEED_MAX, CAMERA_FLY_SPEED_STEP)}
+        {slider('mouseSensitivity', 'Mouse Sensitivity', 0.25, 3, 0.05)}
         {slider('clipPlane', 'Clip Plane', 5, 30000, 1)}
         {slider('spawnLOD', 'Spawn Distance', 0, 50000, 1)}
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))' }}>
