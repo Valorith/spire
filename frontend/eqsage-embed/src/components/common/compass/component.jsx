@@ -42,9 +42,10 @@ export const Compass = ({ forceOpen = false }) => {
 
       window.deg = camDegrees;
       setDegrees(camDegrees);
-      const x = cam.position.x.toFixed(1);
-      const y = cam.position.z.toFixed(1);
-      const z = cam.position.y.toFixed(1);
+      const point = gameController.CameraController.play?.player.feet ?? cam.position;
+      const x = point.x.toFixed(1);
+      const y = point.z.toFixed(1);
+      const z = point.y.toFixed(1);
 
       setPosition((p) => {
         if (p.x === x && p.y === y && p.z === z) {

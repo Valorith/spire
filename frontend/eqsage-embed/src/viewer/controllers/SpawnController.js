@@ -839,7 +839,7 @@ class SpawnController extends GameControllerChild {
 
   sceneMouseDown({ event, pickInfo, type }) {
     const zone = this.ZoneController;
-    if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast ||
+    if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast || this.CameraController.play ||
         event?.button > 0 || document.querySelector('[role="dialog"]')) return;
 
     const mesh = pickInfo?.pickedMesh;

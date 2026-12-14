@@ -1,0 +1,130 @@
+import React, { useEffect, useRef, useState } from 'react';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
+import Replay from '@mui/icons-material/Replay';
+import Stop from '@mui/icons-material/Stop';
+import SwitchCamera from '@mui/icons-material/SwitchCamera';
+import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
+import { PlaySession } from '../../viewer/controllers/PlaySession';
+import { eqtoBabylonVector } from '../../viewer/util/vector';
+
+export function PlayLauncher({ onChange }) {
+  const [armed, setArmed] = useState(false);
+  const cancel = useRef(null);
+  const marker = useRef(null);
+  useEffect(() => () => cancel.current?.(), []);
+
+  const start = (drop, preview) => {
+    const controller = window.gameController.CameraController;
+    const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
+    const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
+    const session = PlaySession.start(controller, safe, () => onChange(null), drop, preview);
+    if (session) onChange(session);
+    return session;
+  };
+
+  // A tap arms the next canvas click. A drag places on release. Own the
+  // gesture before Babylon sees it so dropping never also selects an actor.
+  const arm = (event) => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    event.preventDefault();
+    if (cancel.current) return cancel.current();
+    const button = event.currentTarget;
+    const { canvas, ZoneController: zone, CameraController: camera } = window.gameController;
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    const ghost = makePlayAvatar(zone.scene);
+    ghost.root.setEnabled(false);
+    const icon = marker.current;
+    let frame, pointer = event.pointerId;
+    let dragged = false, lastPoint = null, transferred = false;
+    if (pointer != null) button.setPointerCapture(pointer);
+    setArmed(true);
+    const stop = cancel.current = () => {
+      listeners.abort();
+      cancelAnimationFrame(frame);
+      if (pointer != null && button.hasPointerCapture(pointer)) button.releasePointerCapture(pointer);
+      if (!transferred) ghost.dispose();
+      icon.hidden = true;
+      cancel.current = null;
+      setArmed(false);
+    };
+    const pick = (e) => {
+      if (document.elementFromPoint(e.clientX, e.clientY) !== canvas) return null;
+      const hit = zone.pickZoneSurface(e, { objects: true });
+      return hit?.getNormal(true, false)?.y >= 0.65 ? hit.pickedPoint : null;
+    };
+    const preview = (feet) => {
+      const distance = feet?.subtract(camera.camera.position).length();
+      const showBody = ghost.ready && distance >= 16 && distance < 180;
+      ghost.root.setEnabled(showBody);
+      if (showBody) ghost.update({ feet, grounded: true }, camera.camera.rotation.y);
+      icon.classList.toggle('with-body', showBody);
+    };
+    ghost.loaded.then(() => {
+      if (!listeners.signal.aborted && lastPoint) preview(lastPoint);
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (pointer != null && e.pointerId !== pointer) return;
+      if (!dragged && pointer != null && Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 5) return;
+      dragged = true;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        lastPoint = pick(e);
+        preview(lastPoint);
+        icon.hidden = false;
+        icon.style.left = e.clientX + 'px';
+        icon.style.top = e.clientY + 'px';
+        icon.classList.toggle('invalid', !lastPoint);
+      });
+    }, options);
+    window.addEventListener('pointerdown', (e) => {
+      if (button.contains(e.target)) return;
+      if (e.target !== canvas || e.button !== 0) return stop();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      pointer = e.pointerId;
+      dragged = true;
+    }, options);
+    window.addEventListener('pointerup', (e) => {
+      if (pointer !== e.pointerId) return;
+      pointer = null;
+      if (!dragged) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const feet = pick(e);
+      if (feet) transferred = !!start(feet, ghost);
+      stop();
+    }, options);
+    window.addEventListener('blur', stop, options);
+    window.addEventListener('pointercancel', stop, options);
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stop();
+    }, options);
+  };
+
+  return <>
+    <div className="sage-play-controls">
+      <button type="button" onClick={() => start()}><PlayArrow />Play</button>
+      <button type="button" aria-label="Drop player" title="Drop player" aria-pressed={armed}
+        onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
+        <AccessibilityNew />
+      </button>
+    </div>
+    <div hidden ref={marker} className="sage-drop-marker"><AccessibilityNew /></div>
+  </>;
+}
+
+export function PlayToolbar({ session }) {
+  return <div className="sage-play-controls playing">
+    <button type="button" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Exit Play</button>
+    <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
+    <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
+      session.zoom(session.distance >= 3 ? -session.distance : 14);
+      session.controller.canvas.focus({ preventScroll: true });
+    }}><SwitchCamera /></button>
+  </div>;
+}

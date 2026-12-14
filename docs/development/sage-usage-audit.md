@@ -294,6 +294,33 @@ the scene. The terrain spans 1,024 pixels in a 1,280-pixel window.
 | --- | --- |
 | ![The island occupies the top of the screen](images/sage/theater-before.jpg) | ![The island and its towers fill the space beside the tools](images/sage/theater-after.jpg) |
 
+## Play Mode
+
+Close any open editor panel. Select **Play** below the compass to start at
+the zone safe point from the overview, or on the floor below the camera
+after flying closer. To choose a spot, drag the gold figure onto the map.
+You can also click the figure and then click the floor. Escape cancels a
+drop. A red figure marks an invalid surface.
+
+| Control | Action |
+| --- | --- |
+| W A S D or arrow keys | Walk and strafe |
+| Hold Shift | Run |
+| Space | Jump from the ground |
+| Hold right mouse and move | Turn and look up or down |
+| Wheel or Switch camera | Zoom between first and third person |
+| R or Restart | Return to the starting spot |
+| Escape or Exit Play | Restore the editor camera |
+
+The compass reports the player's position at ground level. Third person
+uses the local client's human male model. You can move in first person
+while the model loads or if it is unavailable.
+
+This is a local walkthrough. It uses scene geometry for floors, stairs,
+walls, and headroom. Doors stay in place, water has no swimming physics,
+and NPCs do not interact with the player. Walking through a zone creates
+no spawn records and sends no movement to a game server.
+
 ## Scene layers
 
 | Reproduce | What went wrong | Expected result after the fix |
