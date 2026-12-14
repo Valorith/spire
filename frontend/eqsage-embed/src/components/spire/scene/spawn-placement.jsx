@@ -15,7 +15,7 @@ import { EntitySearch } from '../entity-search';
 import { editRejectionMessage } from '../record-edit';
 import { ScenePanel, ScenePanelFrame } from './scene-panel';
 import { sceneName, spawnName } from './scene-menu';
-import { atPoint, frameDraft, previewId, useDraftActor } from './draft-actor';
+import { atPoint, previewId, useDraftActor, useDraftFrame } from './draft-actor';
 import { useGroundMarker } from './ground-marker';
 import { groundFor } from './footprints';
 import { useDraftHistory } from './draft-history';
@@ -50,13 +50,15 @@ export function AssignNPC({ spawn, npc, onSelect, onClose, onSave, busy }) {
   const marker = useMemo(() => status === 'ready' ? groundFor({ ...spawn, id: previewId }) : null,
     [spawn, status]);
   useGroundMarker(marker, spawnYaw(spawn.heading));
+  const frame = useDraftFrame(spawn);
+  const hasNpc = !!npc;
   useEffect(() => {
     if (status === 'ready') {
-      frameDraft(spawn, true);
-    } else if (!npc) {
-      frameDraft(spawn);
+      frame(true);
+    } else if (!hasNpc) {
+      frame();
     }
-  }, [spawn, status, npc]);
+  }, [frame, status, hasNpc]);
   useEffect(() => {
     let live = true;
     const api = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());

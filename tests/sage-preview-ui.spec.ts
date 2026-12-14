@@ -5095,6 +5095,64 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene tools keep a panned close-up when a spawn save finishes', async ({ page }) => {
+    const { spawns, spawngroups } = preview.state
+    const base = spawns.find((s: any) => s.zone === 'befallen')
+    const source = { ...base, id: 94001, spawngroup_id: 93001, pathgrid: 0, x: -117, y: -840, z: -66 }
+    spawns.push(source)
+    spawngroups.push({ id: source.spawngroup_id, name: 'Empty' })
+    const { btn, action, errors } = await openSceneTools(page)
+    const endpoint = '**/api/v1/sage-edit/spawn_2/' + source.id
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route(endpoint, async route => {
+      const response = await route.fetch()
+      await held
+      await route.fulfill({ response })
+    }, { times: 1 })
+    const view = () => page.evaluate(() => {
+      const { camera } = (window as any).gameController.CameraController
+      return [camera.position.asArray(), camera.rotation.asArray()]
+    })
+    await btn('Spawns').click()
+    const list = page.getByRole('dialog')
+    await list.getByLabel('Spawn Filter', { exact: true }).fill(String(source.id))
+    await list.getByRole('button', { name: 'Edit', exact: true }).click()
+    const timer = page.getByLabel('Respawn (s)')
+    try {
+      const write = page.waitForRequest(endpoint)
+      await timer.fill(String(source.respawntime + 30))
+      await timer.blur()
+      await write
+      await btn('Spawn actions').click()
+      await action('Assign NPC')
+      await page.getByRole('complementary', { name: 'Assign NPC' }).waitFor()
+      const framed = await view()
+      await page.mouse.move(350, 390)
+      await page.mouse.down({ button: 'middle' })
+      await page.mouse.move(456, 362, { steps: 4 })
+      await page.mouse.up({ button: 'middle' })
+      const panned = await view()
+      expect(panned).not.toEqual(framed)
+      const finished = page.waitForResponse(endpoint)
+      release()
+      const saved = await finished
+      expect(saved.ok()).toBe(true)
+      await saved.finished()
+      await page.evaluate(async () => {
+        const scene = (window as any).gameController.currentScene
+        const frame = () => new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+        await frame()
+        await frame()
+      })
+      expect(await view()).toEqual(panned)
+      await btn('Cancel').click()
+      expect(errors).toEqual([])
+    } finally {
+      release()
+    }
+  })
+
   test('scene tools restore the overview, framed selections and Back after a compact close-up', async ({ page }) => {
     const { source, btn, action, errors } = await openSceneTools(page)
     const pose = () => page.evaluate(() => {

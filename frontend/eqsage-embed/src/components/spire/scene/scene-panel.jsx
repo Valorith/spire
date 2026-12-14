@@ -5,7 +5,7 @@ import Redo from '@mui/icons-material/Redo';
 import { isEditingText } from '../../../viewer/common/shortcuts';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { useDiscardGuard } from '../provider';
-import { frameDraft } from './draft-actor';
+import { useDraftFrame } from './draft-actor';
 
 // Keep the map visible and navigable behind a compact editor. Own left
 // clicks for its lifetime so placement can't also edit an underlying actor.
@@ -18,6 +18,7 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
   onClose, onSave, saveText = 'Save', closeText, onPoint, actions, history, draggable = false }) {
   const { canvas, ZoneController: zone } = gameController;
   const picking = !!onPoint;
+  const frame = useDraftFrame(closeUp);
   const pickState = useRef();
   pickState.current = { onPoint, busy, draggable };
   // Dock beside or below a compact viewport. Keep the preview and its
@@ -25,7 +26,7 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
   useLayoutEffect(() => {
     const controller = gameController.CameraController;
     const restore = controller.captureToolView();
-    const avatar = closeUp && controller.play?.avatar?.root;
+    const avatar = frame && controller.play?.avatar?.root;
     const visible = avatar?.isEnabled(false);
     const dock = open => {
       const { clientWidth, clientHeight } = canvas;
@@ -37,24 +38,24 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
     if (resized) {
       gameController.resize();
     }
-    if (closeUp) {
+    if (frame) {
       controller.restoreNearPlane();
       avatar?.setEnabled(false);
-      frameDraft(closeUp);
+      frame();
     }
     return () => {
       if (visible && !avatar.isDisposed()) {
         avatar.setEnabled(true);
       }
       const resize = dock(false);
-      if (closeUp || resized || resize) {
-        restore(!!closeUp);
+      if (frame || resized || resize) {
+        restore(!!frame);
       }
       if (resize) {
         gameController.resize();
       }
     };
-  }, [canvas, closeUp]);
+  }, [canvas, frame]);
   useLayoutEffect(() => {
     zone.pickingRaycast = true;
     canvas.classList.toggle('sage-pick-point', picking);

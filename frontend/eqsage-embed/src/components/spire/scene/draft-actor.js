@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 
@@ -15,6 +15,23 @@ export function frameDraft(spawn, preview = false) {
   }
   camera.clearSelectionView();
   camera.fitSelection(framing);
+}
+
+// A save replaces the spawn row even when only its timer changed. Keep
+// the current camera until the target changes, but use the latest position
+// when an asynchronously loaded preview actually needs framing.
+export function useDraftFrame(spawn) {
+  const id = spawn?.id;
+  const latest = useRef(spawn);
+  useLayoutEffect(() => {
+    latest.current = spawn;
+  }, [spawn]);
+  const frame = useCallback((preview = false) => {
+    if (latest.current && latest.current.id === id) {
+      frameDraft(latest.current, preview);
+    }
+  }, [id]);
+  return spawn ? frame : null;
 }
 
 export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
