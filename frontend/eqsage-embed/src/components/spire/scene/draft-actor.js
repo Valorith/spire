@@ -49,8 +49,7 @@ export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
     const source = actors.spawns[replaceId];
     const root = source?.rootNode;
     const visible = root?.isEnabled(false);
-    const ring = actors.targetRing?.metadata?.spawnId === replaceId ? actors.targetRing : null;
-    const ringVisible = ring?.isEnabled(false);
+    const sourceRing = () => actors.targetRing?.metadata?.spawnId === replaceId ? actors.targetRing : null;
     const row = {
       ...placement.current, id          : previewId,
       spawnentries: [{ ...makeSpawnEntry(0, model), npc_type: model }],
@@ -71,9 +70,7 @@ export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
         root.setEnabled(false);
         actors.layoutSpawnNameplates();
       }
-      if (ringVisible && !ring.isDisposed()) {
-        ring.setEnabled(false);
-      }
+      sourceRing()?.setEnabled(false);
       actors.moveSpawn({ id: previewId, ...placement.current });
       setStatus('ready');
     }).catch(() => {
@@ -89,9 +86,8 @@ export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
           root.setEnabled(true);
         }
       }
-      if (ringVisible && !ring.isDisposed()) {
-        ring.setEnabled(true);
-      }
+      // The original ring may have been replaced by a save or rollback.
+      sourceRing()?.setEnabled(true);
       actors.deleteSpawn({ id: previewId });
     };
   }, [actors, model, replaceId, patrol]);

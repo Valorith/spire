@@ -4844,7 +4844,8 @@ test.describe('Sage preview UI', () => {
       })
       expect(await view()).toEqual(before)
     }
-    // Sample the synchronous first frame, before the human model resolves.
+    // Once regions are ready, sample the first frame before the human model resolves.
+    await page.evaluate(() => (window as any).gameController.ZoneController.ensureRegions())
     const initial = await btn('Play').evaluate(el => {
       el.click()
       const { play, camera } = (window as any).gameController.CameraController
@@ -4855,9 +4856,17 @@ test.describe('Sage preview UI', () => {
     expect(initial.ready).toBe(false)
     expect(initial.distance).toBeGreaterThan(3)
     await expect(btn('Exit Play')).toBeVisible()
+    // The real human rig can still be converting on a cold client. Once
+    // loaded, hiding and restoring the avatar must happen with the panel.
+    await page.waitForFunction(() => (window as any).gameController.CameraController.play.avatar?.ready,
+      null, { timeout: 65000 })
+    const playerShown = () => page.evaluate(() =>
+      (window as any).gameController.CameraController.play.avatar.root.isEnabled())
+    expect(await playerShown()).toBe(true)
     const start = await view()
     await target()
     await action('Move & turn')
+    await expect.poll(playerShown).toBe(false)
     await page.mouse.click(365, 530)
     await expect(btn('Save')).toBeEnabled()
     await repeatHeldKeys()
@@ -4886,7 +4895,45 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.up('e')
     await page.keyboard.up('Shift')
     await expect.poll(view).toEqual(start)
+    await expect.poll(playerShown).toBe(true)
     expect(source).toEqual(before)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools allow Duplicate to retry if the source timer fails before the copy is sent', async ({ page }) => {
+    const { source, target, btn, action, errors } = await openSceneTools(page)
+    const spawnCount = preview.state.spawns.length
+    const editUrl = '**/api/v1/sage-edit/spawn_2/' + source.id
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route(editUrl, async route => {
+      await wait
+      await route.fulfill({ status: 422, json: { error: 'Rejected timer' } })
+    }, { times: 1 })
+    let copies = 0
+    page.on('request', req => { if (req.url().endsWith('/sage-edit/spawn_copy')) copies++ })
+    await target('left')
+    try {
+      const timer = page.getByLabel('Respawn (s)')
+      const pending = page.waitForRequest(editUrl)
+      await timer.fill(String(source.respawntime + 60))
+      await timer.blur()
+      await pending
+      await btn('Spawn actions').click()
+      await action('Duplicate')
+      await page.mouse.click(385, 540)
+      await btn('Place').click()
+      await expect(btn('Place')).toBeDisabled()
+    } finally {
+      release()
+    }
+    await expect(page.getByRole('complementary', { name: 'Duplicate spawn' })).toContainText('source spawn')
+    expect(copies).toBe(0)
+    await btn('Place').click()
+    await expect(btn('Close spawn editor')).toBeVisible()
+    expect(copies).toBe(1)
+    expect(preview.state.spawns).toHaveLength(spawnCount + 1)
+    expect(preview.state.spawns.at(-1).respawntime).toBe(source.respawntime)
     expect(errors).toEqual([])
   })
 
@@ -4907,14 +4954,21 @@ test.describe('Sage preview UI', () => {
     await expect(btn('Save')).toBeEnabled()
     const draft = await pose()
     expect(draft.position).not.toBeNull()
+    const visibleRing = () => page.evaluate(() => {
+      const { targetRing } = (window as any).gameController.SpawnController
+      return targetRing?.isEnabled() ? targetRing.metadata.spawnId : null
+    })
+    expect(await visibleRing()).toBeNull()
     await page.route('**/api/v1/sage-edit/spawn_2/' + source.id,
       route => route.fulfill({ status: 422, json: { error: 'Rejected move' } }), { times: 1 })
     await btn('Save').click()
     await expect(btn('Retry move')).toBeEnabled()
     expect(await pose()).toEqual(draft)
+    expect(await visibleRing()).toBeNull()
     expect(source).toEqual(before)
     await btn('Retry move').click()
     await expect.poll(pose).toEqual({ position: null, paused: false })
+    await expect.poll(visibleRing).toBe(source.id)
     const moved = preview.state.spawns.find((s: any) => s.id === source.id)
     expect(moved.heading).toBe(127)
     expect(moved.x).not.toBe(before.x)
@@ -4961,6 +5015,39 @@ test.describe('Sage preview UI', () => {
     await slow.release()
     await btn('Edit NPC').click()
     await expect(page.getByRole('dialog')).toContainText('NPC #' + other.id)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools keep stacked names selectable when a preview is canceled just after replacement', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const second = { ...row, id: 99506, x: -127, y: -837, z: -68, pathgrid: 0 }
+    preview.state.spawns.push(second)
+    const { errors, source, npc } = await openSceneTools(page)
+    const result = await page.evaluate(async ({ source, npc, neighbor }) => {
+      const actors = (window as any).gameController.SpawnController
+      const before = actors.spawns[source.id].nameplateMesh
+      const abort = new AbortController()
+      const add = actors.addSpawn
+      actors.addSpawn = async (...args: any[]) => {
+        const count = await add.apply(actors, args)
+        abort.abort()
+        return count
+      }
+      try {
+        await actors.updateSpawn({ ...source, spawnentries: [{ npc_id: npc.id, npc_type: npc }] },
+          npc.id, { signal: abort.signal })
+      } finally {
+        actors.addSpawn = add
+      }
+      const a = actors.spawns[source.id].nameplateMesh
+      const b = actors.spawns[neighbor].nameplateMesh
+      return {
+        replaced: before.isDisposed() && before !== a,
+        stacked: !!a.metadata.stack && a.metadata.stack === b.metadata.stack,
+        selectable: a.isPickable && b.isPickable,
+      }
+    }, { source, npc, neighbor: second.id })
+    expect(result).toEqual({ replaced: true, stacked: true, selectable: true })
     expect(errors).toEqual([])
   })
 
@@ -5026,6 +5113,29 @@ test.describe('Sage preview UI', () => {
     await action('Aggro & assist')
     await expect(page.locator('.scene-map circle title')).toContainText(['Temple Warden'])
     await btn('Cancel').click()
+    expect(errors).toEqual([])
+  })
+
+  test('Play Mode keeps the compass, target and toolbar separate on narrow windows', async ({ page }) => {
+    const { errors, target, btn } = await openSceneTools(page)
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target('left')
+    const name = page.getByRole('button', { name: 'Target actions' }).locator('span')
+    await expect(name).toHaveText('a necro acolyte')
+    for (const width of [320, 390, 440, 460, 480, 680]) {
+      await page.setViewportSize({ width, height: 568 })
+      const compass = (await page.locator('.sage-compass').boundingBox())!
+      expect(compass.y + compass.height).toBeLessThanOrEqual(568)
+      for (const selector of ['.sage-play-controls', '.sage-target']) {
+        const rect = (await page.locator(selector).boundingBox())!
+        expect(rect.x + rect.width).toBeLessThanOrEqual(width)
+        expect(rect.x + rect.width <= compass.x || rect.y + rect.height <= compass.y, selector).toBe(true)
+      }
+      expect(await name.evaluate(n => n.scrollWidth <= n.clientWidth), String(width)).toBe(true)
+    }
+    await btn('Clear target').click()
+    await btn('Exit Play').click()
     expect(errors).toEqual([])
   })
 
@@ -5265,6 +5375,13 @@ test.describe('Sage preview UI', () => {
     const face = npc.face || 0
     await target()
     await action('Appearance')
+    await page.getByRole('combobox', { name: 'Race' }).fill('Skeleton')
+    await page.getByRole('option', { name: 'Skeleton #60', exact: true }).click()
+    await expect(btn('Male')).toBeDisabled()
+    await expect(btn('Male')).toHaveCSS('cursor', 'not-allowed')
+    await expect(btn('Female')).toBeDisabled()
+    await expect(btn('Neutral')).toHaveAttribute('aria-pressed', 'true')
+    await btn('Undo change').click()
     await btn('Next Face').click()
     await expect.poll(visual).toMatchObject({ active: false, draft: face + 1 })
     await btn('Undo change').click()
@@ -5281,6 +5398,9 @@ test.describe('Sage preview UI', () => {
       return canvas.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top &&
         panel.scrollWidth === panel.clientWidth && panel.scrollHeight === panel.clientHeight
     })).toBe(true)
+    await page.setViewportSize({ width: 568, height: 320 })
+    await expect.poll(() => appearance.locator('header > span').evaluate(title =>
+      title.scrollWidth <= title.clientWidth)).toBe(true)
     await page.setViewportSize(viewport)
     await btn('Cancel').click()
     await expect.poll(camera).toEqual(initial)
@@ -5587,7 +5707,8 @@ test.describe('Sage preview UI', () => {
       await page.getByRole('combobox', { name: 'NPC name or ID' }).fill(String(npc.id))
       await page.getByRole('option', { name: /a necro acolyte/ }).click()
       await expect.poll(models).toMatchObject({ paused: true, draft: npc.id, assigned: [null, null] })
-      await expect(btn('Assign to 2 spawns')).toBeEnabled()
+      await expect(page.getByRole('complementary', { name: 'Assign NPC' })).toContainText('2 spawns')
+      await expect(btn('Assign to entire group')).toBeEnabled()
       const placement = await page.evaluate(() => {
         const { SpawnController: actors, currentScene: scene } = (window as any).gameController
         const actor = actors.spawns[Number.MAX_SAFE_INTEGER]
@@ -5608,7 +5729,7 @@ test.describe('Sage preview UI', () => {
     await btn('Target actions').click()
     await action('Assign NPC')
     await pick()
-    await btn('Assign to 2 spawns').click()
+    await btn('Assign to entire group').click()
     await expect.poll(models).toEqual({ paused: false, assigned: [npc.id, npc.id] })
     expect(preview.state.spawnentries.filter((e: any) => e.spawngroup_id === group))
       .toMatchObject([{ chance: 100, npc_id: npc.id }])
@@ -5627,25 +5748,34 @@ test.describe('Sage preview UI', () => {
     await action('Place NPC')
     const search = page.getByRole('combobox', { name: 'NPC name or ID' })
     await search.fill('a necro acolyte')
+    const slow = await delayGroupPreview(page)
     await page.getByRole('option', { name: new RegExp('a necro acolyte.*#' + npc.id) }).click()
     await expect(search).toHaveValue('a necro acolyte #' + npc.id)
+    await slow.started()
+    const loading = page.getByRole('progressbar', { name: 'Loading model' })
+    await expect(btn('Place')).toBeDisabled()
     const size = page.viewportSize()!
-    for (const [width, height] of [[390, 800], [568, 320], [812, 375]]) {
+    for (const [width, height] of [[390, 800], [480, 401], [480, 400], [568, 320], [812, 375]]) {
       await page.setViewportSize({ width, height })
       await expect(page.getByLabel('Compass', { exact: true })).toBeHidden()
+      await expect(loading).toBeInViewport()
       await expect.poll(() => page.evaluate(() => {
         const canvas = document.querySelector('#renderCanvas')!.getBoundingClientRect()
         const panel = document.querySelector('.sage-tool')!.getBoundingClientRect()
         const actions = document.querySelector('.sage-tool .scene-actions')!.getBoundingClientRect()
         return canvas.height > 0 && canvas.width > 0 && actions.bottom <= innerHeight &&
-          (innerWidth > innerHeight ? canvas.right <= panel.left + 1 : canvas.bottom <= panel.top + 1)
+          (innerWidth >= 480 && innerWidth / innerHeight >= 1.2
+            ? canvas.right <= panel.left + 1 : canvas.bottom <= panel.top + 1)
       })).toBe(true)
     }
     await page.setViewportSize(size)
+    await slow.release()
+    await expect(loading).toHaveCount(0)
     await page.getByRole('checkbox', { name: 'Repeat' }).check()
     await btn('Place').click()
     await expect.poll(() => preview.state.spawns.length).toBe(before + 1)
-    await expect(page.locator('.sage-tool .MuiLinearProgress-root')).toHaveCount(0)
+    await expect(page.getByRole('checkbox', { name: 'Repeat' })).toBeEnabled()
+    await expect(loading).toHaveCount(0)
     await expect(btn('Place')).toBeDisabled()
     await page.mouse.click(385, 540)
     await btn('Face me').click()
@@ -5801,10 +5931,26 @@ test.describe('Sage preview UI', () => {
     await expect(dialog).toContainText('Charred Bone Key')
     await dialog.getByRole('combobox').fill('Wooden')
     await page.getByRole('option', { name: /Splintered Wooden Key/ }).click()
+    await dialog.getByRole('spinbutton').fill('32768')
+    await expect(save).toBeDisabled()
     await dialog.getByRole('spinbutton').fill('75')
     await dialog.getByRole('checkbox', { name: 'No Key Ring' }).check()
+    // The server commits the patch, but the client loses the acknowledgement.
+    // A second Save must reconcile the record without patching it twice.
+    let writes = 0
+    await page.route(`**/api/v1/sage-edit/door/${door.id}`, async route => {
+      if (++writes === 1) {
+        await route.fetch()
+        return route.abort('failed')
+      }
+      return route.continue()
+    })
+    await save.click()
+    await expect(dialog).toContainText('Could not save door key.')
+    expect(read()).toMatchObject({ keyitem: 8002, lockpick: 75, nokeyring: 1 })
     await save.click()
     await expect(dialog).toHaveCount(0)
+    expect(writes).toBe(1)
     expect(read()).toMatchObject({ keyitem: 8002, lockpick: 75, nokeyring: 1, heading: 127.54 })
     await page.getByRole('button', { name: 'Play', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
@@ -5821,12 +5967,106 @@ test.describe('Sage preview UI', () => {
     await save.click()
     await expect(dialog).toHaveCount(0)
     expect(read()).toMatchObject({ keyitem: 0, nokeyring: 0, lockpick: 75, heading: 127.54 })
+    expect(writes).toBe(2)
     await clickDoor('left')
     await expect.poll(() => page.evaluate(() => {
       const { doors } = (window as any).gameController.CameraController.play.player.world
       return Math.abs(doors.leaves.values().next().value.angle)
     })).toBeCloseTo(Math.PI / 2)
     await page.keyboard.press('Escape')
+    expect(errors).toEqual([])
+  })
+
+  test('Play Mode waits for a rejected door heading before caching its hinges and collision', async ({ page }) => {
+    const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
+    Object.assign(door, { name: 'DOOR1', opentype: 0, heading: 128 })
+    const errors = await openBefallen(page)
+    const btn = (name: string) => page.getByRole('button', { name, exact: true })
+    const yaw = () => page.evaluate(id => {
+      const { CameraController: c, ZoneController: zone } = (window as any).gameController
+      const mesh = zone.doorNode.getChildMeshes(true).find((m: any) => m.dataReference?.id === id)
+      return { visible: mesh.rotation.y, play: c.play?.player.world.doors.leaves.get(mesh)?.yaw }
+    }, door.id)
+    const initial = (await yaw()).visible
+    await btn('Doors').click()
+    await page.getByRole('combobox', { name: /Placed Doors/ }).click()
+    await page.getByRole('option', { name: new RegExp('\\(' + door.id + '\\)') }).click()
+    const url = `**/api/v1/sage-edit/door/${door.id}`
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    await page.route(url, async route => {
+      await hold
+      await route.fulfill({ status: 409, json: { message: 'Conflicting update' } })
+    }, { times: 1 })
+    try {
+      const saving = page.waitForRequest(url)
+      const heading = page.getByRole('spinbutton', { name: 'Door Heading' })
+      await heading.fill('256')
+      await heading.press('Tab')
+      await saving
+      await btn('Close Doors').click()
+      expect((await yaw()).visible).not.toBeCloseTo(initial)
+      await btn('Play').click()
+      await expect(page.getByRole('dialog', { name: 'Starting Play' })).toBeVisible()
+      expect((await yaw()).play).toBeUndefined()
+    } finally {
+      release()
+    }
+    await expect(btn('Exit Play')).toBeVisible()
+    expect(await yaw()).toEqual({ visible: initial, play: initial })
+    await btn('Exit Play').click()
+    expect((await yaw()).visible).toBe(initial)
+    expect(preview.state.doors.find((row: any) => row.id === door.id).heading).toBe(128)
+    expect(errors).toEqual([])
+  })
+
+  test('Play Mode joins a pending region read, cancels a drop and starts afloat in region-only water', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const btn = (name: string) => page.getByRole('button', { name, exact: true })
+    const waiting = page.getByRole('dialog', { name: 'Starting Play' })
+    await page.evaluate(async () => {
+      const gc = (window as any).gameController
+      const zone = gc.ZoneController
+      await zone.ensureRegions()
+      const root = gc.rootFileSystemHandle
+      const get = root.getFileHandle.bind(root)
+      const hold = new Promise<void>(resolve => { gc.releaseRegions = resolve })
+      root.getFileHandle = async (name: string, ...args: any[]) => {
+        if (name !== 'delayed.s3d') return get(name, ...args)
+        await hold
+        throw new Error('Missing test archive')
+      }
+      // Simulate opening the Regions overlay on a cache predating water boxes.
+      zone.regionNode.metadata = { archive: 'delayed' }
+      zone.metadata.regions = []
+      zone.waterMeshes.clear()
+      Promise.resolve(zone.ensureRegions()).then(() => {
+        zone.metadata.regions = [{ regionType: 1, minVertex: [-854, -78, -105], maxVertex: [-830, -63, -85] }]
+      })
+      gc.CameraController.camera.position.set(-77, 7, -45)
+      gc.CameraController.camera.rotation.set(0.7, 0, 0)
+      await new Promise(resolve => zone.scene.onAfterRenderObservable.addOnce(resolve))
+    })
+    await btn('Drop player').click()
+    await page.locator('#renderCanvas').click()
+    await expect(waiting).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(waiting).toHaveCount(0)
+    expect(await page.evaluate(() =>
+      (window as any).gameController.currentScene.getTransformNodeByName('play-player'))).toBeNull()
+    await page.evaluate(() => {
+      (window as any).gameController.CameraController.camera.position.set(-841.6, -60, -97.2)
+    })
+    await btn('Play').click()
+    await expect(waiting).toBeVisible()
+    await page.evaluate(() => (window as any).gameController.releaseRegions())
+    await expect(btn('Exit Play')).toBeVisible()
+    await expect.poll(() => page.evaluate(() => {
+      const player = (window as any).gameController.CameraController.play.player
+      return { start: +player.start.y.toFixed(2), swimming: player.swimming }
+    })).toEqual({ start: -67.35, swimming: true })
+    await btn('Exit Play').click()
+    await expect(btn('Play')).toBeVisible()
     expect(errors).toEqual([])
   })
 
@@ -5858,11 +6098,61 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.up('w')
     await page.keyboard.press('Escape')
     await expect.poll(yaw).toBe(closed)
-    expect(door).toEqual(saved)
+    expect(preview.state.doors.find((row: any) => row.id === saved.id)).toEqual(saved)
     expect(errors).toEqual([])
   })
 
-  test('Play Mode places the human by drag or click and cancels without editing', async ({ page }) => {
+  test('Play Mode swims, dives and resurfaces off the Butcherblock docks', async ({ page }) => {
+    test.setTimeout(150000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'butcher.glb')),
+      'requires local Sage Butcherblock assets')
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
+    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('butcher')
+    await page.getByRole('option', { name: 'Butcherblock Mountains - butcher', exact: true }).click()
+    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    const drop = page.getByRole('button', { name: 'Drop player' })
+    await expect(drop).toBeVisible({ timeout: 90000 })
+    await page.evaluate(async () => {
+      const { CameraController: c, currentScene: scene } = (window as any).gameController
+      c.camera.position.set(1254, 37, 3350)
+      c.camera.rotation.set(0.6, -Math.PI, 0)
+      await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+    })
+    await drop.click()
+    await page.locator('#renderCanvas').click()
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    const read = () => page.evaluate(() => {
+      const { player, fog } = (window as any).gameController.CameraController.play
+      return {
+        swimming: player.swimming, underwater: !!fog,
+        depth: player.world.waterLevel(player.feet) - player.feet.y,
+        distance: player.feet.subtract(player.start).length(),
+      }
+    })
+    const start = await read()
+    expect(start).toMatchObject({ swimming: true, underwater: false, distance: 0 })
+    expect(start.depth).toBeCloseTo(4.35)
+    await page.keyboard.down('w')
+    await expect.poll(async () => (await read()).distance).toBeGreaterThan(3)
+    await page.keyboard.up('w')
+    await page.keyboard.down('q')
+    await expect.poll(async () => (await read()).underwater).toBe(true)
+    await page.keyboard.up('q')
+    expect((await read()).depth).toBeGreaterThan(start.depth)
+    await page.keyboard.down('Space')
+    await expect.poll(async () => (await read()).depth).toBeCloseTo(start.depth)
+    await page.keyboard.up('Space')
+    expect(await read()).toMatchObject({ underwater: false, swimming: true })
+    await page.getByRole('button', { name: 'Restart' }).click()
+    expect(await read()).toEqual(start)
+    await page.keyboard.press('Escape')
+    await expect(drop).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('Play Mode places the human by drag, click or terrain menu and cancels without editing', async ({ page }) => {
     const errors = await openBefallen(page)
     const drop = page.getByRole('button', { name: 'Drop player' })
     const exit = page.getByRole('button', { name: 'Exit Play' })
@@ -5887,15 +6177,20 @@ test.describe('Sage preview UI', () => {
     await page.mouse.up()
     await expect(exit).toHaveCount(0)
     await expect(drop).toHaveAttribute('aria-pressed', 'false')
-    for (const drag of [true, false]) {
-      if (drag) {
-        await drop.hover()
-        await page.mouse.down()
-      } else await drop.click()
-      await page.mouse.move(target.x, target.y, { steps: 4 })
-      await expect(page.locator('.sage-drop-marker:not(.invalid)')).toBeVisible()
-      if (drag) await page.mouse.up()
-      else await page.mouse.click(target.x, target.y)
+    for (const gesture of ['drag', 'click', 'menu']) {
+      if (gesture === 'menu') {
+        await page.mouse.click(target.x, target.y, { button: 'right' })
+        await page.getByRole('menuitem', { name: 'Play here' }).click()
+      } else {
+        if (gesture === 'drag') {
+          await drop.hover()
+          await page.mouse.down()
+        } else await drop.click()
+        await page.mouse.move(target.x, target.y, { steps: 4 })
+        await expect(page.locator('.sage-drop-marker:not(.invalid)')).toBeVisible()
+        if (gesture === 'drag') await page.mouse.up()
+        else await page.mouse.click(target.x, target.y)
+      }
       await expect(exit).toBeVisible()
       const feet = await page.evaluate(() =>
         (window as any).gameController.CameraController.play.player.feet.asArray())
@@ -5903,6 +6198,10 @@ test.describe('Sage preview UI', () => {
       await exit.click()
       await expect(drop).toHaveAttribute('aria-pressed', 'false')
       await expect(page.getByRole('dialog')).toHaveCount(0)
+      expect(await page.evaluate(() => {
+        const gc = (window as any).gameController
+        return [gc.CameraController.camera.position.asArray(), gc.currentScene.getTransformNodeByName('play-player') === null]
+      })).toEqual([[-77, 7, -45], true])
     }
     expect(errors).toEqual([])
   })

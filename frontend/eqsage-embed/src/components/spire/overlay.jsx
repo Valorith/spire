@@ -14,7 +14,7 @@ import { SpawnIcon } from '../common/icons/spawn';
 import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
-import { PlayLauncher, PlayToolbar } from './play-controls';
+import { PlayLauncher, PlayToolbar, usePlayStart } from './play-controls';
 import { DoorKeyPicker } from './door-key-picker';
 import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
@@ -115,7 +115,7 @@ function PlayOverlay({ session, panelOpen }) {
     <SceneTools session={session} />
     <DoorKeyPicker session={session} />
     {panelOpen && <Suspense fallback={null}><Drawer /></Suspense>}
-    <Suspense fallback={null}><Compass /></Suspense>
+    <Suspense fallback={null}><Compass playing /></Suspense>
   </>;
 }
 
@@ -147,6 +147,7 @@ export const SpireOverlay = ({ inZone }) => {
   }, [inZone]);
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
+  const play = usePlayStart(setSession, inZone && !loadingRecords ? recordLoad.generation : null);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
@@ -430,7 +431,8 @@ export const SpireOverlay = ({ inZone }) => {
         </NavLeft>
       </Box>
       {inZone && !panelOpen && !placement && !loadingRecords && !recordLoad.loadingDoors &&
-        !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} onChange={setSession} />}
+        !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} start={play.start} />}
+      {play.dialog}
       {inZone && loadFailures.length > 0 && (
         <Alert severity="warning" action={<Button color="inherit" onClick={retry}>Retry</Button>}
           sx={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto' }}>
@@ -449,7 +451,7 @@ export const SpireOverlay = ({ inZone }) => {
       </PanelBoundary>
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
       {inZone && !loadingRecords && <DoorKeyPicker />}
-      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`} onPlay={setSession} />}
+      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`} onPlay={play.start} />}
     </>
   );
 };

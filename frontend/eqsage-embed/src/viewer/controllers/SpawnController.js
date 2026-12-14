@@ -487,6 +487,11 @@ class SpawnController extends GameControllerChild {
       targetRing: true,
       spawnId   : spawn.__spireSpawnId ?? spawn.id,
     };
+    // The writer can rebuild the ring on each optimistic edit or rollback.
+    // While the model is hidden only the preview's placement guide belongs here.
+    if (babylonSpawn?.showingDraft) {
+      ring.setEnabled(false);
+    }
     if (this.zoneSpawnsNode) {
       ring.parent = this.zoneSpawnsNode;
     }
@@ -2459,7 +2464,11 @@ class SpawnController extends GameControllerChild {
       if (current() && !loaded) {
         throw new Error('Could not display NPC');
       }
-      if (current()) this.layoutSpawnNameplates();
+      // A late cancellation can arrive during the yield after addSpawn
+      // installed the new mesh. Finish layout without reselecting the actor.
+      if (loaded && token === this.spawnLoadToken && this.spawns[id]) {
+        this.layoutSpawnNameplates();
+      }
       if (current() && this.selectedSpawnId === id && this.spawns[id]) {
         // An appearance edit replaces both the mesh and the focused label.
         // Measure the new actor before selectSpawn retires the old label.

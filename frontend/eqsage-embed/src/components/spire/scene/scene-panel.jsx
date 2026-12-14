@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
-import { Alert, Button, IconButton } from '@mui/material';
+import { Alert, Button, CircularProgress, IconButton } from '@mui/material';
 import Undo from '@mui/icons-material/Undo';
 import Redo from '@mui/icons-material/Redo';
 import { isEditingText } from '../../../viewer/common/shortcuts';
@@ -15,6 +15,7 @@ export function ScenePanel(props) {
 }
 
 export function ScenePanelFrame({ title, icon: Icon, detail, children, error, busy, dirty, disabled, closeUp,
+  loadingModel, hidePlayer = false,
   onClose, onSave, saveText = 'Save', closeText, onPoint, actions, history, draggable = false }) {
   const { canvas, ZoneController: zone } = gameController;
   const picking = !!onPoint;
@@ -26,7 +27,9 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
   useLayoutEffect(() => {
     const controller = gameController.CameraController;
     const restore = controller.captureToolView();
-    const avatar = frame && controller.play?.avatar?.root;
+    // In third person the player can completely cover a nearby placement.
+    // Hide only the avatar, keeping the camera and feet in place.
+    const avatar = frame || hidePlayer ? controller.play?.avatar?.root : null;
     const visible = avatar?.isEnabled(false);
     const dock = open => {
       const { clientWidth, clientHeight } = canvas;
@@ -38,9 +41,9 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
     if (resized) {
       gameController.resize();
     }
+    avatar?.setEnabled(false);
     if (frame) {
       controller.restoreNearPlane();
-      avatar?.setEnabled(false);
       frame();
     }
     return () => {
@@ -55,7 +58,7 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
         gameController.resize();
       }
     };
-  }, [canvas, frame]);
+  }, [canvas, frame, hidePlayer]);
   useLayoutEffect(() => {
     zone.pickingRaycast = true;
     canvas.classList.toggle('sage-pick-point', picking);
@@ -152,7 +155,9 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
     };
   }, [zone, canvas]);
   return <aside className="sage-tool" aria-label={title}>
-    <header><Icon /><span>{title}</span>{detail && <small>{detail}</small>}
+    <header>
+      {loadingModel ? <CircularProgress aria-label="Loading model" color="inherit" size={20} /> : <Icon />}
+      <span>{title}</span>{detail && <small>{detail}</small>}
       {history && <div className="scene-history">
         <IconButton aria-label="Undo change" title="Undo change (Ctrl+Z)" disabled={busy || !history.undo}
           onClick={history.undo} size="small"><Undo /></IconButton>

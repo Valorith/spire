@@ -64,7 +64,6 @@ export class PlaySession {
     const camera = controller.camera;
     if (!zone.zoneLoaded || !camera || controller.play || zone.pickingRaycast ||
         controller.SpawnController.planeDragTarget) return null;
-    zone.ensureRegions();
     const world = new PlayWorld(zone);
     const overview = zone.overviewPose;
     const fromOverview = overview && camera.position.equalsWithEpsilon(overview.position);

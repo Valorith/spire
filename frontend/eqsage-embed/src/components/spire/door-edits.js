@@ -25,7 +25,15 @@ export function doorEdits(node) {
     const draft = (door) => Object.assign({}, door, ...(changes.get(door.id) ?? []));
     sessions.set(node, {
       draft,
-      flush: () => pending,
+      get saving() {
+        return changes.size > 0;
+      },
+      async flush() {
+        // A drawer can be reopened and another field queued during a save.
+        while (changes.size) {
+          await pending;
+        }
+      },
       save(door, fields, request, render) {
         const queue = changes.get(door.id) ?? [];
         changes.set(door.id, queue);

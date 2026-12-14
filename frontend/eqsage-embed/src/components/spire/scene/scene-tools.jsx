@@ -11,7 +11,6 @@ import { useOverlayContext } from '../provider';
 import { SpawnGroupMenu } from '../nav-bar/spawn-nav/spawn-group-menu';
 import { SpawnPropertiesDialog } from '../nav-bar/spawn-nav/spawn-properties-dialog';
 import { AddEditSpawnDialog } from '../nav-bar/spawn-nav/add-edit-spawn-dialog';
-import { startPlay } from '../play-controls';
 import { SceneMenu, spawnName } from './scene-menu';
 import { SpawnPlacement } from './spawn-placement';
 import { Patrol } from './patrol';
@@ -237,7 +236,7 @@ export function SceneTools({ session, onPlay }) {
     }
     if (kind === 'play') {
       close();
-      startPlay(onPlay, point);
+      onPlay(point);
       return;
     }
     setTool({ ...tool, kind });

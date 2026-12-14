@@ -305,15 +305,16 @@ Closing the panel returns you to the same position and facing, even if
 you inspected a distant record.
 **Saving changes writes to the connected database in either mode.**
 
-On compact screens the scene and tools share the window side by side in
-landscape and stack in portrait. The camera uses the visible canvas for
+On compact screens the scene and tools sit side by side in windows at
+least 480 pixels wide with an aspect ratio of 6:5 or wider. Otherwise,
+the tools sit below the scene. The camera uses the visible canvas for
 picking and framing. Closing the tool restores the full view.
 
 | Action | How to use it |
 | --- | --- |
 | Find content | Press **Ctrl+K** or use the magnifying glass. Search by name or ID and filter by type. Results are ordered by distance from where you opened the search. |
 | Inspect a result | Use the crosshair or press Enter to frame the first match. Click a row or map pin to edit it. Pins can reveal triggers, exits and objects behind walls. |
-| Find empty spawns | Filter by **Unassigned spawns**. Choose **Assign NPC** to preview the first NPC for an empty group. **Repair entries** opens a group with missing NPCs. A missing group is identified by ID. |
+| Find empty spawns | Filter by **Unassigned spawns**. Choose **Assign NPC**, search by name or ID, then select an NPC to preview it. **Repair entries** opens a group with missing NPCs. A missing group is identified by ID. |
 | Target in Play | Left-click an NPC or press **F8** to cycle through nearby visible NPCs. Click the target name for actions or the X to clear it. |
 | Place content | Use **Place content** and pick a point, or right-click the floor first. Choose an NPC, door, ground item, object, trap or zone point. |
 | Create an NPC | Choose **Place NPC → New from template**, search for a starting model and type a name. Check the nameplate and facing, then choose **Create & place**. |
@@ -335,8 +336,9 @@ instances of the new type, each with its own group. The template's name
 and appearance stay unchanged.
 
 **Assign NPC** fills an existing empty group. Every spawn that uses the
-group gets the new entry. The button shows the number of affected spawns
-when the group is shared and the count is available. In Toxxulia Forest
+group gets the new entry. The header shows the number of shared points
+found when you opened the panel. **Assign to entire group** applies to
+every member at save time, including points added since then. In Toxxulia Forest
 I previewed Poacher Shelli on sloping terrain, canceled five placements,
 then saved one assignment and checked its group in a disposable database.
 
@@ -418,9 +420,11 @@ its movement regardless of the saved key.
 
 Close any open editor panel. Select **Play** below the compass to start at
 the zone safe point from the overview, or on the floor below the camera
-after flying closer. To choose a spot, drag the gold figure onto the map.
-You can also click the figure and then click the floor. Escape cancels a
-drop. A red figure marks an invalid surface.
+after flying closer. To choose a spot, right-click the ground and select
+**Play here**, drag the gold figure onto the map, or click the figure and
+then click the floor. A red figure marks an invalid surface. Play waits
+for any pending door saves and water regions before placing the player.
+Escape cancels a drop or a pending start.
 
 | Control | Action |
 | --- | --- |
@@ -440,7 +444,8 @@ drop. A red figure marks an invalid surface.
 | R or Restart | Return to the starting spot |
 | Escape or Exit Play | Restore the editor camera |
 
-The compass reports the player's position at ground level. Third person
+The compass reports the player's position at ground level. On narrow
+screens it moves to the lower right to clear the Play controls. Third person
 uses the local client's human male model. You can move in first person
 while the model loads or if it is unavailable.
 

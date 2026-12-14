@@ -262,6 +262,7 @@ class ZoneController extends GameControllerChild {
     this.glowLayer = null;
     this.objectContainer = null;
     this.regionNode = null;
+    this.regionLoad = null;
     this.doorNode = null;
     this.skybox = null;
     this.overviewPose = null;
@@ -472,6 +473,10 @@ class ZoneController extends GameControllerChild {
   }
 
   ensureRegions() {
+    // A Play request can join a read already started by the Regions overlay.
+    if (this.regionLoad) {
+      return this.regionLoad;
+    }
     const node = this.regionNode;
     const archive = node?.metadata?.archive;
     if (!archive) {
@@ -479,7 +484,7 @@ class ZoneController extends GameControllerChild {
     }
     // A second toggle while the file is loading should only change visibility.
     delete node.metadata.archive;
-    readZoneRegions(archive).then((regions) => {
+    this.regionLoad = readZoneRegions(archive).then((regions) => {
       if (node !== this.regionNode || node.isDisposed()) return;
       this.metadata.regions = regions;
       this.metadata.spireRegionsBuilt = true;
@@ -493,7 +498,12 @@ class ZoneController extends GameControllerChild {
       if (node !== this.regionNode || node.isDisposed()) return;
       node.metadata.archive = archive;
       this.gc.openAlert?.('Unable to load zone regions', 'warning');
+    }).finally(() => {
+      if (node === this.regionNode) {
+        this.regionLoad = null;
+      }
     });
+    return this.regionLoad;
   }
 
   addRegionBoxes(regions) {

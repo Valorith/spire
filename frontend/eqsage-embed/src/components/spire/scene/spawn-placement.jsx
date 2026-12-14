@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Checkbox, FormControlLabel, IconButton, LinearProgress, MenuItem, Slider, Stack, TextField } from '@mui/material';
+import { Checkbox, FormControlLabel, IconButton, MenuItem, Slider, Stack, TextField } from '@mui/material';
 import OpenWith from '@mui/icons-material/OpenWith';
 import PersonAddAlt from '@mui/icons-material/PersonAddAlt';
 import CenterFocusStrong from '@mui/icons-material/CenterFocusStrong';
@@ -10,7 +10,7 @@ import { useAlertContext } from '../../../context/alerts';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { spawnHeadingForDirection, spawnYaw } from '../../../viewer/helpers/spawnPlacement';
 import { copySpawn, createSpawn } from './create-spawn';
-import { committedSpawn } from '../nav-bar/spawn-nav/spawn-edits';
+import { committedSpawn, PositionSaveFailed } from '../nav-bar/spawn-nav/spawn-edits';
 import { EntitySearch } from '../entity-search';
 import { editRejectionMessage } from '../record-edit';
 import { ScenePanel, ScenePanelFrame } from './scene-panel';
@@ -73,12 +73,12 @@ export function AssignNPC({ spawn, npc, onSelect, onClose, onSave, busy }) {
       live = false;
     };
   }, [Spire, group]);
-  return <ScenePanelFrame title="Assign NPC" closeUp={spawn} icon={PersonAddAlt} detail={`Group #${group}`}
+  const detail = count > 1 ? `Group #${group} · ${count} spawns` : `Group #${group}`;
+  return <ScenePanelFrame title="Assign NPC" closeUp={spawn} icon={PersonAddAlt} detail={detail}
     dirty={!!npc} disabled={status === 'loading'} busy={busy} onClose={onClose} onSave={onSave}
     error={status === 'missing' && 'Model unavailable in this client'}
-    saveText={count > 1 ? `Assign to ${count} spawns` : 'Assign to group'}>
+    loadingModel={status === 'loading'} saveText="Assign to entire group">
     <NPCSearch selected={npc} onSelect={onSelect} disabled={busy} />
-    {status === 'loading' && <LinearProgress />}
   </ScenePanelFrame>;
 }
 
@@ -197,6 +197,12 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
       }
       history.reset({ point: null, heading });
     } catch (err) {
+      if (err instanceof PositionSaveFailed) {
+        // We never posted a copy. The reconciled source can be retried
+        // without risking a duplicate from an unconfirmed response.
+        setError('Could not save the source spawn. Check its settings and try again.');
+        return;
+      }
       const message = editRejectionMessage(err, 'Could not place NPC');
       setError(message || 'Save unconfirmed. Reload the zone before retrying.');
       setUncertain(!message);
@@ -207,7 +213,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
     }
   };
 
-  return <ScenePanel title={title} icon={moving ? OpenWith : PersonAddAlt}
+  return <ScenePanel title={title} icon={moving ? OpenWith : PersonAddAlt} hidePlayer loadingModel={status === 'loading'}
     onPoint={setPoint} dirty={dirty} busy={busy} disabled={uncertain || invalidName || status === 'loading'} draggable history={history}
     error={error || (status === 'missing' && 'Model unavailable in this client')}
     onClose={onClose} onSave={save} saveText={moving ? (error ? 'Retry move' : 'Save') : template ? 'Create & place' : 'Place'}
@@ -232,7 +238,6 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
       </TextField>}
       {template && <TextField size="small" disabled={busy} label="New NPC name" value={name}
         inputProps={{ maxLength: 64 }} error={!!name && invalidName} onChange={e => setName(e.target.value)} />}
-      {status === 'loading' && <LinearProgress />}
       <Stack direction="row" alignItems="center" spacing={2}>
         <TextField type="number" size="small" label="Facing" value={heading} disabled={busy}
           sx={{ width: 94, flexShrink: 0 }} inputProps={{ min: 0, max: 512 }}

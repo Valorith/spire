@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Button, CircularProgress, Dialog } from '@mui/material';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
@@ -9,8 +10,9 @@ import AddLocationAlt from '@mui/icons-material/AddLocationAlt';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
 import { PlaySession } from '../../viewer/controllers/PlaySession';
 import { eqtoBabylonVector } from '../../viewer/util/vector';
+import { doorEdits } from './door-edits';
 
-export function startPlay(onChange, drop, preview) {
+function startPlay(onChange, drop, preview) {
   const controller = window.gameController.CameraController;
   const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
   const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
@@ -19,6 +21,66 @@ export function startPlay(onChange, drop, preview) {
     onChange(session);
   }
   return session;
+}
+
+// The toolbar, player drop and terrain menu all build the same collision
+// cache. Wait only when the scene still has provisional doors or water.
+export function usePlayStart(onChange, generation) {
+  const pending = useRef(null);
+  const [waiting, setWaiting] = useState(false);
+  useLayoutEffect(() => () => pending.current?.(), [generation]);
+  const start = (drop, preview) => {
+    const { CameraController: camera, ZoneController: zone } = window.gameController;
+    if (pending.current || !zone.zoneLoaded || zone.loadGeneration !== generation) {
+      return false;
+    }
+    const edits = zone.doorNode && doorEdits(zone.doorNode);
+    const regions = zone.ensureRegions();
+    if (!regions && !edits?.saving) {
+      return !!startPlay(onChange, drop, preview);
+    }
+
+    camera.releaseInput();
+    preview?.root.setEnabled(false);
+    setWaiting(true);
+    const cancel = () => {
+      if (pending.current !== cancel) {
+        return;
+      }
+      pending.current = null;
+      preview?.dispose();
+      setWaiting(false);
+    };
+    pending.current = cancel;
+    Promise.all([regions, edits?.flush()]).then(() => {
+      if (pending.current !== cancel) {
+        return;
+      }
+      if (zone !== window.gameController?.ZoneController || zone.loadGeneration !== generation ||
+          !startPlay(onChange, drop, preview)) {
+        cancel();
+        return;
+      }
+      pending.current = null;
+      setWaiting(false);
+    }).catch(() => {
+      if (pending.current !== cancel) {
+        return;
+      }
+      cancel();
+      camera.gc.openAlert?.('Could not start Play', 'error');
+    });
+    // Own the drop preview until the new session adopts it or we cancel.
+    return true;
+  };
+  const cancel = () => pending.current?.();
+  const dialog = waiting && <Dialog open aria-labelledby="sage-play-start" onClose={cancel}
+    disableRestoreFocus sx={{ zIndex: 200150 }} PaperProps={{ className: 'sage-play-start' }}>
+    <CircularProgress color="inherit" size={16} />
+    <span id="sage-play-start">Starting Play</span>
+    <Button onClick={cancel} color="inherit">Cancel</Button>
+  </Dialog>;
+  return { start, dialog };
 }
 
 function SceneButtons() {
@@ -36,13 +98,11 @@ function SceneButtons() {
   </>;
 }
 
-export function PlayLauncher({ onChange }) {
+export function PlayLauncher({ start }) {
   const [armed, setArmed] = useState(false);
   const cancel = useRef(null);
   const marker = useRef(null);
   useEffect(() => () => cancel.current?.(), []);
-
-  const start = (drop, preview) => startPlay(onChange, drop, preview);
 
   // A tap arms the next canvas click. A drag places on release. Own the
   // gesture before Babylon sees it so dropping never also selects an actor.

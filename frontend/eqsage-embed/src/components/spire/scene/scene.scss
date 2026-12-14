@@ -38,6 +38,15 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
   }
 }
 
+.MuiPaper-root.sage-play-start {
+  @include window;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 16px;
+  svg { color: #e8cb87; }
+}
+
 .MuiPaper-root.sage-scene-menu {
   @include window;
   min-width: min(245px, 90vw);
@@ -84,7 +93,8 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
     font: inherit;
     border: 0;
     text-shadow: inherit;
-    &:hover, &:focus-visible { background: #3a526b; }
+    &:enabled:hover, &:focus-visible { background: #3a526b; }
+    &:disabled { opacity: 0.5; cursor: not-allowed; }
   }
 }
 .sage-target {
@@ -92,7 +102,7 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
   left: 16px;
   top: 66px;
   padding: 4px;
-  max-width: min(370px, calc(100vw - 132px));
+  max-width: min(370px, calc(100vw - 160px));
   button {
     display: flex;
     align-items: center;
@@ -103,6 +113,14 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
     span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #62f9ff; }
     & + button { border-left: 1px solid #87714188; flex-shrink: 0; }
   }
+}
+@media (max-width: 460px) {
+  .sage-compass.playing {
+    top: auto;
+    bottom: 16px;
+    right: 12px;
+  }
+  .sage-target { max-width: calc(100vw - 32px); }
 }
 .sage-tool {
   display: flex;
@@ -205,6 +223,11 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
       .scene-kinds button { padding: 4px; }
     }
     @media (max-width: 760px) {
+      header {
+        gap: 5px;
+        font-size: 16px;
+        small { font-size: 12px; }
+      }
       .scene-actions { gap: 4px; }
       .scene-actions .MuiButton-root { padding-inline: 7px; }
     }

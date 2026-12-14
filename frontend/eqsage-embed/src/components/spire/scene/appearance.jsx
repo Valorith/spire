@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Autocomplete, Button, IconButton, LinearProgress, Slider, Stack, TextField } from '@mui/material';
+import { Autocomplete, Button, IconButton, Slider, Stack, TextField } from '@mui/material';
 import ChevronLeft from '@mui/icons-material/ChevronLeft';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import CenterFocusStrong from '@mui/icons-material/CenterFocusStrong';
@@ -66,6 +66,7 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
     setAngle(value => (value + 512 + delta) % 512);
   };
   return <ScenePanelFrame {...panel} closeUp={spawn} icon={FaceRetouchingNatural} title="Appearance"
+    loadingModel={status === 'loading'}
     error={panel.error || (status === 'missing' && 'This model is unavailable in the current client.')}>
     <Stack spacing={1.6}>
       <Autocomplete options={races} size="small" disableClearable disabled={busy} value={race}
@@ -78,7 +79,7 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
         }} />
       <div className="scene-switch" role="group" aria-label="Gender">
         {sexes.map((name, gender) => <button key={name} type="button" aria-pressed={gender === queued.gender}
-          disabled={busy} onClick={() => change({ gender })}>{name}</button>)}
+          disabled={busy || !race[gender]} onClick={() => change({ gender })}>{name}</button>)}
       </div>
       <div className="scene-variants">
         {variants.map(([key, label]) => <Variant key={key} label={label} disabled={busy} error={invalid.has(key)}
@@ -99,7 +100,6 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
         <Button sx={{ ml: 'auto !important', textTransform: 'none' }} disabled={busy || !panel.dirty}
           aria-pressed={compare} onClick={() => setCompare(value => !value)}>{compare ? 'Show changes' : 'Show original'}</Button>
       </Stack>
-      {status === 'loading' && <LinearProgress />}
     </Stack>
   </ScenePanelFrame>;
 }

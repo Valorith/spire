@@ -261,8 +261,10 @@ function editPreview(state, method, resource, id, body, allocation = state) {
   if (method !== 'POST' || id != null) return invalid();
   if (resource === 'spawnentry') return editEntries(state, body);
   if (resource === 'spawn_copy') {
-    const { source, mode, name, position, version } = body;
-    if (!positionKeys.every(key => finiteFloat(position?.[key])) || position.heading < 0 || position.heading > 512 ||
+    const { source, mode, name, position } = body;
+    const version = body.version ?? 0;
+    if (!Number.isInteger(version) || version < -32768 || version > 32767 ||
+        !positionKeys.every(key => finiteFloat(position?.[key])) || position.heading < 0 || position.heading > 512 ||
         !['link', 'copy'].includes(mode) || (mode === 'copy' &&
           (typeof name !== 'string' || !name.trim() || Buffer.byteLength(name) > 64)) ||
         !Array.isArray(source?.spawnentries) || !source.spawnentries.length ||
@@ -271,8 +273,12 @@ function editPreview(state, method, resource, id, body, allocation = state) {
     const group = state.spawngroups.find(g => g.id === row?.spawngroup_id);
     if (!row || !group || !sameSpawn(row, source) ||
         (version !== row.version && row.version !== -1)) return conflict();
+    if (!state.zoneData.some(zone => zone.short_name === row.zone && (zone.version ?? 0) === version)) {
+      return conflict('Zone no longer exists. Reload the zone.');
+    }
     const entries = state.spawnentries.filter(entry => entry.spawngroup_id === group.id);
     if (!entries.length || entries.length !== source.spawnentries?.length || entries.some(entry =>
+      !state.npcTypes.some(npc => npc.id === entry.npc_id) ||
       !source.spawnentries.some(expected => same(entry, expected, entryFields)))) return conflict();
     let next = group;
     if (mode === 'copy') {

@@ -578,6 +578,30 @@ test.describe('Sage preview API', () => {
       expect(snapshot()).toEqual(initial)
       expect(await copy(pos, 'link')).toBe(200)
       expect(state.spawns.at(-1)).toMatchObject({ ...pos, spawngroup_id: source.spawngroup_id })
+      // A point shared by all versions can be duplicated into a particular
+      // version. An omitted destination must match the Go endpoint's zero.
+      row.version = source.version = -1
+      const destination = (version?: number) => request.post(url + 'sage-edit/spawn_copy', {
+        data: { source, position: pos, mode: 'link', version },
+      })
+      const zone = state.zoneData.find((z: any) => z.short_name === source.zone && !z.version)
+      state.zoneData.push({ ...zone, version: 3 })
+      for (const version of [undefined, 3]) {
+        const result = await destination(version)
+        expect(result.ok()).toBe(true)
+        const created = await result.json()
+        expect(created.version).toBe(version ?? 0)
+        expect(state.spawns.at(-1)).toMatchObject({ id: created.id, version: version ?? 0 })
+      }
+      const after = snapshot()
+      for (const version of [32768, -32769, 1.5]) {
+        expect((await destination(version)).status()).toBe(400)
+      }
+      state.zoneData = state.zoneData.filter((z: any) => z.short_name !== source.zone || z.version !== 3)
+      expect((await destination(3)).status()).toBe(409)
+      state.npcTypes = state.npcTypes.filter((n: any) => n.id !== source.spawnentries[0].npc_id)
+      expect((await destination(0)).status()).toBe(409)
+      expect(snapshot()).toEqual(after)
     } finally {
       await preview.close()
     }
