@@ -10,6 +10,7 @@ import { gameController } from '../../viewer/controllers/GameController';
 import { useMainContext } from '../main/context';
 import { useZoneContext } from '../zone/zone-context';
 import { EntitySearch } from './entity-search';
+import { useItemTooltip } from './item-tooltip';
 import { doorEdits, patchDoor } from './door-edits';
 import { RecordConflict } from './record-edit';
 import superFancyBg from '../images/super_fancy_bg.png';
@@ -25,6 +26,7 @@ function KeyIcon({ item }) {
 function DoorKeyDialog({ door, node, session, close }) {
   const { Spire } = useMainContext();
   const { setDoors, trackEdit } = useZoneContext();
+  const tooltip = useItemTooltip();
   const edits = doorEdits(node);
   const [original] = useState(() => edits.draft(door));
   const [item, setItem] = useState(original.keyitem ? { id: original.keyitem } : null);
@@ -96,7 +98,7 @@ function DoorKeyDialog({ door, node, session, close }) {
       <DialogTitle id="sage-key-title">Door #{door.doorid} · {door.name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2.5}>
-          <div className="sage-key-current">
+          <div className="sage-key-current" {...tooltip(item)}>
             <KeyIcon item={item} />
             <div>{item ? item.name || 'Loading…' : 'No key required'}
               {item && <small>#{item.id}</small>}</div>

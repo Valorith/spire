@@ -16,6 +16,7 @@ import { gameController } from '../../../viewer/controllers/GameController';
 import { spawnPreviewEntry } from '../../../viewer/helpers/spawnPlacement';
 import { useZoneContext } from '../../zone/zone-context';
 import { useMainContext } from '../../main/context';
+import { useItemTooltip } from '../item-tooltip';
 import { locationApi, locations, positionOf } from '../drawers/location-data';
 import { ScenePanel } from './scene-panel';
 import { isMerchant, sceneName, spawnName } from './scene-menu';
@@ -89,6 +90,7 @@ function focus(entry) {
 }
 
 export function ZoneFinder({ onClose, select, switching }) {
+  const tooltip = useItemTooltip();
   const { Spire, selectedZone, zones } = useMainContext();
   const { spawns, doors } = useZoneContext();
   const [locationsByKind, setLocations] = useState(null);
@@ -115,8 +117,8 @@ export function ZoneFinder({ onClose, select, switching }) {
           const ids = [...new Set(rows.map(row => row.item))];
           const api = new Spire.SpireApiTypes.ItemApi(...Spire.SpireApi.cfg());
           const { data } = await api.getItemsBulk({ body: { ids } });
-          const items = new Map(data.map(item => [item.id, item.name]));
-          records[key] = rows.map(row => ({ ...row, itemName: items.get(row.item) }));
+          const items = new Map(data.map(item => [item.id, item]));
+          records[key] = rows.map(row => ({ ...row, groundItem: items.get(row.item) }));
         } catch {
           failed.push(categories[key][0]);
         }
@@ -181,7 +183,7 @@ export function ZoneFinder({ onClose, select, switching }) {
     }
     for (const row of locationsByKind?.groundSpawn ?? []) {
       add('groundSpawn', row,
-        row.itemName || row.name || `Item #${row.item}`, row.item);
+        row.groundItem?.name || row.name || `Item #${row.item}`, row.item);
     }
     return entries.sort((a, b) => a.distance - b.distance || a.record.id - b.record.id);
   }, [query, kind, locationsByKind, spawns, doors, actors, origin, zones]);
@@ -220,7 +222,9 @@ export function ZoneFinder({ onClose, select, switching }) {
             const loading = switching?.spawnId === entry.record.id && switching?.npcId === entry.actor?.id;
             return <div key={entry.key} className="scene-found" data-focused={highlight === entry.key}
               onPointerEnter={() => setHighlight(entry.key)} onPointerLeave={() => setHighlight(null)}>
-              <button type="button" aria-busy={loading} onClick={() => select(entry)} title={`${categories[entry.kind][0]} #${entry.record.id}`}>
+              <button type="button" aria-busy={loading} onClick={() => select(entry)}
+                {...tooltip(entry.record.groundItem)}
+                title={entry.record.groundItem ? undefined : `${categories[entry.kind][0]} #${entry.record.id}`}>
                 {loading ? <CircularProgress size={19} aria-hidden="true" /> : <Icon />}
                 <span>{entry.title}</span><small title="Distance">{entry.distance} u</small>
               </button>

@@ -1,0 +1,179 @@
+<template>
+  <div id="sage-item-tooltip" role="tooltip" class="sage-item-tooltip">
+    <eq-window v-if="item">
+      <eq-item-card-preview v-if="hasStats" :key="item.id" :item-data="item"/>
+      <div v-else class="sage-simple-item">
+        <span v-if="item.icon" :class="'item-' + item.icon"/>
+        <strong class="eq-header">{{ item.name }}</strong>
+        <span>#{{ item.id }}</span>
+      </div>
+    </eq-window>
+  </div>
+</template>
+
+<script>
+import EqItemCardPreview from "@/components/preview/EQItemCardPreview"
+import EqWindow from "@/components/eq-ui/EQWindow"
+import { ItemApi } from "@/app/api"
+import { SpireApi } from "@/app/api/spire-api"
+import { SpireQueryBuilder } from "@/app/api/spire-query-builder"
+
+const hasStats = item => item?.ac != null && item.heroic_str != null && item.weight != null
+const gap = 12
+
+// One card per editor. Search and ground items already have full records.
+// Loot and merchant lists contain only summaries, so fetch those on demand.
+export default {
+  name: "SageItemTooltip",
+  components: { EqItemCardPreview, EqWindow },
+  data: () => ({ item: null }),
+  computed: {
+    hasStats() { return hasStats(this.item) }
+  },
+  mounted() {
+    // The key dialog and option lists are portals outside the Sage root.
+    document.body.appendChild(this.$el)
+    this.cache = new Map()
+    this.sizing = new ResizeObserver(this.place)
+    window.addEventListener("resize", this.place)
+    window.addEventListener("blur", this.hide)
+    document.addEventListener("scroll", this.onScroll, true)
+    document.addEventListener("pointerdown", this.hide, true)
+    document.addEventListener("wheel", this.hide, { capture: true, passive: true })
+    document.addEventListener("keydown", this.hide, true)
+  },
+  beforeDestroy() {
+    this.hide()
+    this.$el.remove()
+    window.removeEventListener("resize", this.place)
+    window.removeEventListener("blur", this.hide)
+    document.removeEventListener("scroll", this.onScroll, true)
+    document.removeEventListener("pointerdown", this.hide, true)
+    document.removeEventListener("wheel", this.hide, true)
+    document.removeEventListener("keydown", this.hide, true)
+  },
+  methods: {
+    async details(item, timer) {
+      if (hasStats(item)) return item
+      const cached = this.cache.get(item.id)
+      if (cached && cached.until > Date.now()) return cached.item
+      const api = new ItemApi(...SpireApi.cfg())
+      const query = new SpireQueryBuilder().where("id", "=", item.id).limit(1).get()
+      const { data } = await api.listItems(query)
+      const full = data?.find(row => row.id === item.id)
+      // A slower earlier hover must not replace the cache for a newer one.
+      if (full && this.timer === timer) {
+        if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value)
+        this.cache.set(item.id, { item: full, until: Date.now() + 60000 })
+      }
+      return full
+    },
+    show(anchor, summary) {
+      if (this.anchor === anchor && this.itemId === summary?.id) return
+      this.hide()
+      if (!anchor || !summary?.id || summary.missing) return
+      this.anchor = anchor
+      this.itemId = summary.id
+      const timer = this.timer = setTimeout(async () => {
+        if (!anchor.isConnected) return this.hide()
+        let record
+        try {
+          record = await this.details(summary, timer)
+        } catch {
+          // The list and edit controls still work if item access is restricted.
+        }
+        if (timer !== this.timer) return
+        if (!record || !anchor.isConnected) return this.hide()
+        this.item = Object.freeze({ ...record, idfile: record.idfile || "IT63" })
+        await this.$nextTick()
+        if (timer !== this.timer) return
+        this.sizing.observe(anchor)
+        this.sizing.observe(this.$el)
+        this.place()
+      }, 180)
+    },
+    dismiss(anchor) {
+      if (!anchor || anchor === this.anchor) this.hide()
+    },
+    onScroll(event) {
+      // Autocomplete scrolls a newly highlighted option into view after
+      // Home, End or an arrow key. Let its pending preview finish.
+      if (!this.item && this.anchor?.id &&
+          document.activeElement?.getAttribute("aria-activedescendant") === this.anchor.id &&
+          this.anchor.closest('[role="listbox"]') === event.target) return
+      this.hide()
+    },
+    hide() {
+      if (!this.timer && !this.anchor) return
+      clearTimeout(this.timer)
+      this.timer = null
+      this.sizing.disconnect()
+      this.$el.style.visibility = "hidden"
+      if (this.anchor?.getAttribute("aria-describedby") === this.$el.id) {
+        this.anchor.removeAttribute("aria-describedby")
+      }
+      this.anchor = null
+      this.itemId = null
+      this.item = null
+    },
+    place() {
+      if (!this.item) return
+      if (!this.anchor?.isConnected || !this.anchor.getClientRects().length) return this.hide()
+      const rect = this.anchor.getBoundingClientRect()
+      const el = this.$el
+      const w = el.offsetWidth
+      const h = el.offsetHeight
+      if (!w || !h) return
+      const width = window.innerWidth
+      const height = window.innerHeight
+      const left = rect.left
+      const right = width - rect.right
+      const above = rect.top
+      const below = height - rect.bottom
+      const side = Math.max(left, right) - 3 * gap
+      const vertical = Math.max(above, below) - 2 * gap
+      const full = Math.min(1, (width - 2 * gap) / w, (height - 2 * gap) / h)
+      const beside = side / w >= Math.min(full, vertical / h)
+      const scale = Math.min(full, Math.max(side / w, vertical / h))
+      if (scale <= 0) return this.hide()
+      let x = rect.left + (rect.width - w * scale) / 2
+      let y = rect.top + (rect.height - h * scale) / 2
+      if (beside) x = left > right ? left - 2 * gap - w * scale : rect.right + 2 * gap
+      else y = above > below ? above - gap - h * scale : rect.bottom + gap
+      el.style.left = Math.max(gap, Math.min(width - w * scale - gap, x)) + "px"
+      el.style.top = Math.max(gap, Math.min(height - h * scale - gap, y)) + "px"
+      el.style.transform = `scale(${scale})`
+      // MUI hides existing body siblings when it opens a portal. The card
+      // describes the active control in that portal.
+      el.removeAttribute("aria-hidden")
+      el.style.visibility = "visible"
+      if (!this.anchor.hasAttribute("aria-describedby")) this.anchor.setAttribute("aria-describedby", el.id)
+    }
+  }
+}
+</script>
+
+<style scoped>
+.sage-item-tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 200170;
+  visibility: hidden;
+  pointer-events: none;
+  transform-origin: top left;
+  color: #f7eedb;
+  font-size: 15px;
+  line-height: 1.28;
+}
+.sage-item-tooltip .eq-window-simple {
+  width: max-content;
+  margin: 0;
+  box-shadow: 0 10px 32px #000b;
+}
+.sage-simple-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+</style>

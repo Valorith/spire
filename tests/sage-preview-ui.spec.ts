@@ -5597,6 +5597,166 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  async function expectItemTooltip(page: Page, anchor: Locator, name: string, hover = true) {
+    if (hover) await anchor.hover()
+    const tip = page.locator('#sage-item-tooltip')
+    await expect(tip).toBeVisible()
+    await expect(tip).toContainText(name)
+    await expect(tip.locator('.eq-window-simple')).toBeVisible()
+    await expect(tip).toHaveCSS('pointer-events', 'none')
+    const viewport = page.viewportSize()!
+    const trigger = (await anchor.boundingBox())!
+    const box = (await tip.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1)
+    expect(box.x + box.width <= trigger.x || trigger.x + trigger.width <= box.x ||
+      box.y + box.height <= trigger.y || trigger.y + trigger.height <= box.y).toBe(true)
+    return tip
+  }
+
+  test('item tooltips ignore late loot responses, survive failures and keep Play stock editable', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const owner = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(owner, { loottable_id: 11, class: 41, merchant_id: 16 })
+    preview.state.inventories['loot:11'] = {
+      links: [{ lootdrop_id: 9, probability: 100, multiplier: 1 }], drops: [{ id: 9, name: 'Gems' }], stock: [],
+      loot: [8001, 8002].map(item_id => ({ item_id, lootdrop_id: 9, chance: 25, item_charges: 1, equip_item: 0, multiplier: 1 })),
+    }
+    preview.state.inventories['merchant:16'] = {
+      stock: [{ slot: 1, item: 8002, probability: 75, level_required: 1 }], links: [], drops: [], loot: [],
+    }
+    const { btn, target, action, errors } = await openSceneTools(page)
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target()
+    await action('Loot')
+    const ruby = page.getByRole('button', { name: /Preview Ruby/ })
+    const emerald = page.getByRole('button', { name: /Preview Emerald/ })
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let rubyLookups = 0
+    let emeraldLookups = 0
+    await page.route('**/api/v1/items?*', async route => {
+      if (route.request().url().includes('8001')) {
+        rubyLookups++
+        if (rubyLookups === 1) await blocked
+        else if (rubyLookups === 2) return route.fulfill({ status: 503 })
+      } else {
+        emeraldLookups++
+      }
+      await route.continue()
+    })
+    await ruby.hover()
+    await expect.poll(() => rubyLookups).toBe(1)
+    const tip = await expectItemTooltip(page, emerald, 'Preview Emerald')
+    const late = page.waitForResponse(r => r.url().includes('/items?') && r.url().includes('8001'))
+    release()
+    await late
+    await expect(tip).toContainText('Preview Emerald')
+    await ruby.hover()
+    await expect.poll(() => rubyLookups).toBe(2)
+    await expect(tip).toBeHidden()
+    await expectItemTooltip(page, emerald, 'Preview Emerald')
+    expect(emeraldLookups).toBe(1)
+    await emerald.click()
+    await expect(tip).toBeHidden()
+    await expect(btn('Replace item')).toBeVisible()
+    await btn('Cancel').click()
+    await page.getByRole('complementary', { name: 'Loot' }).getByRole('button', { name: 'Close' }).click()
+    await target()
+    await action('Merchant stock')
+    await expectItemTooltip(page, emerald, 'Preview Emerald')
+    await emerald.click()
+    await expectItemTooltip(page, page.locator('.scene-item').filter({ hasText: 'Preview Emerald' }), 'Preview Emerald')
+    await btn('Replace item').click()
+    await expect(tip).toBeHidden()
+    const find = page.getByRole('combobox', { name: 'Find item by name or ID' })
+    preview.state.items.push(...Array.from({ length: 20 }, (_, i) => ({
+      id: 8100 + i, name: 'Sample Ring ' + (i + 10), idfile: 'IT63',
+    })))
+    await find.fill('Sample Ring')
+    const options = page.getByRole('option')
+    await expect(options).toHaveCount(20)
+    // Keep the pointer over the list while keyboard navigation scrolls it.
+    await options.nth(2).hover()
+    await find.press('End')
+    await expectItemTooltip(page, options.last(), 'Sample Ring 29', false)
+    await find.press('Home')
+    await expectItemTooltip(page, options.first(), 'Sample Ring 10', false)
+    await find.press('Escape')
+    await expect(tip).toBeHidden()
+    await find.fill('Preview Ruby')
+    const option = page.getByRole('option', { name: /Preview Ruby/ })
+    await expect(option).toBeVisible()
+    await find.press('ArrowDown')
+    await expectItemTooltip(page, option, 'Preview Ruby', false)
+    await find.press('Enter')
+    await expect(tip).toBeHidden()
+    await expect(btn('Undo replacement')).toBeVisible()
+    await btn('Cancel').click()
+    await page.getByRole('complementary', { name: 'Merchant stock' }).getByRole('button', { name: 'Close' }).click()
+    await expect(btn('Exit Play')).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('item tooltips follow ground-item results and selected records without interrupting edits', async ({ page }) => {
+    // The actual card renders equipment stats and effects from the full bulk record.
+    const zeros = 'light reclevel reqlevel endur haste purity damage backstabdmg delay range ' +
+      'astr asta aint awis aagi adex acha heroic_str heroic_sta heroic_int heroic_wis heroic_agi heroic_dex heroic_cha ' +
+      'mr fr cr dr pr svcorruption heroic_mr heroic_fr heroic_cr heroic_dr heroic_pr heroic_svcorrup ' +
+      'accuracy attack avoidance clairvoyance combateffects dsmitigation damageshield dotshielding enduranceregen healamt ' +
+      'regen manaregen shielding spelldmg spellshield strikethrough stunresist'
+    Object.assign(preview.state.items.find((item: any) => item.id === 8002),
+      Object.fromEntries(zeros.split(' ').map(field => [field, 0])), {
+        ac: 17, mana: 60, hp: 120, heroic_str: 3, astr: 15, weight: 12, size: 1, magic: 1, classes: 65535, races: 65535,
+        worneffect: 346, proceffect: 22, itemtype: 10, icon: 675, idfile: 'IT64',
+      })
+    await page.route('**/api/v1/spells_new/346', route => route.fulfill({
+      json: { id: 346, name: 'Ward of the Emerald', new_icon: 12, targettype: 5 },
+    }))
+    await page.route('**/api/v1/spells_new/22', route => route.fulfill({ status: 404 }))
+    const zone = preview.state.zoneData.find((z: any) => z.short_name === 'befallen')
+    preview.state.groundSpawns.push({
+      id: 6701, zoneid: zone.zoneidnumber, item: 8002, name: 'IT64_ACTORDEF', version: -1,
+      min_x: -126, max_x: -126, min_y: -840, max_y: -840, max_z: -70, max_allowed: 1,
+      respawn_timer: 100, heading: 0, min_expansion: -1, max_expansion: -1, fix_z: 0,
+    })
+    const errors = await openBefallen(page)
+    await page.keyboard.press('Control+k')
+    const finder = page.getByRole('complementary', { name: 'Find in zone' })
+    await finder.getByRole('searchbox').fill('emerald')
+    const result = finder.getByRole('button', { name: /^Preview Emerald/ })
+    const tip = await expectItemTooltip(page, result, 'Preview Emerald')
+    await expect(tip.locator('.item-bg')).toContainText('Ward of the Emerald')
+    await expect(tip).toContainText('Strength')
+    await expect(tip).toContainText('+3')
+    await expect(tip).not.toContainText('NaN')
+    await result.click()
+    const panel = page.getByRole('complementary', { name: 'Ground Items' })
+    const list = panel.getByRole('combobox', { name: /Ground Items/ })
+    await expect(list).toHaveValue(/Preview Emerald/)
+    await expect(tip).toBeHidden()
+    await list.click()
+    const option = page.getByRole('option', { name: /Preview Emerald/ })
+    await expectItemTooltip(page, option, 'Preview Emerald')
+    await option.click()
+    const item = panel.getByRole('combobox', { name: 'Item', exact: true })
+    await expectItemTooltip(page, item, 'Preview Emerald')
+    await item.fill('ruby')
+    const ruby = page.getByRole('option', { name: /Preview Ruby/ })
+    await expectItemTooltip(page, ruby, 'Preview Ruby')
+    await ruby.click()
+    await expect(item).toHaveValue(/Preview Ruby/)
+    await expectItemTooltip(page, item, 'Preview Ruby')
+    expect(preview.state.groundSpawns.find((row: any) => row.id === 6701).item).toBe(8002)
+    await page.mouse.move(10, 30)
+    await expect(tip).toBeHidden()
+    expect(errors).toEqual([])
+  })
+
   test('scene tools identify missing loot drops and keep new items out of broken links', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
@@ -6167,12 +6327,16 @@ test.describe('Sage preview UI', () => {
     const read = () => preview.state.doors.find((row: any) => row.id === door.id)
     await clickDoor('right')
     await expect(dialog).toContainText('Charred Bone Key')
+    const tip = await expectItemTooltip(page, dialog.locator('.sage-key-current'), 'Charred Bone Key')
     const viewport = page.viewportSize()!
     await page.setViewportSize({ width: 320, height: 568 })
     const lockpick = dialog.locator('label').filter({ hasText: 'Lockpick skill' })
     await expect.poll(() => lockpick.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
     await dialog.getByRole('combobox').fill('Wooden')
-    await page.getByRole('option', { name: /Splintered Wooden Key/ }).click()
+    const wooden = page.getByRole('option', { name: /Splintered Wooden Key/ })
+    await expectItemTooltip(page, wooden, 'Splintered Wooden Key')
+    await wooden.click()
+    await expect(tip).toBeHidden()
     await expect(dialog).toContainText('Splintered Wooden Key')
     const keyRing = dialog.getByText('No Key Ring', { exact: true })
     expect(await keyRing.evaluate(el => {

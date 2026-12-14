@@ -3,6 +3,7 @@ import { Alert, Autocomplete, Button, Checkbox, FormControlLabel, Stack, TextFie
 import { useAlertContext } from '../../../context/alerts';
 import { useMainContext } from '../../main/context';
 import { EntitySearch } from '../entity-search';
+import { useItemTooltip, previewHighlightedItem } from '../item-tooltip';
 import { NumericField } from '../numeric-field';
 import { newGroundSpawn } from './ground-spawn';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
@@ -13,6 +14,7 @@ const coversArea = (row) => !!row && (row.max_x !== row.min_x || row.max_y !== r
 
 export function GroundSpawnsDrawer({ initialPoint, initialId }) {
   const { selectedZone, Spire } = useMainContext();
+  const tooltip = useItemTooltip();
   const { openAlert } = useAlertContext();
   const editor = usePlacedRecords('groundSpawn', initialPoint, initialId);
   const { rows, draft, saved, select, change, locked, position, status, move, focus } = editor;
@@ -66,12 +68,17 @@ export function GroundSpawnsDrawer({ initialPoint, initialId }) {
     );
   }
   const activeItem = draft?.item ? items[draft.item] ?? { id: draft.item, name: draft.name || 'Item' } : null;
+  const label = row => `#${row.id} · ${items[row.item]?.name ?? row.name} (${row.item})`;
   return (
     <Stack spacing={1.5}>
       <Autocomplete size="small" disabled={locked || status !== 'ready'} options={rows}
         value={saved ?? null} onChange={(_, value) => select(value)}
-        getOptionLabel={(row) => `#${row.id} · ${items[row.item]?.name ?? row.name} (${row.item})`}
-        renderInput={(params) => <TextField {...params} label={`Ground Items (${rows.length})`} />} />
+        getOptionLabel={label}
+        onHighlightChange={(event, row, reason) => previewHighlightedItem(Spire, event, items[row?.item], reason)}
+        onClose={() => Spire.dismissItemPreview?.()}
+        renderOption={(props, row) => <li {...props} {...tooltip(items[row.item])} key={row.id}>{label(row)}</li>}
+        renderInput={(params) => <TextField {...params} label={`Ground Items (${rows.length})`}
+          {...tooltip(!params.inputProps['aria-expanded'] && items[saved?.item])} />} />
       <Button variant="outlined" disabled={locked || status !== 'ready'}
         onClick={() => select(newGroundSpawn(selectedZone))}>New Ground Item</Button>
       {draft && (

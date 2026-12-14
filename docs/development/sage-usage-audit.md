@@ -308,7 +308,9 @@ you inspected a distant record.
 On compact screens the scene and tools sit side by side in windows at
 least 480 pixels wide with an aspect ratio of 6:5 or wider. Otherwise,
 the tools sit below the scene. The camera uses the visible canvas for
-picking and framing. Closing the tool restores the full view.
+picking and framing. Closing the tool restores the full view. If a panel
+fails to load, use **Close** to resume the scene. **Reload Spire** checks
+for unfinished edits before refreshing.
 
 | Action | How to use it |
 | --- | --- |
@@ -368,6 +370,13 @@ list or search the item database by name or ID. Loot shows item chance
 separately from the containing drop's roll. Merchant items support minimum
 level, faction, availability and alternate currency cost.
 
+Hover an item in either mode to see its Spire item card. The same card
+appears on a door's current key, item search results, ground items and
+placed objects with an item selected. Use the arrow keys to inspect search
+results without selecting one. On a narrow window the card moves above
+or below the row. It stays clear of the pointer so a click still selects
+the item.
+
 Use **Replace item** to swap in a different item while keeping its slot
 or drop, filters and settings. A reference without a matching item record
 appears as **Missing item** with the ID. Choose **Undo replacement** to
@@ -381,6 +390,12 @@ list, its owners or the global loot rules, use **Reload** to inspect the
 current contents before trying again. Existing stock is left out of search.
 When adding loot, choosing a drop that already contains the item lets you
 pick a different drop without losing your draft.
+
+A loot table can refer to a deleted drop. The filter marks the missing
+drop by ID and the item editor offers only valid destinations. In the
+local Befallen data, Gynok Moltor's drop #2886 was missing. The other
+two drops remained selectable. In the isolated test, adding loot also
+preserved the old link.
 
 Some existing drops have a chance above 100 or a zero multiplier.
 Changing charges, equipment or the item keeps those values. New rolls
@@ -421,7 +436,9 @@ All 57 visible placements in those three zones loaded with their textures.
 To repeat the Iceclad check, the browser test removes two rock models
 and their snow texture from an isolated cache. It verifies that Sage reads
 the secondary object archive once, leaves the terrain and the third model
-alone, and reuses the repaired files on the next visit.
+alone, and reuses the repaired files on the next visit. A second test
+interrupts two of four writes. The other two still finish, and only the
+failed actors are retried from the fallback archive.
 
 Butcherblock stores its ship in `butcher_chr.s3d`. High Keep, the Plane of
 Tranquility and the Plane of Earth use some actors from other zones. Sage
@@ -435,6 +452,9 @@ For a switch with a collision hull, toggle **Collision Boundaries** in
 **Settings**. Only the wireframe should come and go. The visible switch
 stays selectable, and removing the door releases the wireframe. **Focus**
 frames the visible switch even if the hull extends well beyond it.
+When a hinged door opens, collision faces move with it. Cancelling an
+unsaved placement leaves the path clear, including when the model uses
+several collision materials.
 
 When the client lacks an exact model, use **Ctrl+K** to find the door by
 ID. The Doors panel marks the saved location with a small diamond. I

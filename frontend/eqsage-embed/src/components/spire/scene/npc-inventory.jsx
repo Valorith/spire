@@ -12,6 +12,7 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { editRejectionMessage, postEdit, RecordConflict } from '../record-edit';
 import { EntitySearch } from '../entity-search';
+import { useItemTooltip } from '../item-tooltip';
 import { ScenePanel } from './scene-panel';
 
 // An outlying stored roll can be kept while editing charges or equipment.
@@ -54,6 +55,7 @@ function draftFor(row, item, drop) {
 }
 
 function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, add }) {
+  const tooltip = useItemTooltip();
   const query = filter.trim().toLowerCase();
   const rows = (loot ? data.loot : data.stock) ?? [];
   // Older tables can still link to drops that were deleted.
@@ -90,7 +92,7 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
         const item = itemById(data, row.item_id ?? row.item);
         const missing = loot && !drops.has(row.lootdrop_id);
         return <button type="button" key={loot ? `${row.lootdrop_id}-${item.id}` : row.slot}
-          className="scene-item" disabled={missing} onClick={() => select(item, row)}>
+          className="scene-item" disabled={missing} {...tooltip(item)} onClick={() => select(item, row)}>
           <ItemSlot item={item} /><span>{item.name}</span>
           <small>{missing ? `Missing drop #${row.lootdrop_id}` : loot ? rollLabel(row.chance) : `Slot ${row.slot}`}</small>
         </button>;
@@ -100,12 +102,13 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
 }
 
 function InventorySearch({ data, draft, drop, loot, select, edit }) {
+  const tooltip = useItemTooltip();
   const { item, row, picking } = draft;
   const excluded = loot
     ? (data.loot ?? []).filter(r => r.lootdrop_id === (row?.lootdrop_id ?? drop)).map(r => r.item_id)
     : (data.stock ?? []).map(r => r.item);
   return <Stack spacing={1.7}>
-    {picking && <div className="scene-item"><ItemSlot item={item} /><span>{item.name}</span>
+    {picking && <div className="scene-item" {...tooltip(item)}><ItemSlot item={item} /><span>{item.name}</span>
       {!item.missing && <small>#{item.id}</small>}</div>}
     <EntitySearch kind="Item" label="Find item by name or ID" selected={null} exclude={excluded}
       onSelect={next => {
@@ -124,11 +127,12 @@ function InventorySearch({ data, draft, drop, loot, select, edit }) {
 
 function InventoryForm({ data, draft, loot, form, fields, multiple, tables, duplicateDrop, saving, edit }) {
   const { item, row, changes = {}, shared, remove, replacement } = draft;
+  const tooltip = useItemTooltip();
   const shown = replacement ?? item;
   const change = next => edit({ changes: { ...changes, ...next } });
   const link = data?.links?.find(l => l.lootdrop_id === form.drop_id);
   return <Stack spacing={1.7}>
-    <div className="scene-item"><ItemSlot item={shown} /><span>{shown.name}</span>
+    <div className="scene-item" {...tooltip(shown)}><ItemSlot item={shown} /><span>{shown.name}</span>
       {!shown.missing && <small>#{shown.id}</small>}
       {row && !remove && <IconButton disabled={saving} sx={{ ml: shown.missing ? 'auto' : 0, color: '#edca82' }}
         title={replacement ? `Restore ${item.name}` : 'Replace item'}
