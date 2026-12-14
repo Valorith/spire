@@ -4865,6 +4865,20 @@ test.describe('Sage preview UI', () => {
     expect(await playerShown()).toBe(true)
     const start = await view()
     await target()
+    await action('Aggro & assist')
+    await expect.poll(playerShown).toBe(false)
+    await btn('Cancel').click()
+    await expect.poll(playerShown).toBe(true)
+    await target()
+    await action('Spawn settings')
+    await action('Roam area')
+    await btn('Draw on ground').click()
+    await expect.poll(playerShown).toBe(false)
+    await btn('Pick first corner').click()
+    await expect.poll(playerShown).toBe(true)
+    await btn('Cancel').click()
+    await expect.poll(view).toEqual(start)
+    await target()
     await action('Move & turn')
     await expect.poll(playerShown).toBe(false)
     await page.mouse.click(365, 530)
@@ -5352,6 +5366,53 @@ test.describe('Sage preview UI', () => {
           i % 3 === 2 && Math.abs(v - z) < 0.2 && a[i - 1] > y))
     }, ground)).toBe(true)
     await btn('Cancel').click()
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools keep the replacement and its ring hidden while a Play appearance save finishes', async ({ page }) => {
+    const { source, btn, target, action, errors } = await openSceneTools(page)
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target('left')
+    await target()
+    await action('Appearance')
+    await btn('Next Face').click()
+    const visibility = () => page.evaluate(id => {
+      const actors = (window as any).gameController.SpawnController
+      return {
+        source: actors.spawns[id].rootNode.isEnabled(false),
+        ring: actors.targetRing?.isEnabled(false),
+        preview: !!actors.spawns[Number.MAX_SAFE_INTEGER]?.rootNode.isEnabled(false),
+      }
+    }, source.id)
+    const previewOnly = { source: false, ring: false, preview: true }
+    await expect.poll(visibility).toEqual(previewOnly)
+    // Pause publishing after the real swap. A scene redraw or LOD refresh
+    // must not bring either the saved actor or its new ring back too soon.
+    await page.evaluate(id => {
+      const w = window as any
+      const actors = w.gameController.SpawnController
+      const update = actors.updateSpawn
+      actors.updateSpawn = async function (row: any, ...args: any[]) {
+        const previous = this.spawns[id]
+        const result = await update.call(this, row, ...args)
+        if (row.id === id && previous !== this.spawns[id]) {
+          actors.updateSpawn = update
+          this.setSpawnLOD(50000)
+          await new Promise<void>(resolve => { w.releaseAppearance = resolve })
+        }
+        return result
+      }
+    }, source.id)
+    await btn('Save').click()
+    try {
+      await page.waitForFunction(() => !!(window as any).releaseAppearance)
+      expect(await visibility()).toEqual(previewOnly)
+    } finally {
+      await page.evaluate(() => (window as any).releaseAppearance?.())
+    }
+    await expect.poll(visibility).toEqual({ source: true, ring: true, preview: false })
+    await btn('Exit Play').click()
     expect(errors).toEqual([])
   })
 
@@ -5987,6 +6048,53 @@ test.describe('Sage preview UI', () => {
       return Math.abs(doors.leaves.values().next().value.angle)
     })).toBeCloseTo(Math.PI / 2)
     await page.keyboard.press('Escape')
+    expect(errors).toEqual([])
+  })
+
+  test('a terrain menu opened during door retry only offers Play once the hinges are ready', async ({ page }) => {
+    const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
+    Object.assign(door, { name: 'DOOR1', opentype: 0 })
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    // The loader requests the selected version and shared doors separately.
+    let retrying = false
+    let waiting = false
+    await page.route('**/api/v1/doors?*', async route => {
+      if (!retrying) return route.fulfill({ status: 503, json: { error: 'Try again' } })
+      waiting = true
+      await hold
+      return route.continue()
+    })
+    const errors = await openBefallen(page)
+    const btn = (name: string) => page.getByRole('button', { name, exact: true })
+    const here = page.getByRole('menuitem', { name: 'Play here' })
+    try {
+      retrying = true
+      await btn('Retry').click()
+      await expect.poll(() => waiting).toBe(true)
+      await expect(btn('Play')).toHaveCount(0)
+      const point = await page.evaluate(async () => {
+        const { CameraController: c, ZoneController: z, canvas } = (window as any).gameController
+        c.camera.position.set(-77, 7, -45)
+        c.camera.rotation.set(0.7, 0, 0)
+        await new Promise(resolve => z.scene.onAfterRenderObservable.addOnce(resolve))
+        const box = canvas.getBoundingClientRect()
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      })
+      await page.mouse.click(point.x, point.y, { button: 'right' })
+      await expect(page.getByRole('menuitem', { name: 'Copy coordinates' })).toBeVisible()
+      await expect(here).toHaveCount(0)
+    } finally {
+      release()
+    }
+    await here.click()
+    await expect(btn('Exit Play')).toBeVisible()
+    expect(await page.evaluate(id => {
+      const { CameraController: c, ZoneController: z } = (window as any).gameController
+      const door = z.doorNode.getChildren().find((m: any) => m.dataReference?.id === id)
+      return c.play.player.world.doors.leaves.has(door)
+    }, door.id)).toBe(true)
+    await btn('Exit Play').click()
     expect(errors).toEqual([])
   })
 

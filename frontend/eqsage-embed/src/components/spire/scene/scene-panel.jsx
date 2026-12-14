@@ -15,7 +15,7 @@ export function ScenePanel(props) {
 }
 
 export function ScenePanelFrame({ title, icon: Icon, detail, children, error, busy, dirty, disabled, closeUp,
-  loadingModel, hidePlayer = false,
+  loadingModel,
   onClose, onSave, saveText = 'Save', closeText, onPoint, actions, history, draggable = false }) {
   const { canvas, ZoneController: zone } = gameController;
   const picking = !!onPoint;
@@ -27,10 +27,6 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
   useLayoutEffect(() => {
     const controller = gameController.CameraController;
     const restore = controller.captureToolView();
-    // In third person the player can completely cover a nearby placement.
-    // Hide only the avatar, keeping the camera and feet in place.
-    const avatar = frame || hidePlayer ? controller.play?.avatar?.root : null;
-    const visible = avatar?.isEnabled(false);
     const dock = open => {
       const { clientWidth, clientHeight } = canvas;
       canvas.classList.toggle('sage-tool-open', open);
@@ -41,15 +37,11 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
     if (resized) {
       gameController.resize();
     }
-    avatar?.setEnabled(false);
     if (frame) {
       controller.restoreNearPlane();
       frame();
     }
     return () => {
-      if (visible && !avatar.isDisposed()) {
-        avatar.setEnabled(true);
-      }
       const resize = dock(false);
       if (frame || resized || resize) {
         restore(!!frame);
@@ -58,7 +50,21 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
         gameController.resize();
       }
     };
-  }, [canvas, frame, hidePlayer]);
+  }, [canvas, frame]);
+  // Picking can start and stop within the same panel. Hide the third-person
+  // player without resetting the camera or changing the canvas size.
+  useLayoutEffect(() => {
+    const avatar = gameController.CameraController.play?.avatar?.root;
+    if ((!frame && !picking) || !avatar?.isEnabled(false)) {
+      return;
+    }
+    avatar.setEnabled(false);
+    return () => {
+      if (!avatar.isDisposed()) {
+        avatar.setEnabled(true);
+      }
+    };
+  }, [frame, picking]);
   useLayoutEffect(() => {
     zone.pickingRaycast = true;
     canvas.classList.toggle('sage-pick-point', picking);

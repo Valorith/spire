@@ -68,6 +68,27 @@ test('retrying an acknowledged key edit is idempotent and guards the rest of the
   assert.equal(writes, 1);
 });
 
+test('crowded labels preserve focus, stack positions, depth order and a two-row shift limit', () => {
+  const view = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const plane = (x, y, depth, width = 20, focused = false, stack = null) => ({
+    parent: { position: { x: x * depth / 100, y: y * depth / 100, z: depth }, scaling: { y: 1 } },
+    position: { y: 0 }, scaling: { y: 1 }, metadata: { textWidth: width * depth / 100, stack },
+    renderingGroupId: Number(focused),
+  });
+  for (const count of [0, 500]) {
+    // The focused label spans multiple cells and crosses both axes. The
+    // nearer source wins even though it follows its neighbor in the input.
+    const labels = [
+      plane(175, -1, 125), plane(175, -1, 100), plane(0, -1, 200, 350, true),
+      plane(-175, -1, 100), plane(-175, 23, 50, 20, false, {}), plane(-175, 47, 50, 20, false, {}),
+      plane(193, -1, 150), plane(0, 20, 100),
+    ];
+    const crowd = Array.from({ length: count }, (_, i) => plane(i % 25 * 40 - 480, 100 + i % 6 * 24, 100));
+    separateNameplates([...labels, ...crowd], view, 100, 1024, 600);
+    assert.deepEqual(labels.map(m => projectNameplate(m, view, 100).top), [47, 23, -1, 47, 23, 47, -1, 20]);
+  }
+});
+
 test('label projection uses the final billboard center for zoom, stacked names and camera pitch', () => {
   const plane = {
     parent: { position: { x: 0, y: 2, z: 80 }, scaling: { y: 2 }, isEnabled: () => true },

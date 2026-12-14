@@ -236,6 +236,7 @@ class SpawnController extends GameControllerChild {
   selectedSpawnId = null;
   targetRing = null;
   targetRingMaterial = null;
+  draftSource = null;
 
   addClickCallback = (cb) => {
     this.clickCallbacks.push(cb);
@@ -266,6 +267,7 @@ class SpawnController extends GameControllerChild {
     }
     for (const spawn of spawns) spawn.dispose();
     this.spawns = {};
+    this.draftSource = null;
     this.nameplateStacks = [];
     for (const marker of this.missingSpawnMarkers.values()) marker.dispose();
     this.missingSpawnMarkers.clear();
@@ -308,7 +310,7 @@ class SpawnController extends GameControllerChild {
       const root = spawn.rootNode;
       // Distance culling can re-enable roots without another layout. Keep
       // their slots, excluding only an actor replaced by a live preview.
-      if (!root || root.isDisposed() || spawn.showingDraft || !plane || plane.isDisposed()) {
+      if (!root || root.isDisposed() || this.draftSource?.id === spawn.spawnEntry.id || !plane || plane.isDisposed()) {
         continue;
       }
       const { baseY, planeHeight } = plane.metadata;
@@ -447,6 +449,34 @@ class SpawnController extends GameControllerChild {
     return this.targetRingMaterial;
   }
 
+  // The editor has one preview. A save can replace the source actor and
+  // its ring while that preview still owns the view.
+  hideDraftSource(id) {
+    if (id === null || id === undefined) {
+      return;
+    }
+    const source = { id };
+    this.draftSource = source;
+    const getRoot = () => this.spawns[id]?.rootNode ?? this.missingSpawnMarkers.get(id);
+    const getRing = () => this.targetRing?.metadata?.spawnId === id ? this.targetRing : null;
+    const original = getRoot();
+    const visible = original?.isEnabled(false);
+    original?.setEnabled(false);
+    getRing()?.setEnabled(false);
+    this.layoutSpawnNameplates();
+    return () => {
+      if (this.draftSource !== source) {
+        return;
+      }
+      this.draftSource = null;
+      const root = getRoot();
+      if (root && !root.isDisposed() && (root !== original || visible)) {
+        root.setEnabled(true);
+      }
+      getRing()?.setEnabled(true);
+    };
+  }
+
   showTargetRing(spawn) {
     const babylonSpawn = this.getSpawnVisual(spawn);
     const root = babylonSpawn?.rootNode;
@@ -489,7 +519,7 @@ class SpawnController extends GameControllerChild {
     };
     // The writer can rebuild the ring on each optimistic edit or rollback.
     // While the model is hidden only the preview's placement guide belongs here.
-    if (babylonSpawn?.showingDraft) {
+    if (this.draftSource?.id === ring.metadata.spawnId) {
       ring.setEnabled(false);
     }
     if (this.zoneSpawnsNode) {
@@ -2238,6 +2268,9 @@ class SpawnController extends GameControllerChild {
       this.missingSpawnMarkers.set(row.id, marker);
     }
     marker.metadata = { spawn: row, missingSpawnModel: true };
+    if (this.draftSource?.id === row.id) {
+      marker.setEnabled(false);
+    }
     marker.position.set(row.y, row.z + 1.8, row.x);
     marker.computeWorldMatrix(true);
   }
@@ -2279,6 +2312,9 @@ class SpawnController extends GameControllerChild {
         this.spawns[id]?.dispose();
         this.removeMissingSpawnMarker(id);
         this.spawns[id] = babylonSpawn;
+        if (this.draftSource?.id === id) {
+          babylonSpawn.rootNode.setEnabled(false);
+        }
         if (previous) {
           this.moveSpawn(spawnEntry);
         }
@@ -3572,7 +3608,7 @@ class SpawnController extends GameControllerChild {
       if (!root || root.isDisposed()) {
         continue;
       }
-      const visible = !spawn.showingDraft && (spawn.isDraft || value >= 50000 ||
+      const visible = this.draftSource?.id !== spawn.spawnEntry.id && (spawn.isDraft || value >= 50000 ||
         spawn.spawnEntry.id === this.selectedSpawnId ||
         Vector3.DistanceSquared(camera.position, root.position) <= value * value);
       if (root.isEnabled(false) !== visible) {

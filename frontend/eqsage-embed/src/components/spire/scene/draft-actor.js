@@ -46,10 +46,7 @@ export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
       return;
     }
     let current = true;
-    const source = actors.spawns[replaceId];
-    const root = source?.rootNode;
-    const visible = root?.isEnabled(false);
-    const sourceRing = () => actors.targetRing?.metadata?.spawnId === replaceId ? actors.targetRing : null;
+    let restoreSource;
     const row = {
       ...placement.current, id          : previewId,
       spawnentries: [{ ...makeSpawnEntry(0, model), npc_type: model }],
@@ -65,12 +62,7 @@ export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
         throw new Error('No model');
       }
       actors.spawns[previewId].isDraft = true;
-      if (root && !root.isDisposed()) {
-        source.showingDraft = true;
-        root.setEnabled(false);
-        actors.layoutSpawnNameplates();
-      }
-      sourceRing()?.setEnabled(false);
+      restoreSource = actors.hideDraftSource(replaceId);
       actors.moveSpawn({ id: previewId, ...placement.current });
       setStatus('ready');
     }).catch(() => {
@@ -80,14 +72,7 @@ export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
     });
     return () => {
       current = false;
-      if (root && !root.isDisposed()) {
-        source.showingDraft = false;
-        if (visible) {
-          root.setEnabled(true);
-        }
-      }
-      // The original ring may have been replaced by a save or rollback.
-      sourceRing()?.setEnabled(true);
+      restoreSource?.();
       actors.deleteSpawn({ id: previewId });
     };
   }, [actors, model, replaceId, patrol]);

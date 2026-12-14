@@ -336,9 +336,10 @@ instances of the new type, each with its own group. The template's name
 and appearance stay unchanged.
 
 **Assign NPC** fills an existing empty group. Every spawn that uses the
-group gets the new entry. The header shows the number of shared points
-found when you opened the panel. **Assign to entire group** applies to
-every member at save time, including points added since then. In Toxxulia Forest
+group gets the new entry. When the lookup finds multiple spawn points, the header
+shows their count. If the count is unavailable, you can still assign the
+group. **Assign to entire group** applies to every member at save time,
+including points added since you opened the panel. In Toxxulia Forest
 I previewed Poacher Shelli on sloping terrain, canceled five placements,
 then saved one assignment and checked its group in a disposable database.
 
@@ -457,8 +458,8 @@ Escape cancels a drop or a pending start.
 | R or Restart | Return to the starting spot |
 | Escape or Exit Play | Restore the editor camera |
 
-The compass reports the player's position at ground level. On narrow
-screens it moves to the lower right to clear the Play controls. Third person
+The compass shows the coordinates of the player's feet, even when swimming
+above the floor. On narrow screens it moves to the lower right. Third person
 uses the local client's human male model. You can move in first person
 while the model loads or if it is unavailable.
 

@@ -147,7 +147,7 @@ export const SpireOverlay = ({ inZone }) => {
   }, [inZone]);
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
-  const play = usePlayStart(setSession, inZone && !loadingRecords ? recordLoad.generation : null);
+  const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
@@ -430,7 +430,7 @@ export const SpireOverlay = ({ inZone }) => {
           />
         </NavLeft>
       </Box>
-      {inZone && !panelOpen && !placement && !loadingRecords && !recordLoad.loadingDoors &&
+      {play.start && !panelOpen && !placement &&
         !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} start={play.start} />}
       {play.dialog}
       {inZone && loadFailures.length > 0 && (

@@ -80,7 +80,8 @@ export function usePlayStart(onChange, generation) {
     <span id="sage-play-start">Starting Play</span>
     <Button onClick={cancel} color="inherit">Cancel</Button>
   </Dialog>;
-  return { start, dialog };
+  // Both the toolbar and terrain menu must wait for any door-only retry.
+  return { start: generation === null ? null : start, dialog };
 }
 
 function SceneButtons() {

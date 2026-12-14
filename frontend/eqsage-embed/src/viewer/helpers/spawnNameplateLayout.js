@@ -64,22 +64,68 @@ export function separateNameplates(planes, view, focal, width, height) {
       labels.push(label);
     }
   }
+  if (labels.length < 2) {
+    return;
+  }
   labels.sort((a, b) => b.plane.renderingGroupId - a.plane.renderingGroupId || a.depth - b.depth);
-  for (const [index, item] of labels.entries()) {
-    if (item.plane.renderingGroupId || item.plane.metadata.stack) {
+
+  // Store only labels already placed, at their final height. A name can span
+  // several columns. Pad each side by half the eight-pixel horizontal gap.
+  // In a sparse view a short scan costs less than allocating cells.
+  const grid = labels.length > 64 ? new Map() : null;
+  const intersects = (item, other) => Math.abs(other.left - item.left) < other.half + item.half + 8 &&
+    Math.abs(other.top - item.top) < 21;
+  const columns = Math.max(1, Math.ceil(width / 128));
+  const column = x => Math.max(0, Math.min(columns - 1, Math.floor((x + width / 2) / 128)));
+  const row = y => Math.floor(y / 21) * columns;
+  const overlaps = (item, index, first, last) => {
+    if (!grid) {
+      for (let i = 0; i < index; i++) {
+        if (intersects(item, labels[i])) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const center = row(item.top);
+    for (let base = center - columns; base <= center + columns; base += columns) {
+      for (let x = first; x <= last; x++) {
+        const cell = grid.get(base + x);
+        if (!cell) {
+          continue;
+        }
+        for (const other of cell) {
+          if (intersects(item, other)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  for (let index = 0; index < labels.length; index++) {
+    const item = labels[index];
+    const first = grid && column(item.left - item.half - 4);
+    const last = grid && column(item.left + item.half + 4);
+    if (!item.plane.renderingGroupId && !item.plane.metadata.stack) {
+      // Keep a name close to its actor even if both free rows are occupied.
+      for (let step = 0; step < 2 && overlaps(item, index, first, last); step++) {
+        item.top += 24;
+        item.plane.position.y += 24 / (vertical * item.units);
+      }
+    }
+    if (!grid) {
       continue;
     }
-    // Let the nearer name keep its place. Limit the shift so the name
-    // stays visually connected to its actor, even in a crowd.
-    for (let row = 0; row < 2; row++) {
-      const overlap = labels.some((other, j) => j < index &&
-        Math.abs(other.left - item.left) < other.half + item.half + 8 &&
-        Math.abs(other.top - item.top) < 21);
-      if (!overlap) {
-        break;
+    const base = row(item.top);
+    for (let x = first; x <= last; x++) {
+      const key = base + x;
+      const cell = grid.get(key);
+      if (cell) {
+        cell.push(item);
+      } else {
+        grid.set(key, [item]);
       }
-      item.top += 24;
-      item.plane.position.y += 24 / (vertical * item.units);
     }
   }
 }

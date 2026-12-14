@@ -213,7 +213,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
     }
   };
 
-  return <ScenePanel title={title} icon={moving ? OpenWith : PersonAddAlt} hidePlayer loadingModel={status === 'loading'}
+  return <ScenePanel title={title} icon={moving ? OpenWith : PersonAddAlt} loadingModel={status === 'loading'}
     onPoint={setPoint} dirty={dirty} busy={busy} disabled={uncertain || invalidName || status === 'loading'} draggable history={history}
     error={error || (status === 'missing' && 'Model unavailable in this client')}
     onClose={onClose} onSave={save} saveText={moving ? (error ? 'Retry move' : 'Save') : template ? 'Create & place' : 'Place'}

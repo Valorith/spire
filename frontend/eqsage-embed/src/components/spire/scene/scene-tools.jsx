@@ -236,7 +236,7 @@ export function SceneTools({ session, onPlay }) {
     }
     if (kind === 'play') {
       close();
-      onPlay(point);
+      onPlay?.(point);
       return;
     }
     setTool({ ...tool, kind });
@@ -295,7 +295,7 @@ export function SceneTools({ session, onPlay }) {
     }} />;
   }
   if (tool?.kind === 'menu') {
-    return <SceneMenu anchor={tool} row={row} npc={npc} playing={!!session} choose={choose} close={close} />;
+    return <SceneMenu anchor={tool} row={row} npc={npc} playing={!!session} canPlay={!!onPlay} choose={choose} close={close} />;
   }
   if (tool?.kind === 'groupPreview' && row) {
     return <SpawnGroupMenu anchor={tool} row={row} currentId={entry?.npc_id} onChoose={preview} onClose={close} />;

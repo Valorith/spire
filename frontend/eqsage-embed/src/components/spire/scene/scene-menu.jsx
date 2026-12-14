@@ -38,7 +38,7 @@ export function spawnName(row, npc) {
   return missing ? `Missing NPC #${missing.npc_id}` : `Empty spawn #${row.id}`;
 }
 
-export function SceneMenu({ anchor, row, npc, playing, choose, close }) {
+export function SceneMenu({ anchor, row, npc, playing, canPlay, choose, close }) {
   const variants = row?.spawnentries?.filter(e => e?.npc_type).length > 1;
   const [details, setDetails] = useState(false);
   const unassigned = row && !npc;
@@ -71,7 +71,7 @@ export function SceneMenu({ anchor, row, npc, playing, choose, close }) {
     ['object', ViewInAr, 'Object'],
     ['trap', AutoAwesome, 'Trap'],
     ['zonePoint', AddLocationAlt, 'Zone point'],
-    anchor.point && !playing && ['play', AccessibilityNew, 'Play here'],
+    anchor.point && canPlay && ['play', AccessibilityNew, 'Play here'],
     anchor.point && ['copy', ContentCopy, 'Copy coordinates'],
   ];
   const title = row ? spawnName(row, npc) : anchor.point ? 'Place here' : 'Place content';
