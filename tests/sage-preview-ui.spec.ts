@@ -4711,6 +4711,114 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Play Mode walks, collides, jumps, switches cameras and restores the editor', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await page.evaluate(() => {
+      const { camera } = (window as any).gameController.CameraController
+      camera.position.set(-77, 5.1, -45)
+      camera.rotation.set(0, 0, 0)
+    })
+    const state = () => page.evaluate(() => {
+      const { CameraController: c, currentScene, SpawnController } = (window as any).gameController
+      const p = c.play?.player
+      return {
+        position: c.camera.position.asArray(), rotation: c.camera.rotation.asArray(), near: c.camera.minZ,
+        x: p?.feet.x, z: p?.feet.z, grounded: p?.grounded, running: p?.running,
+        human: c.play?.avatar?.ready && c.play.avatar.root.getChildMeshes()
+          .some((mesh: any) => mesh.skeleton && !mesh.isPickable),
+        spawns: Object.keys(SpawnController.spawns).length, skeletons: currentScene.skeletons.length,
+        groups: currentScene.animationGroups.length, meshes: currentScene.meshes.length,
+      }
+    })
+    const before = await state()
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    await expect.poll(state).toMatchObject({ x: -77, z: -45, grounded: true })
+    await page.keyboard.down('Shift')
+    await page.keyboard.down('d')
+    await expect.poll(async () => (await state()).x).toBeGreaterThan(-72)
+    await expect.poll(state).toMatchObject({ running: true })
+    await page.keyboard.up('d')
+    await page.keyboard.up('Shift')
+    expect((await state()).x).toBeLessThan(-70)
+    await page.keyboard.press('r')
+    await page.keyboard.press('Space')
+    await expect.poll(state, { intervals: [30] }).toMatchObject({ grounded: false })
+    await expect.poll(state).toMatchObject({ grounded: true, x: -77 })
+    await page.keyboard.down('w')
+    await expect.poll(async () => (await state()).z).toBeGreaterThan(-40)
+    await page.keyboard.up('w')
+    if (fs.existsSync(path.join(clientFixture, 'eqsage', 'models', 'hum.glb'))) {
+      await expect.poll(state, { timeout: 65000 }).toMatchObject({ human: true, spawns: before.spawns })
+      const player = await page.evaluate(() => {
+        const { avatar, player } = (window as any).gameController.CameraController.play
+        return {
+          heading: avatar.root.rotation.y,
+          height: avatar.root.getChildren()[0].position.y,
+          grounded: player.grounded,
+        }
+      })
+      expect(player.heading).toBeCloseTo(Math.PI / 2)
+      expect(player.height).toBeGreaterThan(2)
+      expect(player.grounded).toBe(true)
+      await page.mouse.move(450, 330)
+      await page.mouse.wheel(0, -500)
+      await expect.poll(async () => (await state()).position[1]).toBeCloseTo(5.1, 1)
+      await button('Switch camera').click()
+      await expect.poll(async () => (await state()).position[1]).toBeGreaterThan(6)
+    }
+    await page.keyboard.press('Escape')
+    await expect(button('Play')).toBeVisible()
+    await expect.poll(state).toEqual(before)
+    expect(errors).toEqual([])
+  })
+
+  test('Play Mode places the human by drag or click and cancels without editing', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const drop = page.getByRole('button', { name: 'Drop player' })
+    const exit = page.getByRole('button', { name: 'Exit Play' })
+    const target = await page.evaluate(async () => {
+      const { CameraController: c, ZoneController: zone, canvas } = (window as any).gameController
+      c.camera.position.set(-77, 7, -45)
+      c.camera.rotation.set(0.7, 0, 0)
+      await new Promise(resolve => zone.scene.onAfterRenderObservable.addOnce(resolve))
+      const rect = canvas.getBoundingClientRect()
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+      const point = zone.pickZonePoint({ clientX: x, clientY: y }, { objects: true })
+      return { x, y, feet: point.asArray() }
+    })
+    await drop.click()
+    await expect(drop).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
+    await expect(drop).toHaveAttribute('aria-pressed', 'false')
+    await drop.hover()
+    await page.mouse.down()
+    await page.mouse.move(target.x, target.y)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(exit).toHaveCount(0)
+    await expect(drop).toHaveAttribute('aria-pressed', 'false')
+    for (const drag of [true, false]) {
+      if (drag) {
+        await drop.hover()
+        await page.mouse.down()
+      } else await drop.click()
+      await page.mouse.move(target.x, target.y, { steps: 4 })
+      await expect(page.locator('.sage-drop-marker:not(.invalid)')).toBeVisible()
+      if (drag) await page.mouse.up()
+      else await page.mouse.click(target.x, target.y)
+      await expect(exit).toBeVisible()
+      const feet = await page.evaluate(() =>
+        (window as any).gameController.CameraController.play.player.feet.asArray())
+      for (const index of [0, 1, 2]) expect(feet[index]).toBeCloseTo(target.feet[index], 2)
+      await exit.click()
+      await expect(drop).toHaveAttribute('aria-pressed', 'false')
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    expect(errors).toEqual([])
+  })
+
   test('turns past the viewport edge, releases mouse look and pans without turning', async ({ page }) => {
     const errors = await openBefallen(page)
     const camera = () => page.evaluate(() => {

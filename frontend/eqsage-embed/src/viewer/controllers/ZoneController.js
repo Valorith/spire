@@ -414,7 +414,7 @@ class ZoneController extends GameControllerChild {
    * @param {PointerInfo} pointerInfo
    */
   onClick = (pointerInfo) => {
-    if (this.pickingRaycast || !pointerInfo.pickInfo || pointerInfo.event?.button > 0) {
+    if (this.CameraController.play || this.pickingRaycast || !pointerInfo.pickInfo || pointerInfo.event?.button > 0) {
       return;
     }
     switch (pointerInfo.type) {

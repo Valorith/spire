@@ -1,0 +1,138 @@
+import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+
+const DT = 1 / 60;
+const HEIGHT = 5.8;
+const STEP = 1.1;
+const RADIUS = 1.1;
+const UP = Vector3.Up();
+const DOWN = Vector3.Down();
+const above = (v, height) => new Vector3(v.x, v.y + height, v.z);
+
+export class PlayMovement {
+  grounded = true;
+  velocity = 0;
+  elapsed = 0;
+  running = false;
+  moving = false;
+
+  constructor(world, start) {
+    this.world = world;
+    this.start = start.clone();
+    this.feet = start.clone();
+  }
+
+  static findStart(world, candidates) {
+    for (const point of candidates) {
+      if (!point || !point.asArray().every(Number.isFinite)) continue;
+      world.prepare(point);
+      // Prefer the floor immediately below the view. A safe point can be
+      // slightly submerged in the floor or in a low-ceilinged corridor.
+      for (const lift of [0.1, 3, 8]) {
+        const origin = above(point, lift);
+        const hit = world.cast(origin, DOWN, 10000);
+        if (!hit) continue;
+        if (Math.abs(hit.normal.y) < 0.65) break;
+        const feet = above(origin, -hit.distance);
+        if (!world.cast(above(feet, 0.05), UP, HEIGHT)) return feet;
+        break;
+      }
+    }
+    return null;
+  }
+
+  reset() {
+    this.feet.copyFrom(this.start);
+    this.grounded = true;
+    this.moving = false;
+    this.velocity = this.elapsed = 0;
+    this.world.prepare(this.feet);
+  }
+
+  jump() {
+    if (!this.grounded) return;
+    this.velocity = 18;
+    this.grounded = false;
+  }
+
+  advance(seconds, keys, yaw) {
+    const forward = Number(keys.has('forward')) - Number(keys.has('backward'));
+    const right = Number(keys.has('right')) - Number(keys.has('left'));
+    this.steer = Math.atan2(right, forward);
+    this.running = keys.has('sprint');
+    const speed = this.running ? 24 : 15;
+    const scale = DT * speed / Math.max(1, Math.hypot(forward, right));
+    const dx = (forward * Math.sin(yaw) + right * Math.cos(yaw)) * scale;
+    const dz = (forward * Math.cos(yaw) - right * Math.sin(yaw)) * scale;
+    // Bound catch-up after a slow frame or a backgrounded tab.
+    this.elapsed += Math.min(seconds, 0.15);
+    while (this.elapsed >= DT) {
+      this.elapsed -= DT;
+      this.step(dx, dz);
+    }
+  }
+
+  // Sweep at shin, chest and head height. The lower probe clears a stair
+  // only while grounded. Project the remaining displacement along the wall.
+  slide(dx, dz, retry = true) {
+    const distance = Math.hypot(dx, dz);
+    if (distance < 0.0001) return;
+    const direction = new Vector3(dx / distance, 0, dz / distance);
+    let limit = distance;
+    let wall;
+    for (const height of [this.grounded ? STEP : 0.1, HEIGHT / 2, HEIGHT - 0.05]) {
+      const hit = this.world.cast(above(this.feet, height), direction, distance + RADIUS, true);
+      if (hit && hit.distance - RADIUS < limit) {
+        limit = Math.max(0, hit.distance - RADIUS);
+        wall = hit.normal;
+      }
+    }
+    this.feet.addInPlace(direction.scale(limit));
+    if (!wall || !retry) return;
+    const along = (direction.x * wall.z - direction.z * wall.x) * (distance - limit) /
+      (wall.x * wall.x + wall.z * wall.z);
+    this.slide(wall.z * along, -wall.x * along, false);
+  }
+
+  step(dx, dz) {
+    const p = this.feet;
+    this.world.prepare(p);
+    const before = p.clone();
+    this.slide(dx, dz);
+    this.velocity = Math.max(-54, this.velocity - 48 * DT);
+    const dy = this.velocity * DT;
+    const lift = this.grounded ? STEP : 0.01;
+    const floor = () => this.world.cast(above(p, lift), DOWN, lift + STEP + 1);
+    const landingOffset = hit => dy <= 0 && hit && Math.abs(hit.normal.y) >= 0.65 &&
+      hit.distance <= lift + (this.grounded ? STEP : -dy) + 0.001
+      ? lift - hit.distance : null;
+    const hit = floor();
+    const rise = hit ? lift - hit.distance : 0;
+    // Measure from the feet at the end of this step. A floor farther
+    // below a falling player cannot supply headroom until they reach it.
+    let landing = landingOffset(hit);
+    const offset = landing ?? Math.min(0, dy);
+    if ((hit && Math.abs(hit.normal.y) < 0.65 && rise > 0) ||
+        this.world.cast(above(p, 0.05 + offset), UP, HEIGHT - 0.05)) {
+      p.copyFrom(before);
+      landing = landingOffset(floor());
+    }
+    const travel = Vector3.Distance(p, before);
+    this.moving = travel > 0.001;
+
+    if (dy > 0) {
+      const ceiling = this.world.cast(above(p, HEIGHT), UP, dy + 0.01);
+      if (ceiling) this.velocity = 0;
+      else p.y += dy;
+      return;
+    }
+    if (landing !== null) {
+      p.y += landing;
+      this.velocity = 0;
+      this.grounded = true;
+    } else {
+      p.y += dy;
+      this.grounded = false;
+    }
+    if (p.y < this.start.y - 2000) this.reset();
+  }
+}

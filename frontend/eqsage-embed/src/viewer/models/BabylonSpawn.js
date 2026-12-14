@@ -2598,10 +2598,13 @@ export class BabylonSpawn {
     }
   }
 
-  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate } = {}) {
+  // Also used by Play Mode. Build the dressed rig without registering a
+  // selectable NPC, a nameplate, a glow target or an idle animation.
+  async initializeCharacter(zoneCrowd, hidden = false) {
     if (!await this.loadSpawnModel(zoneCrowd)) {
       return false;
     }
+    if (hidden) this.rootNode.setEnabled(false);
     const spawnId = this.spawnEntry.__spireSpawnId ?? this.spawn.id;
     this.rootNode.id = `spawn_${spawnId}`;
     this.rootNode.name = this.spawn.name;
@@ -2686,6 +2689,13 @@ export class BabylonSpawn {
       this.applyMaterialRenderSettings(this.rootNode);
     }
     this.rootNode.parent = this.parentNode;
+    return true;
+  }
+
+  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate } = {}) {
+    if (!await this.initializeCharacter(zoneCrowd)) return false;
+    const spawnId = this.spawnEntry.__spireSpawnId ?? this.spawn.id;
+    const scale = this.scale;
     const useLodProxy = !window.__spireSagePreview;
     if (useLodProxy) {
       const sphere = MeshBuilder.CreateSphere(

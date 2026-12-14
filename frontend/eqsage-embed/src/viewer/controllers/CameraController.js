@@ -29,6 +29,7 @@ class CameraController extends GameControllerChild {
   keyboardMoveObserver = null;
   keyboardMoveScene = null;
   drag = null;
+  play = null;
 
   get mouseLookActive() {
     return !!this.drag && this.drag.button !== 1;
@@ -510,6 +511,7 @@ class CameraController extends GameControllerChild {
   }
 
   dispose() {
+    this.play?.exit();
     this.restoreNearPlane();
     this.previousView = null;
     this.clearSelectionView();
@@ -569,6 +571,10 @@ class CameraController extends GameControllerChild {
         event.isPrimary === false || event.button < 0 || event.button > 2) return;
     canvas.focus({ preventScroll: true });
     this.canvasInputActive = true;
+    if (this.play && event.button === 1) {
+      event.preventDefault();
+      return;
+    }
     if (this.SpawnController?.planeDragTarget ||
         (event.button === 0 && this.ZoneController?.pickingRaycast)) return;
 
@@ -716,6 +722,10 @@ class CameraController extends GameControllerChild {
     this.keyboardMoveScene = this.currentScene;
     this.keyboardMoveObserver =
       this.currentScene.onBeforeRenderObservable.add(() => {
+        if (this.play) {
+          this.play.update(this.engine.getDeltaTime() / 1000);
+          return;
+        }
         if (this.pendingWheel) {
           this.applyWheelMovement();
         }
@@ -858,6 +868,11 @@ class CameraController extends GameControllerChild {
       return;
     }
     event.preventDefault();
+    if (this.play) {
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.canvas.clientHeight : 1;
+      this.play.zoom(event.deltaY * units * 0.04);
+      return;
+    }
     if (this.SpawnController?.planeDragTarget) {
       return;
     }
@@ -943,6 +958,20 @@ class CameraController extends GameControllerChild {
   };
 
   keyDownHandler = (e) => {
+    if (this.play) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.play.exit();
+      } else if (this.shouldHandleCameraKey(e)) {
+        const move = this.normalizeMovementKey(e.key, e.code);
+        if (move || [' ', 'Shift', 'r', 'R'].includes(e.key)) e.preventDefault();
+        if (move) this.movementKeys.add(move);
+        if (e.key === 'Shift') this.movementKeys.add('sprint');
+        if (e.key === ' ' && !e.repeat) this.play.player.jump();
+        if (e.key.toLowerCase() === 'r' && !e.repeat) this.play.reset();
+      }
+      return;
+    }
     if (e.key === 'Escape' && this.drag) {
       if (!this.ZoneController?.pickingRaycast) e.preventDefault();
       this.releaseInput();
@@ -974,6 +1003,7 @@ class CameraController extends GameControllerChild {
   };
 
   keyUpHandler = (e) => {
+    if (this.play && e.key === 'Shift') this.movementKeys.delete('sprint');
     const movementKey = this.normalizeMovementKey(e.key, e.code);
     if (movementKey) {
       this.movementKeys.delete(movementKey);
@@ -988,6 +1018,7 @@ class CameraController extends GameControllerChild {
   };
 
   keyPressHandler = (e) => {
+    if (this.play) return;
     const movementKey = this.normalizeMovementKey(e.key, e.code);
     if (!movementKey || !this.shouldHandleCameraKey(e)) {
       return;

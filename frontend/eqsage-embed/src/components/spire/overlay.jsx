@@ -14,6 +14,7 @@ import { SpawnIcon } from '../common/icons/spawn';
 import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
+import { PlayLauncher, PlayToolbar } from './play-controls';
 import { OverlayDialogs } from './dialogs/dialogs';
 import SpawnNavBar from './nav-bar/spawn-nav/spawn-nav';
 import { useSettingsHook } from './hooks';
@@ -81,6 +82,10 @@ export const SpireOverlay = ({ inZone }) => {
   } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
   const [placement, setPlacement] = useState(null);
+  const [session, setSession] = useState(null);
+  useLayoutEffect(() => {
+    if (inZone && session) return () => session.exit();
+  }, [inZone, session]);
   useLayoutEffect(() => {
     const canvas = window.gameController?.canvas;
     if (!canvas || !inZone) return;
@@ -188,6 +193,12 @@ export const SpireOverlay = ({ inZone }) => {
       await retryRecords();
     }
   };
+  if (inZone && session) {
+    return <>
+      <PlayToolbar session={session} />
+      <Suspense fallback={null}><Compass /></Suspense>
+    </>;
+  }
   const headerText = current?.long_name
     ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
     : 'Select a Zone';
@@ -387,6 +398,8 @@ export const SpireOverlay = ({ inZone }) => {
           />
         </NavLeft>
       </Box>
+      {inZone && !panelOpen && !placement && !loadingRecords && !recordLoad.loadingDoors &&
+        !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} onChange={setSession} />}
       {inZone && loadFailures.length > 0 && (
         <Alert severity="warning" action={<Button color="inherit" onClick={retry}>Retry</Button>}
           sx={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto' }}>
