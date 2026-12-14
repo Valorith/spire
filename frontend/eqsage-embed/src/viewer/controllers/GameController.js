@@ -403,6 +403,9 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     if (canRebuild) return null;
     throw error;
   }
+  // Older conversions of unversioned EQTZP zones wrote a complete GLB
+  // containing a scene root but no terrain. Rebuild it on the next visit.
+  if (canRebuild && gltf.scenes?.length && !gltf.meshes?.length) return null;
   // Inspect the JSON we already decoded before fetching external textures
   // and allocating a second copy of a model that needs to be replaced.
   if (refreshModel) {

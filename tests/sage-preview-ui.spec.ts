@@ -480,6 +480,15 @@ async function measureModelProjection(page: Page) {
   })
 }
 
+function jsonGlb(document: object) {
+  const json = Buffer.from(JSON.stringify(document))
+  const size = Math.ceil(json.length / 4) * 4
+  const glb = Buffer.alloc(20 + size, 32)
+  for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
+  json.copy(glb, 20)
+  return glb
+}
+
 function inspectZoneGlb(bytes: Buffer) {
   expect(bytes.subarray(0, 4).toString()).toBe('glTF')
   expect(bytes.readUInt32LE(4)).toBe(2)
@@ -983,14 +992,10 @@ test.describe('Sage preview UI', () => {
       await fs.promises.mkdir(path.dirname(zone), { recursive: true })
       await fs.promises.mkdir(path.dirname(texture), { recursive: true })
       await fs.promises.writeFile(texture, 'disk pixels')
-      const json = JSON.stringify({
+      const glb = jsonGlb({
         asset: { version: '2.0' },
         images: [{ name: 'Wall' }, { name: 'wall.png' }, { extras: { name: 'WALL' } }, { uri: 'wall.png' }],
       })
-      const size = Math.ceil(json.length / 4) * 4
-      const glb = Buffer.alloc(20 + size, 32)
-      for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
-      glb.write(json, 20)
       await fs.promises.writeFile(zone, glb)
       const reopen = async () => {
         await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root) + '&sageModelReview=1')
@@ -5230,16 +5235,19 @@ test.describe('Sage preview UI', () => {
         expect(await visibleTerrain(page)).toBeTruthy()
       }
       await enter()
-      const firstReads = archiveReads
       const glb = await previewCacheFile(page, root, 'zones', 'tox.glb')
       const params = new URLSearchParams({ root, path: path.join(root, 'eqsage', 'zones', 'tox.glb') })
-      const response = await page.request.post(`${previewBaseUrl}/api/v1/app/sage-fs/write-file?${params}`, {
-        data: glb!.subarray(0, 12),
+      const emptyScene = jsonGlb({
+        asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ name: 'zone-tox' }],
       })
-      expect(response.ok()).toBe(true)
-      await enter()
-      expect(archiveReads).toBeGreaterThan(firstReads)
-      expect((await previewCacheFile(page, root, 'zones', 'tox.glb'))?.length).toBe(glb!.length)
+      for (const data of [glb!.subarray(0, 12), emptyScene]) {
+        const previousReads = archiveReads
+        const response = await page.request.post(`${previewBaseUrl}/api/v1/app/sage-fs/write-file?${params}`, { data })
+        expect(response.ok()).toBe(true)
+        await enter()
+        expect(archiveReads).toBeGreaterThan(previousReads)
+        expect((await previewCacheFile(page, root, 'zones', 'tox.glb'))?.length).toBe(glb!.length)
+      }
       const repairedReads = archiveReads
       geometryReads = 0
       await enter()
@@ -5464,6 +5472,29 @@ test.describe('Sage preview UI', () => {
       await serveLegacy()
       await open()
       expect(reads[0]).toMatch(/\.png$/)
+    })
+  })
+
+  test('loads tiled Arcstone terrain and props when the EQTZP header omits VERSION', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['arcstone.eqg'], async root => {
+      await page.addInitScript(() => {
+        localStorage.setItem('eqsage-embed-options', JSON.stringify({ loadStaticObjects: true }))
+      })
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('arcstone')
+      await page.getByRole('option', { name: / - arcstone$/ }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      const rendered = await page.evaluate(() => {
+        const editor = (window as any).gameController.ZoneController
+        return {
+          props: editor.objectContainer.getChildMeshes(true).length,
+          triangles: Array.from<any>(editor.terrainMeshes).reduce((n, m) => n + m.getTotalIndices() / 3, 0),
+        }
+      })
+      expect(rendered.props).toBeGreaterThan(150)
+      expect(rendered.triangles).toBeGreaterThan(600000)
     })
   })
 

@@ -49,9 +49,11 @@ export class ZoneV4 {
   fileHandle;
 
   /**
+   * EQTZP already identifies tiled terrain. Early zones such as Arcstone
+   * and the Ro deserts omit the optional VERSION line.
    * @type {V4Header}
    */
-  header = {};
+  header = { version: this.version };
 
   /**
    * @type {Object.<string, Uint8array>}
