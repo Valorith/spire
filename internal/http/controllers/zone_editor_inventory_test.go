@@ -34,7 +34,7 @@ func TestZoneEditorInventory(t *testing.T) {
 	}
 	exec("CREATE TABLE npc_types(id INT PRIMARY KEY, name VARCHAR(64), loottable_id INT, merchant_id INT) ENGINE=InnoDB")
 	exec("CREATE TABLE items(id INT PRIMARY KEY, name VARCHAR(64), icon INT) ENGINE=InnoDB")
-	exec("CREATE TABLE global_loot(id INT PRIMARY KEY, loottable_id INT) ENGINE=InnoDB")
+	exec("CREATE TABLE global_loot(id INT PRIMARY KEY, loottable_id INT, zone VARCHAR(64)) ENGINE=InnoDB")
 	exec("ALTER TABLE merchantlist ADD PRIMARY KEY(merchantid, slot), ADD UNIQUE(merchantid, item)")
 	exec("ALTER TABLE loottable_entries ADD PRIMARY KEY(loottable_id, lootdrop_id)")
 	exec("ALTER TABLE lootdrop_entries ADD PRIMARY KEY(lootdrop_id, item_id)")
@@ -72,6 +72,25 @@ func TestZoneEditorInventory(t *testing.T) {
 	change := inventoryEdit{NPCID: 1, Revision: loot.Revision, Scope: "npc", Action: "update", ItemID: 1, DropID: 9,
 		Chance: inventoryValue[float32](7.25), Charges: inventoryValue[uint16](5),
 		Multiplier: inventoryValue[uint8](2), Equip: inventoryValue(true)}
+	t.Run("ownership and global scope change with identical counts", func(t *testing.T) {
+		shared := change
+		shared.Scope = "shared"
+		// A different NPC now uses the other table linked to drop 9.
+		exec("UPDATE npc_types SET loottable_id=IF(id=3,6,0) WHERE id IN (3,4)")
+		request("POST", "/loot", shared, 409)
+		exec("UPDATE npc_types SET loottable_id=IF(id=4,6,0) WHERE id IN (3,4)")
+		exec("INSERT INTO global_loot VALUES (7,6,'befallen')")
+		shared.Revision = read("/loot/1").Revision
+		exec("UPDATE global_loot SET zone='butcher' WHERE id=7")
+		request("POST", "/loot", shared, 409)
+		exec("DELETE FROM global_loot WHERE id=7")
+		check("SELECT COUNT(*) FROM lootdrop_entries WHERE lootdrop_id=9 AND item_id=1 AND chance=20", 1)
+		stock := inventoryEdit{NPCID: 1, Revision: read("/merchant/1").Revision, Scope: "shared", Action: "remove", Slot: 2, ItemID: 4}
+		exec("UPDATE npc_types SET merchant_id=IF(id=3,1,0) WHERE id IN (2,3)")
+		request("POST", "/merchant", stock, 409)
+		check("SELECT COUNT(*) FROM merchantlist WHERE merchantid=1 AND slot=2", 1)
+		exec("UPDATE npc_types SET merchant_id=IF(id=2,1,0) WHERE id IN (2,3)")
+	})
 	incomplete := change
 	incomplete.Equip = nil
 	request("POST", "/loot", incomplete, 400)
@@ -135,7 +154,7 @@ func TestZoneEditorInventory(t *testing.T) {
 	// reference after the initial read invalidates the old permission scope.
 	change.NPCID, change.DropID, change.ItemID, change.Scope = 4, 9, 1, "npc"
 	change.Revision = read("/loot/4").Revision
-	exec("INSERT INTO global_loot VALUES(1,6)")
+	exec("INSERT INTO global_loot VALUES(1,6,'befallen')")
 	request("POST", "/loot", change, 409)
 	change.Revision = read("/loot/4").Revision
 	request("POST", "/loot", change, 200)

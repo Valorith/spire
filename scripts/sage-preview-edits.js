@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 
 // Keep the preview's editor writes synchronous after reading the body. No
 // other request can observe or modify a partially validated transaction.
@@ -160,23 +160,46 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
   return ok({ grid, point: added, points: [...points, added], revision: advancePath(state, zoneid, gridid) });
 }
 
+const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+const finiteFloat = value => Number.isFinite(value) && Number.isFinite(Math.fround(value));
+
+function validInventoryEdit(body, loot) {
+  const { action, npc_id, item_id, replacement_id, scope, revision } = body;
+  if (!['add', 'update', 'remove', 'replace'].includes(action) || !['shared', 'npc'].includes(scope) ||
+      !Number.isSafeInteger(npc_id) || npc_id <= 0 || !Number.isSafeInteger(item_id) || item_id <= 0 ||
+      typeof revision !== 'string' || revision.length !== 64) return false;
+  if (action === 'replace' ? !Number.isSafeInteger(replacement_id) || replacement_id <= 0 || replacement_id === item_id
+    : (replacement_id ?? 0) !== 0) return false;
+  if (!integer(body.slot ?? 0, 0, Number.MAX_SAFE_INTEGER) ||
+      !integer(body.drop_id ?? 0, loot && action !== 'add' ? 1 : 0, Number.MAX_SAFE_INTEGER)) return false;
+  if (action === 'remove') return true;
+  if (loot) return finiteFloat(body.chance) && body.chance >= 0 && body.chance <= 100 &&
+    integer(body.charges, 0, 65535) && typeof body.equip === 'boolean' && integer(body.multiplier, 1, 255);
+  return integer(body.probability, 0, 100) && integer(body.level, 0, 255) &&
+    integer(body.faction, -32768, 32767) && integer(body.alt_cost, 0, 65535);
+}
+
 function inventory(state, method, kind, id, body) {
+  const loot = kind === 'loot';
+  if (method !== 'GET' && (method !== 'POST' || id != null || !validInventoryEdit(body, loot))) return invalid();
   const owner = state.npcTypes.find(row => row.id === (id ?? body.npc_id));
   if (!owner) return conflict();
-  const loot = kind === 'loot';
   const field = loot ? 'loottable_id' : 'merchant_id';
   const listId = owner[field] || 0;
-  const users = listId ? state.npcTypes.filter(row => row[field] === listId).length : 0;
+  const owners = listId ? state.npcTypes.filter(row => row[field] === listId).map(row => row.id).sort((a, b) => a - b) : [];
+  const users = owners.length;
   const key = kind + ':' + (listId || 'new-' + owner.id);
   const lists = state.inventories;
-  const data = lists[key] ??= { revision: randomUUID(), loot: [], stock: [], drops: [], links: [] };
-  if (method === 'GET') return ok({ ...data, npc_id: id, list_id: listId, users,
+  const data = lists[key] ?? { loot: [], stock: [], drops: [], links: [] };
+  const revision = createHash('sha256').update(JSON.stringify([key, owner.id, owner.name, owners, data])).digest('hex');
+  if (method === 'GET') return ok({ ...data, revision, npc_id: id, list_id: listId, users,
     items: Object.fromEntries(state.items.map(item => [item.id, item])) });
-  if (method !== 'POST' || body.revision !== data.revision) return conflict();
+  if (body.revision !== revision) return conflict();
   const item = body.item_id;
   const replacement = body.action === 'replace' ? body.replacement_id : item;
   if (['add', 'replace'].includes(body.action) && !state.items.some(row => row.id === replacement)) return conflict();
   let drop = body.drop_id;
+  if (loot && drop && !data.links.some(link => link.lootdrop_id === drop)) return conflict();
   const next = structuredClone(data);
   const adding = body.action === 'add';
   if (loot && adding && !drop) {
@@ -208,6 +231,17 @@ function inventory(state, method, kind, id, body) {
   return ok({ list_id: owner[field], drop_id: drop });
 }
 
+// Spawn2 scalar columns. Omitted numeric fields on sparse fixture records
+// have the same zero value as omitted fields in a Go spawn snapshot.
+const positionKeys = ['x', 'y', 'z', 'heading'];
+const spawnNumbers = ['id', 'spawngroup_id', 'version', 'respawntime', 'variance', 'pathgrid',
+  'path_when_zone_idle', '_condition', 'cond_value', 'animation', 'min_expansion', 'max_expansion'];
+function sameSpawn(row, source) {
+  return same(row, source, ['zone', 'content_flags', 'content_flags_disabled']) &&
+    spawnNumbers.every(key => (source[key] ?? 0) === (row[key] ?? 0)) &&
+    positionKeys.every(key => finiteFloat(source[key] ?? 0) && Math.fround(source[key] ?? 0) === Math.fround(row[key] ?? 0));
+}
+
 function editPreview(state, method, resource, id, body, allocation = state) {
   if (!body || typeof body !== 'object') return invalid();
   if (resource === 'loot' || resource === 'merchant') return inventory(state, method, resource, id, body);
@@ -228,13 +262,18 @@ function editPreview(state, method, resource, id, body, allocation = state) {
   if (resource === 'spawnentry') return editEntries(state, body);
   if (resource === 'spawn_copy') {
     const { source, mode, name, position, version } = body;
+    if (!positionKeys.every(key => finiteFloat(position?.[key])) || position.heading < 0 || position.heading > 512 ||
+        !['link', 'copy'].includes(mode) || (mode === 'copy' &&
+          (typeof name !== 'string' || !name.trim() || Buffer.byteLength(name) > 64)) ||
+        !Array.isArray(source?.spawnentries) || !source.spawnentries.length ||
+        source.spawnentries.some(e => !(e?.npc_id > 0) || e.spawngroup_id !== source.spawngroup_id)) return invalid();
     const row = state.spawns.find(s => s.id === source?.id);
     const group = state.spawngroups.find(g => g.id === row?.spawngroup_id);
-    if (!row || !group || !same(row, source, ['zone', 'version', 'spawngroup_id', 'x', 'y', 'z', 'heading']) ||
+    if (!row || !group || !sameSpawn(row, source) ||
         (version !== row.version && row.version !== -1)) return conflict();
     const entries = state.spawnentries.filter(entry => entry.spawngroup_id === group.id);
     if (!entries.length || entries.length !== source.spawnentries?.length || entries.some(entry =>
-      !source.spawnentries.some(expected => same(entry, expected, Object.keys(expected))))) return conflict();
+      !source.spawnentries.some(expected => same(entry, expected, entryFields)))) return conflict();
     let next = group;
     if (mode === 'copy') {
       next = { ...group, id: state.nextSpawngroupId++, name };
@@ -244,8 +283,9 @@ function editPreview(state, method, resource, id, body, allocation = state) {
       }
       state.spawngroups.push(next);
       state.spawnentries.push(...entries.map(entry => ({ ...entry, spawngroup_id: next.id })));
-    } else if (mode !== 'link') return invalid();
-    const created = { ...row, ...position, version, id: state.nextSpawnId++, spawngroup_id: next.id, pathgrid: 0 };
+    }
+    const { x, y, z, heading } = position;
+    const created = { ...row, x, y, z, heading, version, id: state.nextSpawnId++, spawngroup_id: next.id, pathgrid: 0 };
     state.spawns.push(created);
     return ok({ ...created, spawngroup: next, spawnentries: state.spawnentries.filter(s => s.spawngroup_id === next.id) });
   }

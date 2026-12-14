@@ -66,16 +66,6 @@ type inventorySnapshot struct {
 	Revision string                  `json:"revision"`
 }
 
-// A new owner must not appear after we decide that a list is private.
-// Use a locking read for writes, including a reference to an empty list.
-func inventoryOwners(tx *gorm.DB, model any, column string, id uint, lock bool, count *int64) error {
-	q := tx.Model(model).Where(column+" = ?", id)
-	if lock {
-		q = q.Clauses(clause.Locking{Strength: "SHARE"})
-	}
-	return q.Count(count).Error
-}
-
 func (z *ZoneEditorController) readSceneRecord(c echo.Context) error {
 	kind := c.Param("resource")
 	if kind != "loot" && kind != "merchant" {
@@ -124,18 +114,22 @@ func (s *inventorySnapshot) load(tx *gorm.DB, id int, kind string, lock bool) er
 	if kind == "merchant" {
 		s.ListID, column = npc.MerchantId, "merchant_id"
 	}
+	// Counts alone cannot identify a shared edit's scope. Hash the owners,
+	// global rules and links in a stable order, without exposing them in the
+	// response. A drop may also affect owners of other loot tables.
+	var owners []struct {
+		ID     int
+		ListID uint
+	}
+	var rules []models.GlobalLoot
+	var usage []models.LoottableEntry
 	if s.ListID != 0 {
-		if err := inventoryOwners(tx, &models.NpcType{}, column, s.ListID, lock, &s.Users); err != nil {
-			return err
-		}
+		listIDs := []uint{s.ListID}
 		if kind == "merchant" {
 			if err := query().Where("merchantid = ?", s.ListID).Order("slot").Find(&s.Stock).Error; err != nil {
 				return err
 			}
 		} else {
-			if err := inventoryOwners(tx, &models.GlobalLoot{}, "loottable_id", s.ListID, lock, &s.Global); err != nil {
-				return err
-			}
 			s.Table = &models.Loottable{}
 			if err := query().Where("id = ?", s.ListID).Take(s.Table).Error; err != nil {
 				return err
@@ -154,20 +148,51 @@ func (s *inventorySnapshot) load(tx *gorm.DB, id int, kind string, lock bool) er
 				if err := query().Where("lootdrop_id IN ?", ids).Order("lootdrop_id, item_id").Find(&s.Loot).Error; err != nil {
 					return err
 				}
-				var usage []models.LoottableEntry
-				if err := query().Select("lootdrop_id").Where("lootdrop_id IN ?", ids).Find(&usage).Error; err != nil {
+				if err := query().Select("loottable_id, lootdrop_id").Where("lootdrop_id IN ?", ids).
+					Order("loottable_id, lootdrop_id").Find(&usage).Error; err != nil {
 					return err
 				}
 				s.Shared = make(map[uint]int)
 				for _, link := range usage {
 					s.Shared[link.LootdropId]++
+					if link.LoottableId != s.ListID && link.LoottableId != listIDs[len(listIDs)-1] {
+						listIDs = append(listIDs, link.LoottableId)
+					}
+				}
+			}
+		}
+		references := func() *gorm.DB {
+			if lock {
+				return tx.Clauses(shareGrid)
+			}
+			return tx
+		}
+		if err := references().Model(&models.NpcType{}).Select("id, "+column+" AS list_id").
+			Where(column+" IN ?", listIDs).Order("id").Find(&owners).Error; err != nil {
+			return err
+		}
+		for _, owner := range owners {
+			if owner.ListID == s.ListID {
+				s.Users++
+			}
+		}
+		if kind == "loot" {
+			if err := references().Where("loottable_id IN ?", listIDs).Order("id").Find(&rules).Error; err != nil {
+				return err
+			}
+			for _, rule := range rules {
+				if uint(rule.LoottableId) == s.ListID {
+					s.Global++
 				}
 			}
 		}
 	}
 	hash := sha256.New()
-	if err := json.NewEncoder(hash).Encode(s); err != nil {
-		return err
+	encoder := json.NewEncoder(hash)
+	for _, part := range []any{s, owners, rules, usage} {
+		if err := encoder.Encode(part); err != nil {
+			return err
+		}
 	}
 	s.Revision = hex.EncodeToString(hash.Sum(nil))
 	if lock {
@@ -302,7 +327,7 @@ func (in inventoryEdit) editStock(tx *gorm.DB, s *inventorySnapshot) (any, error
 		// NPC ID and reserve the chosen key before inserting the new stock.
 		listID = uint(in.NPCID)
 		var used int64
-		if err := inventoryOwners(tx, &models.NpcType{}, "merchant_id", listID, true, &used); err != nil {
+		if err := tx.Clauses(shareGrid).Model(&models.NpcType{}).Where("merchant_id = ?", listID).Count(&used).Error; err != nil {
 			return nil, err
 		}
 		var existing []models.Merchantlist
@@ -317,7 +342,7 @@ func (in inventoryEdit) editStock(tx *gorm.DB, s *inventorySnapshot) (any, error
 			if err := tx.Clauses(lockRow).Where("merchantid = ?", listID).Find(&existing).Error; err != nil {
 				return nil, err
 			}
-			if err := inventoryOwners(tx, &models.NpcType{}, "merchant_id", listID, true, &used); err != nil {
+			if err := tx.Clauses(shareGrid).Model(&models.NpcType{}).Where("merchant_id = ?", listID).Count(&used).Error; err != nil {
 				return nil, err
 			}
 			if used > 0 || len(existing) != 0 || listID > 2147483647 {
