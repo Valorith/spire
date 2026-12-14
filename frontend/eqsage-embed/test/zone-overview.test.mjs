@@ -62,3 +62,16 @@ test('raised scenery fits beside the terrain without including hidden collision 
   const y = points.map(p => p.y);
   assert.ok((Math.max(...y) - Math.min(...y)) / 2 > 0.7);
 });
+
+test('an unused roof far below the floor cannot shrink the overview', () => {
+  const ground = mesh([[-2000, -235, -2000], [2000, 774, 2000], [-2000, 0, 2000]]);
+  const roof = mesh([[-100, 800, -100], [100, 1070, 100]]);
+  const buried = mesh([[-100, -16644, -100], [100, -16382, 100]]);
+  const cellar = mesh([[1750, -480, 1750], [2000, -250, 2000]]);
+  const points = [...ground.points, ...roof.points, ...cellar.points];
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    const expected = project(width, height, ground, [roof, cellar], points);
+    assert.deepEqual(project(width, height, ground, [roof, buried, cellar], points), expected);
+    assert.notDeepEqual(project(width, height, ground, [roof], ground.points), expected.slice(0, ground.points.length));
+  }
+});

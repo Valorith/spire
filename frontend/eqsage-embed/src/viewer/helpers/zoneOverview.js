@@ -7,15 +7,21 @@ export function fitZoneOverview(terrain, objects, camera) {
   const minimum = new Vector3(Infinity, Infinity, Infinity);
   const maximum = new Vector3(-Infinity, -Infinity, -Infinity);
   const meshes = [];
-  for (const mesh of [...terrain, ...(objects?.getChildMeshes(true) ?? [])]) {
+  const includeMesh = (mesh, floor = -Infinity) => {
     if (mesh.metadata?.zoneOverlay || !mesh.isVisible || !mesh.visibility ||
-        !mesh.isEnabled() || !mesh.getTotalVertices()) continue;
+        !mesh.isEnabled() || !mesh.getTotalVertices()) return;
     mesh.computeWorldMatrix(true);
     const bounds = mesh.getBoundingInfo().boundingBox;
+    if (bounds.maximumWorld.y < floor) return;
     minimum.minimizeInPlace(bounds.minimumWorld);
     maximum.maximizeInPlace(bounds.maximumWorld);
     meshes.push(mesh);
-  }
+  };
+  for (const mesh of terrain) includeMesh(mesh);
+  // Theater of Blood parks a spare roof far beneath the map. Leave it in
+  // the scene, but ignore props more than a terrain diagonal below the floor.
+  const floor = meshes.length ? minimum.y - Vector3.Distance(minimum, maximum) : -Infinity;
+  for (const mesh of objects?.getChildMeshes(true) ?? []) includeMesh(mesh, floor);
   if (!meshes.length) return null;
   const center = minimum.add(maximum).scale(0.5);
   const span = maximum.subtract(minimum);
