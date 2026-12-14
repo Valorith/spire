@@ -56,7 +56,7 @@ function DoorKeyDialog({ door, node, session, close }) {
       }
     };
     api.getItemsBulk({ body: { ids: [id] } })
-      .then(({ data }) => resolve(data.find(row => row.id === id) ?? { id, name: 'Missing item' }))
+      .then(({ data }) => resolve(data.find(row => row.id === id) ?? { id, name: 'Missing item', missing: true }))
       .catch(() => resolve({ id, name: 'Item unavailable' }));
     return () => {
       current = false;
@@ -98,10 +98,12 @@ function DoorKeyDialog({ door, node, session, close }) {
       <DialogTitle id="sage-key-title">Door #{door.doorid} · {door.name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2.5}>
-          <div className="sage-key-current" {...tooltip(item)}>
-            <KeyIcon item={item} />
-            <div>{item ? item.name || 'Loading…' : 'No key required'}
-              {item && <small>#{item.id}</small>}</div>
+          <div className="sage-key-current" data-sage-item-row>
+            <div className="sage-item-preview" {...tooltip(item, { focusable: true })}>
+              <KeyIcon item={item} />
+              <div>{item ? item.name || 'Loading…' : 'No key required'}
+                {item && <small>#{item.id}</small>}</div>
+            </div>
             {item && <IconButton aria-label="Remove key" title="Remove key" disabled={saving}
               onClick={() => {
                 setItem(null);

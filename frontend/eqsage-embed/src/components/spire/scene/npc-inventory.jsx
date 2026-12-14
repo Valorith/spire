@@ -101,15 +101,21 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
   </Stack>;
 }
 
-function InventorySearch({ data, draft, drop, loot, select, edit }) {
+function CurrentItem({ item }) {
   const tooltip = useItemTooltip();
+  return <div className="sage-item-preview" {...tooltip(item, { focusable: true })}>
+    <ItemSlot item={item} /><span>{item.name}</span>
+    {!item.missing && <small>#{item.id}</small>}
+  </div>;
+}
+
+function InventorySearch({ data, draft, drop, loot, select, edit }) {
   const { item, row, picking } = draft;
   const excluded = loot
     ? (data.loot ?? []).filter(r => r.lootdrop_id === (row?.lootdrop_id ?? drop)).map(r => r.item_id)
     : (data.stock ?? []).map(r => r.item);
   return <Stack spacing={1.7}>
-    {picking && <div className="scene-item" {...tooltip(item)}><ItemSlot item={item} /><span>{item.name}</span>
-      {!item.missing && <small>#{item.id}</small>}</div>}
+    {picking && <div className="scene-item" data-sage-item-row><CurrentItem item={item} /></div>}
     <EntitySearch kind="Item" label="Find item by name or ID" selected={null} exclude={excluded}
       onSelect={next => {
         if (next && picking) {
@@ -127,13 +133,12 @@ function InventorySearch({ data, draft, drop, loot, select, edit }) {
 
 function InventoryForm({ data, draft, loot, form, fields, multiple, tables, duplicateDrop, saving, edit }) {
   const { item, row, changes = {}, shared, remove, replacement } = draft;
-  const tooltip = useItemTooltip();
   const shown = replacement ?? item;
   const change = next => edit({ changes: { ...changes, ...next } });
   const link = data?.links?.find(l => l.lootdrop_id === form.drop_id);
   return <Stack spacing={1.7}>
-    <div className="scene-item" {...tooltip(shown)}><ItemSlot item={shown} /><span>{shown.name}</span>
-      {!shown.missing && <small>#{shown.id}</small>}
+    <div className="scene-item" data-sage-item-row>
+      <CurrentItem item={shown} />
       {row && !remove && <IconButton disabled={saving} sx={{ ml: shown.missing ? 'auto' : 0, color: '#edca82' }}
         title={replacement ? `Restore ${item.name}` : 'Replace item'}
         aria-label={replacement ? 'Undo replacement' : 'Replace item'}

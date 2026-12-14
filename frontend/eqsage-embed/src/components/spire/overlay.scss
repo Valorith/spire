@@ -6,6 +6,15 @@
   box-shadow: 0 12px 40px #000a, inset 0 0 0 2px #10151c, inset 0 0 0 3px #87714166;
   border-radius: 7px;
   small { color: #c7cfd6; font: 13px Arial, sans-serif; }
+  .sage-item-preview {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    flex: 1;
+    min-width: 0;
+    border-radius: 4px;
+    &:focus-visible { outline: 2px solid #ffdb8c; outline-offset: 3px; }
+  }
   .sage-key-slot {
     flex: 0 0 44px;
     height: 44px;

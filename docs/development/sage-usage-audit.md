@@ -373,9 +373,10 @@ level, faction, availability and alternate currency cost.
 Hover an item in either mode to see its Spire item card. The same card
 appears on a door's current key, item search results, ground items and
 placed objects with an item selected. Use the arrow keys to inspect search
-results without selecting one. On a narrow window the card moves above
-or below the row. It stays clear of the pointer so a click still selects
-the item.
+results without selecting one. Tab to the current key or inventory item
+to inspect it, then press Tab again to reach **Remove key** or **Replace
+item**. On a narrow window the card moves above or below the row so a
+click still selects the item.
 
 Use **Replace item** to swap in a different item while keeping its slot
 or drop, filters and settings. A reference without a matching item record
@@ -1205,6 +1206,13 @@ database-backed preview. The Playwright tests create their own isolated
 previews but the Playwright config also checks that the base URL responds.
 Set `SPIRE_ZONE_COPY_TEST_DSN` to a disposable MariaDB instance with
 permission to create test schemas to include the Go integration tests.
+
+The UI suite uses bundled Chromium in full headless mode. Install it with
+`npx playwright install chromium`. In a Linux test with Headless Shell,
+acquiring pointer lock sent a move to (0, 0) with no buttons held. That
+ended the camera drag before the first real movement. For background
+testing on a shared machine, run the suite in a Linux environment with
+no desktop display attached.
 
 ```powershell
 $env:SPIRE_SAGE_EQ_DIR = $client

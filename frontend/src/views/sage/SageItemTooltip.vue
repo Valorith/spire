@@ -119,7 +119,9 @@ export default {
     place() {
       if (!this.item) return
       if (!this.anchor?.isConnected || !this.anchor.getClientRects().length) return this.hide()
-      const rect = this.anchor.getBoundingClientRect()
+      // The preview describes only the item, but must also clear its action button.
+      const row = this.anchor.closest("[data-sage-item-row]") || this.anchor
+      const rect = row.getBoundingClientRect()
       const el = this.$el
       const w = el.offsetWidth
       const h = el.offsetHeight

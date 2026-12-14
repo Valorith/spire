@@ -9,7 +9,9 @@ let preview: ReturnType<typeof createPreviewServer>
 let previewBaseUrl = ''
 const clientFixture = process.env.SPIRE_SAGE_EQ_DIR || 'C:/EQEmuCW-Live'
 const webgpuChannel = process.env.SPIRE_SAGE_WEBGPU_CHANNEL
-if (webgpuChannel) test.use({ channel: webgpuChannel })
+// Headless Shell can inject buttonless moves to (0, 0) during pointer lock.
+// Use bundled Chromium's full headless mode for real drag and release events.
+test.use({ channel: webgpuChannel || 'chromium' })
 
 async function withArchiveFixture(page: Page, archives: string[], run: (root: string) => Promise<void>) {
   test.skip(!archives.every(name => fs.existsSync(path.join(clientFixture, name))),
@@ -4900,7 +4902,7 @@ test.describe('Sage preview UI', () => {
     // Once regions are ready, sample the first frame before the human model resolves.
     await page.evaluate(() => (window as any).gameController.ZoneController.ensureRegions())
     const initial = await btn('Play').evaluate(el => {
-      el.click()
+      (el as HTMLButtonElement).click()
       const { play, camera } = (window as any).gameController.CameraController
       const eye = play.player.feet.clone()
       eye.y += 5.1
@@ -5616,6 +5618,20 @@ test.describe('Sage preview UI', () => {
     return tip
   }
 
+  async function expectKeyboardPreview(page: Page, name: string, action: Locator) {
+    const item = page.getByRole('group', { name, exact: true })
+    await action.focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(item).toBeFocused()
+    const row = page.locator('[data-sage-item-row]').filter({ has: item })
+    const tip = await expectItemTooltip(page, row, name, false)
+    await expect(item).toHaveAttribute('aria-describedby', 'sage-item-tooltip')
+    await page.keyboard.press('Tab')
+    await expect(action).toBeFocused()
+    await expect(tip).toBeHidden()
+    await expect(item).not.toHaveAttribute('aria-describedby')
+  }
+
   test('item tooltips ignore late loot responses, survive failures and keep Play stock editable', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
@@ -5649,12 +5665,31 @@ test.describe('Sage preview UI', () => {
       }
       await route.continue()
     })
+    // Capture the first lookup in the card itself. A network event can fire
+    // before the card has had a chance to accept or discard the late result.
+    const firstLookup = await page.locator('#sage-item-tooltip').evaluateHandle(el => {
+      const card = (el as any).__vue__
+      const details = card.details
+      const pending: { result?: Promise<{ id: number }> } = {}
+      card.details = (...args: unknown[]) => {
+        card.details = details
+        pending.result = details(...args)
+        return pending.result
+      }
+      return pending
+    })
     await ruby.hover()
     await expect.poll(() => rubyLookups).toBe(1)
     const tip = await expectItemTooltip(page, emerald, 'Preview Emerald')
-    const late = page.waitForResponse(r => r.url().includes('/items?') && r.url().includes('8001'))
     release()
-    await late
+    const lateId = await firstLookup.evaluate(async ({ result }) => {
+      const item = await result
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      return item?.id
+    })
+    await firstLookup.dispose()
+    expect(lateId).toBe(8001)
+    await expect(tip).toBeVisible()
     await expect(tip).toContainText('Preview Emerald')
     await ruby.hover()
     await expect.poll(() => rubyLookups).toBe(2)
@@ -5671,6 +5706,7 @@ test.describe('Sage preview UI', () => {
     await expectItemTooltip(page, emerald, 'Preview Emerald')
     await emerald.click()
     await expectItemTooltip(page, page.locator('.scene-item').filter({ hasText: 'Preview Emerald' }), 'Preview Emerald')
+    await expectKeyboardPreview(page, 'Preview Emerald', btn('Replace item'))
     await btn('Replace item').click()
     await expect(tip).toBeHidden()
     const find = page.getByRole('combobox', { name: 'Find item by name or ID' })
@@ -6328,6 +6364,7 @@ test.describe('Sage preview UI', () => {
     await clickDoor('right')
     await expect(dialog).toContainText('Charred Bone Key')
     const tip = await expectItemTooltip(page, dialog.locator('.sage-key-current'), 'Charred Bone Key')
+    await expectKeyboardPreview(page, 'Charred Bone Key', dialog.getByRole('button', { name: 'Remove key' }))
     const viewport = page.viewportSize()!
     await page.setViewportSize({ width: 320, height: 568 })
     const lockpick = dialog.locator('label').filter({ hasText: 'Lockpick skill' })
@@ -6371,6 +6408,7 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
     await clickDoor('right')
     await expect(dialog).toContainText('Splintered Wooden Key')
+    await expectKeyboardPreview(page, 'Splintered Wooden Key', dialog.getByRole('button', { name: 'Remove key' }))
     await dialog.getByRole('combobox').fill('8001')
     await page.getByRole('option', { name: /Charred Bone Key/ }).click()
     await page.keyboard.press('Escape')
@@ -6379,6 +6417,9 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
     await clickDoor('right')
     await dialog.getByRole('button', { name: 'Remove key' }).click()
+    await expect(dialog).toContainText('No key required')
+    await expect(dialog.locator('[data-sage-item-row] [tabindex="0"]')).toHaveCount(0)
+    await expect(tip).toBeHidden()
     await save.click()
     await expect(dialog).toHaveCount(0)
     expect(read()).toMatchObject({ keyitem: 0, nokeyring: 0, lockpick: 75, heading: 127.54 })
