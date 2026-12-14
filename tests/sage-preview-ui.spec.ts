@@ -4906,6 +4906,93 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('model drawer keeps a lost insert locked across Escape, closing and entering Play', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const { errors, btn, npc } = await openSceneTools(page)
+    const count = preview.state.spawns.length
+    let inserts = 0
+    await page.route(previewBaseUrl + '/api/v1/sage-edit/spawn_2', async route => {
+      inserts++
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      await route.abort('failed')
+    })
+    const drawer = page.getByRole('complementary', { name: 'Add to scene' })
+    const stage = async () => {
+      await btn('Add to scene').click()
+      await drawer.locator('[data-model="' + npc.id + '"]').click()
+      await page.mouse.click(560, 515)
+    }
+    const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Place', exact: true })
+    const warning = page.getByText(/Save unconfirmed.*Reload the zone/)
+    await stage()
+    await place.click({ timeout: 15000 })
+    await expect(warning).toBeVisible()
+    await page.keyboard.press('Escape')
+    await btn('Close library').click()
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await stage()
+    await expect(warning).toBeVisible()
+    await expect(page.locator('.placement-readout output')).not.toHaveText('Loading…', { timeout: 15000 })
+    await expect(place).toBeDisabled()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeVisible()
+    expect(inserts).toBe(1)
+    expect(preview.state.spawns).toHaveLength(count + 1)
+    expect(errors).toEqual([])
+  })
+
+  test('model drawer retries a skipped actor once without repeating the save', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const { errors, btn, npc } = await openSceneTools(page)
+    const count = preview.state.spawns.length
+    await btn('Add to scene').click()
+    const drawer = page.getByRole('complementary', { name: 'Add to scene' })
+    await drawer.locator('[data-model="' + npc.id + '"]').click()
+    await page.mouse.click(560, 515)
+    const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Place', exact: true })
+    await expect(place).toBeEnabled({ timeout: 15000 })
+    await page.evaluate(() => {
+      const actors = (window as any).gameController.SpawnController
+      actors.redraws = []
+      actors.addSpawns = async () => 0
+      actors.updateSpawn = async (spawn: { id: number }, id: number) => { actors.redraws.push([spawn.id, id]) }
+    })
+    await place.click()
+    await expect(page.getByText('Saved. Reload the zone to refresh the model.')).toBeVisible()
+    await expect(drawer).toBeVisible()
+    expect(preview.state.spawns).toHaveLength(count + 1)
+    expect(await page.evaluate(() => (window as any).gameController.SpawnController.redraws))
+      .toEqual([[preview.state.spawns.at(-1).id, npc.id]])
+    expect(errors).toEqual([])
+  })
+
+  test('model drawer retries the zone item list and paginates after the cards in portrait', async ({ page }) => {
+    let failed = true
+    await page.route('**/api/v1/ground_spawns?*', route => failed
+      ? route.fulfill({ status: 503, json: { error: 'Temporarily unavailable' } })
+      : route.fulfill({ json: [] }))
+    const { errors, btn } = await openSceneTools(page)
+    await btn('Add to scene').click()
+    const drawer = page.getByRole('complementary', { name: 'Add to scene' })
+    await drawer.getByRole('button', { name: 'Items', exact: true }).click()
+    await drawer.getByRole('button', { name: 'This zone' }).click()
+    const retry = drawer.getByRole('button', { name: /Retry/ })
+    await expect(retry).toBeVisible()
+    failed = false
+    await retry.click()
+    await expect(drawer.getByText('No matching models')).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 800 })
+    await drawer.getByRole('button', { name: 'Doors', exact: true }).click()
+    const more = drawer.getByRole('button', { name: 'More', exact: true })
+    await expect(more).toBeVisible()
+    expect(await more.evaluate(el => el.getBoundingClientRect().left >= el.previousElementSibling!.getBoundingClientRect().right))
+      .toBe(true)
+    expect(errors).toEqual([])
+  })
+
   test('scene tools place independent and linked copies and restore a canceled move', async ({ page }) => {
     const { errors, source, target, action, btn } = await openSceneTools(page)
     const count = preview.state.spawns.length

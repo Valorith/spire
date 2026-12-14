@@ -29,7 +29,8 @@ const doorLabel = (door) =>
 export function DoorsDrawer({ initialId, initialPoint }) {
   const { openAlert } = useAlertContext();
   const { selectedZone, Spire } = useMainContext();
-  const { doors, setDoors, trackEdit } = useZoneContext();
+  const { doors, setDoors, trackEdit, placementWarning } = useZoneContext();
+  const warning = placementWarning('door');
   const { registerCloseGuard } = useOverlayContext();
   const confirm = useConfirm();
   const controller = gameController.ZoneController;
@@ -286,7 +287,7 @@ export function DoorsDrawer({ initialId, initialPoint }) {
   };
 
   const add = () => {
-    if (!model || locked || controller.pickingRaycast) {
+    if (!model || locked || controller.pickingRaycast || warning) {
       return;
     }
     const create = (point) => {
@@ -484,6 +485,7 @@ export function DoorsDrawer({ initialId, initialPoint }) {
           Replace Model
         </Button>
       )}
+      {warning && <Alert severity="warning">{warning}</Alert>}
       {!canAdd && <Alert severity="warning">No free door numbers</Alert>}
       {placement && model && <Stack spacing={1.5}>
         <Stack direction="row" spacing={1}>
@@ -494,7 +496,7 @@ export function DoorsDrawer({ initialId, initialPoint }) {
         </Stack>
         <Button variant="outlined" disabled={!preview || locked} onClick={adjustPreview}>Move / Rotate / Scale</Button>
       </Stack>}
-      <Button variant="outlined" disabled={!model || locked || !canAdd} onClick={add}>
+      <Button variant="outlined" disabled={!model || locked || !canAdd || !!warning} onClick={add}>
         {placement ? 'Add door here' : model ? `Add Door [${model.name}]` : 'Add Door'}
       </Button>
     </Stack>

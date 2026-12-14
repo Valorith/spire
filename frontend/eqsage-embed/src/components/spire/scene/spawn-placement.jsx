@@ -84,7 +84,7 @@ export function AssignNPC({ spawn, npc, onSelect, onClose, onSave, busy }) {
 
 export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   const { selectedZone, Spire } = useMainContext();
-  const { changeSpawn, flushSpawn, loadCallback, trackEdit } = useZoneContext();
+  const { changeSpawn, flushSpawn, loadCallback, trackEdit, placementWarning, markUnconfirmedPlacement } = useZoneContext();
   const { openAlert } = useAlertContext();
   const moving = tool.kind === 'move';
   const [model, setModel] = useState(npc ?? null);
@@ -104,7 +104,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   const invalidName = template && (!/[^_#0-9]/.test(newName) || new TextEncoder().encode(newName).length > 64);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [uncertain, setUncertain] = useState(false);
+  const warning = !moving && placementWarning('npc');
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -138,7 +138,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   const title = moving ? 'Move & turn' : spawn ? 'Duplicate spawn' : 'Place NPC';
 
   const save = async () => {
-    if (!dirty || busy || uncertain || invalidName) {
+    if (!dirty || busy || warning || invalidName) {
       return;
     }
     setBusy(true);
@@ -169,11 +169,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
       }
       const placedNpc = template ? created.spawnentries[0].npc_type : model;
       try {
-        await loadCallback({ type: 'create', spawn: created });
-        const actors = gameController.SpawnController;
-        if (actors.spawns[created.id]?.spawnEntry.npcTypeId !== placedNpc.id) {
-          await actors.updateSpawn(created, placedNpc.id);
-        }
+        await loadCallback({ type: 'create', spawn: created, npcId: placedNpc.id });
       } catch {
         openAlert('Spawn saved. Reload the zone to refresh the model.', 'warning');
         return onClose();
@@ -204,8 +200,8 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
         return;
       }
       const message = editRejectionMessage(err, 'Could not place NPC');
-      setError(message || 'Save unconfirmed. Reload the zone before retrying.');
-      setUncertain(!message);
+      if (!message && !moving) markUnconfirmedPlacement('npc');
+      else setError(message || 'Could not confirm this move.');
     } finally {
       if (live.current) {
         setBusy(false);
@@ -214,8 +210,8 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   };
 
   return <ScenePanel title={title} icon={moving ? OpenWith : PersonAddAlt} loadingModel={status === 'loading'}
-    onPoint={setPoint} dirty={dirty} busy={busy} disabled={uncertain || invalidName || status === 'loading'} draggable history={history}
-    error={error || (status === 'missing' && 'Model unavailable in this client')}
+    onPoint={setPoint} dirty={dirty} busy={busy} disabled={!!warning || invalidName || status === 'loading'} draggable history={history}
+    error={warning || error || (status === 'missing' && 'Model unavailable in this client')}
     onClose={onClose} onSave={save} saveText={moving ? (error ? 'Retry move' : 'Save') : template ? 'Create & place' : 'Place'}
     actions={!moving && <FormControlLabel label="Repeat" sx={{ mr: 'auto' }}
       control={<Checkbox size="small" disabled={busy} checked={repeat} onChange={(_, v) => setRepeat(v)} />} />}>

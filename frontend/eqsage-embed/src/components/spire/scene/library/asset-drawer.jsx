@@ -108,6 +108,11 @@ function useLibraryRows(kind, filter, query, recent, locations) {
   return {
     key, rows: combined.slice(0, limit), failed, pending, more,
     retry: () => {
+      if (kind === 'groundSpawn' && filter === 'zone' && ground === false) {
+        setItems(null);
+        locations.retryGround();
+        return;
+      }
       setRemote(prev => ({ ...prev, failed: false }));
       setRetry(n => n + 1);
     },
@@ -203,7 +208,7 @@ export const AssetDrawer = React.memo(function AssetDrawer({
   const thumbnails = useMemo(() => makeThumbnails(scene), [scene]);
   useEffect(() => () => thumbnails.dispose(), [thumbnails]);
   useLayoutEffect(() => thumbnails.stop(), [thumbnails, results.key, hidden, dragging]);
-  useLayoutEffect(() => { list.current.scrollTop = 0; }, [results.key]);
+  useLayoutEffect(() => { list.current.scrollTo(0, 0); }, [results.key]);
   useEffect(() => {
     if (hidden || !end.current || results.failed || results.pending || !results.more) return;
     const observer = new IntersectionObserver(([entry]) => {

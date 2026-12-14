@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useAlertContext } from '../../context/alerts';
 import { createSpawnWriter, readSpawn, saveSpawnPosition, spawnFields } from '../spire/nav-bar/spawn-nav/spawn-edits';
 
@@ -7,6 +7,16 @@ export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns })
   const pending = useRef(new Set());
   const failures = useRef(0);
   const [revision, bumpRevision] = useReducer((n) => n + 1, 0);
+
+  // A lost insert response may mean the record already exists. The zone
+  // provider survives closing a tool and switching between Edit and Play.
+  // Only loading the zone again reconciles its records. Keep other kinds
+  // and edits to existing records available in the meantime.
+  const [unconfirmed, setUnconfirmed] = useState({});
+  const generation = gameController.ZoneController.loadGeneration;
+  const markUnconfirmedPlacement = kind => setUnconfirmed(prev => ({ ...prev, [kind]: generation }));
+  const placementWarning = kind => unconfirmed[kind] === generation
+    ? 'Save unconfirmed. Reload the zone before retrying.' : '';
 
   const publish = useCallback((id, values) => {
     setSpawns((rows) => rows.map((row) => row.id === id ? { ...row, ...values } : row));
@@ -85,5 +95,6 @@ export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns })
     };
   }, [writer]);
 
-  return { changeSpawn, flushSpawn: writer.flush, revision, trackEdit, flushEdits };
+  return { changeSpawn, flushSpawn: writer.flush, revision, trackEdit, flushEdits,
+    placementWarning, markUnconfirmedPlacement };
 }

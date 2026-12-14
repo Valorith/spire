@@ -1124,7 +1124,7 @@ export const ZoneProvider = ({ children }) => {
 
   const loadCallback = useCallback(
     async (
-      { type, spawn, reuseSpawns } = {
+      { type, spawn, npcId, reuseSpawns } = {
         type : 'refresh',
         spawn: null,
       }
@@ -1133,8 +1133,17 @@ export const ZoneProvider = ({ children }) => {
         if (!spawn) {
           return;
         }
-        await gameController.SpawnController.addSpawns([spawn], true);
+        const actors = gameController.SpawnController;
+        await actors.addSpawns([spawn], true);
         setSpawns(s => [...s, spawn]);
+        // Batch loading can skip a failed model without throwing. Retry
+        // just this actor, preserving the saved row and selected variant.
+        const missing = () => npcId != null && gameController.settings.showSpawns &&
+          actors.spawns[spawn.id]?.spawnEntry?.npcTypeId !== npcId;
+        if (missing()) {
+          await actors.updateSpawn(spawn, npcId);
+          if (missing()) throw new Error('Could not display the new NPC');
+        }
       } else if (type === 'updateSpawn') {
         setSpawns(spawns => spawns.map(s => s.id === spawn.id ? spawn : s));
         await gameController.SpawnController.updateSpawn(spawn);

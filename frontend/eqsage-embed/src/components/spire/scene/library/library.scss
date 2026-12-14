@@ -395,6 +395,7 @@ body:has(.scene-library[data-active=true]) #renderCanvas { cursor: crosshair; }
       grid-auto-columns: 112px;
       grid-template-rows: min-content;
       overflow: auto;
+      .asset-empty { grid-column: auto; }
     }
     .asset-card { touch-action: pan-x; }
   }

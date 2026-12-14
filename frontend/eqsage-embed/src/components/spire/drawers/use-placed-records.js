@@ -14,7 +14,7 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
   const pendingPoint = useRef(initialPoint);
   const pendingId = useRef(initialId ?? null);
   const { selectedZone, Spire } = useMainContext();
-  const { trackEdit } = useZoneContext();
+  const { trackEdit, placementWarning } = useZoneContext();
   const { openAlert } = useAlertContext();
   const confirm = useConfirm();
   const [rows, setRows] = useState([]);
@@ -98,7 +98,7 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
   const locked = busy || picking;
   const change = (fields) => setDraft((prev) => ({ ...prev, ...fields }));
   const position = positionOf(kind, draft);
-  const invalid = draft && (locationError(kind, draft, rows) || invalidFields.size > 0);
+  const invalid = draft && ((!saved && placementWarning(kind)) || locationError(kind, draft, rows) || invalidFields.size > 0);
   const reset = () => {
     setDraft(saved ?? null);
     setRevision((n) => n + 1);

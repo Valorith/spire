@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  axisDelta, canScale, copyName, locationDraft, matches, modelChoices, placementError, resize, ringDelta, turn,
+  axisDelta, canScale, copyName, imageKey, locationDraft, matches, modelChoices, placementError, resize, ringDelta, turn,
 } from '../src/components/spire/scene/library/placement.js';
+import { createLocationLayer } from '../src/components/spire/scene/library/location-layer.js';
 
 const zone = { short_name: 'befallen', zoneidnumber: 36, version: 2 };
 const pose = { point: { x: 7, y: 21, z: -4 }, heading: 128, scale: 100, incline: 0, timer: 310 };
@@ -15,6 +16,39 @@ test('both object lists prefer local models without excluding secret doors', () 
   assert.deepEqual(choices('door').filter(m => m.here).map(m => m.name), ['door1', 'chair']);
   assert.equal(matches(choices('object')[0], 'BEF chair'), true);
   assert.equal(matches({ id: 4, name: '#a_necro_acolyte' }, 'necro Acolyte'), true);
+});
+
+test('NPC portraits only share a thumbnail when the appearance matches', () => {
+  const key = fields => imageKey({ kind: 'npc', row: { race: 1, gender: 0, ...fields } });
+  assert.equal(key({ id: 1 }), key({ id: 2 }));
+  for (const field of ['luclin_hairstyle', 'luclin_haircolor', 'luclin_beard', 'luclin_beardcolor']) {
+    assert.notEqual(key({ [field]: 1 }), key({ [field]: 2 }));
+  }
+});
+
+test('saving during the initial render checks the specific mesh without drawing twice', async () => {
+  let finish, disposed = 0, calls = 0;
+  const scene = {};
+  const layer = createLocationLayer('object', {
+    scene,
+    instantiateObjects() {
+      calls++;
+      return new Promise(resolve => { finish = resolve; });
+    },
+  }, () => {});
+  const rows = [7, 8].map(id => ({ id, objectname: 'BOX_ACTORDEF', type: 0, xpos: id, ypos: 1, zpos: 2 }));
+  layer.add(rows);
+  const visible = layer.addSaved(rows[1]);
+  const missing = assert.rejects(layer.addSaved(rows[0]), /Could not display/);
+  await Promise.resolve();
+  const mesh = { metadata: { placementIndex: 1 }, dispose() { disposed++; } };
+  finish([mesh]);
+  await Promise.all([visible, missing]);
+  assert.deepEqual(mesh.metadata.sceneLocation, { kind: 'object', id: 8 });
+  await assert.rejects(layer.addSaved(rows[0]), /Could not display/);
+  assert.equal(calls, 1);
+  layer.dispose();
+  assert.equal(disposed, 1);
 });
 
 test('snap, rotation and uniform scale use the initial pose throughout a drag', () => {

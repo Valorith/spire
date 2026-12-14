@@ -2,17 +2,12 @@ import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera.js';
 import { RenderTargetTexture } from '@babylonjs/core/Materials/Textures/renderTargetTexture.js';
 import { Color4 } from '@babylonjs/core/Maths/math.color.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+import { imageKey } from './placement';
 import { previewModel } from './preview-model';
 
 const pixels = 208;
 const caches = new WeakMap();
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-
-function imageKey({ kind, row }) {
-  if (kind === 'npc') return ['npc', row.race, row.gender, row.texture, row.helmtexture, row.face].join('/');
-  if (kind === 'groundSpawn') return 'item/' + row.idfile;
-  return 'object/' + row.name;
-}
 
 // Only one small off-screen target per open drawer. A renderList excludes
 // the entire zone, and Babylon restores the active camera after each pass.

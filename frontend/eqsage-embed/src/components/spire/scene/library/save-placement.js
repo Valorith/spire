@@ -46,7 +46,7 @@ export async function savePlacement(Spire, zone, pose, model) {
 
 export async function showPlacement(kind, saved, { Spire, selectedZone, loadCallback, setDoors, locations }) {
   if (kind === 'npc') {
-    await loadCallback({ type: 'create', spawn: saved });
+    await loadCallback({ type: 'create', spawn: saved, npcId: saved.spawnentries[0].npc_id });
   } else if (kind === 'door') {
     const result = await loadDoorsForZone({ Spire, selectedZone, gameController, forceReload: true });
     if (result.cancelled) return;

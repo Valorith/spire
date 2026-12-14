@@ -27,7 +27,7 @@ export const NpcDialog = ({ onClose }) => {
   const [creating, setCreating] = useState(false);
   const cancel = useRef(null);
   const { selectedZone, Spire } = useMainContext();
-  const { spawns, loadCallback, trackEdit } = useZoneContext();
+  const { spawns, loadCallback, trackEdit, placementWarning, markUnconfirmedPlacement } = useZoneContext();
   const { openAlert } = useAlertContext();
 
   const rows = useMemo(() => {
@@ -47,6 +47,8 @@ export const NpcDialog = ({ onClose }) => {
     if (!npc || creating || zone.pickingRaycast) {
       return;
     }
+    const warning = placementWarning('npc');
+    if (warning) return openAlert(warning, 'warning');
     setPicking(true);
     zone.pickRaycastForLoc((location) => {
       cancel.current = null;
@@ -58,7 +60,7 @@ export const NpcDialog = ({ onClose }) => {
       return trackEdit((async () => {
         const spawn = await createSpawn(Spire, selectedZone, npc, location);
         try {
-          await loadCallback({ type: 'create', spawn });
+          await loadCallback({ type: 'create', spawn, npcId: npc.id });
           gameController.SpawnController.editSpawn(spawn);
           openAlert(`Created spawn #${spawn.id}`);
         } catch {
@@ -66,9 +68,9 @@ export const NpcDialog = ({ onClose }) => {
         }
         onClose();
       })()).catch((error) => {
-        const message = editRejectionMessage(error, 'Could not create spawn')
-          ?? 'Could not confirm spawn creation. Reload the zone before retrying.';
-        openAlert(message, 'warning');
+        const message = editRejectionMessage(error, 'Could not create spawn');
+        if (!message) markUnconfirmedPlacement('npc');
+        openAlert(message ?? 'Could not confirm spawn creation. Reload the zone before retrying.', 'warning');
       }).finally(() => setCreating(false));
     });
     cancel.current = zone.activeRaycastCleanup;

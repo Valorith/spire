@@ -10,6 +10,15 @@ export const unique = (rows, key = row => row.id) => {
   });
 };
 
+export function imageKey({ kind, row }) {
+  if (kind === 'npc') return [
+    kind, row.race, row.gender, row.texture, row.helmtexture, row.face,
+    row.luclin_hairstyle, row.luclin_haircolor, row.luclin_beard, row.luclin_beardcolor,
+  ].join('/');
+  if (kind === 'groundSpawn') return 'item/' + row.idfile;
+  return 'object/' + row.name;
+}
+
 export function modelChoices(kind, catalog, zone, doors, objects) {
   const local = new Set(kind === 'door' ? doors.map(row => modelKey(row.name))
     : objects.map(row => modelKey(row.objectname)));

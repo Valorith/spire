@@ -68,7 +68,7 @@ function useGhost(pose) {
 
 export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, locations }) {
   const { selectedZone, Spire } = useMainContext();
-  const { trackEdit, setDoors, loadCallback } = useZoneContext();
+  const { trackEdit, setDoors, loadCallback, placementWarning, markUnconfirmedPlacement } = useZoneContext();
   const { openAlert } = useAlertContext();
   const { canvas, ZoneController: zone, CameraController: camera } = gameController;
   const history = useDraftHistory(null);
@@ -86,7 +86,6 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
   // including unmount when the precise controls are collapsed.
   const reportInvalid = useCallback((_, active) => setInvalid(n => n + (active ? 1 : -1)), []);
   const [error, setError] = useState('');
-  const [uncertain, setUncertain] = useState(false);
   const gesture = useRef(null);
   const cursor = useRef(null);
   const anchor = useRef(initialPoint);
@@ -96,9 +95,10 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
   const pose = preview ?? draft ?? armed;
   const model = useGhost(pose);
   const validation = draft && placementError(pose);
-  const blocked = !!validation || !model || uncertain || invalid > 0;
+  const warning = draft && placementWarning(draft.entry.kind);
+  const blocked = !!validation || !model || !!warning || invalid > 0;
   const editingDoor = pose?.entry.kind === 'door';
-  useDiscardGuard('placement', !!draft && !uncertain, busy);
+  useDiscardGuard('placement', !!draft && !warning, busy);
 
   useLayoutEffect(() => {
     live.current = true;
@@ -130,7 +130,6 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
     setDetails(false);
     setMode('move');
     setError('');
-    setUncertain(false);
     history.reset(null);
   };
   const drop = (candidate, point) => {
@@ -252,11 +251,9 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
         canvas.focus({ preventScroll: true });
       }
     } catch (err) {
-      if (live.current) {
-        const message = editRejectionMessage(err, 'Could not place this model');
-        setError(message || 'Save unconfirmed. Reload the zone before retrying.');
-        setUncertain(!message);
-      }
+      const message = editRejectionMessage(err, 'Could not place this model');
+      if (!message) markUnconfirmedPlacement(entry.kind);
+      else if (live.current) setError(message);
     } finally {
       saving.current = false;
       if (live.current) setBusy(false);
@@ -318,7 +315,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
         busy={busy} disabled={blocked} loading={model === undefined} history={history} repeat={repeat}
         toggleRepeat={() => setRepeat(v => !v)} focus={focus} details={details}
         toggleDetails={() => setDetails(v => !v)} cancel={reset} save={save} reportInvalid={reportInvalid}
-        error={error || validation || (model === null && 'Model unavailable in this client')} />
+        error={warning || error || validation || (model === null && 'Model unavailable in this client')} />
     </>}
   </div>;
 }
