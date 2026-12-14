@@ -144,7 +144,7 @@ export default {
         return { x, y, scale }
       }
       let placement = fit(rect, 2 * gap)
-      const panel = row.closest('[role="dialog"], [role="complementary"]')
+      const panel = row.closest('aside, [role="dialog"], [role="complementary"]')
       if (panel) {
         // Keep search and edit controls visible when the card fits nearby.
         const outside = fit(panel.getBoundingClientRect(), gap)
@@ -194,6 +194,38 @@ export default {
   }
   .mt-3 { margin-top: .5rem !important; }
   .stat-section:not(:has(td)) { display: none; }
+}
+// Balance long stat lists across the available columns before shrinking the
+// card. Keep the item icon and use the large model artwork's space for text.
+@media (max-width: 560px), (max-height: 480px) {
+  .sage-item-tooltip ::v-deep .item-bg:has(> span, .stat-section ~ .stat-section td) {
+    min-width: 0 !important;
+    width: clamp(280px, calc(100vw - 68px), 424px);
+    @media (max-height: 480px) and (orientation: landscape) {
+      width: clamp(280px, 50vw, 424px);
+    }
+    font-size: 13px;
+    line-height: 1.2;
+    > span { display: none; }
+    .eq-header { margin-bottom: 0 !important; font-size: 20px; }
+    .mt-3, .mt-4 { margin-top: 6px !important; }
+    .col-8 {
+      flex: 1;
+      max-width: none;
+      tr, td { display: inline; }
+      td { margin-right: 8px; }
+    }
+    .col-12:has(.stat-section) {
+      columns: 128px 3;
+      column-gap: 16px;
+      margin-top: 8px;
+      padding: 0;
+      .row, .stat-section, table, tbody { display: contents; }
+      tr { display: flex; break-inside: avoid; gap: 3px; }
+      td { min-width: 0 !important; font-size: 13px; line-height: 1.2; }
+      td:first-child { flex: 1; overflow-wrap: anywhere; }
+    }
+  }
 }
 .sage-simple-item {
   display: flex;

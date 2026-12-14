@@ -5752,6 +5752,9 @@ test.describe('Sage preview UI', () => {
     Object.assign(preview.state.items.find((item: any) => item.id === 8002),
       itemStatDefaults(), {
         ac: 17, mana: 60, hp: 120, heroic_str: 3, astr: 15, weight: 12, size: 1, magic: 1, classes: 65535, races: 65535,
+        aagi: 15, adex: 15, asta: 21, acha: 12, aint: 12, awis: 12, mr: 25, fr: 20, pr: 20, dr: 20, cr: 20,
+        attack: 22, avoidance: 5, accuracy: 5, shielding: 3, spellshield: 4, strikethrough: 3, stunresist: 3,
+        healamt: 5, dsmitigation: 5, damageshield: 5, dotshielding: 5, regen: 2, manaregen: 2, spelldmg: 1,
         worneffect: 346, proceffect: 22, itemtype: 10, icon: 675, idfile: 'IT64',
       })
     await page.route('**/api/v1/spells_new/346', route => route.fulfill({
@@ -5774,6 +5777,23 @@ test.describe('Sage preview UI', () => {
     await expect(tip).toContainText('Strength')
     await expect(tip).toContainText('+3')
     await expect(tip).not.toContainText('NaN')
+    const desktop = page.viewportSize()!
+    // The finder is a native aside. In a stacked layout the result can
+    // clear the card while the search field and filters are still covered.
+    await page.setViewportSize({ width: 820, height: 1024 })
+    await result.hover()
+    await expectItemTooltip(page, finder, 'Preview Emerald', false)
+    // A long list of bonuses used to force a mostly empty three-column
+    // card down to half size, even with room to rebalance the columns.
+    for (const [width, height, minimum] of [[320, 568, 0.8], [568, 320, 0.62]]) {
+      await page.setViewportSize({ width, height })
+      await expectItemTooltip(page, result, 'Preview Emerald')
+      await expect(tip.locator('.item-bg')).toContainText('Ward of the Emerald')
+      await expect(tip.getByText('Damage Shield Mitigation', { exact: true })).toBeVisible()
+      await expect.poll(() => tip.evaluate(el => el.getBoundingClientRect().width / (el as HTMLElement).offsetWidth))
+        .toBeGreaterThan(minimum)
+    }
+    await page.setViewportSize(desktop)
     await result.click()
     const panel = page.getByRole('complementary', { name: 'Ground Items' })
     const list = panel.getByRole('combobox', { name: /Ground Items/ })
@@ -5784,6 +5804,14 @@ test.describe('Sage preview UI', () => {
     await expectItemTooltip(page, option, 'Preview Emerald')
     await option.click()
     const item = panel.getByRole('combobox', { name: 'Item', exact: true })
+    await item.focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Tab')
+    await expect(item).toBeFocused()
+    await expectItemTooltip(page, item, 'Preview Emerald', false)
+    await expect(item).toHaveAttribute('aria-describedby', 'sage-item-tooltip')
+    await page.keyboard.press('Tab')
+    await expect(tip).toBeHidden()
     await expectItemTooltip(page, item, 'Preview Emerald')
     await item.fill('ruby')
     const ruby = page.getByRole('option', { name: /Preview Ruby/ })
@@ -7756,6 +7784,39 @@ test.describe('Sage preview UI', () => {
         expect(await previewCacheFile(page, root, 'models', code + '.glb')).toBeTruthy()
       }
     })
+  })
+
+  test('leaves time for textures after a slow frame and draws a replacement immediately', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const frames = await page.evaluate(() => {
+      const game = (window as any).gameController
+      const scene = game.currentScene
+      const pending = game.SpawnController.spawnUpdates
+      const render = scene.render
+      const now = performance.now
+      const draws: number[] = []
+      const tick = (ms: number) => {
+        performance.now = () => ms
+        game.renderLoop()
+      }
+      try {
+        scene.render = () => draws.push(performance.now())
+        tick(1000)
+        pending.set(-1, {})
+        tick(1220) // GPU work delayed this callback. Yield to the new textures.
+        tick(1360) // Keep animating the scene while the model loads.
+        tick(1580)
+        pending.delete(-1)
+        tick(1590) // Model ready before the next scheduled draw.
+        return draws
+      } finally {
+        pending.delete(-1)
+        scene.render = render
+        performance.now = now
+      }
+    })
+    expect(frames).toEqual([1000, 1360, 1590])
+    expect(errors).toEqual([])
   })
 
   test('selects the requested Iksar rig before cached namesakes or the other gender', async ({ page }) => {

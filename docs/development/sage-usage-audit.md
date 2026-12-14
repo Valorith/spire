@@ -375,8 +375,9 @@ appears on a door's current key, item search results, ground items and
 placed objects with an item selected. Use the arrow keys to inspect search
 results without selecting one. Tab to the current key or inventory item
 to inspect it, then press Tab again to reach **Remove key** or **Replace
-item**. On a narrow window the card moves above or below the row so a
-click still selects the item.
+item**. The card sits outside the picker or side panel when space allows.
+In compact windows, equipment stats flow into shorter columns. The item
+icon stays visible. The card leaves the current row and its buttons clear.
 
 Use **Replace item** to swap in a different item while keeping its slot
 or drop, filters and settings. A reference without a matching item record
@@ -759,10 +760,14 @@ separate delay. On software WebGL, five consecutive checks timed out while
 the old body remained on screen. A longer trace showed the save succeeded
 and the new body replaced the old one after 44.7 seconds. Rendering the old
 scene less often during the swap reduced that delay to 7.7 and 6.6 seconds
-in two experiments. The editor leaves 100 ms between the end of one frame
-and the next draw while spawns are loading. It resumes full speed when the
-pending models finish. The test still requires the new model within 30
-seconds of the save.
+in two experiments.
+
+On a slower software renderer the old scene could still take more than
+100 ms to draw after the render call returned. That left little time for
+215 new textures. The editor now starts the 100 ms pause on the next
+animation tick. It keeps drawing periodically during the swap and resumes
+full speed as soon as the model is ready. Both cold-cache reruns met the
+original 30-second limit for the new model to appear.
 
 Returning to the main menu took 98.2 seconds. Most of that time went
 into looking for running animations as each bone was removed. Stopping
