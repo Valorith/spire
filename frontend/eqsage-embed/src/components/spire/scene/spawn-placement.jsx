@@ -8,7 +8,7 @@ import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { gameController } from '../../../viewer/controllers/GameController';
-import { spawnYaw } from '../../../viewer/helpers/spawnPlacement';
+import { spawnHeadingForDirection, spawnYaw } from '../../../viewer/helpers/spawnPlacement';
 import { copySpawn, createSpawn } from './create-spawn';
 import { committedSpawn } from '../nav-bar/spawn-nav/spawn-edits';
 import { EntitySearch } from '../entity-search';
@@ -23,7 +23,7 @@ import { useDraftHistory } from './draft-history';
 function faceCamera(point) {
   if (!point) return 0;
   const { x, z } = gameController.CameraController.camera.position;
-  return (Math.round(Math.atan2(point.z - z, point.x - x) * 256 / Math.PI) + 512) % 512;
+  return Math.round(spawnHeadingForDirection(z - point.z, x - point.x)) % 512;
 }
 
 export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
@@ -83,7 +83,12 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
       if (moving) {
         changeSpawn(spawn, atPoint(point, heading));
         const saved = await flushSpawn(spawn.id);
-        if (saved === null) return onClose();
+        if (saved === null) {
+          // The zone writer reconciles the underlying spawn on failure.
+          // Keep the independent preview so the user can retry or cancel.
+          if (live.current) setError('Could not confirm this move.');
+          return;
+        }
         if (live.current) onPlaced({ ...spawn, ...saved });
         return;
       }
@@ -125,7 +130,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   return <ScenePanel title={title} icon={moving ? OpenWith : PersonAddAlt}
     onPoint={setPoint} dirty={dirty} busy={busy} disabled={uncertain || invalidName || status === 'loading'} draggable history={history}
     error={error || (status === 'missing' && 'Model unavailable in this client')}
-    onClose={onClose} onSave={save} saveText={moving ? 'Save' : template ? 'Create & place' : 'Place'}
+    onClose={onClose} onSave={save} saveText={moving ? (error ? 'Retry move' : 'Save') : template ? 'Create & place' : 'Place'}
     actions={!moving && <FormControlLabel label="Repeat" sx={{ mr: 'auto' }}
       control={<Checkbox size="small" disabled={busy} checked={repeat} onChange={(_, v) => setRepeat(v)} />} />}>
     <Stack spacing={1.5}>

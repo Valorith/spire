@@ -113,11 +113,12 @@ export function DoorsDrawer({ initialId, initialPoint }) {
     };
   }, [load, openAlert, retry]);
 
-  // Closing can follow a field blur or arrive while the saved model is
-  // reloading. Resume Play only after its collision meshes are up to date.
+  // Structural edits replace meshes. Ordinary field saves belong to the
+  // scene and survive closing and reopening the drawer. Only Play needs
+  // to wait for their final collision state before resuming movement.
   useEffect(() => registerCloseGuard(async () => {
     if (mutation.current && !await mutation.current) return false;
-    await edits?.flush();
+    if (gameController.CameraController.play) await edits?.flush();
     return true;
   }), [edits, registerCloseGuard]);
 

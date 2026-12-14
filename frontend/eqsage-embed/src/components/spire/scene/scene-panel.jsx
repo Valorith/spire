@@ -18,6 +18,18 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
   const { canvas, ZoneController: zone } = gameController;
   const pickState = useRef();
   pickState.current = { onPoint, busy, draggable };
+  // Dock beside or below a compact viewport. Keep the preview and its
+  // ground target in the part of the canvas the user can actually see.
+  useLayoutEffect(() => {
+    const dock = open => {
+      const { clientWidth, clientHeight } = canvas;
+      canvas.classList.toggle('sage-tool-open', open);
+      if (gameController.canvas === canvas && (canvas.clientHeight !== clientHeight ||
+          canvas.clientWidth !== clientWidth)) gameController.resize();
+    };
+    dock(true);
+    return () => dock(false);
+  }, [canvas]);
   useLayoutEffect(() => {
     zone.pickingRaycast = true;
     canvas.classList.toggle('sage-pick-point', !!onPoint);

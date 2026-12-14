@@ -7,6 +7,8 @@ import MyLocation from '@mui/icons-material/MyLocation';
 import FaceRetouchingNatural from '@mui/icons-material/FaceRetouchingNatural';
 import { useZoneContext } from '../../zone/zone-context';
 import { gameController } from '../../../viewer/controllers/GameController';
+import { spawnPreviewEntry } from '../../../viewer/helpers/spawnPlacement';
+import { sceneName } from './scene-menu';
 import { ScenePanelFrame } from './scene-panel';
 import { Appearance } from './appearance';
 import { groundFor, useFootprints, radii, roamColor } from './footprints';
@@ -111,6 +113,7 @@ function Boundaries({ panel, view, spawn, original, draft, setDraft, invalid }) 
 // visible here, including nearby spawn points on the same level.
 function FootprintMap({ center, shapes, spawn, first }) {
   const { spawns } = useZoneContext();
+  const actors = gameController.SpawnController.spawns;
   const player = gameController.CameraController.play?.player.feet;
   const scale = 58 / Math.max(8, first ? Math.max(Math.abs(first.z - center.z), Math.abs(first.x - center.x)) : 0,
     ...shapes.map(shape => {
@@ -130,7 +133,9 @@ function FootprintMap({ center, shapes, spawn, first }) {
         width={(max_x - min_x) * scale} height={(max_y - min_y) * scale} stroke={color} fill={color} fillOpacity=".12" />)}
     {spawns.map(row => row.id !== spawn.id && Math.abs(row.z - center.y) < 12 &&
       Math.abs(x(row.x)) < 148 && Math.abs(y(row.y)) < 66 &&
-      <circle key={row.id} r="2" cx={x(row.x)} cy={y(row.y)} fill="#b5c7dc"><title>{row.spawnentries?.[0]?.npc_type?.name}</title></circle>)}
+      <circle key={row.id} r="2" cx={x(row.x)} cy={y(row.y)} fill="#b5c7dc">
+        <title>{sceneName(spawnPreviewEntry(row.spawnentries, actors[row.id]?.spawnEntry?.npcTypeId)?.npc_type)}</title>
+      </circle>)}
     {player && <circle cx={x(player.z)} cy={y(player.x)} r="3.5" fill="#83f49c"><title>You</title></circle>}
     {first && <circle cx={x(first.z)} cy={y(first.x)} r="3" fill={roamColor} />}
     <path d="M0 -6L5 0L0 6L-5 0Z" stroke="#332408" fill="#ffda80" />

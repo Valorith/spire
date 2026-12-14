@@ -35,18 +35,10 @@ function useCloseUp(spawn) {
     const avatar = play?.avatar?.root;
     const visible = avatar?.isEnabled(false);
     const previous = controller.captureReloadView();
-    const canvas = gameController.canvas;
-    const dock = open => {
-      const height = canvas.clientHeight;
-      canvas.classList.toggle('sage-appearance', open);
-      if (canvas.clientHeight !== height && gameController.canvas === canvas) gameController.resize();
-    };
     controller.restoreNearPlane();
     avatar?.setEnabled(false);
-    dock(true);
     frame(spawn);
     return () => {
-      dock(false);
       if (visible && !avatar.isDisposed()) avatar.setEnabled(true);
       if (controller.camera !== camera || controller.play !== play || camera.isDisposed()) return;
       controller.clearSelectionView();

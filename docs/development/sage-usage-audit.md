@@ -302,6 +302,10 @@ opening a tool pauses movement and door timers. Closing it returns you to
 the same position and facing, even if you inspected a distant record.
 **Saving changes writes to the connected database in either mode.**
 
+On compact screens the scene and tools share the window side by side in
+landscape and stack in portrait. The camera uses the visible canvas for
+picking and framing. Closing the tool restores the full view.
+
 | Action | How to use it |
 | --- | --- |
 | Find content | Press **Ctrl+K** or use the magnifying glass. Search by name or ID and filter by type. Results are ordered by distance from where you opened the search. |
@@ -310,7 +314,7 @@ the same position and facing, even if you inspected a distant record.
 | Place content | Use **Place content** and pick a point, or right-click the floor first. Choose an NPC, door, ground item, object, trap or zone point. |
 | Create an NPC | Choose **Place NPC → New from template**, search for a starting model and type a name. Check the nameplate and facing, then choose **Create & place**. |
 | Place another NPC | Search for an existing NPC by name or ID. Enable **Repeat** to reuse that NPC at several points. Each **Place** saves one spawn. |
-| Move a spawn | Choose **Move & turn**. Click or drag on the floor, then adjust the heading or use **Face me**. The gold arrow shows the facing. |
+| Move a spawn | Choose **Move & turn**. Click or drag on the floor, then adjust the heading or use **Face me**. The gold arrow shows the facing. If saving fails, the preview stays open for **Retry move** or **Cancel**. |
 | Duplicate | Choose **Duplicate** or press **Ctrl+D** with a spawn selected. Click the destination, review the model and select **Place**. |
 | Undo a draft | Use **Ctrl+Z** and **Ctrl+Shift+Z** or the arrow buttons in placement, appearance, range and roam tools. A drag counts as one change. Saved records are outside this history. |
 
@@ -334,7 +338,8 @@ and appearance stay unchanged.
   rotate the preview. Use **Move & turn** to change the spawn's heading.
 - **Aggro & assist** draws two colored rings and a small overhead map.
   Select the crosshair beside a range, then click the ground to measure
-  from the NPC. The map includes nearby spawns on the same floor.
+  from the NPC. Hover over a nearby dot on the map to see the NPC
+  currently previewed at that spawn point.
 - **Spawn settings → Roam area** lets you draw opposite corners of a
   rectangle. The bounds and distance belong to the spawn group.
 - **Patrol** edits the assigned grid. Waypoint operations save as you go.

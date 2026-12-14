@@ -150,7 +150,7 @@ class CameraController extends GameControllerChild {
     if (!selection || !this.camera?.position.equalsWithEpsilon(position) ||
         !this.camera.rotation.equalsWithEpsilon(rotation) || selection.subject?.isDisposed() || selection.label?.isDisposed() ||
         (selection.panelWidth && !this.canvas?.classList.contains('spire-zone-panel-open') &&
-          !this.canvas?.classList.contains('sage-appearance'))) {
+          !this.canvas?.classList.contains('sage-tool-open'))) {
       this.clearSelectionView();
       return;
     }

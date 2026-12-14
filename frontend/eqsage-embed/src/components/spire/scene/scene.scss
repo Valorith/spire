@@ -175,22 +175,44 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
     .scene-items { min-height: 66px; }
   }
 }
-#renderCanvas.sage-appearance {
-  --spire-panel-below: 0;
-  @media (max-width: 600px) {
+#renderCanvas.sage-tool-open { --spire-panel-below: 0; }
+@media (max-width: 900px), (max-height: 540px) {
+  // Both dock positions leave the entire render surface unobstructed.
+  $side: clamp(292px, 42vw, 360px);
+  #renderCanvas.sage-tool-open {
     --spire-panel-below: 1;
     height: 50dvh !important;
+    min-width: 0 !important;
     min-height: 0 !important;
     inset: 0 0 auto !important;
+    @media (min-width: 480px) and (min-aspect-ratio: 6/5) {
+      inset: 0 auto 0 0 !important;
+      width: calc(100vw - #{$side}) !important;
+      height: 100dvh !important;
+    }
   }
-}
-@media (max-width: 600px) {
-  body:has(#renderCanvas.sage-appearance) .sage-tool {
+  body:has(#renderCanvas.sage-tool-open) .sage-tool {
     inset: auto 0 0;
     height: 50dvh;
     max-height: none;
     width: 100vw;
+    padding: 12px;
     .scene-body { flex: 1; }
+    @media (min-width: 480px) and (min-aspect-ratio: 6/5) {
+      inset: 0 0 auto auto;
+      width: $side;
+      height: 100dvh;
+      .scene-kinds button { padding: 5px; }
+    }
+    @media (max-width: 760px) {
+      .scene-actions { gap: 4px; }
+      .scene-actions .MuiButton-root { padding-inline: 7px; }
+    }
+    @media (max-height: 350px) {
+      padding-block: 7px;
+      header { padding-bottom: 4px; margin-bottom: 9px; }
+      .scene-actions { padding-top: 4px; margin-top: 5px; }
+    }
   }
 }
 .scene-history {
@@ -363,4 +385,7 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
 canvas.sage-pick-point { cursor: crosshair; }
 body:has(.sage-tool) {
   .sage-play-controls, .spire-left-nav, .spire-editor-logo { visibility: hidden; }
+  @media (max-width: 900px), (max-height: 540px) {
+    .sage-compass { visibility: hidden; }
+  }
 }

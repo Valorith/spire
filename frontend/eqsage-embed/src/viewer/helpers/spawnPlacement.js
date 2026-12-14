@@ -2,6 +2,14 @@
 export const spawnYaw = (heading) =>
   Number.isFinite(Number(heading)) ? -Number(heading) * Math.PI / 256 : 0;
 
+// Take a destination-minus-origin vector in EQ coordinates. Heading zero
+// points along the actor's local -X axis (negative EQ Y), half a turn
+// from atan2's +Y reference. The placement arrow uses this same axis.
+export function spawnHeadingForDirection(dx, dy) {
+  if (dx === 0 && dy === 0) return 0;
+  return (Math.atan2(dx, dy) * 256 / Math.PI + 256) % 512;
+}
+
 // A body that is less than two pixels high in the zone overview can still
 // be a very long dragon. Include its horizontal span and the entire idle.
 export function belowSpawnDetail(bounds, scale, depth, focalPixels) {

@@ -1,3 +1,5 @@
+import { spawnHeadingForDirection } from './spawnPlacement.js';
+
 // A deterministic walkthrough of the stored points. Random grids use their
 // waypoint order so the designer can inspect every leg, including repeat visits.
 export function patrolRoute(points, type, speed, pauses) {
@@ -16,7 +18,7 @@ export function patrolRoute(points, type, speed, pauses) {
   for (let index = 1; index < path.length; ++index) {
     const a = path[index - 1], b = path[index];
     const distance = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-    const heading = (Math.atan2(a.x - b.x, a.y - b.y) * 256 / Math.PI + 512) % 512;
+    const heading = spawnHeadingForDirection(b.x - a.x, b.y - a.y);
     add(a, b, distance / speed, heading, true);
     if (pauses) add(b, b, b.pause, b.heading >= 0 ? b.heading : heading, false);
   }

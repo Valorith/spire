@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { patchDoor } from '../src/components/spire/door-edits.js';
 import { RecordConflict } from '../src/components/spire/record-edit.js';
 import { patrolRoute, patrolSample } from '../src/viewer/helpers/patrol.js';
+import { spawnYaw } from '../src/viewer/helpers/spawnPlacement.js';
 import { projectNameplate, separateNameplates, sizeWorldNameplate } from '../src/viewer/helpers/spawnNameplateLayout.js';
 
 test('retrying an acknowledged key edit is idempotent and guards the rest of the lock', async () => {
@@ -48,6 +49,21 @@ test('label projection uses the final billboard center for zoom, stacked names a
   const other = { ...plane, position: { ...plane.position } };
   separateNameplates([plane, other], view, 800, 1200, 1200);
   assert.ok(other.position.y > plane.position.y);
+});
+
+test('every patrol leg points the model and placement arrow toward its destination', () => {
+  const from = { x: 12, y: -6, z: 0 };
+  for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1], [3, 5], [-4, -3]]) {
+    const to = { x: from.x + dx, y: from.y + dy, z: 0 };
+    const { legs } = patrolRoute([from, to], 3, 1, false);
+    for (const { from: a, to: b, heading } of legs) {
+      const yaw = spawnYaw(heading);
+      // Rotate the -X forward vector around Babylon Y. EQ X maps to Z.
+      const length = Math.hypot(dx, dy);
+      assert.ok(Math.abs(-Math.cos(yaw) - (b.y - a.y) / length) < 1e-6);
+      assert.ok(Math.abs(Math.sin(yaw) - (b.x - a.x) / length) < 1e-6);
+    }
+  }
 });
 
 test('patrol leg timing, heading, repeat points, pauses and return path', () => {

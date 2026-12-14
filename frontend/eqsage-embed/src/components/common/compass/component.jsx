@@ -70,6 +70,7 @@ export const Compass = ({ forceOpen = false }) => {
   }, [degrees]);
   return !open && !forceOpen ? null : (
     <Box
+      className="sage-compass"
       sx={{
         position     : 'fixed',
         right        : '20px',

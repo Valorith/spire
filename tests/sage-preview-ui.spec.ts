@@ -4808,6 +4808,62 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene tools keep a rejected move visible for retry in Play Mode', async ({ page }) => {
+    const { source, target, btn, action, errors } = await openSceneTools(page)
+    const before = { ...source }
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target()
+    await action('Move & turn')
+    await page.mouse.click(365, 530)
+    await page.getByRole('spinbutton', { name: 'Facing' }).fill('127')
+    const pose = () => page.evaluate(() => {
+      const gc = (window as any).gameController
+      const actor = gc.SpawnController.spawns[Number.MAX_SAFE_INTEGER]
+      return { position: actor?.rootNode.position.asArray() ?? null, paused: gc.CameraController.play.paused }
+    })
+    await expect(btn('Save')).toBeEnabled()
+    const draft = await pose()
+    expect(draft.position).not.toBeNull()
+    await page.route('**/api/v1/sage-edit/spawn_2/' + source.id,
+      route => route.fulfill({ status: 422, json: { error: 'Rejected move' } }), { times: 1 })
+    await btn('Save').click()
+    await expect(btn('Retry move')).toBeEnabled()
+    expect(await pose()).toEqual(draft)
+    expect(source).toEqual(before)
+    await btn('Retry move').click()
+    await expect.poll(pose).toEqual({ position: null, paused: false })
+    const moved = preview.state.spawns.find((s: any) => s.id === source.id)
+    expect(moved.heading).toBe(127)
+    expect(moved.x).not.toBe(before.x)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools show the previewed group member on nearby map dots', async ({ page }) => {
+    const state = preview.state
+    const origin = state.spawns.find((s: any) => s.zone === 'befallen')
+    const first = state.spawnentries.find((e: any) => e.spawngroup_id === origin.spawngroup_id)
+    const base = state.npcTypes.find((n: any) => n.id === first.npc_id)
+    const group = 99502
+    state.npcTypes.push({ ...base, id: 99503, name: 'Temple_Warden' })
+    state.spawngroups.push({ id: group, name: 'temple' })
+    state.spawnentries.push({ ...first, spawngroup_id: group, chance: 50 },
+      { ...first, spawngroup_id: group, npc_id: 99503, chance: 50 })
+    state.spawns.push({ ...origin, id: 99501, spawngroup_id: group, pathgrid: 0, x: -136, y: -847, z: -68 })
+    const { target, action, btn, errors } = await openSceneTools(page)
+    await btn('Find in zone').click()
+    await page.getByRole('searchbox').fill('Warden')
+    await page.locator('.scene-results').getByRole('button', { name: /^Temple Warden/ }).click()
+    await expect(page.getByRole('menu', { name: 'Temple Warden' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await target()
+    await action('Aggro & assist')
+    await expect(page.locator('.scene-map circle title')).toContainText(['Temple Warden'])
+    await btn('Cancel').click()
+    expect(errors).toEqual([])
+  })
+
   test('scene tools target in Play Mode and prefill drafts from a terrain click', async ({ page }) => {
     const { errors, source, target, btn, action } = await openSceneTools(page)
     await btn('Play').click()
@@ -5129,6 +5185,19 @@ test.describe('Sage preview UI', () => {
     await search.fill('a necro acolyte')
     await page.getByRole('option', { name: new RegExp('a necro acolyte.*#' + npc.id) }).click()
     await expect(search).toHaveValue('a necro acolyte #' + npc.id)
+    const size = page.viewportSize()!
+    for (const [width, height] of [[390, 800], [568, 320], [812, 375]]) {
+      await page.setViewportSize({ width, height })
+      await expect(page.getByLabel('Compass', { exact: true })).toBeHidden()
+      await expect.poll(() => page.evaluate(() => {
+        const canvas = document.querySelector('#renderCanvas')!.getBoundingClientRect()
+        const panel = document.querySelector('.sage-tool')!.getBoundingClientRect()
+        const actions = document.querySelector('.sage-tool .scene-actions')!.getBoundingClientRect()
+        return canvas.height > 0 && canvas.width > 0 && actions.bottom <= innerHeight &&
+          (innerWidth > innerHeight ? canvas.right <= panel.left + 1 : canvas.bottom <= panel.top + 1)
+      })).toBe(true)
+    }
+    await page.setViewportSize(size)
     await page.getByRole('checkbox', { name: 'Repeat' }).check()
     await btn('Place').click()
     await expect.poll(() => preview.state.spawns.length).toBe(before + 1)
@@ -5140,6 +5209,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(() => preview.state.spawns.length).toBe(before + 2)
     await btn('Cancel').click()
     const copies = preview.state.spawns.slice(before)
+    await expect(page.getByLabel('Compass', { exact: true })).toBeVisible()
     expect(copies[0].spawngroup_id).not.toBe(copies[1].spawngroup_id)
     expect(preview.state.spawngroups).toHaveLength(groups + 2)
     for (const copy of copies) {
