@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { useAlertContext } from '../../context/alerts';
+import { useMainContext } from '../main/context';
 import { createSpawnWriter, readSpawn, saveSpawnPosition, spawnFields } from '../spire/nav-bar/spawn-nav/spawn-edits';
 
 export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns }) {
@@ -8,15 +9,23 @@ export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns })
   const failures = useRef(0);
   const [revision, bumpRevision] = useReducer((n) => n + 1, 0);
 
-  // A lost insert response may mean the record already exists. The zone
-  // provider survives closing a tool and switching between Edit and Play.
-  // Only loading the zone again reconciles its records. Keep other kinds
-  // and edits to existing records available in the meantime.
-  const [unconfirmed, setUnconfirmed] = useState({});
+  // An insert with a lost response may have committed. Only a successful
+  // read of that kind in a subsequent zone load can clear the guard.
+  const { unconfirmedPlacements, setUnconfirmedPlacements } = useMainContext();
+  const scope = `${selectedZone?.short_name}:${selectedZone?.version ?? 0}:`;
   const generation = gameController.ZoneController.loadGeneration;
-  const markUnconfirmedPlacement = kind => setUnconfirmed(prev => ({ ...prev, [kind]: generation }));
-  const placementWarning = kind => unconfirmed[kind] === generation
+  const markUnconfirmedPlacement = kind => setUnconfirmedPlacements(prev => ({ ...prev, [scope + kind]: generation }));
+  const placementWarning = kind => Object.hasOwn(unconfirmedPlacements, scope + kind)
     ? 'Save unconfirmed. Reload the zone before retrying.' : '';
+  const reconcilePlacements = useCallback((kind, loadedGeneration) => {
+    const key = scope + kind;
+    setUnconfirmedPlacements(prev => {
+      if (!Object.hasOwn(prev, key) || prev[key] >= loadedGeneration) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, [scope, setUnconfirmedPlacements]);
 
   const publish = useCallback((id, values) => {
     setSpawns((rows) => rows.map((row) => row.id === id ? { ...row, ...values } : row));
@@ -96,5 +105,5 @@ export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns })
   }, [writer]);
 
   return { changeSpawn, flushSpawn: writer.flush, revision, trackEdit, flushEdits,
-    placementWarning, markUnconfirmedPlacement };
+    placementWarning, markUnconfirmedPlacement, reconcilePlacements };
 }

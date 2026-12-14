@@ -12,9 +12,9 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { useOverlayContext } from '../provider';
 import { NumericField } from '../numeric-field';
-import { deleteRecord, RecordConflict } from '../record-edit';
+import { deleteRecord, editRejectionMessage, RecordConflict } from '../record-edit';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
-import { doorEdits, newDoor, nextDoorNumber, patchDoor } from '../door-edits';
+import { createDoor, doorEdits, newDoor, nextDoorNumber, patchDoor } from '../door-edits';
 import { useGroundMarker } from '../scene/ground-marker';
 import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import {
@@ -29,7 +29,7 @@ const doorLabel = (door) =>
 export function DoorsDrawer({ initialId, initialPoint }) {
   const { openAlert } = useAlertContext();
   const { selectedZone, Spire } = useMainContext();
-  const { doors, setDoors, trackEdit, placementWarning } = useZoneContext();
+  const { doors, setDoors, trackEdit, placementWarning, markUnconfirmedPlacement, reconcilePlacements } = useZoneContext();
   const warning = placementWarning('door');
   const { registerCloseGuard } = useOverlayContext();
   const confirm = useConfirm();
@@ -80,14 +80,16 @@ export function DoorsDrawer({ initialId, initialPoint }) {
   useLocationMarkers('door', unrendered, !mesh && status === 'ready' ? draft : null, selectMarker);
 
   const load = useCallback(async (forceReload = false) => {
+    const generation = controller.loadGeneration;
     const result = await loadDoorsForZone({ Spire, selectedZone, gameController, forceReload });
     if (result.cancelled || node !== controller.doorNode) {
       return;
     }
     loaded.current = result;
+    reconcilePlacements('door', generation);
     setDoors([...result.doors]);
     setStatus('ready');
-  }, [Spire, selectedZone, setDoors, node, controller]);
+  }, [Spire, selectedZone, setDoors, node, controller, reconcilePlacements]);
 
   useEffect(() => {
     let current = true;
@@ -173,6 +175,7 @@ export function DoorsDrawer({ initialId, initialPoint }) {
     mutation.current = trackEdit((async () => {
       await edits.flush();
       const nextId = await operation();
+      if (nextId === false) return false;
       setSelectedId(nextId);
       try {
         await load(true);
@@ -302,8 +305,14 @@ export function DoorsDrawer({ initialId, initialPoint }) {
         if (placement) {
           Object.assign(door, pose);
         }
-        const { data } = await api.createDoor({ door });
-        const created = Array.isArray(data) ? data[0] : data;
+        let created;
+        try {
+          created = await createDoor(api, door);
+        } catch (error) {
+          if (editRejectionMessage(error, 'Could not create door')) throw error;
+          markUnconfirmedPlacement('door');
+          return false;
+        }
         setPlacement(null);
         openAlert(`Created ${model.name}`);
         return created.id;

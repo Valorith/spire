@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { useMainContext } from '../../../main/context';
+import { useZoneContext } from '../../../zone/zone-context';
 import { locationApi } from '../../drawers/location-data';
 import { useOverlayContext } from '../../provider';
 import { createLocationLayer } from './location-layer';
@@ -10,6 +11,7 @@ import { createLocationLayer } from './location-layer';
 // Area spawns have no single world position. Never invent one for them.
 function useLayer(kind, hidden) {
   const { Spire, selectedZone } = useMainContext();
+  const { reconcilePlacements } = useZoneContext();
   const zone = gameController.ZoneController;
   const { scene } = zone;
   const [rows, setRows] = useState(null);
@@ -20,12 +22,17 @@ function useLayer(kind, hidden) {
     setRows(null);
     const layer = createLocationLayer(kind, zone, setRows);
     append.current = layer.addSaved;
-    locationApi(Spire, kind, selectedZone).load().then(layer.add).catch(layer.failed);
+    const generation = zone.loadGeneration;
+    locationApi(Spire, kind, selectedZone).load().then(rows => {
+      if (append.current !== layer.addSaved || scene !== zone.scene || scene.isDisposed) return;
+      layer.add(rows);
+      reconcilePlacements(kind, generation);
+    }).catch(layer.failed);
     return () => {
       append.current = null;
       layer.dispose();
     };
-  }, [Spire, selectedZone, kind, scene, zone, hidden, attempt]);
+  }, [Spire, selectedZone, kind, scene, zone, hidden, attempt, reconcilePlacements]);
 
   return { rows, reload, add: saved => append.current?.(saved) };
 }

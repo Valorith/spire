@@ -1,5 +1,5 @@
 import { gameController } from '../../../../viewer/controllers/GameController';
-import { doorEdits, newDoor, nextDoorNumber } from '../../door-edits';
+import { createDoor, doorEdits, newDoor, nextDoorNumber } from '../../door-edits';
 import { fetchDoorsForZone, loadDoorsForZone } from '../../door-loader';
 import { locationApi } from '../../drawers/location-data';
 import { RecordConflict } from '../../record-edit';
@@ -34,10 +34,7 @@ export async function savePlacement(Spire, zone, pose, model) {
     const door = { ...newDoor(zone, row.name, doors, point), heading, size: scale, incline,
       close_timer_ms: pose.closeTimer, disable_timer: Number(pose.stayOpen) };
     const api = new Spire.SpireApiTypes.DoorApi(...Spire.SpireApi.cfg());
-    const { data } = await api.createDoor({ door });
-    const saved = Array.isArray(data) ? data[0] : data;
-    if (!(saved?.id > 0)) throw new Error('Missing saved door');
-    return saved;
+    return createDoor(api, door);
   }
   const draft = locationDraft(zone, pose);
   if (kind === 'object') draft.display_name = pose.displayName;

@@ -4918,8 +4918,9 @@ test.describe('Sage preview UI', () => {
       await route.abort('failed')
     })
     const drawer = page.getByRole('complementary', { name: 'Add to scene' })
-    const stage = async () => {
+    const stage = async (search = false) => {
       await btn('Add to scene').click()
+      if (search) await drawer.getByRole('searchbox').fill(String(npc.id))
       await drawer.locator('[data-model="' + npc.id + '"]').click()
       await page.mouse.click(560, 515)
     }
@@ -4938,9 +4939,69 @@ test.describe('Sage preview UI', () => {
     await expect(place).toBeDisabled()
     await page.keyboard.press('Enter')
     await page.keyboard.press('Escape')
-    await expect(drawer).toBeVisible()
+    await btn('Close library').click()
+    await btn('Exit Play').click()
+    await page.route('**/api/v1/spawn_2s?*', route => route.fulfill({ status: 503, json: [] }), { times: 1 })
+    await btn('Reload').click()
+    await expect(page.getByText('Could not load spawns', { exact: true })).toBeVisible({ timeout: 30000 })
+    await waitForRealZoneReadiness(page)
+    await page.evaluate(() => {
+      const camera = (window as any).gameController.CameraController.camera
+      camera.position.set(-841.6, -66, -97.2)
+      camera.rotation.set(0.024, 3.15, 0)
+    })
+    await stage(true)
+    await expect(warning).toBeVisible()
+    await expect(place).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await btn('Close library').click()
+    await btn('Retry').click()
+    await expect(btn('Spawns')).toBeEnabled({ timeout: 30000 })
+    await stage()
+    await expect(place).toBeEnabled({ timeout: 15000 })
     expect(inserts).toBe(1)
     expect(preview.state.spawns).toHaveLength(count + 1)
+    expect(errors).toEqual([])
+  })
+
+  test('door and location drawers prevent duplicates after losing a create response', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const base = previewBaseUrl + '/api/v1'
+    const doors = preview.state.doors.length
+    const traps = preview.state.traps.length
+    for (const kind of ['door', 'trap']) {
+      await page.route(base + '/' + kind, async route => {
+        const response = await route.fetch()
+        expect(response.ok()).toBe(true)
+        await route.abort('failed')
+      })
+    }
+    const warning = /Save unconfirmed.*Reload the zone/
+    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'Doors' })
+    await panel.getByRole('combobox', { name: 'Select Door' }).click()
+    await page.getByRole('option').first().click()
+    const add = panel.getByRole('button', { name: /Add Door \[/ })
+    const hit = await visibleTerrain(page)
+    await add.click()
+    await page.mouse.click(hit.clientX, hit.clientY)
+    await expect(panel.getByText(warning)).toBeVisible()
+    await expect(add).toBeDisabled()
+    await panel.getByRole('button', { name: 'Close Doors' }).click()
+
+    const editor = await locationsPanel(page, 'Traps')
+    await editor.btn('New Trap').click()
+    await editor.place()
+    const save = editor.btn('Save')
+    await save.click()
+    await expect(editor.panel.getByText(warning)).toBeVisible()
+    await expect(save).toBeDisabled()
+    await editor.btn('Cancel').click()
+    await editor.btn('New Trap').click()
+    await editor.place()
+    await expect(save).toBeDisabled()
+    expect(preview.state.doors).toHaveLength(doors + 1)
+    expect(preview.state.traps).toHaveLength(traps + 1)
     expect(errors).toEqual([])
   })
 
