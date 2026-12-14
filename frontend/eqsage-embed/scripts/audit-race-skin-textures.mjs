@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import Jimp from 'jimp';
+import { PREVIEW_INVISIBLE_ACTOR_GUIDES } from '../src/viewer/common/raceModelResolution.js';
 
 const CHARACTER_TEXTURE_PATTERN =
   /^(?<model>[a-z0-9]{3})(?<part>[a-z]{2})(?<version>\d{2})(?<slot>\d{2})\.png$/i;
@@ -132,8 +133,13 @@ const main = async () => {
   );
   const affectedModels = [...new Set(classifications.map((entry) => entry.model))]
     .sort();
+  // BabylonSpawn renders invisible races with translucent human rigs. Check
+  // that dependency even when the invisible source itself is in the cache.
+  const affectedInvisibleGuides = Object.fromEntries(
+    Object.entries(PREVIEW_INVISIBLE_ACTOR_GUIDES).filter(([model]) => affectedModels.includes(model))
+  );
   const affectedMissingModels = affectedModels.filter(
-    (model) => !availableModels.has(model)
+    (model) => !availableModels.has(affectedInvisibleGuides[model] ?? model)
   );
   const fallbackCount = classifications.filter(
     (entry) => entry.strategy === 'same-uv-skin-fallback'
@@ -155,6 +161,7 @@ const main = async () => {
       affectedModels.length - affectedMissingModels.length,
     affectedMissingModelCount: affectedMissingModels.length,
     affectedMissingModels,
+    affectedInvisibleGuides,
     affectedModels,
     modelsUsingSameUvFallback: [...new Set(
       classifications
