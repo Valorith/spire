@@ -4,7 +4,7 @@ import { Zone } from "./zone/zone";
 import { ZoneData } from "./zone/v4-zone";
 import { Model, Animation, Lit } from "./model/model";
 import { MDS } from "./model/mds";
-import { readSkinLayout, skinModels } from "./model/skin-layout";
+import { characterMod, readSkinLayout, skinModels } from "./model/skin-layout";
 import { Eco } from "./eco/eco";
 import { PFSArchive } from "../pfs/pfs";
 import { createAssetWriter, getEQRootDir } from "../util/fileHandler";
@@ -323,22 +323,11 @@ export class EQGDecoder {
           await this.writeModels(skin, this.models[skin], destination);
           return true;
         }
-        // I30's character mesh is a transparent placement box. The water
-        // column attached to it is the item mesh in the same archive.
-        if (archive === 'i30' && this.models['it12096.mod'] &&
-            this.models.i30?.geometry.polys.length === 12) {
-          await this.writeModels(archive, this.models['it12096.mod'], destination);
+        const mod = characterMod(this.models, archive);
+        if (mod) {
+          await this.writeModels(archive, mod, destination);
           return true;
         }
-      }
-      const canonicalModName = `${this.name.toLowerCase()}.mod`;
-      if (destination === 'models' && this.models[canonicalModName]) {
-        await this.writeModels(
-          canonicalModName,
-          this.models[canonicalModName],
-          destination
-        );
-        return true;
       }
       const deferredBodies = new Set(this.#options.targetCharacter === this.name.toLowerCase()
         ? Object.values(this.skinModels ?? {}) : []);

@@ -51,6 +51,17 @@ export function readSkinLayout(files, archive) {
   return skins.size ? { skins: [...skins], materials } : null;
 }
 
+// Standalone MOD files keep their extension. MDS bodies are keyed by
+// piece name and normally export alongside their other pieces.
+export function characterMod(models, archive) {
+  const mod = models[`${archive}.mod`];
+  // I30 uses a transparent placement box for the water column item.
+  if (archive === 'i30' && (mod ?? models[archive])?.geometry?.polys?.length === 12) {
+    return models['it12096.mod'] ?? mod;
+  }
+  return mod;
+}
+
 // These numbered pieces contain only part of the primary body.
 const partialMeshes = new Set(['hnf06', 'hnm07', 'tgm01']);
 

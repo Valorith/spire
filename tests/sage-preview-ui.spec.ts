@@ -1807,6 +1807,18 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('shows the I30 water column instead of the 12-triangle placement box', async ({ page }) => {
+    test.setTimeout(120000)
+    await withArchiveFixture(page, ['i30.eqg'], async root => {
+      await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(root)}&sageModelReview=1&sageModel=i30`)
+      await page.waitForFunction(() => (window as any).__spireSageModelReview?.ready)
+      const triangles = await page.evaluate(() => (window as any).gameController.currentScene.meshes
+        .filter((mesh: any) => mesh.isEnabled() && mesh.isVisible && mesh.visibility)
+        .reduce((total: number, mesh: any) => total + mesh.getTotalIndices() / 3, 0))
+      expect(triangles).toBe(1024)
+    })
+  })
+
   test('switches complete Coldain and dragon egg bodies missing from the layout table', async ({ page }) => {
     test.setTimeout(120000)
     await withArchiveFixture(page, ['cdm.eqg', 'dre.eqg'], async root => {

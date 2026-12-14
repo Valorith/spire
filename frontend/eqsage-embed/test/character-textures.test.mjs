@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { additiveAlpha, convertDDS2Jimp, textureAlphaMode } from '../sage/lib/util/image-processing.js';
-import { readSkinLayout, skinModels } from '../sage/lib/eqg/model/skin-layout.js';
+import { characterMod, readSkinLayout, skinModels } from '../sage/lib/eqg/model/skin-layout.js';
 import { evaluateAppearanceVariant, usesEffectGuide, vertexColorMaterials } from '../src/viewer/helpers/appearanceValidation.js';
 
 test('only known effects with entirely invisible materials use an editor guide', () => {
@@ -168,6 +168,19 @@ test('body layouts can omit the character prefix without including equipment or 
   for (const prefix of ['ABC', 'ABC_HEAD', 'C_ABC_HEAD', 'A_ABC', 'C_DEF']) {
     assert.equal(readSkinLayout(layout(4, 32, prefix), 'abc'), null);
   }
+});
+
+test('I30 substitutes the water column only for a MOD or MDS placement box', () => {
+  const box = { geometry: { polys: Array(12) } };
+  const body = { geometry: { polys: Array(24) } };
+  const column = { name: 'it12096.mod' };
+  const item = { 'it12096.mod': column };
+  assert.equal(characterMod({ ...item, i30: box }, 'i30'), column);
+  assert.equal(characterMod({ ...item, 'i30.mod': box }, 'i30'), column);
+  assert.equal(characterMod({ ...item, 'i30.mod': body }, 'i30'), body);
+  assert.equal(characterMod({ ...item, i30: body }, 'i30'), undefined);
+  assert.equal(characterMod({ 'i30.mod': box }, 'i30'), box);
+  assert.equal(characterMod({ ...item, 'i31.mod': box }, 'i31'), box);
 });
 
 test('dedicated MDS bodies supplement sparse or missing skin tables', () => {
