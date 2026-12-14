@@ -1904,10 +1904,8 @@ export class S3DDecoder {
               f.name.endsWith('sndbnk.eff')
             );
             if (bank) {
-              const root = await getEQRootDir();
-              const mp3List = await root
-                .getFileHandle('mp3index.txt')
-                .then((f) => f.getFile().then((f) => f.text()));
+              // Only negative sound IDs need the optional MP3 track list.
+              const mp3List = await getEQFile('root', 'mp3index.txt', 'text') || '';
               this.sound = new Sound(
                 await file.arrayBuffer(),
                 await bank.text(),

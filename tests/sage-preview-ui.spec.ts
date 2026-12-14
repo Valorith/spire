@@ -5568,6 +5568,22 @@ test.describe('Sage preview UI', () => {
     })
   }
 
+  test('loads terrain and local sounds without the optional MP3 index', async ({ page }) => {
+    test.setTimeout(120000)
+    const files = ['erudsxing.s3d', 'erudsxing_sndbnk.eff', 'erudsxing_sounds.eff']
+    await withArchiveFixture(page, files, async root => {
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
+      await page.getByRole('option', { name: / - erudsxing$/ }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      expect(await visibleTerrain(page)).toBeTruthy()
+      const metadata = await previewCacheFile(page, root, 'zones', 'erudsxing.json')
+      const sounds = JSON.parse(metadata!.toString()).sounds.map((sound: any) => sound.soundFile)
+      expect(sounds).toEqual(expect.arrayContaining(['erudsxing.xmi', 'ocean.wav']))
+    })
+  })
+
   test('shows the ocean above the seabed without intercepting terrain picks', async ({ page }) => {
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'erudsxing.glb')),
       'requires Erud’s Crossing and its animated water textures')
