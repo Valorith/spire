@@ -238,6 +238,8 @@ type inventoryEdit struct {
 	AltCost       *uint16  `json:"alt_cost"`
 }
 
+var errInvalidInventoryEdit = errors.New("Invalid inventory edit")
+
 // Zero is a legitimate chance, cost, or charge count. A missing or null
 // field must never silently turn a partial request into a zero-value save.
 func (in inventoryEdit) validFields(kind string) bool {
@@ -245,11 +247,18 @@ func (in inventoryEdit) validFields(kind string) bool {
 		return true
 	}
 	if kind == "loot" {
-		return in.Chance != nil && *in.Chance >= 0 && *in.Chance <= 100 && in.Charges != nil &&
-			in.Equip != nil && in.Multiplier != nil && *in.Multiplier > 0
+		return in.Chance != nil && *in.Chance >= 0 && in.Charges != nil &&
+			in.Equip != nil && in.Multiplier != nil && (in.Action != "add" || in.validLootRoll(nil))
 	}
 	return in.Probability != nil && *in.Probability >= 0 && *in.Probability <= 100 &&
 		in.Level != nil && in.Faction != nil && in.AltCost != nil
+}
+
+// Some existing drops have chances above 100 or a zero multiplier. Keep
+// either value when editing other fields, but never introduce it on a row.
+func (in inventoryEdit) validLootRoll(row *models.LootdropEntry) bool {
+	return (*in.Chance <= 100 || (row != nil && *in.Chance == row.Chance)) &&
+		(*in.Multiplier > 0 || (row != nil && row.Multiplier == 0))
 }
 
 func parseInventoryEdit(c echo.Context, kind string) (zoneEdit, error) {
@@ -261,7 +270,7 @@ func parseInventoryEdit(c echo.Context, kind string) (zoneEdit, error) {
 		(in.Action != "replace" && in.ReplacementID != 0) ||
 		(kind == "loot" && in.Action != "add" && in.DropID == 0) ||
 		!in.validFields(kind) {
-		return zoneEdit{}, errors.New("Invalid inventory edit")
+		return zoneEdit{}, errInvalidInventoryEdit
 	}
 	writes, reads := inventoryResources(kind)
 	description := fmt.Sprintf("%s %s item %d for NPC %d (%s)", in.Action, kind, in.ItemID, in.NPCID, in.Scope)
@@ -406,6 +415,9 @@ func (in inventoryEdit) editLoot(tx *gorm.DB, s *inventorySnapshot) (any, error)
 			return nil, operationalEditorConflict("Item already belongs to this drop.")
 		}
 		if row.ItemId == in.ItemID {
+			if in.Action != "remove" && !in.validLootRoll(&row) {
+				return nil, errInvalidInventoryEdit
+			}
 			found = true
 		}
 	}

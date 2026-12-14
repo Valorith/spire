@@ -14,8 +14,12 @@ import { editRejectionMessage, postEdit, RecordConflict } from '../record-edit';
 import { EntitySearch } from '../entity-search';
 import { ScenePanel } from './scene-panel';
 
-const lootFields = [
-  ['chance', 'Chance (%)', 0, 100, 'any'], ['charges', 'Charges', 0, 65535], ['multiplier', 'Multiplier', 1, 255],
+// An outlying stored roll can be kept while editing charges or equipment.
+// Changing it or adding an item uses the regular bounds.
+const lootFields = (row, form) => [
+  ['chance', row?.chance > 100 ? 'Chance' : 'Chance (%)', 0,
+    row?.chance > 100 && form.chance === row.chance ? row.chance : 100, 'any'],
+  ['charges', 'Charges', 0, 65535], ['multiplier', 'Multiplier', row?.multiplier === 0 ? 0 : 1, 255],
 ];
 const stockFields = [
   ['probability', 'Stock chance (%)', 0, 100], ['level', 'Min level', 0, 255],
@@ -26,6 +30,7 @@ const invalid = (form, [key, , min, max, step]) => {
   return form[key] === '' || !Number.isFinite(n) || n < min || n > max || (!step && !Number.isInteger(n));
 };
 const percent = n => `${Number(Number(n).toFixed(3))}%`;
+const rollLabel = n => n > 100 ? `Chance ${n}` : percent(n);
 
 function ItemSlot({ item }) {
   return <span className="sage-key-slot" aria-hidden="true">
@@ -87,7 +92,7 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
         return <button type="button" key={loot ? `${row.lootdrop_id}-${item.id}` : row.slot}
           className="scene-item" onClick={() => select(item, row)}>
           <ItemSlot item={item} /><span>{item.name}</span>
-          <small>{loot ? percent(row.chance) : `Slot ${row.slot}`}</small>
+          <small>{loot ? rollLabel(row.chance) : `Slot ${row.slot}`}</small>
         </button>;
       })}
     </div>
@@ -162,10 +167,10 @@ function InventoryForm({ data, draft, loot, form, fields, multiple, tables, dupl
 }
 
 function inventoryDraft(data, draft, loot, drop) {
-  const fields = loot ? lootFields : stockFields;
   const { item, row, changes = {}, remove, replacement } = draft ?? {};
   const original = item && draftFor(row, item, drop);
   const form = { ...original, ...changes };
+  const fields = loot ? lootFields(row, form) : stockFields;
   const dirty = !!item && (!row || remove || !!replacement || Object.keys(changes).some(k => form[k] !== original[k]));
   const tables = data?.shared?.[form.drop_id] ?? 0;
   const multiple = data?.users > 1 || data?.global > 0 || tables > 1;

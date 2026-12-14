@@ -382,9 +382,15 @@ current contents before trying again. Existing stock is left out of search.
 When adding loot, choosing a drop that already contains the item lets you
 pick a different drop without losing your draft.
 
+Some existing drops have a chance above 100 or a zero multiplier.
+Changing charges, equipment or the item keeps those values. New rolls
+require a chance from 0 to 100 and a multiplier from 1 to 255.
+
 In a disposable database I copied Befallen's spawn 7036, changed the
 Damask Sash chance on NPC 36011 and verified the other nine NPCs kept
-their original loot table. I also edited Alga Bruntbuckler's stock at
+their original loot table. I repeated the test with a chance of 108.889
+and a zero multiplier. Both survived a change from one charge to seven.
+I also edited Alga Bruntbuckler's stock at
 Butcherblock, added an item and removed it again. In East Freeport,
 I replaced a missing item for Groflah Steadirt while keeping the
 original list intact for 70 other NPC types. These checks used the

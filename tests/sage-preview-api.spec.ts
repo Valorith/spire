@@ -547,6 +547,13 @@ test.describe('Sage preview API', () => {
       }
       expect((await get('loot')).loot).toEqual([])
       expect(await post('loot', loot)).toBe(200)
+      const list = preview.state.inventories['loot:' + source.loottable_id]
+      Object.assign(list.loot[0], { chance: 112.5, multiplier: 0 })
+      const edit = { ...loot, action: 'update', revision: (await get('loot')).revision,
+        drop_id: list.loot[0].lootdrop_id, chance: 112.5, multiplier: 0, charges: 7 }
+      expect(await post('loot', { ...edit, chance: 105 })).toBe(400)
+      expect(await post('loot', edit)).toBe(200)
+      expect((await get('loot')).loot[0]).toMatchObject({ chance: 112.5, multiplier: 0, item_charges: 7 })
     } finally {
       await preview.close()
     }

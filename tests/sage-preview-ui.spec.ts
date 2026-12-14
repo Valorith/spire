@@ -5544,6 +5544,34 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene tools preserve unusual loot rolls when only charges change', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const owner = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    owner.loottable_id = 11
+    preview.state.inventories['loot:11'] = {
+      links: [{ lootdrop_id: 9, probability: 100, multiplier: 1 }], drops: [{ id: 9, name: 'Gems' }], stock: [],
+      loot: [{ item_id: 8001, lootdrop_id: 9, chance: 112.5, item_charges: 1, equip_item: 0, multiplier: 0 }],
+    }
+    const { btn, target, action, errors } = await openSceneTools(page)
+    const number = (name: RegExp) => page.getByRole('spinbutton', { name })
+    const ruby = page.getByRole('button', { name: /Preview Ruby/ })
+    await target()
+    await action('Loot')
+    await ruby.click()
+    await number(/Charges/).fill('7')
+    await expect(btn('Save')).toBeEnabled()
+    await number(/Chance/).fill('105')
+    await expect(btn('Save')).toBeDisabled()
+    await number(/Chance/).fill('112.5')
+    await btn('Save').click()
+    await ruby.click()
+    await expect(number(/Chance/)).toHaveValue('112.5')
+    await expect(number(/Multiplier/)).toHaveValue('0')
+    await expect(number(/Charges/)).toHaveValue('7')
+    expect(errors).toEqual([])
+  })
+
   test('scene tools keep loot private, handle concurrent edits and manage merchant stock', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)

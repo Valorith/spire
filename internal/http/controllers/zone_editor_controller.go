@@ -178,6 +178,8 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 		switch {
 		case errors.Is(err, database.ErrPathRevisionStorage):
 			return pathStorageError(c, err)
+		case errors.Is(err, errInvalidInventoryEdit):
+			return c.JSON(http.StatusBadRequest, echo.Map{"error": err.Error()})
 		case errors.As(err, &conflict):
 			return c.JSON(http.StatusConflict, echo.Map{"error": conflict.Error()})
 		case errors.Is(err, gorm.ErrRecordNotFound):

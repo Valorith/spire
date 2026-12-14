@@ -215,6 +215,24 @@ func TestZoneEditorInventory(t *testing.T) {
 	request("POST", "/loot", change, 200)
 	check("SELECT COUNT(*) FROM lootdrop_entries WHERE item_id=4 AND content_flags='flag'", 1)
 	check("SELECT COUNT(*) FROM lootdrop_entries WHERE lootdrop_id=9 AND item_id=1", 1)
+	// Preserve unusual rolls only on their original entry, even when
+	// changing the charges requires a private copy of a global drop.
+	exec("INSERT INTO npc_types VALUES (5,'a_guard',6,0)")
+	exec("UPDATE lootdrop_entries SET chance=112.5, multiplier=0, item_charges=1 WHERE lootdrop_id=9 AND item_id=1")
+	roll := inventoryEdit{NPCID: 5, Revision: read("/loot/5").Revision, Scope: "npc", Action: "update",
+		DropID: 9, ItemID: 1, Chance: inventoryValue[float32](112.5), Multiplier: inventoryValue[uint8](0),
+		Charges: inventoryValue[uint16](7), Equip: inventoryValue(true)}
+	invalid := roll
+	invalid.Chance = inventoryValue[float32](105)
+	request("POST", "/loot", invalid, 400)
+	invalid = roll
+	invalid.ItemID, invalid.Chance = 3, inventoryValue[float32](40)
+	request("POST", "/loot", invalid, 400)
+	invalid.Action = "add"
+	request("POST", "/loot", invalid, 400)
+	request("POST", "/loot", roll, 200)
+	check("SELECT COUNT(*) FROM lootdrop_entries WHERE lootdrop_id<>9 AND item_id=1 AND chance=112.5 AND multiplier=0 AND item_charges=7 AND equip_item=1", 1)
+	check("SELECT COUNT(*) FROM lootdrop_entries WHERE lootdrop_id=9 AND item_id=1 AND chance=112.5 AND multiplier=0 AND item_charges=1", 1)
 	for _, resource := range []string{"lootdrop", "loottable", "merchantlist", "item", "lootdrop_entry", "loottable_entry", "global_loot"} {
 		request("PATCH", "/"+resource+"/1", echo.Map{"expected": echo.Map{"name": "x"}, "changes": echo.Map{"name": "y"}}, 400)
 	}

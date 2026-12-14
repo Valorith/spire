@@ -163,6 +163,11 @@ function editPath(state, { action, zoneid, gridid, expected, spawn_id, point, nu
 const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const finiteFloat = value => Number.isFinite(value) && Number.isFinite(Math.fround(value));
 
+function validLootRoll(body, row) {
+  return (body.chance <= 100 || body.chance === row?.chance) &&
+    (body.multiplier > 0 || row?.multiplier === 0);
+}
+
 function validInventoryEdit(body, loot) {
   const { action, npc_id, item_id, replacement_id, scope, revision } = body;
   if (!['add', 'update', 'remove', 'replace'].includes(action) || !['shared', 'npc'].includes(scope) ||
@@ -173,8 +178,8 @@ function validInventoryEdit(body, loot) {
   if (!integer(body.slot ?? 0, 0, Number.MAX_SAFE_INTEGER) ||
       !integer(body.drop_id ?? 0, loot && action !== 'add' ? 1 : 0, Number.MAX_SAFE_INTEGER)) return false;
   if (action === 'remove') return true;
-  if (loot) return finiteFloat(body.chance) && body.chance >= 0 && body.chance <= 100 &&
-    integer(body.charges, 0, 65535) && typeof body.equip === 'boolean' && integer(body.multiplier, 1, 255);
+  if (loot) return finiteFloat(body.chance) && body.chance >= 0 && integer(body.charges, 0, 65535) &&
+    typeof body.equip === 'boolean' && integer(body.multiplier, 0, 255) && (action !== 'add' || validLootRoll(body));
   return integer(body.probability, 0, 100) && integer(body.level, 0, 255) &&
     integer(body.faction, -32768, 32767) && integer(body.alt_cost, 0, 65535);
 }
@@ -211,6 +216,7 @@ function inventory(state, method, kind, id, body) {
   const index = rows.findIndex(row => loot ? row.lootdrop_id === drop && row.item_id === item :
     row.item === item && (adding || row.slot === body.slot));
   if (adding !== (index < 0)) return conflict();
+  if (loot && !adding && body.action !== 'remove' && !validLootRoll(body, rows[index])) return invalid();
   if (body.action === 'replace' && rows.some(row => loot
     ? row.lootdrop_id === drop && row.item_id === replacement : row.item === replacement)) return conflict();
   if (body.action === 'remove') rows.splice(index, 1);
