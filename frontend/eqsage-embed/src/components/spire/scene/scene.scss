@@ -12,8 +12,34 @@
 }
 
 .scene-library {
-  .asset-drawer, button.asset-cancel, .placement-actions, .placement-readout, .placement-fields, .placement-alert {
+  .npc-drop-hint { @include window; pointer-events: none; }
+  .npc-drop-choice, .asset-drawer, button.asset-cancel, .placement-strip, .placement-fields, .placement-alert {
     @include window;
+  }
+}
+
+.sage-tool {
+  .spawn-distribution {
+    display: flex;
+    height: 7px;
+    margin: 14px 0 4px;
+    border-radius: 5px;
+    overflow: hidden;
+    span { transition: width 80ms linear; }
+  }
+  .spawn-chance {
+    padding: 8px 0;
+    border-bottom: 1px solid #bba06536;
+    > div:first-child {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      &::before { content: ''; width: 7px; height: 7px; background: var(--chance); transform: rotate(45deg); flex: none; }
+      > span { flex: 1; overflow-wrap: anywhere; }
+      output { font: bold 15px Arial, sans-serif; color: var(--chance); }
+      input { padding: 5px; width: 78px; border-radius: 4px; background: #0d1723; border: 1px solid #766544; color: #fff1c9; }
+    }
+    input[type=range] { width: 100%; accent-color: var(--chance); cursor: pointer; }
   }
 }
 
@@ -92,6 +118,8 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
   @include window;
   position: fixed;
   z-index: 100020;
+}
+.sage-target-row, .sage-tool {
   button:not(.MuiButtonBase-root) {
     color: inherit;
     background: transparent;
@@ -104,12 +132,18 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
   }
 }
 .sage-target {
-  display: flex;
+  width: 312px;
+  box-sizing: border-box;
   left: 16px;
   top: 66px;
   padding: 4px;
   max-width: min(370px, calc(100vw - 160px));
-  button {
+  .sage-target-row {
+    display: flex;
+    > button:first-child { flex: 1; }
+    > button:first-child svg { margin-left: auto; }
+  }
+  .sage-target-row button {
     display: flex;
     align-items: center;
     min-width: 0;

@@ -16,12 +16,27 @@ import { canScale, copyName } from './placement';
 import { labelFor } from './asset-drawer';
 
 const modes = [
-  ['move', OpenWith, 'Move (1)'], ['rotate', RotateRight, 'Rotate (2)'], ['scale', OpenInFull, 'Scale (3)'],
+  ['move', OpenWith, 'Move (1)'],
+  ['rotate', RotateRight, 'Rotate (2 · Wheel · Alt for 1°)'],
+  ['scale', OpenInFull, 'Scale (3 · Ctrl + wheel · Alt for 1%)'],
 ];
 
-function Tool({ icon: Icon, title, pressed, disabled, action }) {
+function Tool({ icon: Icon, title, pressed, disabled, action, children }) {
   return <button type="button" aria-label={title.split(' (')[0]} title={title}
-    disabled={disabled} aria-pressed={pressed} onClick={action}><Icon /></button>;
+    disabled={disabled} aria-pressed={pressed} onClick={action}><Icon />{children}</button>;
+}
+
+function WheelMetric({ scale, value }) {
+  return <>
+    <output key={value} aria-label={scale ? 'Scale' : 'Heading'}>{value}</output>
+    <span className="placement-shortcut" aria-hidden="true">
+      {scale && <kbd>Ctrl</kbd>}
+      <svg width="14" height="20" viewBox="0 0 14 20" fill="none">
+        <rect x="1" y="1" width="12" height="18" rx="6" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="5.5" y="3.5" width="3" height="6" rx="1.5" fill="currentColor" />
+      </svg>
+    </span>
+  </>;
 }
 
 export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, toggleSnap, focus, repeat,
@@ -34,8 +49,7 @@ export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, tog
   const number = (field, label, min, max, step = 1) => <NumericField label={label}
     min={min} max={max} step={step} value={pose[field]} disabled={busy} reportInvalid={reportInvalid}
     onValue={v => change(field, v)} />;
-  const metric = mode === 'rotate' ? (heading * 360 / 512).toFixed(1) + '°' : mode === 'scale' ? scale + '%'
-    : ['z', 'x', 'y'].map((axis, i) => 'XYZ'[i] + ' ' + point[axis].toFixed(1)).join('   ');
+  const coordinates = ['z', 'x', 'y'].map((axis, i) => 'XYZ'[i] + ' ' + point[axis].toFixed(1)).join('   ');
 
   return <>
     {details && <div className="placement-fields" role="group" aria-label="Placement properties">
@@ -61,35 +75,40 @@ export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, tog
     </div>}
     <div className="placement-controls">
       {error && <div className="placement-alert" role="alert">{error}</div>}
-      <div className="placement-readout">
-        {copy ? <input aria-label="NPC copy name" value={pose.name} maxLength={64} disabled={busy}
-          onChange={e => change('name', e.target.value)} /> : <strong>{labelFor(entry)}</strong>}
-        <output>{loading ? 'Loading…' : metric}</output>
-      </div>
-      <div className="placement-actions" role="group" aria-label="Placement tools"
-        onMouseDown={e => {
-          e.preventDefault();
-          if (document.activeElement?.closest('.placement-fields, .placement-readout')) document.activeElement.blur();
-        }}>
-        <div>
-          {modes.map(([key, icon, title]) => (key !== 'scale' || canScale(entry)) &&
-            <Tool key={key} icon={icon} title={title} pressed={mode === key}
-              disabled={busy} action={() => setMode(key)} />)}
+      <div className="placement-strip">
+        <div className="placement-readout">
+          {copy ? <input aria-label="NPC copy name" value={pose.name} maxLength={64} disabled={busy}
+            onChange={e => change('name', e.target.value)} /> : <strong>{labelFor(entry)}</strong>}
+          <output>{loading ? 'Loading…' : coordinates}</output>
         </div>
-        <div>
-          <Tool icon={Grid4x4} title="Snap (Shift · 1 unit, 15°, 10%)" pressed={snap} disabled={busy} action={toggleSnap} />
-          <Tool icon={CenterFocusStrong} title="Frame selection (F)" disabled={busy} action={focus} />
-          <Tool icon={Tune} title="Properties" pressed={details} disabled={busy} action={toggleDetails} />
-          <Tool icon={Repeat} title="Repeat placement" pressed={repeat} disabled={busy} action={toggleRepeat} />
-        </div>
-        <div>
-          <Tool icon={Undo} title="Undo (Ctrl+Z)" disabled={busy || !history.undo} action={history.undo} />
-          <Tool icon={Redo} title="Redo (Ctrl+Shift+Z)" disabled={busy || !history.redo} action={history.redo} />
-        </div>
-        <div>
-          <Tool icon={Close} title="Cancel placement (Esc)" action={cancel} disabled={busy} />
-          <button type="button" className="placement-save" disabled={disabled || busy} onClick={save}
-            title="Place (Enter)"><Check />{busy ? 'Saving…' : copy ? 'Place NPC copy' : 'Place'}</button>
+        <div className="placement-actions" role="group" aria-label="Placement tools"
+          onMouseDown={e => {
+            e.preventDefault();
+            if (document.activeElement?.closest('.placement-fields, .placement-readout')) document.activeElement.blur();
+          }}>
+          <div>
+            {modes.map(([key, icon, title]) => (key !== 'scale' || canScale(entry)) &&
+              <Tool key={key} icon={icon} title={title} pressed={mode === key}
+                disabled={busy} action={() => setMode(key)}>
+                {key === 'rotate' && <WheelMetric value={(heading * 360 / 512).toFixed(1) + '°'} />}
+                {key === 'scale' && <WheelMetric scale value={scale + '%'} />}
+              </Tool>)}
+          </div>
+          <div>
+            <Tool icon={Grid4x4} title="Snap (Shift · 1 unit, 15°, 10%)" pressed={snap} disabled={busy} action={toggleSnap} />
+            <Tool icon={CenterFocusStrong} title="Frame selection (F)" disabled={busy} action={focus} />
+            <Tool icon={Tune} title="Properties" pressed={details} disabled={busy} action={toggleDetails} />
+            <Tool icon={Repeat} title="Repeat placement" pressed={repeat} disabled={busy} action={toggleRepeat} />
+          </div>
+          <div>
+            <Tool icon={Undo} title="Undo (Ctrl+Z)" disabled={busy || !history.undo} action={history.undo} />
+            <Tool icon={Redo} title="Redo (Ctrl+Shift+Z)" disabled={busy || !history.redo} action={history.redo} />
+          </div>
+          <div>
+            <Tool icon={Close} title="Cancel placement (Esc)" action={cancel} disabled={busy} />
+            <button type="button" className="placement-save" disabled={disabled || busy} onClick={save}
+              title="Save placement (Enter)"><Check />{busy ? 'Saving…' : copy ? 'Save NPC copy' : 'Save'}</button>
+          </div>
         </div>
       </div>
     </div>

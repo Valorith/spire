@@ -50,6 +50,36 @@ export const resize = (percent, snap) => Math.max(1, Math.min(65535,
 export const canScale = entry => entry.kind !== 'groundSpawn' &&
   (entry.kind !== 'npc' || ![49, 158].includes(Number(entry.row.race)));
 
+// One detent per wheel event. Precision pads send many small deltas, so
+// respond immediately, then collect travel until the next step.
+export function wheelSteps() {
+  let last = -Infinity, previous, remainder = 0;
+  return (event, field) => {
+    const delta = event.deltaY || (event.shiftKey && event.deltaX);
+    if (!delta) return 0;
+    const direction = -Math.sign(delta);
+    const key = field + direction;
+    const distance = event.deltaMode ? 40 : Math.abs(delta);
+    const first = key !== previous || event.timeStamp - last > 180;
+    last = event.timeStamp;
+    previous = key;
+    remainder = first ? 40 : remainder + distance;
+    if (remainder < 40) return 0;
+    remainder = distance >= 40 ? 0 : remainder - 40;
+    return direction;
+  };
+}
+
+export function wheelPose(pose, field, direction, snap, fine) {
+  const size = field === 'scale';
+  if (!direction || (size && !canScale(pose.entry))) return pose;
+  const grid = snap && !fine;
+  const step = fine ? 1 : grid ? (size ? 10 : 15) : 5;
+  const next = size ? resize(pose.scale + direction * step, grid)
+    : turn(pose.heading + direction * step * 512 / 360, grid);
+  return pose[field] === next ? pose : { ...pose, [field]: next };
+}
+
 // Project a captured pointer onto a single world axis. Work from the
 // original value on every frame so snapping never accumulates drift.
 export function axisDelta(direction, dx, dy, snap, origin) {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   axisDelta, canScale, copyName, imageKey, locationDraft, matches, modelChoices, placementError, resize, ringDelta, turn,
+  wheelPose, wheelSteps,
 } from '../src/components/spire/scene/library/placement.js';
 import { createLocationLayer } from '../src/components/spire/scene/library/location-layer.js';
 
@@ -62,6 +63,28 @@ test('snap, rotation and uniform scale use the initial pose throughout a drag', 
   assert.equal(resize(126, true), 130);
   assert.equal(resize(0.01, false), 1);
   assert.equal(resize(70000, false), 65535);
+});
+
+test('placement wheel wraps headings, snaps, and supports fine changes without scaling fixed models', () => {
+  const start = { ...pose, heading: 0, entry: { kind: 'door' } };
+  const rotated = wheelPose(start, 'heading', -1, true, false);
+  assert.equal(Math.round(rotated.heading * 360 / 512), 345);
+  assert.equal(wheelPose(start, 'scale', 1, true, false).scale, 110);
+  assert.equal(wheelPose(start, 'scale', -1, true, true).scale, 99);
+  const fixed = { ...start, entry: { kind: 'npc', row: { race: 49 } } };
+  assert.equal(wheelPose(fixed, 'scale', 1, false, false), fixed);
+});
+
+test('precision wheel travel resets on reversal, pause and modifier changes', () => {
+  const step = wheelSteps();
+  const scroll = (deltaY, timeStamp, field = 'heading') => step({ deltaY, timeStamp }, field);
+  assert.equal(scroll(-3, 1), 1);
+  assert.equal(scroll(-12, 2), 0);
+  assert.equal(scroll(-28, 3), 1);
+  assert.equal(scroll(2, 4), -1);
+  assert.equal(scroll(2, 5, 'scale'), -1);
+  assert.equal(scroll(2, 400, 'scale'), -1);
+  assert.equal(step({ shiftKey: true, deltaX: -1, deltaMode: 1, timeStamp: 401 }, 'heading'), 1);
 });
 
 test('model drops preserve XYZ, zone version and native scale fields', () => {

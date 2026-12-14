@@ -119,6 +119,20 @@
 
   &.playing { top: 16px; left: 16px; right: auto; }
 
+  @media (max-width: 540px) {
+    &.playing {
+      width: min(312px, calc(100vw - 32px));
+      box-sizing: border-box;
+      button {
+        flex: 1 1 0;
+        min-width: 0;
+        padding-inline: 3px;
+        white-space: nowrap;
+        &:first-child, &.sage-add-entity { flex: 0 0 auto; padding-inline: 5px; }
+      }
+    }
+  }
+
   button {
     display: flex;
     align-items: center;

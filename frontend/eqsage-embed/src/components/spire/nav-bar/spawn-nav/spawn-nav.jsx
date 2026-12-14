@@ -15,8 +15,9 @@ import { SpawnGroupMenu } from './spawn-group-menu';
 import { deleteSpawn, PositionSaveFailed } from './spawn-edits';
 import { RecordConflict } from '../../record-edit';
 import { SpawnPropertiesDialog } from './spawn-properties-dialog';
+import { NpcAdjustments } from '../../scene/npc-adjustments';
 import { NumericField } from '../../numeric-field';
-import { canUseSceneShortcut } from '../../../../viewer/common/shortcuts';
+import { canUseSceneShortcut, hasScenePopup } from '../../../../viewer/common/shortcuts';
 import { useOverlayContext } from '../../provider';
 import { useAlertContext } from '../../../../context/alerts';
 import { useZoneContext } from '../../../zone/zone-context';
@@ -32,6 +33,7 @@ export default function SpawnNavBar({ loadingRecords }) {
   const [editor, setEditor] = useState(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [adjusting, setAdjusting] = useState(false);
   const [group, setGroup] = useState(null);
   const cancelPick = useRef(null);
   const preview = useRef(null);
@@ -138,7 +140,7 @@ export default function SpawnNavBar({ loadingRecords }) {
       if (gameController.ZoneController.pickingRaycast || event.defaultPrevented) {
         return;
       }
-      if (event.key === 'Escape' && !document.querySelector('[role="dialog"], [role="listbox"]')) {
+      if (event.key === 'Escape' && !hasScenePopup()) {
         close();
       } else if (event.key?.toLowerCase() === 'r' && canUseSceneShortcut(event)) {
         event.preventDefault();
@@ -149,7 +151,7 @@ export default function SpawnNavBar({ loadingRecords }) {
     return () => window.removeEventListener('keydown', handleKey);
   }, [close, dialogState, spawn, editor, move]);
 
-  const locked = busy || picking || Boolean(editor);
+  const locked = busy || picking || Boolean(editor) || adjusting;
   useEffect(() => {
     const canvas = gameController.canvas;
     if (!canvas || loadingRecords || locked) {
@@ -255,7 +257,7 @@ export default function SpawnNavBar({ loadingRecords }) {
             <IconButton aria-label="Delete spawn" disabled={locked} onClick={remove}>
               <DeleteIcon />
             </IconButton>
-            <IconButton aria-label="Close spawn editor" onClick={close}>
+            <IconButton aria-label="Close spawn editor" disabled={adjusting} onClick={close}>
               <CloseIcon />
             </IconButton>
           </Stack>
@@ -279,6 +281,8 @@ export default function SpawnNavBar({ loadingRecords }) {
               <OpenInNewIcon />
             </IconButton>
           </Stack>
+          {npc?.npc_type && !editor && <NpcAdjustments key={npc.npc_id} spawn={spawn}
+            npc={npc.npc_type} disabled={busy || picking || !!group} onEditing={setAdjusting} />}
           <Stack direction="row" spacing={0.75} sx={{ '& button': { px: 0.5, whiteSpace: 'nowrap' } }}>
             <Button fullWidth variant="outlined" disabled={locked || !npc?.npc_id}
               onClick={() => setEditor('npc')}>Edit NPC</Button>

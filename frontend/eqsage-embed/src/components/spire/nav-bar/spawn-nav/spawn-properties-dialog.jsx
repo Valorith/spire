@@ -8,7 +8,7 @@ import { useAlertContext } from '../../../../context/alerts';
 import { RecordConflict } from '../../record-edit';
 import { committedSpawn } from './spawn-edits';
 import { properties, propertyApi, propertyChanges } from './spawn-properties';
-import { spawnPreviewEntry } from '../../../../viewer/helpers/spawnPlacement';
+import { usePublishNpc } from './use-publish-npc';
 import { VisualProperties } from '../../scene/visual-properties';
 import { useDraftHistory } from '../../scene/draft-history';
 
@@ -16,6 +16,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
   const { Spire, gameController } = useMainContext();
   const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
   const { openAlert } = useAlertContext();
+  const publishNpc = usePublishNpc();
   const [original, setOriginal] = useState(null);
   const history = useDraftHistory({});
   const { value: draft, set: setDraft, reset } = history;
@@ -51,23 +52,13 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
   useDiscardGuard(kind === 'npc' ? 'NPC' : kind === 'group' ? 'spawn group' : 'spawn', dirty, saving);
 
   const publish = async (saved) => {
+    if (kind === 'npc') return publishNpc(saved);
     const actors = gameController.SpawnController;
-    if (kind === 'npc' && Spire.Npcs?.npc) {
-      delete Spire.Npcs.npc[id];
-    }
     const update = (row) => {
       if (kind === 'spawn') {
         return row.id === id ? { ...row, ...values } : row;
       }
-      if (kind === 'group') {
-        return row.spawngroup_id === id ? { ...row, spawngroup: saved } : row;
-      }
-      if (!row.spawnentries?.some((entry) => entry?.npc_id === id)) {
-        return row;
-      }
-      const spawnentries = row.spawnentries.map((entry) =>
-        entry?.npc_id === id ? { ...entry, npc_type: saved } : entry);
-      return { ...row, spawnentries };
+      return row.spawngroup_id === id ? { ...row, spawngroup: saved } : row;
     };
     setSpawns((rows) => rows.map(update));
     for (const row of spawns) {
@@ -76,9 +67,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
         continue;
       }
       const visual = actors.spawns[row.id]?.spawnEntry;
-      if (kind === 'npc' && spawnPreviewEntry(next.spawnentries, visual?.npcTypeId)?.npc_id === id) {
-        await actors.updateSpawn(next, id);
-      } else if (visual) {
+      if (visual) {
         Object.assign(visual, next);
       }
     }

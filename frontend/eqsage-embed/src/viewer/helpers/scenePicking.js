@@ -14,7 +14,8 @@ export function sceneSubject(controller, event) {
   const scene = zone.scene;
   const ray = scene.createPickingRay(event.clientX - rect.left, event.clientY - rect.top, null, scene.activeCamera);
   const [hit] = zone.surfaceIntersections(ray);
-  if (event.button === 2) {
+  const drop = event.type === 'dblclick';
+  if (event.button === 2 || drop) {
     const location = scene.pickWithRay(ray, mesh => mesh.metadata?.sceneLocation && mesh.isEnabled() && mesh.isVisible);
     if (location?.hit && (!hit || location.distance < hit.distance + 0.01)) {
       return { location: location.pickedMesh.metadata.sceneLocation };
@@ -23,12 +24,12 @@ export function sceneSubject(controller, event) {
   if (zone.doorNode && hit?.pickedMesh?.parent === zone.doorNode) {
     return { door: hit.pickedMesh.dataReference?.id };
   }
-  if (event.button !== 2) {
+  if (event.button !== 2 && !drop) {
     return null;
   }
   const surface = zone.pickZoneSurface(event, { objects: true, water: true });
   if (!surface || (hit && hit.distance + 0.2 < surface.distance) ||
-      surface.getNormal(true, false)?.y < 0.5) {
+      !(surface.getNormal(true, false)?.y >= (drop ? 0.65 : 0.5))) {
     return null;
   }
   return { point: surface.pickedPoint };

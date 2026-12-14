@@ -3,15 +3,18 @@ export const HEIGHT = 64;
 export const PLANE_HEIGHT = 0.46;
 export const LABEL_DISTANCE = 160;
 
-// Keep the bottom of the billboard anchored above the idle animation.
-// Use CSS pixels so small races, distant NPCs and high-DPI displays get
-// the same readable lettering, without changing actor transforms.
+// Keep a readable minimum at distance. Close up, use the projected height
+// from the idle pose rather than a per-frame animated bounding box.
 export const nameplateZoom = (plane, unitsPerPixel, availableWidth, pixels = 19) => {
   if (!plane || !unitsPerPixel) {
     return 1;
   }
-  const units = unitsPerPixel / (Math.abs(plane.parent.scaling.y) || 1);
-  const readable = pixels * units / (PLANE_HEIGHT * FONT_SIZE / HEIGHT);
+  const root = plane.parent;
+  const units = unitsPerPixel / (Math.abs(root.scaling.y) || 1);
+  const floor = root.metadata?.spawnGroundY ?? root.position.y;
+  const modelPixels = (root.position.y - floor) / unitsPerPixel + (plane.metadata.baseY - PLANE_HEIGHT / 2) / units;
+  const fontPixels = Math.min(30, pixels + Math.max(0, modelPixels - 70) / 38);
+  const readable = fontPixels * units / (PLANE_HEIGHT * FONT_SIZE / HEIGHT);
   const fits = availableWidth * 0.9 * units / plane.metadata.textWidth;
   return Math.min(readable, fits);
 };
@@ -27,7 +30,7 @@ export function sizeWorldNameplate(plane, view, focal, width, labels) {
   }
   const pixels = focal / depth;
   if (!plane.renderingGroupId) {
-    const zoom = nameplateZoom(plane, 1 / pixels, width, Math.max(15, 19 - depth / 35));
+    const zoom = nameplateZoom(plane, 1 / pixels, width, Math.max(16, 19 - depth / 45));
     zoomNameplate(plane, zoom);
   }
   labels.push(plane);
@@ -48,7 +51,8 @@ export function projectNameplate(plane, view, focal) {
   const left = (view[0] * x + view[4] * y + view[8] * z + view[12]) * pixels;
   const top = (view[1] * x + view[5] * y + view[9] * z + view[13]) * pixels;
   const half = plane.metadata.textWidth * scale * plane.scaling.y * pixels / 2;
-  return { plane, depth, left, top, half, units: pixels * scale };
+  const halfHeight = PLANE_HEIGHT * scale * plane.scaling.y * pixels / 2;
+  return { plane, depth, left, top, half, halfHeight, units: pixels * scale };
 }
 
 export function separateNameplates(planes, view, focal, width, height) {
@@ -74,10 +78,10 @@ export function separateNameplates(planes, view, focal, width, height) {
   // In a sparse view a short scan costs less than allocating cells.
   const grid = labels.length > 64 ? new Map() : null;
   const intersects = (item, other) => Math.abs(other.left - item.left) < other.half + item.half + 8 &&
-    Math.abs(other.top - item.top) < 21;
+    Math.abs(other.top - item.top) < Math.max(21, item.halfHeight + other.halfHeight);
   const columns = Math.max(1, Math.ceil(width / 128));
   const column = x => Math.max(0, Math.min(columns - 1, Math.floor((x + width / 2) / 128)));
-  const row = y => Math.floor(y / 21) * columns;
+  const row = y => Math.floor(y / 48) * columns;
   const overlaps = (item, index, first, last) => {
     if (!grid) {
       for (let i = 0; i < index; i++) {
@@ -110,8 +114,9 @@ export function separateNameplates(planes, view, focal, width, height) {
     if (!item.plane.renderingGroupId && !item.plane.metadata.stack) {
       // Keep a name close to its actor even if both free rows are occupied.
       for (let step = 0; step < 2 && overlaps(item, index, first, last); step++) {
-        item.top += 24;
-        item.plane.position.y += 24 / (vertical * item.units);
+        const shift = Math.max(24, item.halfHeight * 2 + 2);
+        item.top += shift;
+        item.plane.position.y += shift / (vertical * item.units);
       }
     }
     if (!grid) {

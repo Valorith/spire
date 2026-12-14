@@ -220,22 +220,24 @@ func (s *inventorySnapshot) load(tx *gorm.DB, id int, kind string, lock bool) er
 }
 
 type inventoryEdit struct {
-	NPCID         int      `json:"npc_id"`
-	Revision      string   `json:"revision"`
-	Scope         string   `json:"scope"`
-	Action        string   `json:"action"`
-	ItemID        int      `json:"item_id"`
-	ReplacementID int      `json:"replacement_id"`
-	Slot          uint     `json:"slot"`
-	DropID        uint     `json:"drop_id"`
-	Chance        *float32 `json:"chance"`
-	Charges       *uint16  `json:"charges"`
-	Equip         *bool    `json:"equip"`
-	Multiplier    *uint8   `json:"multiplier"`
-	Probability   *int     `json:"probability"`
-	Level         *uint8   `json:"level"`
-	Faction       *int16   `json:"faction"`
-	AltCost       *uint16  `json:"alt_cost"`
+	GroupID       int            `json:"group_id,omitempty"`
+	Revisions     map[int]string `json:"revisions,omitempty"`
+	NPCID         int            `json:"npc_id"`
+	Revision      string         `json:"revision"`
+	Scope         string         `json:"scope"`
+	Action        string         `json:"action"`
+	ItemID        int            `json:"item_id"`
+	ReplacementID int            `json:"replacement_id"`
+	Slot          uint           `json:"slot"`
+	DropID        uint           `json:"drop_id"`
+	Chance        *float32       `json:"chance"`
+	Charges       *uint16        `json:"charges"`
+	Equip         *bool          `json:"equip"`
+	Multiplier    *uint8         `json:"multiplier"`
+	Probability   *int           `json:"probability"`
+	Level         *uint8         `json:"level"`
+	Faction       *int16         `json:"faction"`
+	AltCost       *uint16        `json:"alt_cost"`
 }
 
 var errInvalidInventoryEdit = errors.New("Invalid inventory edit")
@@ -263,13 +265,32 @@ func (in inventoryEdit) validLootRoll(row *models.LootdropEntry) bool {
 
 func parseInventoryEdit(c echo.Context, kind string) (zoneEdit, error) {
 	var in inventoryEdit
-	if c.Bind(&in) != nil || in.NPCID <= 0 || in.ItemID <= 0 || len(in.Revision) != sha256.Size*2 ||
+	if c.Bind(&in) != nil || in.ItemID <= 0 || !in.validFields(kind) {
+		return zoneEdit{}, errInvalidInventoryEdit
+	}
+	if in.Scope == "group" {
+		if kind != "loot" || in.Action != "add" || in.GroupID <= 0 || len(in.Revisions) == 0 ||
+			in.DropID != 0 || in.NPCID != 0 || in.ReplacementID != 0 {
+			return zoneEdit{}, errInvalidInventoryEdit
+		}
+		for id, revision := range in.Revisions {
+			if id <= 0 || len(revision) != sha256.Size*2 {
+				return zoneEdit{}, errInvalidInventoryEdit
+			}
+		}
+		writes, reads := inventoryResources(kind)
+		return zoneEdit{
+			resources: writes, readOnly: append(reads, "spawnentry"),
+			description: fmt.Sprintf("add loot item %d to spawn group %d", in.ItemID, in.GroupID),
+			apply:       in.addGroupLoot,
+		}, nil
+	}
+	if in.NPCID <= 0 || len(in.Revision) != sha256.Size*2 || in.GroupID != 0 || len(in.Revisions) != 0 ||
 		(in.Scope != "npc" && in.Scope != "shared") ||
 		(in.Action != "add" && in.Action != "update" && in.Action != "remove" && in.Action != "replace") ||
 		(in.Action == "replace" && (in.ReplacementID <= 0 || in.ReplacementID == in.ItemID)) ||
 		(in.Action != "replace" && in.ReplacementID != 0) ||
-		(kind == "loot" && in.Action != "add" && in.DropID == 0) ||
-		!in.validFields(kind) {
+		(kind == "loot" && in.Action != "add" && in.DropID == 0) {
 		return zoneEdit{}, errInvalidInventoryEdit
 	}
 	writes, reads := inventoryResources(kind)
@@ -293,11 +314,7 @@ func parseInventoryEdit(c echo.Context, kind string) (zoneEdit, error) {
 				if in.Action == "replace" {
 					itemID = in.ReplacementID
 				}
-				var item models.Item
-				if err := tx.Clauses(shareGrid).Select("id").Where("id = ?", itemID).Take(&item).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return nil, operationalEditorConflict("Item no longer exists.")
-					}
+				if err := checkInventoryItem(tx, itemID); err != nil {
 					return nil, err
 				}
 			}
@@ -307,6 +324,72 @@ func parseInventoryEdit(c echo.Context, kind string) (zoneEdit, error) {
 			return in.editLoot(tx, &s)
 		},
 	}, nil
+}
+
+func checkInventoryItem(tx *gorm.DB, id int) error {
+	var item models.Item
+	err := tx.Clauses(shareGrid).Select("id").Where("id = ?", id).Take(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return operationalEditorConflict("Item no longer exists.")
+	}
+	return err
+}
+
+// Lock and validate every recipient before the first write. Editing one
+// owner's table can itself change the revisions of the remaining owners.
+func (in inventoryEdit) addGroupLoot(tx *gorm.DB) (any, error) {
+	var ids []int
+	if err := tx.Model(&models.Spawnentry{}).Clauses(shareGrid).Where("spawngroupID = ?", in.GroupID).
+		Order("npcID").Pluck("npcID", &ids).Error; err != nil {
+		return nil, err
+	}
+	if len(ids) != len(in.Revisions) {
+		return nil, operationalEditorConflict("Spawn group changed. Reload the zone.")
+	}
+	snapshots := make([]inventorySnapshot, len(ids))
+	owners := make(map[uint]int64)
+	for i, id := range ids {
+		s := &snapshots[i]
+		if err := s.load(tx, id, "loot", true); err != nil {
+			return nil, err
+		}
+		if s.Revision != in.Revisions[id] {
+			return nil, operationalEditorConflict("Loot or spawn group changed. Reload before editing.")
+		}
+		owners[s.ListID]++
+	}
+	if err := checkInventoryItem(tx, in.ItemID); err != nil {
+		return nil, err
+	}
+	lists := make(map[int]uint)
+	edited := make(map[uint]uint)
+	for i, id := range ids {
+		s := &snapshots[i]
+		// Preserve sharing within the selected group, never with outside
+		// owners or global loot. Unassigned NPCs get independent lists.
+		if list, ok := edited[s.ListID]; ok {
+			if list != s.ListID {
+				if err := assignNPCList(tx, id, "loottable_id", list); err != nil {
+					return nil, err
+				}
+			}
+			lists[id] = list
+			continue
+		}
+		in.NPCID, in.Scope = id, "npc"
+		if s.ListID != 0 && s.Users == owners[s.ListID] && s.Global == 0 {
+			in.Scope = "shared"
+		}
+		result, err := in.editLoot(tx, s)
+		if err != nil {
+			return nil, err
+		}
+		lists[id] = result.ListID
+		if s.ListID != 0 {
+			edited[s.ListID] = lists[id]
+		}
+	}
+	return echo.Map{"list_ids": lists}, nil
 }
 
 func assignNPCList(tx *gorm.DB, npcID int, column string, id uint) error {
@@ -394,7 +477,12 @@ func (in inventoryEdit) editStock(tx *gorm.DB, s *inventorySnapshot) (any, error
 	return echo.Map{"list_id": listID}, err
 }
 
-func (in inventoryEdit) editLoot(tx *gorm.DB, s *inventorySnapshot) (any, error) {
+type lootEditResult struct {
+	ListID uint `json:"list_id"`
+	DropID uint `json:"drop_id"`
+}
+
+func (in inventoryEdit) editLoot(tx *gorm.DB, s *inventorySnapshot) (*lootEditResult, error) {
 	var source *models.Lootdrop
 	for i := range s.Drops {
 		if s.Drops[i].ID == in.DropID {
@@ -500,5 +588,5 @@ func (in inventoryEdit) editLoot(tx *gorm.DB, s *inventorySnapshot) (any, error)
 	case "remove":
 		err = row.Delete(&models.LootdropEntry{}).Error
 	}
-	return echo.Map{"list_id": listID, "drop_id": dropID}, err
+	return &lootEditResult{ListID: listID, DropID: dropID}, err
 }

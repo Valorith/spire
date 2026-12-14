@@ -4,9 +4,9 @@ export const isEditingText = (event) =>
 
 // Menus remain mounted for their exit animation after focus has returned
 // to the scene. Only a still-open popup should consume the next shortcut.
-export const hasScenePopup = () => !!document.querySelector(
+export const hasScenePopup = () => Array.from(document.querySelectorAll(
   ':is([role="dialog"], [role="listbox"], [role="menu"]):not([aria-hidden="true"], [aria-hidden="true"] *)'
-);
+)).some(popup => popup.getClientRects().length && getComputedStyle(popup).visibility === 'visible');
 
 export const canUseSceneShortcut = (event) =>
   !event.defaultPrevented && !event.repeat && !event.isComposing &&

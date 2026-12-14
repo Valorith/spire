@@ -10,6 +10,8 @@ import { useDiscardGuard } from '../../provider';
 import { editRejectionMessage } from '../../record-edit';
 import { useDraftHistory } from '../draft-history';
 import { useGroundMarker } from '../ground-marker';
+import { groundFor } from '../footprints';
+import { NpcDrop, npcAt } from './npc-drop';
 import { AssetDrawer, labelFor } from './asset-drawer';
 import { captureGesture, surfaceAt } from './gesture';
 import { previewModel } from './preview-model';
@@ -66,14 +68,15 @@ function useGhost(pose) {
   return model;
 }
 
-export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, locations }) {
+export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint, recent, locations }) {
   const { selectedZone, Spire } = useMainContext();
-  const { trackEdit, setDoors, loadCallback, placementWarning, markUnconfirmedPlacement } = useZoneContext();
+  const { spawns, trackEdit, setDoors, loadCallback, placementWarning, markUnconfirmedPlacement } = useZoneContext();
   const { openAlert } = useAlertContext();
   const { canvas, ZoneController: zone, CameraController: camera } = gameController;
   const history = useDraftHistory(null);
   const [armed, setArmed] = useState(null);
   const [dragging, setDragging] = useState(false);
+  const [target, setTarget] = useState(null);
   const [preview, setPreview] = useState(null);
   const [mode, setMode] = useState('move');
   const [details, setDetails] = useState(false);
@@ -125,6 +128,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
     gesture.current?.();
     gesture.current = null;
     setPreview(null);
+    setTarget(null);
     setArmed(null);
     setDragging(false);
     setDetails(false);
@@ -134,6 +138,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
   };
   const drop = (candidate, point) => {
     gesture.current = null;
+    setTarget(null);
     setDragging(false);
     setArmed(null);
     if (!point) return;
@@ -141,18 +146,29 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
     history.reset(at(candidate, point));
     canvas.focus({ preventScroll: true });
   };
-  const follow = (candidate, e) => {
-    const point = surfaceAt(e, snap);
+  const follow = (candidate, e, release = false) => {
+    const hit = npcAt(candidate.entry, e, spawns);
+    const point = hit ? null : surfaceAt(e, snap);
+    if (release && hit) {
+      gesture.current = null;
+      anchor.current = null;
+      setArmed(null);
+      setDragging(false);
+      setTarget({ ...hit, released: true });
+      return;
+    }
+    if (release && (point || release === 'drag')) return drop(candidate, point);
+    setTarget(hit);
     const icon = cursor.current;
     if (icon) {
-      icon.hidden = false;
+      icon.hidden = !!hit;
       icon.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
       icon.classList.toggle('invalid', !point);
     }
     setArmed(at(candidate, point));
   };
   const begin = (entry, event) => {
-    if (busy || gesture.current || armed || draft || (event && (event.button !== 0 || event.isPrimary === false))) return;
+    if (busy || gesture.current || armed || draft || target || (event && (event.button !== 0 || event.isPrimary === false))) return;
     Spire.dismissItemPreview?.();
     const candidate = initialPose(entry);
     const arm = () => {
@@ -173,7 +189,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
       follow(candidate, e);
     }, e => {
       if (!active && !moved(e)) return arm();
-      drop(candidate, surfaceAt(e, snap));
+      follow(candidate, e, 'drag');
     }, reset);
   };
   // Keep the grid out of the pointer-move render path while always using
@@ -200,9 +216,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
       cancelAnimationFrame(frame);
       gesture.current = captureGesture(e, e => follow(armed, e), e => {
         gesture.current = null;
-        const point = surfaceAt(e, snap);
-        if (point) drop(armed, point);
-        else follow(armed, e);
+        follow(armed, e, 'click');
       }, reset);
       follow(armed, e);
     };
@@ -213,7 +227,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
       canvas.removeEventListener('pointerdown', down, true);
       canvas.removeEventListener('pointermove', move);
     };
-  }, [canvas, armedEntry, dragging, snap]);
+  }, [canvas, armedEntry, dragging, snap, spawns]);
 
   const focus = () => {
     if (draft) camera.focusPlacement(draft.point, { mesh: model?.root, panelWidth: 0, minDistance: 3 });
@@ -279,7 +293,7 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
           gesture.current();
           gesture.current = null;
           setPreview(null);
-        } : draft || armed || gesture.current ? reset : onClose;
+        } : draft || armed || target || gesture.current ? reset : onClose;
       } else if (text || gesture.current || e.altKey) return;
       else if (e.ctrlKey || e.metaKey) {
         if (draft && (k === 'z' || k === 'y')) action = (e.shiftKey || k === 'y' ? history.redo : history.undo) || (() => {});
@@ -289,6 +303,11 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
         if (k === '3' && canScale(draft.entry)) action = () => setMode('scale');
         if (k === 'f') action = focus;
         if (k === 'enter' && !e.target.closest?.('button')) action = save;
+      } else if (armed && k === 'enter' && target) {
+        action = () => {
+          setArmed(null);
+          setTarget({ ...target, released: true });
+        };
       } else if (armed && k === 'enter' && armed.point) action = () => drop(armed, armed.point);
       if (!action) return;
       e.preventDefault();
@@ -301,7 +320,10 @@ export function SceneLibrary({ session, onClose, onEdit, initialPoint, recent, l
 
   return <div className="scene-library" data-active={!!pose}>
     <AssetDrawer begin={startFromCard} close={onClose} recent={recent.current} locations={locations} initialKind="npc"
-      hidden={!!draft || (!!armed && !dragging)} dragging={dragging} lastPlaced={lastPlaced} onEdit={onEdit} />
+      hidden={!!draft || !!target?.released || (!!armed && !dragging)} dragging={dragging} lastPlaced={lastPlaced} onEdit={onEdit} />
+    {target && <NpcDrop key={target.spawn.id} target={target} cancel={reset}
+      separate={() => drop(initialPose(target.entry), groundFor(target.spawn))}
+      accept={() => onNpcDrop(target)} />}
     {armed && <>
       <div ref={cursor} className="asset-cursor" hidden />
       {!dragging && <button type="button" className="asset-cancel" onClick={reset} aria-label="Cancel placement">

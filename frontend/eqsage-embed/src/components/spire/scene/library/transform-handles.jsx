@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef } from 'react';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { gameController } from '../../../../viewer/controllers/GameController';
-import { axisDelta, resize, ringDelta, turn } from './placement';
+import { axisDelta, resize, ringDelta, turn, wheelPose, wheelSteps } from './placement';
 import { captureGesture, surfaceAt } from './gesture';
 
 // Database axes, in Babylon's left-handed world. Keep handles the same
@@ -46,6 +46,25 @@ export function TransformHandles({ pose, mode, model, snap, disabled, onPreview,
   const projection = useRef();
   const latest = useRef();
   const { canvas, ZoneController: zone } = gameController;
+
+  // The cursor can be over either the canvas or an SVG handle after drop.
+  // Capture before camera zoom and the browser's Ctrl+wheel zoom.
+  useLayoutEffect(() => {
+    const step = wheelSteps();
+    const wheel = e => {
+      if (e.target !== canvas && !e.target.closest?.('.placement-pivot, .placement-strip')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (disabled || gesture.current) return;
+      const field = e.ctrlKey || e.metaKey ? 'scale' : 'heading';
+      const direction = step(e, field);
+      if (!direction) return;
+      if (document.activeElement?.closest('.placement-fields')) document.activeElement.blur();
+      onCommit(current => wheelPose(current, field, direction, snap || e.shiftKey, e.altKey), 'wheel-' + field);
+    };
+    window.addEventListener('wheel', wheel, { capture: true, passive: false });
+    return () => window.removeEventListener('wheel', wheel, true);
+  }, [canvas, disabled, gesture, onCommit, snap]);
 
   useLayoutEffect(() => {
     const paint = () => {

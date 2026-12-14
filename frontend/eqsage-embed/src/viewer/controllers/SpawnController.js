@@ -13,6 +13,8 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { pickSceneSpawn } from '../helpers/spawnPicking';
+import { hasScenePopup } from '../common/shortcuts';
+import { ringBand, ringMaterial } from '../helpers/sceneRings';
 import { sizeWorldNameplate, separateNameplates, zoomNameplate } from '../helpers/spawnNameplate';
 import { influencingBoneNames } from '../helpers/headSkinning';
 import { usesEffectGuide } from '../helpers/appearanceValidation';
@@ -296,7 +298,7 @@ class SpawnController extends GameControllerChild {
     this.zoneSpawnsNode?.dispose();
     this.baseSphere = null;
     this.sphereMat = null;
-    this.targetRingMaterial?.dispose?.();
+    this.targetRingMaterial?.dispose(false, true);
     this.targetRingMaterial = null;
     this.zoneSpawnsNode = null;
   }
@@ -439,12 +441,7 @@ class SpawnController extends GameControllerChild {
         ? this.targetRingMaterial.isDisposed()
         : this.targetRingMaterial?.isDisposed === true;
     if (!this.targetRingMaterial || materialDisposed) {
-      this.targetRingMaterial = new StandardMaterial(
-        'spawn-target-ring-material',
-        this.currentScene
-      );
-      this.targetRingMaterial.disableLighting = true;
-      this.targetRingMaterial.emissiveColor = new Color3(1, 0.68, 0.05);
+      this.targetRingMaterial = ringMaterial(this.currentScene, 'target', '#ffb52e');
     }
     return this.targetRingMaterial;
   }
@@ -495,20 +492,8 @@ class SpawnController extends GameControllerChild {
     const radius = this.missingSpawnMarkers.has(spawn.id) ? 1.75 : this.getSpawnSelectionRadius(babylonSpawn);
     const groundY = root ? this.getSpawnGroundY(babylonSpawn) : center.y;
     const path = this.getTargetRingPath(center, radius, groundY + 0.08);
-    const ringMaterial = this.getTargetRingMaterial();
-    const ring = MeshBuilder.CreateTube(
-      'spawn-target-ring',
-      {
-        path,
-        radius         : 0.08,
-        sideOrientation: Mesh.DOUBLESIDE,
-      },
-      this.currentScene
-    );
-    ring.id = 'spawn-target-ring';
+    const ring = ringBand('spawn-target-ring', path, radius, this.getTargetRingMaterial());
     ring.position.set(center.x, groundY + 0.08, center.z);
-    ring.material = ringMaterial;
-    ring.isPickable = false;
     ring.forceRenderingWhenOccluded = true;
     if (AbstractMesh?.OCCLUSION_TYPE_OPTIMISTIC !== undefined) {
       ring.occlusionType = AbstractMesh.OCCLUSION_TYPE_OPTIMISTIC;
@@ -905,7 +890,7 @@ class SpawnController extends GameControllerChild {
   sceneMouseDown({ event, pickInfo, type }) {
     const zone = this.ZoneController;
     if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast || this.CameraController.play ||
-        event?.button > 0 || document.querySelector('[role="dialog"]')) return;
+        event?.button > 0 || hasScenePopup()) return;
 
     const mesh = pickInfo?.pickedMesh;
     const spawn = mesh?.metadata?.spawn;
@@ -917,19 +902,21 @@ class SpawnController extends GameControllerChild {
       if (spawn) this.editSpawn(spawn);
       return;
     }
-    if (mesh?.metadata?.locationId || (zone.doorNode && mesh?.isDescendantOf(zone.doorNode))) return;
+    if (mesh?.metadata?.locationId || (zone.doorNode && mesh?.isDescendantOf(zone.doorNode))) {
+      const drag = this.CameraController.drag;
+      if (drag?.pointerId === event.pointerId && drag.button === 0) drag.onClick = null;
+    }
+  }
 
-    const drag = this.CameraController.drag;
-    if (drag?.button !== 0 || drag.pointerId !== event.pointerId) return;
-    drag.onClick = () => {
-      if (zone.pickingRaycast || !zone.scene || document.querySelector('[role="dialog"]')) return;
-      const row = pickSceneSpawn(zone, this.canvas, event, (spawn) => {
-        this.canvas.dispatchEvent(new CustomEvent('sage-spawn-group', {
-          detail: { id: spawn.__spireSpawnId ?? spawn.id, left: event.clientX, top: event.clientY },
-        }));
-      });
-      if (row) this.editSpawn(row);
-    };
+  pickSpawnAt(event) {
+    const zone = this.ZoneController;
+    if (!zone.scene || !this.clickCallbacks.length || this.planeDragTarget) return;
+    const row = pickSceneSpawn(zone, this.canvas, event, (spawn) => {
+      this.canvas.dispatchEvent(new CustomEvent('sage-spawn-group', {
+        detail: { id: spawn.__spireSpawnId ?? spawn.id, left: event.clientX, top: event.clientY },
+      }));
+    });
+    if (row) this.editSpawn(row);
   }
 
   async rebuildCharacter(model, reason, missingTextures = []) {

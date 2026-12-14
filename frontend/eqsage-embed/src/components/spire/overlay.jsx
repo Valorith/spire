@@ -456,7 +456,8 @@ export const SpireOverlay = ({ inZone }) => {
       {panels}
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
       {inZone && !loadingRecords && <DoorKeyPicker />}
-      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`} onPlay={play.start} />}
+      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`}
+        onPlay={!panelOpen && !placement ? play.start : null} />}
     </>
   );
 };

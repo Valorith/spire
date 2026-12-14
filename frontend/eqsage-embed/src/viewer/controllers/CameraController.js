@@ -4,6 +4,7 @@ import { GameControllerChild } from './GameControllerChild';
 import { eqtoBabylonVector } from '../util/vector';
 import { focusNameplate, nameplateZoom } from '../helpers/spawnNameplate';
 import { spawnRingScale } from '../helpers/spawnPlacement';
+import { hasScenePopup } from '../common/shortcuts';
 import {
   CAMERA_SPEED_BOOST_MULTIPLIER,
   clampFlySpeed,
@@ -642,11 +643,17 @@ class CameraController extends GameControllerChild {
       button: event.button, pointerId: event.pointerId,
       startX: event.clientX, startY: event.clientY, moved: false,
     };
-    if (event.button === 2 || (this.play && event.button === 0)) {
+    if (event.button === 0 || event.button === 2) {
       // Pointer lock freezes client coordinates. Pick at the press position
       // only after release confirms this wasn't a camera turn.
       drag.onClick = () => {
-        if (this.ZoneController?.pickingRaycast || document.querySelector('[role="dialog"], [role="menu"]')) {
+        if (this.ZoneController?.pickingRaycast || hasScenePopup()) {
+          return;
+        }
+        // A visible actor or billboard need not be pickable by Babylon.
+        // Own ordinary clicks here, even if no POINTERDOWN observer ran.
+        if (!this.play && event.button === 0) {
+          this.SpawnController.pickSpawnAt?.(event);
           return;
         }
         canvas.dispatchEvent(new CustomEvent('sage-scene-click', { detail: event }));

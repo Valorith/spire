@@ -17,6 +17,44 @@ export const entryFields = [
   'chance', 'condition_value_filter', 'min_time', 'max_time', 'min_expansion', 'max_expansion',
   'content_flags', 'content_flags_disabled',
 ];
+
+// Use a stable baseline while dragging. Round cumulative shares so even
+// thirds add up to 100 and zero-weight members stay disabled.
+export function splitChances(entries, id, chance) {
+  const others = entries.filter(row => row.npc_id !== id);
+  const sum = others.reduce((total, row) => total + row.chance, 0);
+  let running = 0, assigned = 0;
+  return entries.map(row => {
+    if (row.npc_id === id) return { ...row, chance };
+    running += sum ? row.chance : 1;
+    const next = Math.round((100 - chance) * running / (sum || others.length));
+    const share = next - assigned;
+    assigned = next;
+    return { ...row, chance: share };
+  });
+}
+
+export function dropSpawnEntry(groupId, entries, npc) {
+  if (entries.some(row => row.npc_id === npc.id)) return entries;
+  const added = { ...makeSpawnEntry(groupId, npc), npc_type: npc };
+  if (!entries.length) return [added];
+  const sum = entries.reduce((total, row) => total + row.chance, 0);
+  const eligible = entries.filter(row => row.chance > 0).length;
+  const common = sharedRules(entries);
+  if (common) {
+    // Give the newcomer the same eligibility as its peers.
+    for (const key of entryFields) {
+      if (key !== 'chance' && entries[0][key] !== undefined) added[key] = entries[0][key];
+    }
+  }
+  if (!common || sum !== 100 || eligible >= 100) {
+    return [...entries, { ...added, chance: Math.round(sum / eligible) || 1 }];
+  }
+  return splitChances([...entries, added], npc.id, Math.round(100 / (eligible + 1)));
+}
+
+export const sharedRules = rows => rows.every(row =>
+  entryFields.every(key => key === 'chance' || row[key] === rows[0][key]));
 const inRange = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
 export const validEntry = (row) =>
   inRange(row.chance, 0, 32767) && inRange(row.condition_value_filter ?? 1, 0, 65535) &&

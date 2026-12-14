@@ -1461,7 +1461,6 @@ export class BabylonSpawn {
       return ['No Associated Spawns'];
     }
 
-    // Keep level and spawn odds in the editor, off the in-world label.
     return [this.getCleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
   }
 

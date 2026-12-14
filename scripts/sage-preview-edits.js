@@ -184,8 +184,42 @@ function validInventoryEdit(body, loot) {
     integer(body.faction, -32768, 32767) && integer(body.alt_cost, 0, 65535);
 }
 
+function groupLoot(state, body) {
+  const { group_id, revisions } = body;
+  if (!Number.isSafeInteger(group_id) || group_id <= 0 || !revisions || body.action !== 'add' ||
+      body.drop_id || body.npc_id || body.replacement_id || !Object.keys(revisions).length) return invalid();
+  const ids = state.spawnentries.filter(e => e.spawngroup_id === group_id).map(e => e.npc_id);
+  if (ids.length !== Object.keys(revisions).length) return conflict();
+  for (const id of ids) {
+    const [code, data] = inventory(state, 'GET', 'loot', id);
+    if (code !== 200 || !revisions[id] || revisions[id] !== data.revision) return conflict();
+  }
+  const staged = { ...state, npcTypes: structuredClone(state.npcTypes), inventories: structuredClone(state.inventories) };
+  const list_ids = {};
+  const edited = new Map();
+  for (const id of ids) {
+    const npc = staged.npcTypes.find(n => n.id === id);
+    const list = npc.loottable_id;
+    if (list && edited.has(list)) {
+      list_ids[id] = npc.loottable_id = edited.get(list);
+      continue;
+    }
+    const [, current] = inventory(staged, 'GET', 'loot', id);
+    const shared = list && !staged.npcTypes.some(n => n.loottable_id === list && !ids.includes(n.id));
+    const [code, result] = inventory(staged, 'POST', 'loot', null,
+      { ...body, npc_id: id, revision: current.revision, scope: shared ? 'shared' : 'npc' });
+    if (code !== 200) return [code, result];
+    list_ids[id] = result.list_id;
+    if (list) edited.set(list, result.list_id);
+  }
+  for (const npc of state.npcTypes) if (list_ids[npc.id]) npc.loottable_id = list_ids[npc.id];
+  state.inventories = staged.inventories;
+  return ok({ list_ids });
+}
+
 function inventory(state, method, kind, id, body) {
   const loot = kind === 'loot';
+  if (loot && method === 'POST' && id == null && body?.scope === 'group') return groupLoot(state, body);
   if (method !== 'GET' && (method !== 'POST' || id != null || !validInventoryEdit(body, loot))) return invalid();
   const owner = state.npcTypes.find(row => row.id === (id ?? body.npc_id));
   if (!owner) return conflict();

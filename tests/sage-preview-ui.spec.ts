@@ -4828,23 +4828,165 @@ test.describe('Sage preview UI', () => {
       camera.position.set(-841.6, -66, -97.2)
       camera.rotation.set(0.024, 3.15, 0)
     })
-    const target = async (button: 'left' | 'right' = 'right') => {
-      const point = await page.evaluate(async id => {
-        const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
-        await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
-        const plane = actors.spawns[id].nameplateMesh
-        const rect = canvas.getBoundingClientRect()
-        const V = plane.position.constructor
-        const p = V.Project(V.Zero(), plane.computeWorldMatrix(true), scene.getTransformMatrix(),
-          scene.activeCamera.viewport.toGlobal(rect.width, rect.height))
-        return { x: rect.left + p.x, y: rect.top + p.y }
-      }, source.id)
-      await page.mouse.click(point.x, point.y, { button })
+    const nameplate = () => page.evaluate(async id => {
+      const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
+      await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+      const plane = actors.spawns[id].nameplateMesh
+      const rect = canvas.getBoundingClientRect()
+      const V = plane.position.constructor
+      const p = V.Project(V.Zero(), plane.computeWorldMatrix(true), scene.getTransformMatrix(),
+        scene.activeCamera.viewport.toGlobal(rect.width, rect.height))
+      return { x: rect.left + p.x, y: rect.top + p.y }
+    }, source.id)
+    const target = async (button: 'left' | 'right' = 'right', clickCount = 1) => {
+      const point = await nameplate()
+      await page.mouse.click(point.x, point.y, { button, clickCount })
     }
     const action = (name: string) => page.getByRole('menuitem', { name: new RegExp('^' + name) }).click()
     const btn = (name: string) => page.getByRole('button', { name, exact: true })
-    return { errors, source, npc, target, action, btn }
+    return { errors, source, npc, nameplate, target, action, btn }
   }
+
+  test('target sliders preview in place, cancel and save shared NPC fields in Edit and Play', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const { source, npc, target, btn, errors } = await openSceneTools(page)
+    const panel = page.getByRole('region', { name: 'Quick NPC edits' })
+    const slider = (name: string) => panel.getByRole('slider', { name: 'NPC ' + name })
+    const action = (name: string) => panel.getByRole('button', { name, exact: true })
+    const visual = () => page.evaluate(id => {
+      const gc = (window as any).gameController
+      const actor = gc.SpawnController.spawns[id]
+      return {
+        root: actor.rootNode.uniqueId, scale: actor.rootNode.scaling.y, y: actor.rootNode.position.y,
+        level: actor.nameplateMesh.metadata.level,
+        ring: gc.SpawnController.targetRing?.metadata.spawnId,
+        ranges: gc.currentScene.meshes.filter((m: any) => m.name === 'spawn-footprint').length,
+        paused: gc.CameraController.play?.paused,
+      }
+    }, source.id)
+    const writes: any[] = []
+    page.on('request', req => {
+      if (req.method() === 'PATCH' && req.url().endsWith('/sage-edit/npc_type/' + npc.id)) {
+        writes.push(req.postDataJSON().changes)
+      }
+    })
+    await target('left', 2)
+    await expect(btn('Exit Play')).toHaveCount(0)
+    await expect(slider('Size')).toBeVisible()
+    const before = await visual()
+    const track = (await slider('Size').boundingBox())!
+    await page.mouse.move(track.x + track.width * 0.3, track.y + track.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(track.x + track.width * 0.6, track.y + track.height / 2, { steps: 5 })
+    await expect.poll(async () => (await visual()).scale).toBeGreaterThan(before.scale)
+    await page.mouse.up()
+    expect(await visual()).toMatchObject({ root: before.root, ring: source.id })
+    await action('Level').click()
+    await slider('Level').fill('125')
+    await expect.poll(visual).toMatchObject({ level: 125 })
+    await page.keyboard.press('Escape')
+    await expect.poll(visual).toMatchObject({ root: before.root, scale: before.scale, y: before.y, level: 16 })
+    expect(writes).toEqual([])
+    await slider('Size').fill('9')
+    await action('Level').click()
+    await action('Increase Level').click()
+    await action('Aggro').click()
+    await slider('Aggro').fill('25')
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.currentScene.meshes
+      .filter((m: any) => m.name === 'spawn-footprint')
+      .filter((m: any) => m.material.diffuseTexture.wrapU === m.material.diffuseTexture.constructor.WRAP_ADDRESSMODE)
+      .map((m: any) => m.material.diffuseTexture.uOffset).sort())).toEqual([0, 0.5])
+    await slider('Aggro').fill('20')
+    await expect.poll(visual).toMatchObject({ ranges: 2 })
+    await action('Save NPC').click()
+    await expect(action('Save NPC')).toHaveCount(0, { timeout: 15000 })
+    await expect.poll(visual).toMatchObject({ scale: 1.5, ranges: 0, level: 17 })
+    expect(writes).toEqual([{ size: 9, level: 17, aggroradius: 20 }])
+    const saved = preview.state.npcTypes.find((n: any) => n.id === npc.id)
+    expect(saved).toMatchObject({ size: 9, level: 17, aggroradius: 20, assistradius: 25 })
+    await btn('Close spawn editor').click()
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await target('left')
+    await expect(slider('Size')).toHaveValue('9')
+    await slider('Size').fill('6')
+    await expect.poll(visual).toMatchObject({ scale: 1, paused: true, level: 17 })
+    await action('Cancel').click()
+    await expect.poll(visual).toMatchObject({ scale: 1.5, paused: false })
+    await action('Auto').click()
+    await expect(action('Auto')).toHaveAttribute('aria-pressed', 'true')
+    saved.size = 12
+    await action('Save NPC').click()
+    await expect(panel.getByRole('alert')).toHaveText('NPC changed')
+    await action('Reload').click()
+    await expect(slider('Size')).toHaveValue('12')
+    await expect.poll(visual).toMatchObject({ scale: 2, paused: false })
+    expect(writes).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  test('drops NPCs and items on a model to edit spawn chances and group loot', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const { source, npc, nameplate, btn, errors } = await openSceneTools(page)
+    const count = preview.state.spawns.length
+    const other = preview.state.npcTypes.find((n: any) => n.id !== npc.id)
+    const entries = () => preview.state.spawnentries.filter((e: any) => e.spawngroup_id === source.spawngroup_id)
+    const drag = async (id: number, item = false) => {
+      await btn('Add to scene').click()
+      const drawer = page.getByRole('complementary', { name: 'Add to scene' })
+      if (item) await drawer.getByRole('button', { name: 'Items', exact: true }).click()
+      await drawer.getByRole('searchbox').fill(String(id))
+      const card = drawer.locator('[data-model="' + id + '"]')
+      await card.hover()
+      const p = await nameplate()
+      await page.mouse.down()
+      await page.mouse.move(p.x, p.y + (item ? 0 : 50), { steps: 5 })
+      await expect(page.locator('.npc-drop-hint')).toContainText('a necro acolyte')
+      await page.mouse.up()
+      await expect(page.getByRole('group', { name: 'Drop on NPC' })).toBeVisible()
+    }
+    await drag(other.id)
+    await btn('Add to spawn group').click()
+    const panel = page.getByRole('complementary', { name: 'Spawn chances' })
+    const chances = panel.getByRole('slider')
+    await expect(chances.first()).toHaveValue('50')
+    await chances.first().fill('30')
+    await expect(chances.last()).toHaveValue('70')
+    expect(entries()).toHaveLength(1)
+    await btn('Save group').click()
+    await expect(panel).toHaveCount(0, { timeout: 15000 })
+    expect(entries()).toMatchObject([{ npc_id: npc.id, chance: 70 }, { npc_id: other.id, chance: 30 }])
+    expect(preview.state.spawns).toHaveLength(count)
+    await drag(8001, true)
+    await btn('Add as loot').click()
+    const loot = page.getByRole('complementary', { name: 'Loot' })
+    const recipient = loot.getByRole('combobox', { name: /Give loot to/ })
+    await expect(recipient).toContainText('a necro acolyte')
+    await recipient.click()
+    await page.getByRole('option', { name: /All 2 NPCs/ }).click()
+    await loot.getByRole('slider', { name: 'Drop rate' }).fill('12.5')
+    await loot.getByRole('spinbutton', { name: 'Charges' }).fill('3')
+    await btn('Add to 2 NPCs').click()
+    await expect(loot).toHaveCount(0)
+    const rolls = (id: number) => {
+      const owner = preview.state.npcTypes.find((n: any) => n.id === id)
+      return preview.state.inventories['loot:' + owner.loottable_id].loot
+    }
+    for (const id of [npc.id, other.id]) {
+      expect(rolls(id)).toMatchObject([
+        { item_id: 8001, chance: 12.5, item_charges: 3 },
+      ])
+    }
+    await drag(8002, true)
+    await btn('Add as loot').click()
+    await recipient.click()
+    await page.getByRole('option', { name: new RegExp('#' + other.id + '$') }).click()
+    await loot.getByRole('button', { name: 'Add', exact: true }).click()
+    await expect(loot).toHaveCount(0)
+    expect(rolls(npc.id)).toHaveLength(1)
+    expect(rolls(other.id)).toContainEqual(expect.objectContaining({ item_id: 8002 }))
+    expect(errors).toEqual([])
+  })
 
   test('model drawer previews a drag, groups transforms for undo and places only on confirmation', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
@@ -4862,19 +5004,32 @@ test.describe('Sage preview UI', () => {
     await page.mouse.up()
     const toolbar = page.getByRole('group', { name: 'Placement tools' })
     const tool = (name: string) => toolbar.getByRole('button', { name, exact: true })
-    await expect(tool('Place')).toBeEnabled()
+    await expect(tool('Save')).toBeEnabled()
+    const angle = tool('Rotate').locator('output')
+    const metric = tool('Scale').locator('output')
+    await page.mouse.wheel(0, -100)
+    await expect(angle).toHaveText('275.0°')
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, -100)
+    await page.mouse.wheel(0, -100)
+    await page.keyboard.up('Control')
+    await expect(metric).toHaveText('110%')
+    await tool('Undo').click()
+    await expect(metric).toHaveText('100%')
+    await expect(angle).toHaveText('275.0°')
+    await tool('Undo').click()
+    await expect(angle).toHaveText('270.0°')
     await tool('Rotate').click()
     await page.mouse.move(631, 515)
     await page.mouse.down()
     await page.mouse.move(560, 586, { steps: 4 })
     await page.mouse.up()
-    await expect(page.locator('.placement-readout output')).toHaveText('180.0°')
+    await expect(angle).toHaveText('180.0°')
     await tool('Scale').click()
     await page.mouse.move(430, 478)
     await page.mouse.down()
     await page.mouse.move(475, 440, { steps: 5 })
     await page.mouse.up()
-    const metric = page.locator('.placement-readout output')
     await expect(metric).toHaveText('147%')
     await tool('Undo').click()
     await expect(metric).toHaveText('100%')
@@ -4883,11 +5038,11 @@ test.describe('Sage preview UI', () => {
     await tool('Properties').click()
     const size = page.getByRole('spinbutton', { name: 'Size (%)' })
     await size.fill('0')
-    await expect(tool('Place')).toBeDisabled()
+    await expect(tool('Save')).toBeDisabled()
     await size.fill('147')
-    await expect(tool('Place')).toBeEnabled()
+    await expect(tool('Save')).toBeEnabled()
     expect(preview.state.doors).toHaveLength(count)
-    await tool('Place').click()
+    await tool('Save').click()
     await expect(drawer).toBeVisible()
     expect(preview.state.doors).toHaveLength(count + 1)
     const saved = preview.state.doors.at(-1)
@@ -4897,12 +5052,51 @@ test.describe('Sage preview UI', () => {
     await drawer.getByRole('button', { name: 'Recent' }).click()
     await card.click()
     await page.mouse.click(560, 515)
-    await expect(tool('Place')).toBeEnabled()
+    await expect(tool('Save')).toBeEnabled()
     await page.keyboard.press('Escape')
     await btn('Edit door1').click()
     await expect(toolbar).toHaveCount(0)
     await expect(page.getByRole('spinbutton', { name: 'Door Size' })).toHaveValue('147')
     expect(preview.state.doors).toHaveLength(count + 1)
+    expect(errors).toEqual([])
+  })
+
+  test('placement wheel rotates and scales an NPC copy without moving the camera or modifying the source', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const { npc, errors, btn } = await openSceneTools(page)
+    const count = preview.state.spawns.length
+    const size = npc.size
+    await btn('Add to scene').click()
+    const drawer = page.getByRole('complementary', { name: 'Add to scene' })
+    await drawer.locator('[data-model="' + npc.id + '"]').click()
+    await page.mouse.click(560, 515)
+    const toolbar = page.getByRole('group', { name: 'Placement tools' })
+    await expect(toolbar.getByRole('button', { name: 'Save' })).toBeEnabled({ timeout: 15000 })
+    const view = () => page.evaluate(() => {
+      const { CameraController: camera, currentScene: scene } = (window as any).gameController
+      const ghost = scene.getNodeByName('catalogue-preview')
+      return { camera: camera.camera.position.asArray(), zoom: window.devicePixelRatio,
+        yaw: ghost.rotation.y, scale: ghost.scaling.y }
+    })
+    const before = await view()
+    await page.mouse.move(400, 420)
+    await page.mouse.wheel(0, 100)
+    await expect.poll(async () => (await view()).yaw).not.toBe(before.yaw)
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, -100)
+    await page.keyboard.up('Control')
+    await expect(btn('Save NPC copy')).toBeEnabled()
+    const after = await view()
+    expect(after.scale).toBeCloseTo(before.scale * 1.05)
+    expect(after.camera).toEqual(before.camera)
+    expect(after.zoom).toEqual(before.zoom)
+    expect(preview.state.spawns).toHaveLength(count)
+    await btn('Save NPC copy').click()
+    await expect(drawer).toBeVisible()
+    expect(preview.state.spawns).toHaveLength(count + 1)
+    expect(preview.state.npcTypes.at(-1)).toMatchObject({ name: npc.name, size: expect.closeTo(after.scale * 6, 3) })
+    expect(preview.state.npcTypes.at(-1).id).not.toBe(npc.id)
+    expect(npc.size).toBe(size)
     expect(errors).toEqual([])
   })
 
@@ -4924,7 +5118,7 @@ test.describe('Sage preview UI', () => {
       await drawer.locator('[data-model="' + npc.id + '"]').click()
       await page.mouse.click(560, 515)
     }
-    const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Place', exact: true })
+    const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Save', exact: true })
     const warning = page.getByText(/Save unconfirmed.*Reload the zone/)
     await stage()
     await place.click({ timeout: 15000 })
@@ -5013,7 +5207,7 @@ test.describe('Sage preview UI', () => {
     const drawer = page.getByRole('complementary', { name: 'Add to scene' })
     await drawer.locator('[data-model="' + npc.id + '"]').click()
     await page.mouse.click(560, 515)
-    const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Place', exact: true })
+    const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Save', exact: true })
     await expect(place).toBeEnabled({ timeout: 15000 })
     await page.evaluate(() => {
       const actors = (window as any).gameController.SpawnController
@@ -5439,6 +5633,8 @@ test.describe('Sage preview UI', () => {
       await page.setViewportSize({ width, height: 568 })
       const compass = (await page.locator('.sage-compass').boundingBox())!
       expect(compass.y + compass.height).toBeLessThanOrEqual(568)
+      await expect(page.getByRole('slider', { name: 'NPC Size' })).toBeVisible()
+      expect(await page.locator('.npc-adjust').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       for (const selector of ['.sage-play-controls', '.sage-target']) {
         const rect = (await page.locator(selector).boundingBox())!
         expect(rect.x + rect.width).toBeLessThanOrEqual(width)
@@ -6939,7 +7135,7 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
-  test('Play Mode places the human by drag, click or terrain menu and cancels without editing', async ({ page }) => {
+  test('Play Mode places the human by drag, click, double-click or terrain menu and cancels without editing', async ({ page }) => {
     const errors = await openBefallen(page)
     const drop = page.getByRole('button', { name: 'Drop player' })
     const exit = page.getByRole('button', { name: 'Exit Play' })
@@ -6964,8 +7160,12 @@ test.describe('Sage preview UI', () => {
     await page.mouse.up()
     await expect(exit).toHaveCount(0)
     await expect(drop).toHaveAttribute('aria-pressed', 'false')
-    for (const gesture of ['drag', 'click', 'menu']) {
-      if (gesture === 'menu') {
+    await page.mouse.click(target.x, target.y)
+    await expect(exit).toHaveCount(0)
+    for (const gesture of ['double-click', 'drag', 'click', 'menu']) {
+      if (gesture === 'double-click') {
+        await page.mouse.dblclick(target.x, target.y)
+      } else if (gesture === 'menu') {
         await page.mouse.click(target.x, target.y, { button: 'right' })
         await page.getByRole('menuitem', { name: 'Play here' }).click()
       } else {
@@ -7054,6 +7254,49 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('targets a close skeleton by its body and level coin in Edit mode', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { name: 'The_Imperator', level: 14, race: 60, gender: 2, size: 6 })
+    Object.assign(row, { x: -127, y: -837, z: -68, heading: 384 })
+    const errors = await openBefallen(page)
+    const frame = (distance: number) => page.evaluate(async ({ id, distance }) => {
+      const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
+      const actor = actors.spawns[id]
+      const p = actor.rootNode.position
+      const camera = scene.activeCamera
+      camera.position.set(p.x, actors.getSpawnGroundY(actor) + 3.5, p.z + distance)
+      camera.rotation.set(0, Math.PI, 0)
+      for (let i = 0; i < 3; ++i) await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+      const plane = actor.nameplateMesh
+      const rect = canvas.getBoundingClientRect()
+      const V = plane.position.constructor
+      const project = (point: any) => V.Project(point, plane.computeWorldMatrix(true), scene.getTransformMatrix(),
+        camera.viewport.toGlobal(rect.width, rect.height))
+      const coin = project(new V((plane.metadata.levelU - 0.5) * plane.getBoundingInfo().boundingBox.extendSize.x * 2, 0, 0))
+      return { x: rect.left + coin.x, y: rect.top + coin.y, midX: rect.left + rect.width / 2,
+        midY: rect.top + rect.height / 2, height: Math.abs(project(V.Zero()).y - project(new V(0, plane.metadata.planeHeight, 0)).y) }
+    }, { id: row.id, distance })
+    const far = await frame(30)
+    const near = await frame(12)
+    expect(near.height).toBeGreaterThan(far.height * 1.15)
+    const heading = page.getByRole('heading', { name: 'Spawn #' + row.id })
+    // At close range the gap between the femurs exceeds a fixed 32px pick.
+    await page.mouse.click(near.midX, near.midY + 76)
+    await expect(heading).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(heading).toHaveCount(0)
+    await page.mouse.click(near.midX, near.midY)
+    await expect(heading).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(heading).toHaveCount(0)
+    await page.mouse.click(near.x, near.y)
+    await expect(heading).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
   test('selects visible actors by silhouette or nameplate, ignoring camera drags and walls', async ({ page }) => {
     const errors = await openBefallen(page)
     const ring = () => page.evaluate(() =>
@@ -7090,11 +7333,23 @@ test.describe('Sage preview UI', () => {
     await mouse.up()
     expect(await ring()).toBeNull()
     const target = await frame()
+    // The host can leave an inactive dialog in the DOM between tools.
+    await page.evaluate(() => {
+      const dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      dialog.hidden = true
+      document.body.append(dialog)
+    })
     await mouse.click(target.x, target.head - 2)
     await expect.poll(ring).toBe(target.id)
     await page.keyboard.press('Escape')
     await expect.poll(ring).toBeNull()
     const name = await frame()
+    // Non-pickable labels still work if Babylon skips its pointer pick.
+    await page.evaluate(() => {
+      const { currentScene: scene } = (window as any).gameController
+      scene.onPrePointerObservable.addOnce((info: any) => { info.skipOnPointerObservable = true }, 1)
+    })
     await mouse.click(name.x, name.label)
     await expect.poll(ring).toBe(name.id)
     await page.keyboard.press('Escape')
@@ -9172,9 +9427,10 @@ test.describe('Sage preview UI', () => {
       const x = (u - 0.5) * plane.getBoundingInfo().boundingBox.extendSize.x * 2
       const projected = V.Project(new V(x, 0, 0), plane.computeWorldMatrix(true), scene.getTransformMatrix(),
         scene.activeCamera.viewport.toGlobal(rect.width, rect.height))
-      return { x: rect.left + projected.x, y: rect.top + projected.y, u }
+      return { x: rect.left + projected.x, y: rect.top + projected.y, u, levelU: plane.metadata.levelU }
     }, first.id)
-    expect(icon.u).not.toBeNull()
+    expect(icon.u).toBeLessThan(0.5)
+    expect(icon.levelU).toBeCloseTo(1 - icon.u)
     await page.mouse.click(icon.x, icon.y)
     await expect(page.getByRole('menuitemradio', { checked: true })).toContainText('70%')
     await page.keyboard.press('Escape')
@@ -9193,8 +9449,8 @@ test.describe('Sage preview UI', () => {
         const controller = (window as any).gameController.SpawnController
         const visual = controller.spawns[id]
         return [controller.selectedSpawnId, visual?.spawnEntry.npcTypeId, visual?.spawnEntry.name,
-          visual?.nameplateMesh?.metadata?.textLines?.join(' - ')]
-      }, first.id)).toEqual([first.id, npc.id, npc.name, npc.name.replace(/_/g, ' ')])
+          visual?.nameplateMesh?.metadata?.textLines?.join(' - '), visual?.nameplateMesh?.metadata?.level]
+      }, first.id)).toEqual([first.id, npc.id, npc.name, npc.name.replace(/_/g, ' '), npc.level])
       await expect(group).toBeEnabled()
     }
     const resources = () => page.evaluate(() => {

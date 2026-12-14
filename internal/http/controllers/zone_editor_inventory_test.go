@@ -236,4 +236,23 @@ func TestZoneEditorInventory(t *testing.T) {
 	for _, resource := range []string{"lootdrop", "loottable", "merchantlist", "item", "lootdrop_entry", "loottable_entry", "global_loot"} {
 		request("PATCH", "/"+resource+"/1", echo.Map{"expected": echo.Map{"name": "x"}, "changes": echo.Map{"name": "y"}}, 400)
 	}
+	t.Run("group loot checks the whole group and isolates other table users", func(t *testing.T) {
+		exec("CREATE TABLE spawnentry (spawngroupID INT, npcID INT, PRIMARY KEY(spawngroupID,npcID)) ENGINE=InnoDB")
+		exec("INSERT INTO npc_types VALUES (21,'a_rat',5,0),(22,'a_bat',5,0),(23,'a_bug',0,0),(24,'outside',5,0)")
+		exec("INSERT INTO spawnentry VALUES (12,21),(12,22),(12,23)")
+		edit := inventoryEdit{GroupID: 12, Scope: "group", Action: "add", ItemID: 4,
+			Chance: inventoryValue[float32](12.5), Charges: inventoryValue[uint16](3),
+			Multiplier: inventoryValue[uint8](2), Equip: inventoryValue(true),
+			Revisions: map[int]string{21: read("/loot/21").Revision, 22: read("/loot/22").Revision}}
+		request("POST", "/loot", edit, 409)
+		edit.Revisions[23] = edit.Revisions[21]
+		request("POST", "/loot", edit, 409)
+		check("SELECT COUNT(*) FROM npc_types WHERE id IN (21,22,24) AND loottable_id=5", 3)
+		edit.Revisions[23] = read("/loot/23").Revision
+		request("POST", "/loot", edit, 200)
+		request("POST", "/loot", edit, 409)
+		check("SELECT COUNT(*) FROM npc_types WHERE id=24 AND loottable_id=5", 1)
+		check("SELECT COUNT(DISTINCT loottable_id) FROM npc_types WHERE id IN (21,22) AND loottable_id<>5", 1)
+		check("SELECT COUNT(*) FROM npc_types n JOIN loottable_entries l ON n.loottable_id=l.loottable_id JOIN lootdrop_entries d ON d.lootdrop_id=l.lootdrop_id WHERE n.id IN (21,22,23) AND d.item_id=4 AND d.chance=12.5 AND d.item_charges=3 AND d.multiplier=2 AND d.equip_item=1", 3)
+	})
 }

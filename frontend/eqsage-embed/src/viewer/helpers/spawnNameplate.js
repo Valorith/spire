@@ -1,5 +1,6 @@
 import BABYLON from '@bjs';
 
+import { spawnPreviewEntry } from './spawnPlacement';
 import { FONT_SIZE, HEIGHT, PLANE_HEIGHT, LABEL_DISTANCE } from './spawnNameplateLayout';
 export { focusNameplate, nameplateZoom, sizeWorldNameplate, separateNameplates, zoomNameplate } from './spawnNameplateLayout';
 
@@ -23,8 +24,18 @@ export function showGroupIcons(scene, visible) {
   }
 }
 
-const drawLabel = (scene, measure, line, group) => {
-  const padding = group ? 72 : PADDING;
+function drawCoin(ctx, x, y) {
+  ctx.beginPath();
+  ctx.arc(x, y, 29, 0, 2 * Math.PI);
+  ctx.fillStyle = '#07111b';
+  ctx.fill();
+  ctx.strokeStyle = '#ffda83';
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
+}
+
+const drawLabel = (scene, measure, line, group, level) => {
+  const padding = group || level != null ? 76 : PADDING;
   const width = Math.min(2048 - 2 * padding, Math.ceil(measure.measureText(line).width));
   const textureWidth = 2 ** Math.ceil(Math.log2(width + 2 * padding));
   const texture = new DynamicTexture('nameplate_texture', { width: textureWidth, height: HEIGHT }, scene, false);
@@ -44,17 +55,22 @@ const drawLabel = (scene, measure, line, group) => {
   ctx.strokeText(line, x, y, width);
   ctx.fillStyle = '#45ffff';
   ctx.fillText(line, x, y, width);
-  const iconX = Math.round(x - width / 2 - 38);
+  const levelX = Math.round(x + width / 2 + 42);
+  const drawLevel = value => {
+    ctx.clearRect(levelX - 32, 0, 64, HEIGHT);
+    drawCoin(ctx, levelX, y);
+    ctx.font = `bold ${value >= 100 ? 38 : 42}px Arial, sans-serif`;
+    ctx.fillStyle = '#fff9e3';
+    const digits = String(value);
+    const metrics = ctx.measureText(digits);
+    ctx.fillText(digits, levelX, y + (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2, 46);
+  };
+  if (level != null) drawLevel(level);
+  const iconX = Math.round(x - width / 2 - 42);
   const icon = group ? (visible) => {
     ctx.clearRect(iconX - 32, 0, 64, HEIGHT);
     if (visible) {
-      ctx.beginPath();
-      ctx.arc(iconX, y, 25, 0, 2 * Math.PI);
-      ctx.fillStyle = '#0d1925';
-      ctx.fill();
-      ctx.strokeStyle = '#ffda83';
-      ctx.lineWidth = 3;
-      ctx.stroke();
+      drawCoin(ctx, iconX, y);
       ctx.beginPath();
       ctx.moveTo(iconX - 11, y - 4);
       ctx.lineTo(iconX, y + 7);
@@ -81,10 +97,12 @@ const drawLabel = (scene, measure, line, group) => {
   material.disableLighting = true;
   material.fogEnabled = false;
   return {
-    material, texture, users     : 0, icon,
+    material, texture, users: 0, icon, drawLevel,
     groupU    : group ? iconX / textureWidth : null,
+    levelU    : level != null ? levelX / textureWidth : null,
     planeWidth: PLANE_HEIGHT * textureWidth / HEIGHT,
-    textWidth: PLANE_HEIGHT * (width + PADDING) / HEIGHT,
+    nameWidth : PLANE_HEIGHT * (width + PADDING) / HEIGHT,
+    textWidth : PLANE_HEIGHT * (width + 2 * padding) / HEIGHT,
   };
 };
 
@@ -97,9 +115,11 @@ export const createSpawnNameplate = (root, spawn, textLines) => {
   }
   const { measure, labels } = scenes.get(scene);
   const group = spawn.spawnentries?.filter(entry => entry?.npc_type).length > 1;
-  const key = JSON.stringify([textLines, group]);
+  const value = spawnPreviewEntry(spawn.spawnentries, spawn.npcTypeId)?.npc_type?.level;
+  const level = Number.isInteger(value) ? value : null;
+  const key = JSON.stringify([textLines, group, level]);
   if (!labels.has(key)) {
-    labels.set(key, drawLabel(scene, measure, textLines[0], group));
+    labels.set(key, drawLabel(scene, measure, textLines[0], group, level));
   }
   const label = labels.get(key);
 
@@ -112,7 +132,8 @@ export const createSpawnNameplate = (root, spawn, textLines) => {
   plane.parent = root;
   plane.material = label.material;
   plane.metadata = {
-    nameplate: true, spawn, textLines, planeHeight: PLANE_HEIGHT, textWidth: label.textWidth, groupU: label.groupU,
+    nameplate: true, spawn, textLines, level, planeHeight: PLANE_HEIGHT,
+    textWidth: label.textWidth, nameWidth: label.nameWidth, groupU: label.groupU, levelU: label.levelU,
   };
 
   label.users++;
@@ -125,3 +146,30 @@ export const createSpawnNameplate = (root, spawn, textLines) => {
   });
   return plane;
 };
+
+// Isolate an unsaved level from other spawns sharing the same artwork.
+// Reuse one canvas for the entire slider gesture.
+export function previewNameplateLevel(plane) {
+  if (!plane || plane.isDisposed() || plane.metadata.level == null) return;
+  const { level, textLines, groupU } = plane.metadata;
+  const scene = plane.getScene();
+  const original = plane.material;
+  const preview = drawLabel(scene, scenes.get(scene).measure, textLines[0], groupU != null, level);
+  plane.material = preview.material;
+  return {
+    update(value) {
+      if (plane.isDisposed()) return;
+      plane.metadata.level = value;
+      preview.drawLevel(value);
+      preview.texture.update();
+    },
+    dispose() {
+      if (!plane.isDisposed()) {
+        plane.material = original;
+        plane.metadata.level = level;
+      }
+      preview.texture.dispose();
+      preview.material.dispose();
+    },
+  };
+}
