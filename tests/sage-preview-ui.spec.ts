@@ -6948,15 +6948,24 @@ test.describe('Sage preview UI', () => {
     await expect.poll(markers).toMatchObject({ meshes: [] })
     await btn('Traps').click()
     await expect.poll(markers).toMatchObject({ meshes: ['location-trap'] })
-    const target = await page.evaluate(() => {
+    const target = await page.evaluate(async () => {
       const { ZoneController: zone, CameraController: { camera }, canvas } = (window as any).gameController
       const mesh = zone.scene.getMeshByName('location-trap')
       const center = mesh.position.clone()
       const rect = canvas.getBoundingClientRect()
-      camera.position.set(center.x + 4, center.y + 2, center.z)
-      camera.setTarget(center)
-      zone.scene.render()
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      const x = rect.width / 2, y = rect.height / 2
+      // The terrain placement can be beside a prop. Approach the marker
+      // from a clear side, as for a waypoint, before the single real click.
+      const blockers = []
+      for (const [dx, dz] of [[4, 0], [-4, 0], [0, 4], [0, -4]]) {
+        camera.position.set(center.x + dx, center.y + 2, center.z + dz)
+        camera.setTarget(center)
+        await new Promise<void>(resolve => zone.scene.onAfterRenderObservable.addOnce(() => resolve()))
+        const picked = zone.scene.pick(x, y)?.pickedMesh
+        if (picked === mesh) return { x: rect.left + x, y: rect.top + y }
+        blockers.push(picked?.name)
+      }
+      throw new Error('Could not see trap marker from any side: ' + blockers.join(', '))
     })
     await page.mouse.click(target.x, target.y)
     await expect(num('Maximum')).toHaveValue('10')
