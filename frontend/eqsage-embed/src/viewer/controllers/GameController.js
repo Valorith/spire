@@ -818,7 +818,7 @@ export class GameController {
   engineGeneration = 0;
   /** @type {Scene} */
   #scene = null;
-  #lastRenderEnd = 0;
+  #nextSpawnFrame = null;
   /** @type {HTMLCanvasElement} */
   canvas = null;
 
@@ -1045,15 +1045,19 @@ export class GameController {
 
   renderLoop() {
     if (this.currentScene && this.currentScene?.activeCamera && !this.loading) {
-      // Drawing the old scene on every frame can starve texture decoding
-      // and uploads, especially in software WebGL. Keep the scene moving
-      // during a spawn load and show the replacement on the next frame.
-      if (this.SpawnController.spawnUpdates.size && performance.now() - this.#lastRenderEnd < 100) {
-        return;
+      // Start the gap on the next animation tick. A slow GPU can spend the
+      // entire interval drawing after render() returns, starving texture work.
+      if (this.SpawnController.spawnUpdates.size) {
+        const now = performance.now();
+        this.#nextSpawnFrame ??= now + 100;
+        if (now < this.#nextSpawnFrame) {
+          return;
+        }
       }
+      // As soon as the replacement is ready, draw it without waiting.
+      this.#nextSpawnFrame = null;
       try {
         this.currentScene.render();
-        this.#lastRenderEnd = performance.now();
       } catch (e) {
         console.warn(e);
       }

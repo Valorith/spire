@@ -548,7 +548,7 @@ export default {
       hasEffects: false,
       spells: EXAMPLE_SPELL_DATA,
       componentId: "",
-      factionNames: [],
+      factionNames: {},
       stats: {
         "Strength": { stat: "astr", heroic: "heroic_str" },
         "Stamina": { stat: "asta", heroic: "heroic_sta" },
@@ -654,13 +654,14 @@ export default {
       // TODO: Damage bonus
       data["Range"] = this.itemData.range
 
-      // spell loading
+      this.secondlevel3 = data
+
+      // Missing spell or faction access must not break an item preview.
       this.effects.forEach((effect) => {
         if (this.itemData[effect.field] > 0) {
           Spells.getSpell(this.itemData[effect.field]).then((spell) => {
-            this.effectData[effect.field] = spell
-            this.$forceUpdate()
-          })
+            if (spell?.name && !this._isDestroyed) this.$set(this.effectData, effect.field, spell)
+          }).catch(() => {})
         }
       })
 
@@ -678,7 +679,7 @@ export default {
       }
 
       for (let e of this.effects) {
-        if (this.itemData[e.field]) {
+        if (this.itemData[e.field] > 0) {
           this.hasEffects = true;
         }
       }
@@ -688,16 +689,15 @@ export default {
           body: {
             ids: factions
           }
-        })
+        }).catch(() => null)
 
-        if (response.status === 200 && response.data && response.data.length > 0) {
+        if (this._isDestroyed) return
+        if (response?.status === 200 && response.data && response.data.length > 0) {
           response.data.forEach((faction) => {
-            this.factionNames[faction.id] = faction.name
+            this.$set(this.factionNames, faction.id, faction.name)
           })
         }
       }
-
-      this.secondlevel3 = data
 
       if (this.showRelatedData) {
         this.renderRelatedData()

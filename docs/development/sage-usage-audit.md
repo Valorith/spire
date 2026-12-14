@@ -294,32 +294,244 @@ the scene. The terrain spans 1,024 pixels in a 1,280-pixel window.
 | --- | --- |
 | ![The island occupies the top of the screen](images/sage/theater-before.jpg) | ![The island and its towers fill the space beside the tools](images/sage/theater-after.jpg) |
 
+## Edit from the scene
+
+Right-click an NPC or its name to edit it. Right-click a walkable surface
+to place content there. A right drag still turns the camera. In Play Mode,
+opening a tool pauses the player and door timers. While a panel is open,
+right-drag to turn, middle-drag to pan or scroll toward a detail. Use
+**WASD** to fly around a placement and **Q** or **E** to change height.
+Closing the panel returns you to the same position and facing, even if
+you inspected a distant record.
+**Saving changes writes to the connected database in either mode.**
+
+On compact screens the scene and tools sit side by side in windows at
+least 480 pixels wide with an aspect ratio of 6:5 or wider. Otherwise,
+the tools sit below the scene. The camera uses the visible canvas for
+picking and framing. Closing the tool restores the full view. If a panel
+fails to load, use **Close** to resume the scene. **Reload Spire** checks
+for unfinished edits before refreshing.
+
+| Action | How to use it |
+| --- | --- |
+| Find content | Press **Ctrl+K** or use the magnifying glass. Search by name or ID and filter by type. Results are ordered by distance from where you opened the search. |
+| Inspect a result | Use the crosshair or press Enter to frame the first match. Click a row or map pin to edit it. Pins can reveal triggers, exits and objects behind walls. |
+| Find empty spawns | Filter by **Unassigned spawns**. Choose **Assign NPC**, search by name or ID, then select an NPC to preview it. **Repair entries** opens a group with missing NPCs. A missing group is identified by ID. |
+| Target in Play | Left-click an NPC or press **F8** to cycle through nearby visible NPCs. Click the target name for actions or the X to clear it. |
+| Place content | Use **Place content** and pick a point, or right-click the floor first. Choose an NPC, door, ground item, object, trap or zone point. |
+| Create an NPC | Choose **Place NPC → New from template**, search for a starting model and type a name. Check the nameplate and facing, then choose **Create & place**. |
+| Place another NPC | Search for an existing NPC by name or ID. Enable **Repeat** to reuse that NPC at several points. Each **Place** saves one spawn. |
+| Move a spawn | Choose **Move & turn**. Click or drag on the floor, then adjust the heading or use **Face me**. The gold arrow shows the facing. If saving fails, the preview stays open for **Retry move** or **Cancel**. |
+| Duplicate | Choose **Duplicate** or press **Ctrl+D** with a spawn selected. Click the destination, review the model and select **Place**. |
+| Undo a draft | Use **Ctrl+Z** and **Ctrl+Shift+Z** or the arrow buttons in placement, appearance, range and roam tools. A drag counts as one change. Saved records are outside this history. |
+
+**Copy group and chances** creates a separate group with the original entries
+and moves its roam bounds with it. **Share group** links the points to the
+same entries and group settings. **New group with one NPC** starts a single
+entry at 100%. All three reuse NPC types and begin without a patrol grid.
+
+**New NPC from template** creates a separate NPC type with its own ID.
+The new type, spawn group and first spawn save together. Appearance and
+stats can then change independently. Loot, merchant stock, spells and
+faction still reference the template's lists. **Repeat** places more
+instances of the new type, each with its own group. The template's name
+and appearance stay unchanged.
+
+**Assign NPC** fills an existing empty group. Every spawn that uses the
+group gets the new entry. When the lookup finds multiple spawn points, the header
+shows their count. If the count is unavailable, you can still assign the
+group. **Assign to entire group** applies to every member at save time,
+including points added since you opened the panel. In Toxxulia Forest
+I previewed Poacher Shelli on sloping terrain, canceled five placements,
+then saved one assignment and checked its group in a disposable database.
+
+### NPC appearance and movement
+
+- **Appearance** frames the character. Change race, gender, face, body,
+  head or size. Turn the preview and use **Show original** to compare.
+  Saving edits the NPC type everywhere it is used. The turn buttons only
+  rotate the preview. Use **Move & turn** to change the spawn's heading.
+- **Aggro & assist** draws two colored rings and a small overhead map.
+  Select the crosshair beside a range, then click the ground to measure
+  from the NPC. Hover over a nearby dot on the map to see the NPC
+  currently previewed at that spawn point.
+- **Spawn settings → Roam area** lets you draw opposite corners of a
+  rectangle. The bounds and distance belong to the spawn group.
+- **Patrol** edits the assigned grid. Waypoint operations save as you go.
+  With two distinct points, choose **Walk waypoints** to preview the
+  route. Pause, scrub, change speed or skip pauses. The preview uses a
+  temporary actor and never moves the stored spawn. Timing is approximate.
+  Random paths run in waypoint order so you can check every segment.
+
+### Loot and merchant stock
+
+Open **Loot** on an NPC or **Merchant stock** on a merchant. Filter the
+list or search the item database by name or ID. Loot shows item chance
+separately from the containing drop's roll. Merchant items support minimum
+level, faction, availability and alternate currency cost.
+
+Hover an item in either mode to see its Spire item card. The same card
+appears on a door's current key, item search results, ground items and
+placed objects with an item selected. Use the arrow keys to inspect search
+results without selecting one. Tab to the current key or inventory item
+to inspect it, then press Tab again to reach **Remove key** or **Replace
+item**. The card sits outside the picker or side panel when space allows.
+In compact windows, equipment stats flow into shorter columns. The item
+icon stays visible. The card leaves the current row and its buttons clear.
+
+Use **Replace item** to swap in a different item while keeping its slot
+or drop, filters and settings. A reference without a matching item record
+appears as **Missing item** with the ID. Choose **Undo replacement** to
+keep the original, or **Replace** to save the swap.
+
+**This NPC** applies to the NPC type, including every spawn of that type.
+When other NPCs, loot tables or global rules share data, it copies the
+affected list or drop before editing. The other option edits the shared
+data explicitly. Changes are transactional. If another editor changes the
+list, its owners or the global loot rules, use **Reload** to inspect the
+current contents before trying again. Existing stock is left out of search.
+When adding loot, choosing a drop that already contains the item lets you
+pick a different drop without losing your draft.
+
+A loot table can refer to a deleted drop. The filter marks the missing
+drop by ID and the item editor offers only valid destinations. In the
+local Befallen data, Gynok Moltor's drop #2886 was missing. The other
+two drops remained selectable. In the isolated test, adding loot also
+preserved the old link.
+
+Some existing drops have a chance above 100 or a zero multiplier.
+Changing charges, equipment or the item keeps those values. New rolls
+require a chance from 0 to 100 and a multiplier from 1 to 255.
+
+In a disposable database I copied Befallen's spawn 7036, changed the
+Damask Sash chance on NPC 36011 and verified the other nine NPCs kept
+their original loot table. I repeated the test with a chance of 108.889
+and a zero multiplier. Both survived a change from one charge to seven.
+I also edited Alga Bruntbuckler's stock at
+Butcherblock, added an item and removed it again. In East Freeport,
+I replaced a missing item for Groflah Steadirt while keeping the
+original list intact for 70 other NPC types. These checks used the
+same HTTP handlers and table layouts as the local editor.
+
+## Preview a spawn group
+
+In the zone editor, click the gold chevron to the left of an NPC's name.
+It appears when the spawn has multiple NPCs to preview. Choose an entry
+by name, level and chance. The check mark follows the current model.
+Escape dismisses the menu. Clicking the name or body still selects the NPC.
+Previewing a member changes only that spawn on screen. It leaves the group,
+its chances and other spawns that share the group unchanged.
+
+In Befallen, I switched a level 16 necro acolyte to a level 12 greater
+skeleton without opening the Spawns panel. The cyan names have a dark
+outline and scale with camera distance to stay readable. Nearby names
+can move up to two rows to reduce overlap.
+
+### Missing doors in a cached zone
+
+A complete terrain cache can still lack models used only by database doors.
+In a partial cache, one visible door in Crushbone, 13 in Kaesora and 15
+in Iceclad were missing. Sage now checks the zone’s S3D object archives
+for the missing models and their textures before placing any doors.
+All 57 visible placements in those three zones loaded with their textures.
+
+To repeat the Iceclad check, the browser test removes two rock models
+and their snow texture from an isolated cache. It verifies that Sage reads
+the secondary object archive once, leaves the terrain and the third model
+alone, and reuses the repaired files on the next visit. A second test
+interrupts two of four writes. The other two still finish, and only the
+failed actors are retried from the fallback archive.
+
+Butcherblock stores its ship in `butcher_chr.s3d`. High Keep, the Plane of
+Tranquility and the Plane of Earth use some actors from other zones. Sage
+looks for exact matches after checking local objects and imports only the
+requested actors and their textures. The populated checks recovered the
+ship, two notice boards, 75 placements in Tranquility and two in Earth.
+The dungeon check also loads both Rujarkian gate leaves and the exit
+without importing the neighboring zone.
+
+For a switch with a collision hull, toggle **Collision Boundaries** in
+**Settings**. Only the wireframe should come and go. The visible switch
+stays selectable, and removing the door releases the wireframe. **Focus**
+frames the visible switch even if the hull extends well beyond it.
+When a hinged door opens, collision faces move with it. Cancelling an
+unsaved placement leaves the path clear, including when the model uses
+several collision materials.
+
+When the client lacks an exact model, use **Ctrl+K** to find the door by
+ID. The Doors panel marks the saved location with a small diamond. I
+opened the key picker on all 13 unmatched placements across Acrylia,
+the Arena, the Plane of Mischief, North Ro, Oasis and South Ro. The five
+Mischief records use `0` as their model name. The preview now preserves
+numeric names as text, including leading zeros.
+
+### Breakable props
+
+In the Sunken Library, selecting the five wooden boxes and three clay
+vases should leave them intact. Each has break animations and a stationary
+pose. The scene releases the instance clips after applying the pose and
+keeps the originals available for model review. The regression test also
+checks that a skeleton without a successfully applied pose still fails.
+
+## Door keys
+
+Right-click a visible door in the editor or Play Mode. You can also use
+the key button in the Doors panel. The picker shows the required item
+and its ID. Search by item name or ID to replace it, or use **Remove key**
+to clear the requirement. Removing a key clears **No Key Ring** and keeps
+the lockpick skill. Cancel or press Escape to discard a change.
+
+**Save door** writes the changed fields to the database, even in Play Mode.
+The player and door timers pause while the picker is open. Right-dragging
+still turns the camera. Left-clicking a hinged door in Play Mode previews
+its movement regardless of the saved key.
+
 ## Play Mode
 
 Close any open editor panel. Select **Play** below the compass to start at
 the zone safe point from the overview, or on the floor below the camera
-after flying closer. To choose a spot, drag the gold figure onto the map.
-You can also click the figure and then click the floor. Escape cancels a
-drop. A red figure marks an invalid surface.
+after flying closer. To choose a spot, right-click the ground and select
+**Play here**, drag the gold figure onto the map, or click the figure and
+then click the floor. A red figure marks an invalid surface. Play waits
+for any pending door saves and water regions before placing the player.
+Escape cancels a drop or a pending start.
 
 | Control | Action |
 | --- | --- |
 | W A S D or arrow keys | Walk and strafe |
 | Hold Shift | Run |
 | Space | Jump from the ground |
+| Left-click an NPC or press F8 | Target a nearby NPC |
+| Right-click an NPC, door or floor | Open editing actions |
+| Ctrl+K | Find content in the current zone |
+| Click a nearby door or face it and press F | Open or close a hinged door |
+| Swim forward while looking up or down | Change depth |
+| Q / E | Dive / rise |
+| Hold Space underwater | Return to the surface |
+| Press Space at the surface | Jump onto a bank |
 | Hold right mouse and move | Turn and look up or down |
 | Wheel or Switch camera | Zoom between first and third person |
 | R or Restart | Return to the starting spot |
 | Escape or Exit Play | Restore the editor camera |
 
-The compass reports the player's position at ground level. Third person
+The compass shows the coordinates of the player's feet, even when swimming
+above the floor. On narrow screens it moves to the lower right. Third person
 uses the local client's human male model. You can move in first person
 while the model loads or if it is unavailable.
 
+In Befallen, I opened a door, walked through and exited Play Mode.
+Door collision follows the moving leaf. Restart and exit restore the
+original door positions. Only hinged types 0 and 6 move. The preview
+doesn't simulate locks, triggers or teleports.
+
+At the Butcherblock docks, I dropped the figure onto the ocean, swam
+forward, dived and resurfaced. Deep water supports swimming and treading.
+The underwater tint follows the camera. Shallow water lets you walk.
+Water detection uses horizontal water surfaces and available water regions.
+
 This is a local walkthrough. It uses scene geometry for floors, stairs,
-walls, and headroom. Doors stay in place, water has no swimming physics,
-and NPCs do not interact with the player. Walking through a zone creates
-no spawn records and sends no movement to a game server.
+walls and headroom. It doesn't simulate drowning or NPC encounters.
+Walking through a zone creates no records and sends no movement to a server.
 
 ## Scene layers
 
@@ -548,10 +760,14 @@ separate delay. On software WebGL, five consecutive checks timed out while
 the old body remained on screen. A longer trace showed the save succeeded
 and the new body replaced the old one after 44.7 seconds. Rendering the old
 scene less often during the swap reduced that delay to 7.7 and 6.6 seconds
-in two experiments. The editor leaves 100 ms between the end of one frame
-and the next draw while spawns are loading. It resumes full speed when the
-pending models finish. The test still requires the new model within 30
-seconds of the save.
+in two experiments.
+
+On a slower software renderer the old scene could still take more than
+100 ms to draw after the render call returned. That left little time for
+215 new textures. The editor now starts the 100 ms pause on the next
+animation tick. It keeps drawing periodically during the swap and resumes
+full speed as soon as the model is ready. Both cold-cache reruns met the
+original 30-second limit for the new model to appear.
 
 Returning to the main menu took 98.2 seconds. Most of that time went
 into looking for running animations as each bone was removed. Stopping
@@ -995,6 +1211,13 @@ database-backed preview. The Playwright tests create their own isolated
 previews but the Playwright config also checks that the base URL responds.
 Set `SPIRE_ZONE_COPY_TEST_DSN` to a disposable MariaDB instance with
 permission to create test schemas to include the Go integration tests.
+
+The UI suite uses bundled Chromium in full headless mode. Install it with
+`npx playwright install chromium`. In a Linux test with Headless Shell,
+acquiring pointer lock sent a move to (0, 0) with no buttons held. That
+ended the camera drag before the first real movement. For background
+testing on a shared machine, run the suite in a Linux environment with
+no desktop display attached.
 
 ```powershell
 $env:SPIRE_SAGE_EQ_DIR = $client

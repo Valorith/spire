@@ -1,27 +1,109 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Button, CircularProgress, Dialog } from '@mui/material';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
 import Stop from '@mui/icons-material/Stop';
 import SwitchCamera from '@mui/icons-material/SwitchCamera';
+import Search from '@mui/icons-material/Search';
+import AddLocationAlt from '@mui/icons-material/AddLocationAlt';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
 import { PlaySession } from '../../viewer/controllers/PlaySession';
 import { eqtoBabylonVector } from '../../viewer/util/vector';
+import { doorEdits } from './door-edits';
 
-export function PlayLauncher({ onChange }) {
+function startPlay(onChange, drop, preview) {
+  const controller = window.gameController.CameraController;
+  const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
+  const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
+  const session = PlaySession.start(controller, safe, () => onChange(null), drop, preview);
+  if (session) {
+    onChange(session);
+  }
+  return session;
+}
+
+// The toolbar, player drop and terrain menu all build the same collision
+// cache. Wait only when the scene still has provisional doors or water.
+export function usePlayStart(onChange, generation) {
+  const pending = useRef(null);
+  const [waiting, setWaiting] = useState(false);
+  useLayoutEffect(() => () => pending.current?.(), [generation]);
+  const start = (drop, preview) => {
+    const { CameraController: camera, ZoneController: zone } = window.gameController;
+    if (pending.current || !zone.zoneLoaded || zone.loadGeneration !== generation) {
+      return false;
+    }
+    const edits = zone.doorNode && doorEdits(zone.doorNode);
+    const regions = zone.ensureRegions();
+    if (!regions && !edits?.saving) {
+      return !!startPlay(onChange, drop, preview);
+    }
+
+    camera.releaseInput();
+    preview?.root.setEnabled(false);
+    setWaiting(true);
+    const cancel = () => {
+      if (pending.current !== cancel) {
+        return;
+      }
+      pending.current = null;
+      preview?.dispose();
+      setWaiting(false);
+    };
+    pending.current = cancel;
+    Promise.all([regions, edits?.flush()]).then(() => {
+      if (pending.current !== cancel) {
+        return;
+      }
+      if (zone !== window.gameController?.ZoneController || zone.loadGeneration !== generation ||
+          !startPlay(onChange, drop, preview)) {
+        cancel();
+        return;
+      }
+      pending.current = null;
+      setWaiting(false);
+    }).catch(() => {
+      if (pending.current !== cancel) {
+        return;
+      }
+      cancel();
+      camera.gc.openAlert?.('Could not start Play', 'error');
+    });
+    // Own the drop preview until the new session adopts it or we cancel.
+    return true;
+  };
+  const cancel = () => pending.current?.();
+  const dialog = waiting && <Dialog open aria-labelledby="sage-play-start" onClose={cancel}
+    disableRestoreFocus sx={{ zIndex: 200150 }} PaperProps={{ className: 'sage-play-start' }}>
+    <CircularProgress color="inherit" size={16} />
+    <span id="sage-play-start">Starting Play</span>
+    <Button onClick={cancel} color="inherit">Cancel</Button>
+  </Dialog>;
+  // Both the toolbar and terrain menu must wait for any door-only retry.
+  return { start: generation === null ? null : start, dialog };
+}
+
+function SceneButtons() {
+  const open = (action, event) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    window.gameController.canvas.dispatchEvent(new CustomEvent('sage-quick-tool', {
+      detail: { action, left: rect.left, top: rect.bottom + 18 },
+    }));
+  };
+  return <>
+    <button type="button" title="Find in zone (Ctrl+K)" aria-label="Find in zone"
+      onClick={event => open('find', event)}><Search /></button>
+    <button type="button" title="Place content" aria-label="Place content"
+      onClick={event => open('create', event)}><AddLocationAlt /></button>
+  </>;
+}
+
+export function PlayLauncher({ start }) {
   const [armed, setArmed] = useState(false);
   const cancel = useRef(null);
   const marker = useRef(null);
   useEffect(() => () => cancel.current?.(), []);
-
-  const start = (drop, preview) => {
-    const controller = window.gameController.CameraController;
-    const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
-    const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
-    const session = PlaySession.start(controller, safe, () => onChange(null), drop, preview);
-    if (session) onChange(session);
-    return session;
-  };
 
   // A tap arms the next canvas click. A drag places on release. Own the
   // gesture before Babylon sees it so dropping never also selects an actor.
@@ -51,7 +133,7 @@ export function PlayLauncher({ onChange }) {
     };
     const pick = (e) => {
       if (document.elementFromPoint(e.clientX, e.clientY) !== canvas) return null;
-      const hit = zone.pickZoneSurface(e, { objects: true });
+      const hit = zone.pickZoneSurface(e, { objects: true, water: true });
       return hit?.getNormal(true, false)?.y >= 0.65 ? hit.pickedPoint : null;
     };
     const preview = (feet) => {
@@ -113,12 +195,17 @@ export function PlayLauncher({ onChange }) {
         onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
         <AccessibilityNew />
       </button>
+      <SceneButtons />
     </div>
     <div hidden ref={marker} className="sage-drop-marker"><AccessibilityNew /></div>
   </>;
 }
 
 export function PlayToolbar({ session }) {
+  const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
+  if (paused) {
+    return null;
+  }
   return <div className="sage-play-controls playing">
     <button type="button" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Exit Play</button>
     <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
@@ -126,5 +213,6 @@ export function PlayToolbar({ session }) {
       session.zoom(session.distance >= 3 ? -session.distance : 14);
       session.controller.canvas.focus({ preventScroll: true });
     }}><SwitchCamera /></button>
+    <SceneButtons />
   </div>;
 }

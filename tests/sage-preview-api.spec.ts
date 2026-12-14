@@ -482,6 +482,145 @@ test.describe('Sage preview API', () => {
     }
   })
 
+  test('template placement only commits a new NPC and group together', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/spawn_template'
+      const state = preview.state
+      const source = { ...state.npcTypes[0] }
+      const sizes = () => [state.npcTypes.length, state.spawns.length, state.spawngroups.length, state.spawnentries.length]
+      const before = sizes()
+      const create = (name: string, expected = source.name) => request.post(url, { data: {
+        name: 'sentinels', npc_id: source.id, template_name: expected, npc_name: name,
+        spawn: { zone: 'tutorial', version: -1, x: 100, y: 200, z: 35 },
+      } })
+      expect((await create('   ')).status()).toBe(400)
+      expect((await create('Sentinel', 'Changed')).status()).toBe(409)
+      expect(sizes()).toEqual(before)
+      const response = await create('  Temple   Sentinel ')
+      expect(response.ok()).toBe(true)
+      const { spawnentries: [entry] } = await response.json()
+      expect(entry.npc_id).not.toBe(source.id)
+      expect(entry.npc_type).toMatchObject({ ...source, id: entry.npc_id, name: 'Temple_Sentinel' })
+      expect((await create('Second Sentinel')).status()).toBe(409)
+      expect(sizes()).toEqual(before.map(n => n + 1))
+      expect(state.npcTypes[0]).toEqual(source)
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('rejects incomplete inventory edits and invalidates the previous owner scope after templating', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/sage-edit/'
+      const source = preview.state.npcTypes[0]
+      const get = async (kind: string, id = source.id) => (await request.get(url + kind + '/' + id)).json()
+      const post = async (kind: string, data: any) => (await request.post(url + kind, { data })).status()
+      const add = { npc_id: source.id, item_id: 8001, action: 'add', scope: 'npc',
+        level: 1, faction: 0, alt_cost: 0, probability: 75, revision: (await get('merchant')).revision }
+      expect(await post('merchant', add)).toBe(200)
+      const initial = await get('merchant')
+      const update = { ...add, revision: initial.revision, action: 'update', slot: 1, probability: 0 }
+      for (const probability of [undefined, null, 101, -1, 1.5]) {
+        expect(await post('merchant', { ...update, probability })).toBe(400)
+      }
+      expect(await get('merchant')).toEqual(initial)
+      expect(await post('merchant', update)).toBe(200)
+      const saved = await get('merchant')
+      expect(saved.stock[0].probability).toBe(0)
+      expect(await post('spawn_template', { name: 'twin', npc_id: source.id, template_name: source.name,
+        npc_name: 'Twin', spawn: { zone: 'tutorial', version: -1 } })).toBe(200)
+      expect(await post('merchant', { ...update, revision: saved.revision, probability: 90 })).toBe(409)
+      const shared = await get('merchant')
+      expect(shared.users).toBe(2)
+      const twin = preview.state.npcTypes.at(-1)
+      expect((await get('merchant', twin.id)).revision).not.toBe(shared.revision)
+      twin.merchant_id = 0
+      preview.state.npcTypes[1].merchant_id = source.merchant_id
+      expect(await post('merchant', { ...update, revision: shared.revision, scope: 'shared' })).toBe(409)
+      const loot = { ...add, revision: (await get('loot')).revision, chance: 0, equip: false, multiplier: 1, charges: 0 }
+      for (const invalid of [{ chance: 101 }, { equip: undefined }, { multiplier: 0 }, { charges: 65536 }]) {
+        expect(await post('loot', { ...loot, ...invalid })).toBe(400)
+      }
+      expect((await get('loot')).loot).toEqual([])
+      expect(await post('loot', loot)).toBe(200)
+      const list = preview.state.inventories['loot:' + source.loottable_id]
+      Object.assign(list.loot[0], { chance: 112.5, multiplier: 0 })
+      const edit = { ...loot, action: 'update', revision: (await get('loot')).revision,
+        drop_id: list.loot[0].lootdrop_id, chance: 112.5, multiplier: 0, charges: 7 }
+      expect(await post('loot', { ...edit, chance: 105 })).toBe(400)
+      expect(await post('loot', edit)).toBe(200)
+      expect((await get('loot')).loot[0]).toMatchObject({ chance: 112.5, multiplier: 0, item_charges: 7 })
+      const current = preview.state.inventories['loot:' + source.loottable_id]
+      current.links.push({ lootdrop_id: 2886, probability: 100, multiplier: 1 })
+      const broken = await get('loot')
+      expect(await post('loot', {
+        ...loot, revision: broken.revision, item_id: 8002, drop_id: 2886,
+      })).toBe(409)
+      expect(await get('loot')).toEqual(broken)
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('requires a complete copy destination and rejects stale spawn settings before allocation', async ({ request }) => {
+    const preview = createPreviewServer({ databaseBridge: null })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/'
+      const { state } = preview
+      const source = await (await request.get(url + 'spawn_2/4001')).json()
+      const snapshot = () => [state.nextSpawnId, state.nextSpawngroupId, state.spawns.length,
+        state.spawngroups.length, state.spawnentries.length]
+      const initial = snapshot()
+      const pos = { x: 9, y: 1, z: 0, heading: 512 }
+      const copy = async (position: any, mode = 'copy') => (await request.post(url + 'sage-edit/spawn_copy',
+        { data: { mode, name: 'sentries', source, position, version: source.version } })).status()
+      for (const bad of [undefined, null, {}, { ...pos, z: null }, { ...pos, x: '1' }, { ...pos, heading: 513 }]) {
+        expect(await copy(bad)).toBe(400)
+      }
+      const row = state.spawns[0]
+      for (const key of ['respawntime', 'variance', 'animation', '_condition', 'pathgrid', 'content_flags']) {
+        const original = row[key]
+        row[key] = key === 'content_flags' ? 'late' : 17
+        expect(await copy(pos)).toBe(409)
+        row[key] = original
+      }
+      expect(snapshot()).toEqual(initial)
+      expect(await copy(pos, 'link')).toBe(200)
+      expect(state.spawns.at(-1)).toMatchObject({ ...pos, spawngroup_id: source.spawngroup_id })
+      // A point shared by all versions can be duplicated into a particular
+      // version. An omitted destination must match the Go endpoint's zero.
+      row.version = source.version = -1
+      const destination = (version?: number) => request.post(url + 'sage-edit/spawn_copy', {
+        data: { source, position: pos, mode: 'link', version },
+      })
+      const zone = state.zoneData.find((z: any) => z.short_name === source.zone && !z.version)
+      state.zoneData.push({ ...zone, version: 3 })
+      for (const version of [undefined, 3]) {
+        const result = await destination(version)
+        expect(result.ok()).toBe(true)
+        const created = await result.json()
+        expect(created.version).toBe(version ?? 0)
+        expect(state.spawns.at(-1)).toMatchObject({ id: created.id, version: version ?? 0 })
+      }
+      const after = snapshot()
+      for (const version of [32768, -32769, 1.5]) {
+        expect((await destination(version)).status()).toBe(400)
+      }
+      state.zoneData = state.zoneData.filter((z: any) => z.short_name !== source.zone || z.version !== 3)
+      expect((await destination(3)).status()).toBe(409)
+      state.npcTypes = state.npcTypes.filter((n: any) => n.id !== source.spawnentries[0].npc_id)
+      expect((await destination(0)).status()).toBe(409)
+      expect(snapshot()).toEqual(after)
+    } finally {
+      await preview.close()
+    }
+  })
+
   test('keeps preview paths available for reattachment alongside database grids', async ({ request }) => {
     const zoneid = 183
     const source = { id: 3002, zoneid, type: 1, type_2: 1 }

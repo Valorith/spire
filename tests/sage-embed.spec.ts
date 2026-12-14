@@ -141,10 +141,27 @@ test.describe('Sage native embed', () => {
       'SpireApiTypes',
       'SpireQueryBuilder',
       'Zones',
+      'dismissItemPreview',
+      'previewItem',
       'registerRouteLeaveGuard',
     ]);
 
+    const tip = page.locator('#sage-item-tooltip');
+    await expect(tip).toHaveCount(1);
+    await page.route('**/api/v1/items?*', route => route.fulfill({ json: [{ id: 1300, name: 'Ration' }] }));
+    await page.locator('#eqsage-native-root').evaluate(root => {
+      const button = document.createElement('button');
+      button.textContent = 'Inspect';
+      root.appendChild(button);
+      (window as any).__sageBridge.previewItem(button, { id: 1300 });
+    });
+    await expect(tip).toBeVisible();
+    await expect(tip).toContainText('Ration');
+    // Dialog dismissal can remove the trigger without a pointerleave.
+    await page.getByRole('button', { name: 'Inspect' }).evaluate(button => button.remove());
+    await expect(tip).toBeHidden();
     await page.goto(`${previewBaseUrl}/`);
+    await expect(tip).toHaveCount(0);
     await expect(page.locator('.navbar')).toHaveCount(1);
   });
 });

@@ -13,6 +13,7 @@ import {
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
 import { pickSceneSpawn } from '../helpers/spawnPicking';
+import { sizeWorldNameplate, separateNameplates, zoomNameplate } from '../helpers/spawnNameplate';
 import { influencingBoneNames } from '../helpers/headSkinning';
 import { usesEffectGuide } from '../helpers/appearanceValidation';
 import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
@@ -223,6 +224,7 @@ class SpawnController extends GameControllerChild {
    * @type {Mesh}
    */
   zoneSpawnsNode = null;
+  nameplateStacks = [];
 
   tubePath = [];
   pathPoints = [];
@@ -234,6 +236,7 @@ class SpawnController extends GameControllerChild {
   selectedSpawnId = null;
   targetRing = null;
   targetRingMaterial = null;
+  draftSource = null;
 
   addClickCallback = (cb) => {
     this.clickCallbacks.push(cb);
@@ -264,6 +267,8 @@ class SpawnController extends GameControllerChild {
     }
     for (const spawn of spawns) spawn.dispose();
     this.spawns = {};
+    this.draftSource = null;
+    this.nameplateStacks = [];
     for (const marker of this.missingSpawnMarkers.values()) marker.dispose();
     this.missingSpawnMarkers.clear();
     this.missingSpawnTemplate?.dispose(false, true);
@@ -303,12 +308,15 @@ class SpawnController extends GameControllerChild {
     for (const spawn of Object.values(this.spawns)) {
       const plane = spawn.nameplateMesh;
       const root = spawn.rootNode;
-      if (!root || !plane || plane.isDisposed()) continue;
+      // Distance culling can re-enable roots without another layout. Keep
+      // their slots, excluding only an actor replaced by a live preview.
+      if (!root || root.isDisposed() || this.draftSource?.id === spawn.spawnEntry.id || !plane || plane.isDisposed()) {
+        continue;
+      }
       const { baseY, planeHeight } = plane.metadata;
       plane.metadata.stackOffset = 0;
       plane.metadata.stack = null;
-      plane.scaling.setAll(1);
-      plane.position.y = baseY;
+      zoomNameplate(plane, plane.scaling.y);
       plane.isPickable = false;
       const scale = Math.abs(root.scaling.y) || 1;
       const bottom = root.position.y + (baseY - planeHeight / 2) * scale;
@@ -316,24 +324,37 @@ class SpawnController extends GameControllerChild {
       if (!locations.has(key)) locations.set(key, []);
       locations.get(key).push({ plane, bottom, scale, height: planeHeight * scale });
     }
-    for (const labels of locations.values()) {
-      if (labels.length < 2) continue;
+    this.nameplateStacks = [...locations.values()].filter(labels => labels.length > 1);
+    for (const labels of this.nameplateStacks) {
       labels.sort((a, b) => a.bottom - b.bottom);
+    }
+    this.spaceNameplateStacks();
+  }
+
+  spaceNameplateStacks() {
+    for (const labels of this.nameplateStacks) {
       let top = -Infinity;
       let previous;
       for (const { plane, bottom, height, scale } of labels) {
+        if (plane.isDisposed()) {
+          continue;
+        }
         const offset = Math.max(0, top - bottom);
-        if (offset > 0) {
+        plane.metadata.stack = null;
+        plane.isPickable = false;
+        if (plane.metadata.stackOffset !== offset / scale) {
           plane.metadata.stackOffset = offset / scale;
-          plane.position.y += plane.metadata.stackOffset;
+          zoomNameplate(plane, plane.scaling.y);
+        }
+        top = bottom + offset + height * plane.scaling.y;
+        if (offset > 0) {
           previous.isPickable = true;
           plane.isPickable = true;
           const stack = previous.metadata.stack ?? {};
-          stack.top = bottom + offset + height;
+          stack.top = top;
           previous.metadata.stack = stack;
           plane.metadata.stack = stack;
         }
-        top = bottom + offset + height;
         previous = plane;
       }
     }
@@ -428,6 +449,34 @@ class SpawnController extends GameControllerChild {
     return this.targetRingMaterial;
   }
 
+  // The editor has one preview. A save can replace the source actor and
+  // its ring while that preview still owns the view.
+  hideDraftSource(id) {
+    if (id === null || id === undefined) {
+      return;
+    }
+    const source = { id };
+    this.draftSource = source;
+    const getRoot = () => this.spawns[id]?.rootNode ?? this.missingSpawnMarkers.get(id);
+    const getRing = () => this.targetRing?.metadata?.spawnId === id ? this.targetRing : null;
+    const original = getRoot();
+    const visible = original?.isEnabled(false);
+    original?.setEnabled(false);
+    getRing()?.setEnabled(false);
+    this.layoutSpawnNameplates();
+    return () => {
+      if (this.draftSource !== source) {
+        return;
+      }
+      this.draftSource = null;
+      const root = getRoot();
+      if (root && !root.isDisposed() && (root !== original || visible)) {
+        root.setEnabled(true);
+      }
+      getRing()?.setEnabled(true);
+    };
+  }
+
   showTargetRing(spawn) {
     const babylonSpawn = this.getSpawnVisual(spawn);
     const root = babylonSpawn?.rootNode;
@@ -468,6 +517,11 @@ class SpawnController extends GameControllerChild {
       targetRing: true,
       spawnId   : spawn.__spireSpawnId ?? spawn.id,
     };
+    // The writer can rebuild the ring on each optimistic edit or rollback.
+    // While the model is hidden only the preview's placement guide belongs here.
+    if (this.draftSource?.id === ring.metadata.spawnId) {
+      ring.setEnabled(false);
+    }
     if (this.zoneSpawnsNode) {
       ring.parent = this.zoneSpawnsNode;
     }
@@ -631,6 +685,9 @@ class SpawnController extends GameControllerChild {
       const focalPixels = scene.getEngine().getRenderHeight() * camera.viewport.height *
         Math.abs(camera.getProjectionMatrix().m[5]) / 2;
       const view = camera.getViewMatrix().m;
+      const { clientWidth: width, clientHeight: height } = this.canvas;
+      const focal = height * Math.abs(camera.getProjectionMatrix().m[5]) / 2;
+      const labels = [];
       const selected = this.spawns[this.selectedSpawnId];
       const allow = !this.gc.settings.glow && camera.mode === 0;
       for (const spawn of Object.values(this.spawns)) {
@@ -638,10 +695,18 @@ class SpawnController extends GameControllerChild {
         if (!root || root.isDisposed()) continue;
         const p = root.position;
         const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
-        spawn.setBodyCulled(spawn !== selected && spawn.animationBoundsSafety?.pass === true &&
+        const label = spawn.nameplateMesh;
+        if (label) {
+          sizeWorldNameplate(label, view, focal, width, labels);
+        }
+        spawn.setBodyCulled(spawn !== selected && !spawn.isDraft && spawn.animationBoundsSafety?.pass === true &&
           (!camera.isInFrustum(spawn) ||
             (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
       }
+      this.spaceNameplateStacks();
+      separateNameplates(labels, view, focal, width, height);
+    } else {
+      this.spaceNameplateStacks();
     }
     if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
         performance.now() - this.lastDistanceCheck > 150) {
@@ -858,7 +923,11 @@ class SpawnController extends GameControllerChild {
     if (drag?.button !== 0 || drag.pointerId !== event.pointerId) return;
     drag.onClick = () => {
       if (zone.pickingRaycast || !zone.scene || document.querySelector('[role="dialog"]')) return;
-      const row = pickSceneSpawn(zone, this.canvas, event);
+      const row = pickSceneSpawn(zone, this.canvas, event, (spawn) => {
+        this.canvas.dispatchEvent(new CustomEvent('sage-spawn-group', {
+          detail: { id: spawn.__spireSpawnId ?? spawn.id, left: event.clientX, top: event.clientY },
+        }));
+      });
       if (row) this.editSpawn(row);
     };
   }
@@ -2199,6 +2268,9 @@ class SpawnController extends GameControllerChild {
       this.missingSpawnMarkers.set(row.id, marker);
     }
     marker.metadata = { spawn: row, missingSpawnModel: true };
+    if (this.draftSource?.id === row.id) {
+      marker.setEnabled(false);
+    }
     marker.position.set(row.y, row.z + 1.8, row.x);
     marker.computeWorldMatrix(true);
   }
@@ -2240,6 +2312,9 @@ class SpawnController extends GameControllerChild {
         this.spawns[id]?.dispose();
         this.removeMissingSpawnMarker(id);
         this.spawns[id] = babylonSpawn;
+        if (this.draftSource?.id === id) {
+          babylonSpawn.rootNode.setEnabled(false);
+        }
         if (previous) {
           this.moveSpawn(spawnEntry);
         }
@@ -2389,7 +2464,7 @@ class SpawnController extends GameControllerChild {
     return candidates[0] ?? (window.__spireSagePreview ? null : 'hum');
   }
 
-  async updateSpawn(spawn, npcId = null) {
+  async updateSpawn(spawn, npcId = null, options = {}) {
     const firstSpawn = npcId === null ? spawnPreviewEntry(spawn.spawnentries)?.npc_type
       : spawn.spawnentries?.find((entry) => entry?.npc_id === npcId)?.npc_type;
     if (npcId !== null && !firstSpawn) {
@@ -2403,7 +2478,7 @@ class SpawnController extends GameControllerChild {
     const token = this.spawnLoadToken;
     const update = { source: spawn };
     this.spawnUpdates.set(id, update);
-    const current = () => token === this.spawnLoadToken && this.spawnUpdates.get(id) === update;
+    const current = () => !options.signal?.aborted && token === this.spawnLoadToken && this.spawnUpdates.get(id) === update;
     try {
       const realModel = this.gc.settings.showSpawns
         ? await this.resolveAvailableSpawnModel(firstSpawn)
@@ -2421,11 +2496,15 @@ class SpawnController extends GameControllerChild {
         throw new Error('NPC model unavailable');
       }
       const entry = { ...firstSpawn, ...spawn, npcTypeId: firstSpawn.id, __spireSpawnId: id };
-      const loaded = await this.addSpawn(realModel, [entry], token, current);
+      const loaded = await this.addSpawn(realModel, [entry], token, current, options);
       if (current() && !loaded) {
         throw new Error('Could not display NPC');
       }
-      if (current()) this.layoutSpawnNameplates();
+      // A late cancellation can arrive during the yield after addSpawn
+      // installed the new mesh. Finish layout without reselecting the actor.
+      if (loaded && token === this.spawnLoadToken && this.spawns[id]) {
+        this.layoutSpawnNameplates();
+      }
       if (current() && this.selectedSpawnId === id && this.spawns[id]) {
         // An appearance edit replaces both the mesh and the focused label.
         // Measure the new actor before selectSpawn retires the old label.
@@ -2436,7 +2515,7 @@ class SpawnController extends GameControllerChild {
         this.selectSpawn(entry, { showPath: false });
       }
     } finally {
-      if (current()) {
+      if (this.spawnUpdates.get(id) === update) {
         this.spawnUpdates.delete(id);
       }
     }
@@ -3182,11 +3261,13 @@ class SpawnController extends GameControllerChild {
               targetCount: spawn.compactNativeArmTargetCount ?? 0,
             });
           }
-        } else if (spawn.nativePoseOnly && spawn.staticPreviewPoseApplied) {
+        } else if (spawn.staticPreviewPoseApplied && (spawn.nativePoseOnly || spawn.restingPoseApplied)) {
           stats.staticPosedSkeletonSpawnCount++;
           modelStats.staticPosedSkeletonSpawnCount++;
-          stats.nativePoseOnlySkeletonSpawnCount++;
-          modelStats.nativePoseOnlySkeletonSpawnCount++;
+          if (spawn.nativePoseOnly) {
+            stats.nativePoseOnlySkeletonSpawnCount++;
+            modelStats.nativePoseOnlySkeletonSpawnCount++;
+          }
         } else if (playableGroups.length === 0) {
           stats.tPoseRiskCount++;
           modelStats.tPoseRiskCount++;
@@ -3529,8 +3610,9 @@ class SpawnController extends GameControllerChild {
       if (!root || root.isDisposed()) {
         continue;
       }
-      const visible = value >= 50000 || spawn.spawnEntry.id === this.selectedSpawnId ||
-        Vector3.DistanceSquared(camera.position, root.position) <= value * value;
+      const visible = this.draftSource?.id !== spawn.spawnEntry.id && (spawn.isDraft || value >= 50000 ||
+        spawn.spawnEntry.id === this.selectedSpawnId ||
+        Vector3.DistanceSquared(camera.position, root.position) <= value * value);
       if (root.isEnabled(false) !== visible) {
         root.setEnabled(visible);
       }
@@ -3584,7 +3666,10 @@ class SpawnController extends GameControllerChild {
         // returning to the original row must restore its terrain snap too.
         metadata.groundOffsetY = 0;
         metadata.preserveRequestedGroundY = !restored;
-        spawn.normalizeToSpawnGround?.(infSpawn.z, { snapToZone: restored });
+        spawn.normalizeToSpawnGround?.(infSpawn.z, {
+          snapToZone: restored,
+          clearance : metadata.groundClearanceY ?? 0,
+        });
         this.layoutSpawnNameplates();
       }
       if (this.selectedSpawnId === infSpawn.id) {

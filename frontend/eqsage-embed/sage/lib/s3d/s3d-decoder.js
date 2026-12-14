@@ -178,7 +178,9 @@ export class S3DDecoder {
     // These bitmaps have different content under identical filenames in
     // neighboring archives. Preserve the archive's texture and UV pairing.
     const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
-    if (this.options.targetItem && source) return `${source}__`;
+    if ((this.options.targetItem || this.options.sharedDoorArchive) && source) {
+      return `${source}__`;
+    }
     // Acrylia's two Grimling sets also share names. The gargoyle eye
     // bitmap is identical but uses different alpha in Kael and Befallen.
     const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml|gm[fmn]|gol)[a-z]{2,3}\d{4}|garhe0004|chr_eye\d+)$/i;
@@ -194,6 +196,9 @@ export class S3DDecoder {
   requestedMesh(name) {
     // Item numbers share prefixes. IT6 must never import IT60 through IT69.
     if (this.options.targetItem) return name.toLowerCase() === `${this.options.targetItem}_actordef`;
+    if (this.options.targetObjects) {
+      return this.options.targetObjects.has(name.toLowerCase());
+    }
     if (this.options.classicVariantsOnly) {
       return this.options.classicFaceModels.includes(name.slice(0, 3).toLowerCase()) &&
         /^[a-z0-9]{3}(?:01|he\d\d)(?:_|$)/i.test(name);
@@ -216,7 +221,8 @@ export class S3DDecoder {
     this.files = {};
     const images = [];
     const requestedImages = new Map();
-    const selective = this.options.classicVariantsOnly || this.options.targetCharacter || this.options.targetItem;
+    const staticActors = this.options.targetItem || this.options.targetObjects;
+    const selective = this.options.classicVariantsOnly || this.options.targetCharacter || staticActors;
     // Preprocess images
     this.shaderMap = {};
     // Read the material lists before inflating any bitmaps. A single model
@@ -225,7 +231,9 @@ export class S3DDecoder {
     if (selective) names.sort((a, b) => Number(b.endsWith('.wld')) - Number(a.endsWith('.wld')));
     for (const fileName of names) {
       if (selective && !fileName.endsWith('.wld') && !requestedImages.has(fileName.split('.')[0])) {
-        if (this.options.targetItem) continue;
+        if (staticActors) {
+          continue;
+        }
         const variant = this.options.classicVariantsOnly
           ? /^(?:clk|[a-z0-9]{3}he)/i.test(fileName)
           : fileName.startsWith(this.options.targetCharacter) ||
@@ -1367,23 +1375,52 @@ export class S3DDecoder {
     }
 
     const bytes = await io.writeBinary(document);
-    await this.assetWriter.write(path, diskFileName, bytes);
-    if (path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
+    const written = await this.assetWriter.write(path, diskFileName, bytes);
+    if (written && path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
       this.targetExported = true;
     }
+    return written;
   }
 
-  async exportGroundItem(file, isCancelled) {
+  async exportRequestedActors(file, isCancelled) {
     await this.processS3D(file);
+    const exported = [];
     for (const wld of this.wldFiles) {
-      if (isCancelled()) return false;
-      const actor = wld.objects.find(obj => obj.actorType === ActorType.STATIC && this.requestedMesh(obj.name));
-      const mesh = actor?.fragments[0]?.reference;
-      if (!mesh) continue;
-      await this.exportStaticActor(wld, mesh, actor.name, 'items');
-      return true;
+      for (const actor of wld.objects) {
+        if (isCancelled()) {
+          return exported;
+        }
+        if (actor.actorType !== ActorType.STATIC || !this.requestedMesh(actor.name)) {
+          continue;
+        }
+        try {
+          const mesh = actor.fragments[0]?.reference;
+          const path = this.options.targetItem ? 'items' : 'objects';
+          if (!mesh || !await this.exportStaticActor(wld, mesh, actor.name, path)) {
+            continue;
+          }
+        } catch (error) {
+          if (isCancelled()) {
+            return exported;
+          }
+          this.assetWriter.assertCurrent();
+          if (error?.name === 'AbortError') {
+            throw error;
+          }
+          console.warn(`Could not export ${actor.name} from ${file.name}`, error);
+          continue;
+        }
+        // Other archives can retry failed writes without overwriting a
+        // successful local definition if the next actor is corrupt.
+        const name = actor.name.toLowerCase();
+        this.options.targetObjects?.delete(name);
+        exported.push(name);
+        if (this.options.targetItem) {
+          return exported;
+        }
+      }
     }
-    return false;
+    return exported;
   }
 
   /**

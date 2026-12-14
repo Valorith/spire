@@ -23,7 +23,7 @@ function getCardinalDirection(camera) {
   return degrees % 360;
 }
 
-export const Compass = ({ forceOpen = false }) => {
+export const Compass = ({ forceOpen = false, playing = false }) => {
   const [degrees, setDegrees] = useState(0);
   const [open, setOpen] = useState(true);
   const [position, setPosition] = useState({ x: 0, y: 0, z: 0 });
@@ -70,6 +70,7 @@ export const Compass = ({ forceOpen = false }) => {
   }, [degrees]);
   return !open && !forceOpen ? null : (
     <Box
+      className={playing ? 'sage-compass playing' : 'sage-compass'}
       sx={{
         position     : 'fixed',
         right        : '20px',

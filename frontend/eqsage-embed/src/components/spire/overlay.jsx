@@ -14,7 +14,9 @@ import { SpawnIcon } from '../common/icons/spawn';
 import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
-import { PlayLauncher, PlayToolbar } from './play-controls';
+import { PlayLauncher, PlayToolbar, usePlayStart } from './play-controls';
+import { DoorKeyPicker } from './door-key-picker';
+import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
 import SpawnNavBar from './nav-bar/spawn-nav/spawn-nav';
 import { useSettingsHook } from './hooks';
@@ -73,6 +75,56 @@ const placementButton = (activate) => ({
   },
 });
 
+function useZonePanel(inZone, session, dialogState, rightDrawerOpen) {
+  const editingDoors = !!dialogState.doors;
+  const panelOpen = Boolean(editingDoors || rightDrawerOpen || dialogState.items || dialogState.locations);
+  useLayoutEffect(() => {
+    if (session && panelOpen) {
+      return session.pause();
+    }
+  }, [session, panelOpen]);
+  useLayoutEffect(() => {
+    if (session && editingDoors) {
+      return session.editDoors();
+    }
+  }, [session, editingDoors]);
+  useLayoutEffect(() => {
+    const controller = window.gameController;
+    const canvas = controller?.canvas;
+    if (!canvas || !inZone || !panelOpen) {
+      return;
+    }
+    // On a narrow window the panel sits below the stage. Resize the actual
+    // rendering surface so pointer picks and the projection use the same rect.
+    const setPanel = (open) => {
+      const height = canvas.clientHeight;
+      canvas.classList.toggle('spire-zone-panel-open', open);
+      if (canvas.clientHeight !== height && controller.canvas === canvas) {
+        controller.resize();
+      }
+    };
+    setPanel(true);
+    return () => setPanel(false);
+  }, [inZone, panelOpen]);
+  return panelOpen;
+}
+
+function PlayOverlay({ session, panelOpen, children }) {
+  return <>
+    {!panelOpen && <PlayToolbar session={session} />}
+    <SceneTools session={session} />
+    <DoorKeyPicker session={session} />
+    {children}
+    <Suspense fallback={null}><Compass playing /></Suspense>
+  </>;
+}
+
+function zoneTitle(current) {
+  return current?.long_name
+    ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
+    : 'Select a Zone';
+}
+
 export const SpireOverlay = ({ inZone }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
@@ -95,6 +147,7 @@ export const SpireOverlay = ({ inZone }) => {
   }, [inZone]);
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
+  const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
@@ -113,7 +166,7 @@ export const SpireOverlay = ({ inZone }) => {
     const keyHandler = (e) => {
       if (
         e.key === 'Escape' && !e.defaultPrevented &&
-        !document.querySelector('[role="listbox"]') &&
+        !document.querySelector('[role="listbox"], [role="dialog"]') &&
         !window.gameController?.ZoneController?.pickingRaycast
       ) {
         closeDialogs();
@@ -139,23 +192,7 @@ export const SpireOverlay = ({ inZone }) => {
     return () => zone.removeClickCallback(openDoor);
   }, [inZone, dialogState.doors, toggleDialog]);
 
-  const panelOpen = Boolean(dialogState.doors || rightDrawerOpen || dialogState.items || dialogState.locations);
-  useLayoutEffect(() => {
-    const controller = window.gameController;
-    const canvas = controller?.canvas;
-    if (!canvas || !inZone || !panelOpen) return;
-    // On a narrow window the panel sits below the stage. Resize the actual
-    // rendering surface so pointer picks and the projection use the same rect.
-    const setPanel = (open) => {
-      const height = canvas.clientHeight;
-      canvas.classList.toggle('spire-zone-panel-open', open);
-      if (canvas.clientHeight !== height && controller.canvas === canvas) {
-        controller.resize();
-      }
-    };
-    setPanel(true);
-    return () => setPanel(false);
-  }, [inZone, panelOpen]);
+  const panelOpen = useZonePanel(inZone, session, dialogState, rightDrawerOpen);
 
   const leaveEditor = useCallback(async () => {
     // Browser Back skips the focus change caused by clicking the toolbar.
@@ -193,15 +230,24 @@ export const SpireOverlay = ({ inZone }) => {
       await retryRecords();
     }
   };
+  const panels = (
+    <PanelBoundary key={Object.keys(dialogState).filter((key) => dialogState[key]).join(',')}
+      onClose={closeDialogs}
+      onReload={async () => {
+        if (await leaveEditor()) {
+          window.location.reload();
+        }
+      }}>
+      <Suspense fallback={null}>
+        {!session && <OverlayDialogs />}
+        {(session ? panelOpen : dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
+      </Suspense>
+    </PanelBoundary>
+  );
   if (inZone && session) {
-    return <>
-      <PlayToolbar session={session} />
-      <Suspense fallback={null}><Compass /></Suspense>
-    </>;
+    return <PlayOverlay session={session} panelOpen={panelOpen}>{panelOpen && panels}</PlayOverlay>;
   }
-  const headerText = current?.long_name
-    ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
-    : 'Select a Zone';
+  const headerText = zoneTitle(current);
   return (
     <>
       <img
@@ -398,25 +444,19 @@ export const SpireOverlay = ({ inZone }) => {
           />
         </NavLeft>
       </Box>
-      {inZone && !panelOpen && !placement && !loadingRecords && !recordLoad.loadingDoors &&
-        !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} onChange={setSession} />}
+      {play.start && !panelOpen && !placement &&
+        !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} start={play.start} />}
+      {play.dialog}
       {inZone && loadFailures.length > 0 && (
         <Alert severity="warning" action={<Button color="inherit" onClick={retry}>Retry</Button>}
           sx={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', pointerEvents: 'auto' }}>
           Could not load {loadFailures.join(', ')}
         </Alert>
       )}
-      <PanelBoundary key={Object.keys(dialogState).filter((key) => dialogState[key]).join(',')}
-        onClose={closeDialogs}
-        onReload={async () => {
-          if (await leaveEditor()) window.location.reload();
-        }}>
-        <Suspense fallback={null}>
-          <OverlayDialogs />
-          {(dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
-        </Suspense>
-      </PanelBoundary>
+      {panels}
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
+      {inZone && !loadingRecords && <DoorKeyPicker />}
+      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`} onPlay={play.start} />}
     </>
   );
 };

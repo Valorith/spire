@@ -2,14 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { Autocomplete, TextField } from '@mui/material';
 import { useMainContext } from '../main/context';
 import { useAlertContext } from '../../context/alerts';
+import { useItemTooltip, previewHighlightedItem } from './item-tooltip';
 
 const npcLabel = (npc) => `${npc.name} - Level ${npc.level ?? '?'} (#${npc.id})`;
 
 const itemLabel = (item) => `${item.name} (#${item.id})`;
 
-export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], label, ...props }) {
-  const getLabel = kind === 'NPC' ? npcLabel : itemLabel;
+export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], label,
+  getOptionLabel: getLabel = kind === 'NPC' ? npcLabel : itemLabel, ...props }) {
   const { Spire } = useMainContext();
+  const tooltip = useItemTooltip();
   const { openAlert } = useAlertContext();
   const [input, setInput] = useState(null);
   const excluded = new Set(exclude);
@@ -36,6 +38,10 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
           const term = query.replace(/\\/g, '\\\\').replace(/\./g, '\\.');
           builder.where('name', 'like', term);
           if (kind === 'NPC') {
+            const stored = term.replace(/\s+/g, '_');
+            if (stored !== term) {
+              builder.whereOr('name', 'like', stored);
+            }
             builder.whereOr('lastname', 'like', term);
           }
         }
@@ -66,9 +72,17 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
 
   return (
     <Autocomplete
-      {...props}
       size="small"
       disablePortal
+      {...props}
+      renderOption={kind === 'Item' ? (optionProps, row, state, owner) => {
+        const attributes = { ...optionProps, ...tooltip(row) };
+        return props.renderOption
+          ? props.renderOption(attributes, row, state, owner)
+          : <li {...attributes} key={row.id}>{getLabel(row)}</li>;
+      } : props.renderOption}
+      onHighlightChange={kind === 'Item' ? (event, row, reason) => previewHighlightedItem(Spire, event, row, reason)
+        : props.onHighlightChange}
       value={selected}
       inputValue={input ?? (selected ? getLabel(selected) : '')}
       options={options.filter((row) => !excluded.has(row.id)).slice(0, 50)}
@@ -82,6 +96,9 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
         }
       }}
       onClose={(_, reason) => {
+        if (kind === 'Item') {
+          Spire.dismissItemPreview?.();
+        }
         if (reason === 'escape' || reason === 'blur') {
           setInput(null);
         }
@@ -96,7 +113,8 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
         setInput(null);
         onSelect(value);
       }}
-      renderInput={(params) => <TextField {...params} label={label} />}
+      renderInput={(params) => <TextField {...params} label={label}
+        {...tooltip(kind === 'Item' && input === null && !params.inputProps['aria-expanded'] ? selected : null)} />}
     />
   );
 }

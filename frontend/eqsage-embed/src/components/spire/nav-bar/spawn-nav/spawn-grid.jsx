@@ -29,7 +29,7 @@ const pathError = (error, fallback) => {
     ? data.error : fallback;
 };
 
-export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation }) {
+export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation, preview }) {
   const { selectedZone, Spire } = useMainContext();
   const { spawns, setSpawns, trackEdit, flushSpawn } = useZoneContext();
   const { openAlert } = useAlertContext();
@@ -300,6 +300,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
         )}
       </Stack>
       {loadError && <Button disabled={busy} onClick={retryGrid}>Retry grid</Button>}
+      {preview?.(path)}
       <Stack direction="row" spacing={0.75}>
         <Button fullWidth size="small" variant="outlined" disabled={locked} onClick={() => pickLocation(add)}>
           Place waypoint

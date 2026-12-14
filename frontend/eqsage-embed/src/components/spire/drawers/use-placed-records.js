@@ -7,9 +7,12 @@ import { useZoneContext } from '../../zone/zone-context';
 import { RecordConflict } from '../record-edit';
 import { degreesToEqHeading } from '../door-placement';
 import { useDiscardGuard } from '../provider';
-import { locationApi, locationError, locations, placeAt, positionOf } from './location-data';
+import { locationApi, locationError, locations, newLocation, placeAt, positionOf } from './location-data';
+import { newGroundSpawn } from './ground-spawn';
 
-export function usePlacedRecords(kind) {
+export function usePlacedRecords(kind, initialPoint, initialId) {
+  const pendingPoint = useRef(initialPoint);
+  const pendingId = useRef(initialId ?? null);
   const { selectedZone, Spire } = useMainContext();
   const { trackEdit } = useZoneContext();
   const { openAlert } = useAlertContext();
@@ -47,6 +50,19 @@ export function usePlacedRecords(kind) {
         return;
       }
       setRows(data);
+      if (pendingId.current !== null) {
+        const found = data.find(row => row.id === pendingId.current);
+        if (found) {
+          setDraft(found);
+        } else {
+          openAlert(`${name} is no longer available`, 'warning');
+        }
+        pendingId.current = null;
+      } else if (pendingPoint.current) {
+        const row = kind === 'groundSpawn' ? newGroundSpawn(selectedZone) : newLocation(kind, selectedZone, data);
+        setDraft({ ...row, ...placeAt(kind, row, pendingPoint.current) });
+        pendingPoint.current = null;
+      }
       setStatus('ready');
     }).catch(() => {
       if (current) {
@@ -57,7 +73,7 @@ export function usePlacedRecords(kind) {
       current = false;
       cancel.current?.(null);
     };
-  }, [api, attempt]);
+  }, [api, attempt, kind, name, openAlert, selectedZone]);
 
   const saved = rows.find((row) => row.id === draft?.id);
   const dirty = Boolean(draft && (invalidFields.size || !saved || Object.keys(draft).some((key) => draft[key] !== saved[key])));

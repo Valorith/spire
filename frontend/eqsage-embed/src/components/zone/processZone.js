@@ -553,9 +553,69 @@ export async function prepareGroundItem(model, root, isCancelled) {
   for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
     if (isCancelled()) return false;
     const decoder = new S3DDecoder({ rootFileHandle: root }, { targetItem: model });
-    if (await decoder.exportGroundItem(file, isCancelled)) return true;
+    if ((await decoder.exportRequestedActors(file, isCancelled)).length) {
+      return true;
+    }
   }
   return false;
+}
+
+// These zones place actors stored in another object archive. Prefer local
+// definitions. The decoder matches exact actor names, never a similar prop.
+const sharedDoorArchives = new Map([
+  ['highkeep', ['qeynos_obj.s3d']],
+  ['mmce', ['mmcd_obj.s3d', 'mmcj_obj.s3d']],
+  ['mmcf', ['mmcd_obj.s3d', 'mmcj_obj.s3d']],
+  ['oasis', ['everfrost_2_obj.s3d']],
+  ['poearthb', ['poeartha_obj.s3d']],
+  ['potranquility', ['poknowledge_obj.s3d', 'povalor_obj.s3d']],
+  ['rujd', ['rujb_obj.s3d']],
+]);
+
+// An older or partial zone cache can contain the terrain and static scenery
+// but omit actors used only by database doors. Read just those actors and
+// their bitmaps, including secondary archives such as iceclad_2_obj.s3d.
+export async function prepareDoorModels(zone, models, root, isCancelled) {
+  if (!root || !/^[a-z0-9_]+$/i.test(zone) || isCancelled()) {
+    return;
+  }
+  const targetObjects = new Set(models.map(model => `${model}_actordef`));
+  // Butcherblock's SHIP is a static actor in butcher_chr.s3d. Prefer the
+  // zone's object archives and consult character archives only for names
+  // still missing. exportRequestedActors skips rigs and unrelated textures.
+  const local = new RegExp(`^${zone}(?:_\\d+)?_(?:obj|chr)\\d*\\.s3d$`, 'i');
+  const shared = [...(sharedDoorArchives.get(zone.toLowerCase()) ?? [])];
+  if (/^(?:guk|mir|mmc|ruj|tak)[a-j]$/i.test(zone)) {
+    shared.push('obequip_lexit.s3d');
+  }
+  const files = await collectMatchingRootFiles(root, /\.s3d$/i, name =>
+    local.test(name) || shared.includes(name.toLowerCase()));
+  const priority = ({ name }) => local.test(name)
+    ? Number(/_chr\d*\.s3d$/i.test(name))
+    : 2 + shared.indexOf(name.toLowerCase());
+  files.sort((a, b) => priority(a) - priority(b));
+  if (!files.length || isCancelled()) {
+    return;
+  }
+  const { S3DDecoder } = await import('sage-core/s3d/s3d-decoder');
+  for (const file of files) {
+    if (isCancelled() || !targetObjects.size) {
+      break;
+    }
+    const decoder = new S3DDecoder({ rootFileHandle: root }, {
+      targetObjects,
+      sharedDoorArchive: !local.test(file.name),
+    });
+    try {
+      await decoder.exportRequestedActors(file, isCancelled);
+    } catch (error) {
+      if (isCancelled() || error?.name === 'AbortError') {
+        return;
+      }
+      // A damaged archive must not take the other doors out of the scene.
+      console.warn(`Could not restore doors from ${file.name}`, error);
+    }
+  }
 }
 
 export async function processEquip(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {

@@ -60,9 +60,15 @@ export function makePlayAvatar(scene) {
       // The classic human faces local -X. Babylon cameras face +Z.
       root.rotation.y = yaw + Math.PI / 2 + (player.moving ? player.steer : 0);
       if (!ready) return;
-      if (!player.grounded) animate(player.moving ? 'l03' : 'l04');
-      else if (player.moving) animate(player.running ? 'l02' : 'l01');
-      else animate('p01');
+      if (player.swimming) {
+        animate(player.moving ? 'p06' : 'l09');
+      } else if (!player.grounded) {
+        animate(player.moving ? 'l03' : 'l04');
+      } else if (player.moving) {
+        animate(player.running ? 'l02' : 'l01');
+      } else {
+        animate('p01');
+      }
     },
     dispose() {
       if (ready) model.dispose();

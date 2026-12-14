@@ -66,6 +66,7 @@ export function useDiscardGuard(label, dirty, blocked) {
 
 export const OverlayProvider = ({ children }) => {
   const [dialogState, setDialogState] = useState({});
+  const drawerRequest = useRef(0);
   const guard = useRef(null);
   const registerCloseGuard = useCallback((check) => {
     guard.current = check;
@@ -78,6 +79,11 @@ export const OverlayProvider = ({ children }) => {
   const toggleDialog = useCallback(async (name, value, clearAll = true) => {
     if (guard.current && !await guard.current()) {
       return false;
+    }
+    // A second request for the same drawer may be batched with its close.
+    // Its records and draft must initialize from the newly accepted point.
+    if (value && typeof value === 'object' && ['locations', 'items', 'doors'].includes(name)) {
+      value = { ...value, requestId: ++drawerRequest.current };
     }
     setDialogState((prev) => clearAll ? { [name]: value } : { ...prev, [name]: value });
     return true;

@@ -1,6 +1,7 @@
 <template>
   <div class="sage-container">
     <div ref="sage-root" class="sage-root"></div>
+    <sage-item-tooltip ref="itemTooltip"/>
     <div v-if="showStartupOverlay" class="sage-startup-overlay">
       <div class="sage-startup-card">
         <div class="sage-startup-title">Preparing Sage</div>
@@ -27,8 +28,10 @@ import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
 import { loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
+import SageItemTooltip from "./SageItemTooltip.vue";
 
 export default {
+  components: { SageItemTooltip },
   data() {
     return {
       loadError: "",
@@ -77,6 +80,8 @@ export default {
   methods: {
     getSpireBridge() {
       return {
+        previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
+        dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
         registerRouteLeaveGuard: (guard) => {
           this.canLeaveEditor = guard
           return () => {

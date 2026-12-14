@@ -274,7 +274,6 @@ export const loadDoorsForZone = async ({
     if (!isCurrentLoad()) {
       return cancelledResult(doors);
     }
-    let catalogRefreshed = false;
     const doorMap = renderableDoors.reduce((acc, door) => {
       if (!door?.name) {
         return acc;
@@ -287,27 +286,37 @@ export const loadDoorsForZone = async ({
       return acc;
     }, Object.create(null));
 
-    const missingModels = [];
+    const resolveModel = name => Object.hasOwn(DOOR_MODEL_ALIASES, name) ? DOOR_MODEL_ALIASES[name] : name;
+    const uncached = () => Object.keys(doorMap).map(resolveModel).filter(name => !modelSet.has(name));
+    if (availableModelSet === null && uncached().length) {
+      // Finish any repair before instantiating meshes. A recovered door
+      // can supply textures shared by models already present in the cache.
+      modelSet = (await refreshDoorModelCatalog()).availableModelSet;
+      const missing = uncached();
+      if (missing.length && isCurrentLoad() && gameController?.rootFileSystemHandle) {
+        try {
+          const { prepareDoorModels } = await import('../zone/processZone');
+          await prepareDoorModels(selectedZone.short_name, missing, gameController.rootFileSystemHandle, () => !isCurrentLoad());
+        } catch (error) {
+          if (isCurrentLoad()) {
+            console.warn('Could not read zone object archives', error);
+          }
+        }
+        if (!isCurrentLoad()) {
+          return cancelledResult(doors);
+        }
+        modelSet = (await refreshDoorModelCatalog()).availableModelSet;
+      }
+    }
 
+    const missingModels = [];
     for (const [modelName, placements] of Object.entries(doorMap)) {
       if (!isCurrentLoad()) {
         ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
       }
-      const resolvedModelName = DOOR_MODEL_ALIASES[modelName] ?? modelName;
-      if (
-        !modelSet.has(resolvedModelName.toLowerCase()) &&
-        availableModelSet === null &&
-        !catalogRefreshed
-      ) {
-        modelSet = (await refreshDoorModelCatalog()).availableModelSet;
-        catalogRefreshed = true;
-      }
-      if (!isCurrentLoad()) {
-        ownedMeshes.forEach((mesh) => mesh.dispose?.());
-        return cancelledResult(doors);
-      }
-      if (!modelSet.has(resolvedModelName.toLowerCase())) {
+      const resolvedModelName = resolveModel(modelName);
+      if (!modelSet.has(resolvedModelName)) {
         missingModels.push(modelName);
         continue;
       }

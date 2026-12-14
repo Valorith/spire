@@ -9,13 +9,16 @@ import { RecordConflict } from '../../record-edit';
 import { committedSpawn } from './spawn-edits';
 import { properties, propertyApi, propertyChanges } from './spawn-properties';
 import { spawnPreviewEntry } from '../../../../viewer/helpers/spawnPlacement';
+import { VisualProperties } from '../../scene/visual-properties';
+import { useDraftHistory } from '../../scene/draft-history';
 
-export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
+export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
   const { Spire, gameController } = useMainContext();
   const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
   const { openAlert } = useAlertContext();
   const [original, setOriginal] = useState(null);
-  const [draft, setDraft] = useState({});
+  const history = useDraftHistory({});
+  const { value: draft, set: setDraft, reset } = history;
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState('');
   const [retry, setRetry] = useState(0);
@@ -30,7 +33,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
     let active = true;
     setProblem('');
     setOriginal(null);
-    setDraft({});
+    reset({});
     committedSpawn({ id: spawn.id }, flushSpawn).then(() => api.load()).then((row) => {
       if (active) {
         setOriginal(row);
@@ -43,7 +46,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
     return () => {
       active = false;
     };
-  }, [api, id, title, retry, spawn.id, flushSpawn]);
+  }, [api, id, title, retry, spawn.id, flushSpawn, reset]);
 
   useDiscardGuard(kind === 'npc' ? 'NPC' : kind === 'group' ? 'spawn group' : 'spawn', dirty, saving);
 
@@ -115,6 +118,10 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, onClose }) {
     }
   };
 
+  if (view) {
+    return <VisualProperties {...{ view, spawn, id, original, history, draft, setDraft, invalid, dirty, disabled, saving, problem }}
+      reload={() => setRetry(n => n + 1)} onClose={() => finish(false)} onSave={() => finish(true)} />;
+  }
   return (
     <CommonDialog title={`${title} #${id}`} fullWidth maxWidth="sm" modal cancelButton
       doneText="Save" doneDisabled={disabled} onClose={finish} noEscClose={saving}>

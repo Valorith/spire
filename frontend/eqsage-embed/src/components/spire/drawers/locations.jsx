@@ -162,9 +162,9 @@ function TrapFields({ editor }) {
   );
 }
 
-function LocationPanel({ kind, setKind }) {
+function LocationPanel({ kind, setKind, initialPoint, initialId }) {
   const { selectedZone, zones } = useMainContext();
-  const editor = usePlacedRecords(kind);
+  const editor = usePlacedRecords(kind, initialPoint, initialId);
   const { name, rows, saved, draft, locked, position, status, select, move, focus, canLeave, retry } = editor;
   const [models, setModels] = useState([]);
   useEffect(() => {
@@ -265,7 +265,12 @@ function LocationPanel({ kind, setKind }) {
   );
 }
 
-export function LocationsDrawer() {
-  const [kind, setKind] = useState('zonePoint');
-  return <LocationPanel kind={kind} setKind={setKind} key={kind} />;
+export function LocationsDrawer({ initial }) {
+  const [kind, setKind] = useState(initial?.kind ?? 'zonePoint');
+  const [selection, setSelection] = useState(initial);
+  return <LocationPanel kind={kind} key={kind} initialPoint={selection?.point} initialId={selection?.id}
+    setKind={value => {
+      setSelection(null);
+      setKind(value);
+    }} />;
 }

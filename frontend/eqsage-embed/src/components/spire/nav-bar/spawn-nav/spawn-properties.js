@@ -53,6 +53,8 @@ export const properties = {
       number('luclin_beard', 'Beard', 0, 255), number('luclin_beardcolor', 'Beard color', 0, 255),
       number('hp', 'HP', 0, Number.MAX_SAFE_INTEGER), number('mana', 'Mana', 0, Number.MAX_SAFE_INTEGER),
       number('mindmg', 'Min damage'), number('maxdmg', 'Max damage'),
+      number('aggroradius', 'Aggro radius', 0, 4294967295),
+      number('assistradius', 'Assist radius', 0, 4294967295),
       decimal('walkspeed', 'Walk speed', 0), decimal('runspeed', 'Run speed', 0),
     ],
   },

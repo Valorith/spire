@@ -32,15 +32,17 @@ export const validChances = (entries) =>
 
 // A single request replaces group membership under a lock. Only scalar
 // entry columns belong in the snapshot, never the joined NPC or group.
+export const entryPayload = (row, groupId) => ({
+  spawngroup_id: groupId,
+  npc_id       : row.npc_id,
+  ...Object.fromEntries(entryFields.map((key) => [key, row[key]])),
+});
+
 export async function saveSpawnEntries(Spire, id, initial, desired) {
   if (!validChances(desired)) {
     throw new Error('Invalid spawn chances');
   }
-  const payload = (row) => ({
-    spawngroup_id: id,
-    npc_id       : row.npc_id,
-    ...Object.fromEntries(entryFields.map((key) => [key, row[key]])),
-  });
+  const payload = (row) => entryPayload(row, id);
   try {
     await postEdit(Spire, 'spawnentry', {
       group_id: id, expected: initial.map(payload), entries: desired.map(payload),

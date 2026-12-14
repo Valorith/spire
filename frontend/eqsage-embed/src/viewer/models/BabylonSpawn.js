@@ -1,6 +1,6 @@
 import BABYLON from '@bjs';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
-import { spawnPreviewEntry, spawnWeightLabel, spawnYaw } from '../helpers/spawnPlacement';
+import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { createPoseBoundsSampler } from '../helpers/poseBounds';
 import { Spawn } from './Spawn';
 import { eqtoBabylonVector } from '../util/vector';
@@ -1461,15 +1461,8 @@ export class BabylonSpawn {
       return ['No Associated Spawns'];
     }
 
-    const npcType = entry.npc_type;
-    const name = this.getCleanNameplateName(npcType.name) || 'Unknown NPC';
-    const level = Number.isFinite(Number(npcType.level))
-      ? Number(npcType.level)
-      : '?';
-    const details = `Level ${level} - ${spawnWeightLabel(entry, entries, true)}`;
-    const line = `${name} - ${details}`;
-    // Long labels otherwise run through walls or into the neighboring NPC.
-    return line.length > 44 ? [name, details] : [line];
+    // Keep level and spawn odds in the editor, off the in-world label.
+    return [this.getCleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
   }
 
   getVisibleModelMeshes() {
@@ -2523,6 +2516,8 @@ export class BabylonSpawn {
     this.animationMap = mapAnimations(this.animationGroups);
     // The first moving clip can be a destruction sequence. Leave props
     // intact on load and keep those clips available in Model Review.
+    this.restingPose = null;
+    this.restingPoseApplied = false;
     if (BREAKABLE_MODELS.has(this.resolvedModelAsset)) {
       this.restingPose = this.animationGroups.find((group) => this.isPoseAnimation(group));
     } else if (this.resolvedModelAsset === 'asm' ||
@@ -2692,7 +2687,7 @@ export class BabylonSpawn {
     return true;
   }
 
-  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate } = {}) {
+  async initializeSpawn({ zoneCrowd, deferAnimation, deferNameplate, patrol = false } = {}) {
     if (!await this.initializeCharacter(zoneCrowd)) return false;
     const spawnId = this.spawnEntry.__spireSpawnId ?? this.spawn.id;
     const scale = this.scale;
@@ -2819,7 +2814,9 @@ export class BabylonSpawn {
     if (deferAnimation) {
       this.previewAnimationDeferred = true;
     } else {
-      this.startInitialAnimation();
+      // Measure the posed skeleton and nameplate before walking. Once the
+      // route owns this character a delayed idle reset would move it back.
+      this.startInitialAnimation({ keepClips: patrol, schedulePostInitialize: !patrol });
     }
 
     return true;
@@ -2901,7 +2898,7 @@ export class BabylonSpawn {
     }
   }
 
-  startInitialAnimation({ schedulePostInitialize = true } = {}) {
+  startInitialAnimation({ schedulePostInitialize = true, keepClips = false } = {}) {
     if (this.disposed || !this.rootNode) {
       return;
     }
@@ -2911,7 +2908,9 @@ export class BabylonSpawn {
     if (anim && this.isDynamicVisualAnimationGroup(anim)) {
       const boundsSafety = this.validateAnimationBounds(anim);
       if (boundsSafety.pass) {
-        this.retainSelectedVisualAnimationResources(anim);
+        if (!keepClips) {
+          this.retainSelectedVisualAnimationResources(anim);
+        }
         this.disableLoopedAnimation();
         anim.play(true);
       } else {
@@ -2953,6 +2952,9 @@ export class BabylonSpawn {
   applyStaticAnimationPose() {
     if (this.disposed || !this.rootNode) {
       return false;
+    }
+    if (this.restingPoseApplied) {
+      return true;
     }
     const animationGroup = this.getPreferredVisualAnimationGroup();
     if (!animationGroup?.targetedAnimations?.length) {
@@ -3013,6 +3015,11 @@ export class BabylonSpawn {
     this.staticPreviewPoseTargetCount = appliedTargetCount;
     this.staticPreviewPoseMaxDelta = maxValueDelta;
     if (this.staticPreviewPoseApplied) {
+      // Props such as boxes and vases have break clips but no moving idle.
+      // Only keep a stationary pose after releasing the instance's clips.
+      this.restingPoseApplied = animationGroup === this.restingPose &&
+        !this.isDynamicVisualAnimationGroup(animationGroup);
+      this.restingPose = null;
       this.releaseStaticAnimationResources();
     }
     return this.staticPreviewPoseApplied;
@@ -3067,7 +3074,7 @@ export class BabylonSpawn {
       this.startInitialAnimation({ schedulePostInitialize: false });
       return true;
     }
-    if (this.nativePoseOnly || this.animationBoundsRejected) {
+    if (this.restingPoseApplied || this.nativePoseOnly || this.animationBoundsRejected) {
       return false;
     }
     if (this.selectedAnimationPromotionPromise) {

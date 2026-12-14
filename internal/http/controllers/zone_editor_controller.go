@@ -32,7 +32,7 @@ func NewZoneEditorController(db *database.Resolver, permissions *permissions.Ser
 func (z *ZoneEditorController) Routes() []*routes.Route {
 	return []*routes.Route{
 		routes.RegisterRoute(http.MethodPost, "zone-editor/duplicate", z.duplicate, nil),
-		routes.RegisterRoute(http.MethodGet, "sage-edit/:resource/:id", z.readPath, nil),
+		routes.RegisterRoute(http.MethodGet, "sage-edit/:resource/:id", z.readSceneRecord, nil),
 		routes.RegisterRoute(http.MethodPatch, "sage-edit/:resource/:id", z.mutate, nil),
 		routes.RegisterRoute(http.MethodDelete, "sage-edit/:resource/:id", z.mutate, nil),
 		routes.RegisterRoute(http.MethodPost, "sage-edit/:resource", z.mutate, nil),
@@ -135,7 +135,7 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 	apply := func(tx *gorm.DB) error {
 		tables := make([]string, 0, len(edit.resources)+len(edit.readOnly))
 		for _, resource := range append(edit.resources, edit.readOnly...) {
-			model := editorTable(resource)
+			model := transactionTable(resource)
 			if model == nil || model.Connection() != (models.Zone{}).Connection() {
 				return operationalEditorConflict("Unsupported editor table %s", resource)
 			}
@@ -178,6 +178,8 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 		switch {
 		case errors.Is(err, database.ErrPathRevisionStorage):
 			return pathStorageError(c, err)
+		case errors.Is(err, errInvalidInventoryEdit):
+			return c.JSON(http.StatusBadRequest, echo.Map{"error": err.Error()})
 		case errors.As(err, &conflict):
 			return c.JSON(http.StatusConflict, echo.Map{"error": conflict.Error()})
 		case errors.Is(err, gorm.ErrRecordNotFound):
@@ -201,8 +203,12 @@ func parseZoneEdit(c echo.Context) (zoneEdit, error) {
 		return parseRowEdit(c, resource)
 	}
 	switch resource {
-	case "spawn_2":
+	case "loot", "merchant":
+		return parseInventoryEdit(c, resource)
+	case "spawn_2", "spawn_template":
 		return parseSpawnCreation(c)
+	case "spawn_copy":
+		return parseSpawnCopy(c)
 	case "spawnentry":
 		return parseEntryEdit(c)
 	case "grid_entry":

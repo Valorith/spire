@@ -368,7 +368,18 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 	// all additional tables on the same connection before starting work.
 	switch c.Path() {
 	case "/api/v1/sage-edit/:resource", "/api/v1/sage-edit/:resource/:id":
-		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+c.Param("resource"), c.Request().Method != http.MethodGet)
+		resource := c.Param("resource")
+		// Composite operations have no standalone CRUD permission. Check a
+		// required table here, then let the handler check the whole operation.
+		switch resource {
+		case "loot":
+			resource = "loottable"
+		case "merchant":
+			resource = "merchantlist"
+		case "spawn_copy", "spawn_template":
+			resource = "spawn_2"
+		}
+		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+resource, c.Request().Method != http.MethodGet)
 	}
 	return s.CanAccessRoute(c, user, connectionId, c.Request().URL.Path, s.IsWriteRequest(c))
 }

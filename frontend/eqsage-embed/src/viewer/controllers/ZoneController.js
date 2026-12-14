@@ -127,6 +127,9 @@ const isPassThroughMesh = (mesh) => {
 };
 
 const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
+// WLD oceans use animated W1/WATER materials. Other pass-through
+// animations include fires and lava, which are not swimmable.
+const isSwimmableOverlay = mesh => isWaterMaterial(mesh) || /^(?:w\d+|water\w*|ocean\w*)$/i.test(mesh.material?.name);
 const isWeatherBarrier = name => /^(?:obj|obp)_(?:rainbarrier|weatherbox_col|invis_wall)$/i.test(name);
 
 function placeObject(mesh, modelName, index, placement, animated = false) {
@@ -200,6 +203,7 @@ class ZoneController extends GameControllerChild {
   terrainMeshes = new Set();
   effectMeshes = new Set();
   boundaryMeshes = new Set();
+  waterMeshes = new Set();
   exportJob = null;
 
   loadCallbacks = [];
@@ -237,6 +241,7 @@ class ZoneController extends GameControllerChild {
     this.terrainMeshes.clear();
     this.effectMeshes.clear();
     this.boundaryMeshes.clear();
+    this.waterMeshes.clear();
     this.activeMeshEditCleanup?.(false);
     this.activeMeshEditCleanup = null;
     this.activeRaycastCleanup?.(null);
@@ -257,6 +262,7 @@ class ZoneController extends GameControllerChild {
     this.glowLayer = null;
     this.objectContainer = null;
     this.regionNode = null;
+    this.regionLoad = null;
     this.doorNode = null;
     this.skybox = null;
     this.overviewPose = null;
@@ -456,20 +462,48 @@ class ZoneController extends GameControllerChild {
     this.regionsShown = value;
     const node = this.regionNode;
     node?.setEnabled(value);
+    if (!value) {
+      return;
+    }
+    if (node?.metadata?.pendingBoxes) {
+      this.addRegionBoxes(this.metadata.regions);
+      delete node.metadata.pendingBoxes;
+    }
+    this.ensureRegions();
+  }
+
+  ensureRegions() {
+    // A Play request can join a read already started by the Regions overlay.
+    if (this.regionLoad) {
+      return this.regionLoad;
+    }
+    const node = this.regionNode;
     const archive = node?.metadata?.archive;
-    if (!value || !archive) return;
+    if (!archive) {
+      return;
+    }
     // A second toggle while the file is loading should only change visibility.
     delete node.metadata.archive;
-    readZoneRegions(archive).then((regions) => {
+    this.regionLoad = readZoneRegions(archive).then((regions) => {
       if (node !== this.regionNode || node.isDisposed()) return;
       this.metadata.regions = regions;
       this.metadata.spireRegionsBuilt = true;
-      this.addRegionBoxes(regions);
+      // Swimming needs the volumes, but only the editor overlay needs meshes.
+      if (this.regionsShown) {
+        this.addRegionBoxes(regions);
+      } else {
+        node.metadata.pendingBoxes = true;
+      }
     }).catch(() => {
       if (node !== this.regionNode || node.isDisposed()) return;
       node.metadata.archive = archive;
       this.gc.openAlert?.('Unable to load zone regions', 'warning');
+    }).finally(() => {
+      if (node === this.regionNode) {
+        this.regionLoad = null;
+      }
     });
+    return this.regionLoad;
   }
 
   addRegionBoxes(regions) {
@@ -520,6 +554,7 @@ class ZoneController extends GameControllerChild {
       mesh.material = material;
       mesh.alphaIndex = 2;
       this.boundaryMeshes.add(mesh);
+      mesh.onDisposeObservable.addOnce(() => this.boundaryMeshes.delete(mesh));
       mesh.setEnabled(this.gc.settings.importBoundary === true);
     } else {
       // Draw translucent water before the region and collision overlays.
@@ -555,7 +590,7 @@ class ZoneController extends GameControllerChild {
     return this.pickZoneSurface(event, options)?.pickedPoint ?? null;
   }
 
-  pickZoneSurface(event, { objects = false, actors = false } = {}) {
+  pickZoneSurface(event, { objects = false, actors = false, water = false } = {}) {
     if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       return null;
     }
@@ -566,6 +601,7 @@ class ZoneController extends GameControllerChild {
       return null;
     }
     const result = this.scene.pick(x, y, (candidate) => this.terrainMeshes.has(candidate) ||
+      (water && this.waterMeshes.has(candidate) && candidate.isEnabled()) ||
       (candidate.isPickable && candidate.isVisible && candidate.isEnabled() &&
         (actors || (objects && this.objectContainer && candidate.parent === this.objectContainer))),
     false, this.CameraController.camera,
@@ -871,6 +907,57 @@ class ZoneController extends GameControllerChild {
     return newMergedMesh;
   };
 
+  prepareZoneTerrain(meshes, name) {
+    // Classify before replacing any materials. A mesh such as CRUSHSKY_MDF
+    // carries its collision flag only on its original material.
+    const nonTerrain = new Set(meshes.filter(mesh =>
+      isBoundaryMesh(mesh) || isPassThroughMesh(mesh) || (window.__spireSagePreview && isWaterMaterial(mesh))));
+    // The client marks oceans, waterfalls and other moving surfaces as
+    // non-solid too. Keep them separate from terrain so they never catch a
+    // placement ray, obstruct camera framing or become the floor of a zone.
+    const hiddenZoneMeshes = [];
+    for (const mesh of nonTerrain) {
+      const frames = mesh.material?.metadata?.gltf?.extras?.frames;
+      if (isBoundaryMesh(mesh) && !isPassThroughMesh(mesh)) {
+        this.addZoneOverlay(mesh, true);
+      } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) && mesh.getTotalVertices() &&
+          (isWaterMaterial(mesh) || (Array.isArray(frames) && frames.length > 1))) {
+        this.addZoneOverlay(mesh);
+        if (isSwimmableOverlay(mesh)) {
+          this.waterMeshes.add(mesh);
+        }
+      } else {
+        hiddenZoneMeshes.push(mesh);
+      }
+    }
+    logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
+      count : hiddenZoneMeshes.length,
+      meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
+    });
+    hiddenZoneMeshes.forEach((m) => {
+      m.setEnabled?.(false);
+      m.isVisible = false;
+      m.visibility = 0;
+      // A collision-only face can share its material or base texture with
+      // a visible mesh. The scene owns and releases these on teardown.
+      m.dispose();
+    });
+
+    // Keep the imported terrain separate from markers, models and helpers
+    // even when local development disables the mesh merge.
+    const renderMeshes = meshes.filter((mesh) =>
+      !nonTerrain.has(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
+    const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
+      : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
+    if (merged) {
+      merged.name = 'zone';
+    }
+    this.terrainMeshes = new Set(merged ? [merged] : renderMeshes);
+    for (const mesh of this.terrainMeshes) {
+      mesh.isPickable = false;
+    }
+  }
+
   async loadModel(name, zoneAssets = null, signal = null, assetName = name) {
     const loadGeneration = ++this.loadGeneration;
     const isCurrentLoad = () =>
@@ -991,53 +1078,7 @@ class ZoneController extends GameControllerChild {
       meshCount: zone.meshes.length,
       metadata : !!metadata,
     });
-    // Classify before replacing any materials. A mesh such as CRUSHSKY_MDF
-    // carries its collision flag only on its original material.
-    const nonTerrain = new Set(zone.meshes.filter(mesh =>
-      isBoundaryMesh(mesh) || isPassThroughMesh(mesh) || (window.__spireSagePreview && isWaterMaterial(mesh))));
-    {
-      // The client marks oceans, waterfalls and other moving surfaces as
-      // non-solid too. Keep them separate from terrain so they never catch a
-      // placement ray, obstruct camera framing or become the floor of a zone.
-      const hiddenZoneMeshes = [];
-      for (const mesh of nonTerrain) {
-        const frames = mesh.material?.metadata?.gltf?.extras?.frames;
-        if (isBoundaryMesh(mesh) && !isPassThroughMesh(mesh)) {
-          this.addZoneOverlay(mesh, true);
-        } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) && mesh.getTotalVertices() &&
-            (isWaterMaterial(mesh) || (Array.isArray(frames) && frames.length > 1))) {
-          this.addZoneOverlay(mesh);
-        } else {
-          hiddenZoneMeshes.push(mesh);
-        }
-      }
-      logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
-        count : hiddenZoneMeshes.length,
-        meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
-      });
-      hiddenZoneMeshes.forEach((m) => {
-        m.setEnabled?.(false);
-        m.isVisible = false;
-        m.visibility = 0;
-        // A collision-only face can share its material or base texture with
-        // a visible mesh. The scene owns and releases these on teardown.
-        m.dispose();
-      });
-    }
-
-    // Keep the imported terrain separate from markers, models and helpers
-    // even when local development disables the mesh merge.
-    const renderMeshes = zone.meshes.filter((mesh) =>
-      !nonTerrain.has(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
-    const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
-      : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
-    if (merged) {
-      merged.name = 'zone';
-    }
-    this.terrainMeshes = new Set(merged ? [merged] : renderMeshes);
-    for (const mesh of this.terrainMeshes) {
-      mesh.isPickable = false;
-    }
+    this.prepareZoneTerrain(zone.meshes, name);
     this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
 
     await yieldToBrowser();
@@ -1178,13 +1219,19 @@ class ZoneController extends GameControllerChild {
         if (!rootNode) {
           continue;
         }
-        const meshes = rootNode.getChildMeshes().filter((mesh) => mesh.getTotalVertices() > 0);
-        if (!meshes.length) {
+        const parts = rootNode.getChildMeshes().filter((mesh) => mesh.getTotalVertices() > 0);
+        if (!parts.length) {
           continue;
         }
         const hasAnimations = instanceContainer.animationGroups.length > 0;
         const instanceSkeleton = instanceContainer.skeletons[0];
         const skeletonRoot = rootNode.getChildren(undefined, true)[0];
+        // Some switches and planters include a separate collision hull.
+        // Keep it out of the visible object's material, picks and bounds.
+        const hulls = folder === 'objects' && !instanceSkeleton && !hasAnimations
+          ? parts.filter(part => hasBoundaryMaterial(part.material)) : [];
+        const splitHull = hulls.length > 0 && hulls.length < parts.length;
+        const meshes = splitHull ? parts.filter(part => !hulls.includes(part)) : parts;
         // Keep a fountain's stonework solid when its water is hidden. Only
         // split the static zone layer, never an editable model or a rig.
         const water = options.zoneLayers && !instanceSkeleton && !hasAnimations
@@ -1199,6 +1246,19 @@ class ZoneController extends GameControllerChild {
           true
         );
         if (mergedMesh) {
+          if (splitHull) {
+            // Retain each collision primitive and its glTF transform, even
+            // when the hull uses several materials. Drafts never enter Play.
+            for (const [i, hull] of hulls.entries()) {
+              if (options.preview) {
+                hull.dispose();
+                continue;
+              }
+              hull.setParent(mergedMesh, true);
+              hull.name = hull.id = `${modelName}_${idx}_${i}-boundary`;
+              this.addZoneOverlay(hull, true);
+            }
+          }
           if (mixed) {
             const effect = Mesh.MergeMeshes(water, true, true, undefined, true, true);
             if (effect) {

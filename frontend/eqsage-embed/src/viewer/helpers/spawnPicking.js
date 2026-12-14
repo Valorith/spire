@@ -40,16 +40,20 @@ function candidates(scene, ray, pixelSize) {
 
 function hitText(hit) {
   const mesh = hit.pickedMesh;
-  const { textWidth, textLines } = mesh.metadata;
+  const { textWidth, groupU, planeHeight } = mesh.metadata;
   const uv = hit.getTextureCoordinates();
   if (!uv || !textWidth) return false;
   // Exclude the transparent padding on the power-of-two label texture.
   const width = mesh.getBoundingInfo().boundingBox.extendSize.x * 2;
+  if (Number.isFinite(groupU) && Math.abs(uv.x - groupU) * width <= planeHeight / 2) {
+    hit.groupIcon = true;
+    return true;
+  }
   return Math.abs(uv.x - 0.5) * width <= textWidth / 2 &&
-    Math.abs(uv.y - 0.5) <= (textLines.length === 1 ? 0.24 : 0.46);
+    Math.abs(uv.y - 0.5) <= 0.44;
 }
 
-export function pickSceneSpawn(zone, canvas, event) {
+export function pickSceneSpawn(zone, canvas, event, openGroup) {
   const { scene } = zone;
   const camera = scene.activeCamera;
   const rect = canvas.getBoundingClientRect();
@@ -72,6 +76,10 @@ export function pickSceneSpawn(zone, canvas, event) {
     return wall && wall.distance < hit.distance ? null : hit;
   };
   const direct = visibleHit(center, true);
+  if (direct?.groupIcon && openGroup) {
+    openGroup(direct.pickedMesh.metadata.spawn);
+    return null;
+  }
   if (direct) return direct.pickedMesh.metadata.spawn;
 
   // Allow small misses, then bridge larger gaps only when the same actor

@@ -11,6 +11,7 @@ import { useMainContext } from '../../../main/context';
 import { useAlertContext } from '../../../../context/alerts';
 import { committedSpawn } from './spawn-edits';
 import { makeSpawnEntry, saveSpawnEntries, validChances, validEntry } from './spawn-entries';
+import { AssignNPC } from '../../scene/spawn-placement';
 
 function EntryRules({ entry, setField, saving }) {
   const number = (key, label, min, max, fallback) => {
@@ -40,7 +41,7 @@ function EntryRules({ entry, setField, saving }) {
   );
 }
 
-export const AddEditSpawnDialog = ({ onClose, entries, spawn }) => {
+export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false }) => {
   const { Spire } = useMainContext();
   const { openAlert } = useAlertContext();
   const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
@@ -98,6 +99,12 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn }) => {
     }
     onClose();
   };
+
+  if (assign) {
+    return <AssignNPC spawn={spawn} npc={draft[0]?.npc_type ?? null} busy={saving}
+      onSelect={npc => setDraft(npc ? [{ ...makeSpawnEntry(groupId, npc), npc_type: npc }] : entries)}
+      onSave={() => finish(true)} onClose={() => finish(false)} />;
+  }
 
   return (
     <CommonDialog modal fullWidth maxWidth="sm" title="Add/Edit Spawn Entries" onClose={finish} cancelButton

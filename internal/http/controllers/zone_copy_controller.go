@@ -147,6 +147,40 @@ type zoneCopyColumn struct {
 	Transactions string
 }
 
+// copyableColumns includes custom content fields and excludes generated values.
+// Refuse non-transactional tables before the first write.
+func copyableColumns(tx *gorm.DB, names []string) (map[string][]string, error) {
+	var columns []zoneCopyColumn
+	err := tx.Raw(`SELECT c.table_name AS table_name, c.column_name AS column_name,
+           c.extra AS extra, e.transactions AS transactions
+           FROM information_schema.columns c
+           JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name
+           JOIN information_schema.engines e ON e.engine=t.engine
+           WHERE c.table_schema=DATABASE() AND c.table_name IN ?
+           ORDER BY c.ordinal_position`, names).Scan(&columns).Error
+	if err != nil {
+		return nil, err
+	}
+	byTable := map[string][]string{}
+	for _, col := range columns {
+		if col.Transactions != "YES" {
+			return nil, operationalEditorConflict("%s does not support transactions", col.Table)
+		}
+		extra := strings.ToLower(col.Extra)
+		if strings.Contains(extra, "virtual generated") || strings.Contains(extra, "stored generated") ||
+			(strings.Contains(extra, "auto_increment") && col.Table != "grid" && col.Table != "spawn_conditions" && col.Table != "spawn_condition_values") {
+			continue
+		}
+		byTable[col.Table] = append(byTable[col.Table], col.Name)
+	}
+	for _, name := range names {
+		if len(byTable[name]) == 0 {
+			return nil, operationalEditorConflict("Table %s is unavailable", name)
+		}
+	}
+	return byTable, nil
+}
+
 func copyZone(db *gorm.DB, in zoneCopyRequest, plan []zoneCopyTable) (zoneCopyResult, error) {
 	result := zoneCopyResult{Counts: map[string]int64{}}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -154,36 +188,9 @@ func copyZone(db *gorm.DB, in zoneCopyRequest, plan []zoneCopyTable) (zoneCopyRe
 		for _, table := range plan {
 			names = append(names, table.model.TableName())
 		}
-		// Copy actual columns, including custom content, but never generated
-		// values or global auto-increment IDs. Refuse non-transactional tables
-		// before the first write, even on older EQEmu schemas.
-		var columns []zoneCopyColumn
-		err := tx.Raw(`SELECT c.table_name AS table_name, c.column_name AS column_name,
-            c.extra AS extra, e.transactions AS transactions
-            FROM information_schema.columns c
-            JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name
-            JOIN information_schema.engines e ON e.engine=t.engine
-            WHERE c.table_schema=DATABASE() AND c.table_name IN ?
-            ORDER BY c.ordinal_position`, names).Scan(&columns).Error
+		byTable, err := copyableColumns(tx, names)
 		if err != nil {
 			return err
-		}
-		byTable := map[string][]string{}
-		for _, col := range columns {
-			if col.Transactions != "YES" {
-				return operationalEditorConflict("%s does not support transactions", col.Table)
-			}
-			extra := strings.ToLower(col.Extra)
-			if strings.Contains(extra, "virtual generated") || strings.Contains(extra, "stored generated") ||
-				(strings.Contains(extra, "auto_increment") && col.Table != "grid" && col.Table != "spawn_conditions" && col.Table != "spawn_condition_values") {
-				continue
-			}
-			byTable[col.Table] = append(byTable[col.Table], col.Name)
-		}
-		for _, name := range names {
-			if len(byTable[name]) == 0 {
-				return operationalEditorConflict("Table %s is unavailable", name)
-			}
 		}
 		var source models.Zone
 		row := tx.Raw("SELECT * FROM zone WHERE id = ? FOR UPDATE", in.SourceID).Scan(&source)
