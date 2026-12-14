@@ -54,9 +54,9 @@ all twelve zones its cache directories still contained zero files on disk.
 | Race audit | 758 models, 1,955 appearance variants and 232 face choices |
 | Model Review catalog | 1,671 individual selections in WebGL and WebGPU |
 | Saved visual comparisons | 57 model checks and 48 checks from earlier review feedback |
-| Browser and API | 172 Playwright tests on a clean build, no skips or retries |
-| Edge at 150% display scaling | 72 of the UI tests repeated on the Windows build |
-| Editor and QA unit tests | 68 editor tests and 133 QA tests |
+| Browser and API | 175 Playwright tests on a clean build, no skips or retries |
+| Edge at 150% display scaling | All 151 UI tests repeated on Windows, no skips or retries |
+| Editor and QA unit tests | 71 editor tests and 133 QA tests |
 | Database-backed regression tests | 23 Go tests |
 
 The race audit tested all 758 of the 820 mapped codes with a matching
@@ -206,6 +206,15 @@ I checked all 2,140 S3D and EQG containers in the local client. Their
 zone, mesh, world and animation files and parsed all 254 embedded and
 external zone layouts. The binary layouts contained 223,324 placements.
 
+### Optional music files
+
+Opening Erud’s Crossing with its two sound files but no `mp3index.txt`
+stopped both the ocean and camera tests before the island appeared.
+The decoder now uses an empty list when the index is absent. I picked
+the terrain and checked the converted references to `erudsxing.xmi` and
+`ocean.wav`. In `hohonorb`, adding the index restored two MP3 references.
+Both conversions kept the same 52 local effects and 7,480 terrain triangles.
+
 ### Switching clients
 
 Opening the directory chooser with an old or missing `version.json` could
@@ -275,6 +284,16 @@ and 1366 × 560. All 60 views kept the projected terrain and object bounds
 inside the space reserved for the map, including the high platforms in
 The Convorteum and the scenery in Old Commonlands.
 
+With Static Objects enabled in Theater of Blood, a second bell tower roof
+more than 16,000 units below the terrain pushed the island to the top
+of the screen. The overview now ignores props that lie entirely below
+the terrain by more than its diagonal length. All 564 props remain in
+the scene. The terrain spans 1,024 pixels in a 1,280-pixel window.
+
+| After restoring the terrain | After correcting the overview |
+| --- | --- |
+| ![The island occupies the top of the screen](images/sage/theater-before.jpg) | ![The island and its towers fill the space beside the tools](images/sage/theater-after.jpg) |
+
 ## Scene layers
 
 | Reproduce | What went wrong | Expected result after the fix |
@@ -340,6 +359,37 @@ Every index was in range. Old Commonlands loaded all 3,791 placements,
 including 3,690 instances. With the same five terrain picks, measured
 draw calls fell from 9,629 to 218 per frame on that overview. The rain
 barrier only appeared with Collision Boundaries enabled.
+
+### Tiled zones without a version number
+
+Open Arcstone, The Devastation, The Elddar Forest, North Ro, South Ro
+or Theater of Blood from the local EQG files. All six reported a loaded
+zone, but their GLBs had zero triangles. The placement comparison above
+read the terrain directly. The editor skipped that reader when the
+`EQTZP` header omitted the optional `VERSION` line. It now recognizes
+the format and rebuilds a previously cached empty scene on reopen.
+
+| North Ro before | After |
+| --- | --- |
+| ![A loaded editor with an empty viewport](images/sage/northro-before.jpg) | ![The desert, coast and 2,063 props](images/sage/northro-after.jpg) |
+
+With Static Objects on, the six zones rendered 7,114,234 terrain triangles
+and 5,926 props. All terrain textures loaded. Twelve additional placements
+in The Elddar Forest contained only collision faces. I checked the exported
+indices and projected the terrain at 1280 × 800, 900 × 600, 390 × 844 and
+320 × 720. All 24 views kept the terrain clear of the controls.
+
+### Layers sharing a terrain texture
+
+Two layers with different UV scales can add vertices to the same mesh.
+Alternating them in a checkerboard near the 16-bit index limit produced
+indices that wrapped back to the start of the mesh. The exporter now
+checks room for all four corners before appending each quad.
+
+I checked all 52 tiled archives, including two outside the server map
+comparison. None reproduced the overflow. The new split preserved all
+28,104,342 triangles. Only Icefall split at a different point, and
+expanding its indices produced identical positions and UVs.
 
 ### Teleporting to a door
 
@@ -739,6 +789,12 @@ client build.
 | GSF, GSM, GSN | Opening an invisible effect guide could convert its archive twice. The loader recognizes a successful guide conversion on the first pass. |
 | GNM in Iceclad | Four gnomes borrowed label measurements from a shorter hairstyle. Bounds now account for the active hair and beard meshes. All 219 tested actors cleared their labels. |
 
+In the local I30 archive, the MDS body uses the key `i30`. I verified that
+it already displayed the 1,024-triangle water column. In a disposable copy
+I replaced the MDS body with a 12-triangle MOD stored under `i30.mod`.
+The editor showed those 12 triangles. Both layouts now select the column
+from `it12096.mod` when the character mesh is a placement box.
+
 An entry can be usable without having exact artwork. The inspector identifies
 substitutes and editor guides. For example, this client has no Faun model, so
 the preview uses the Satyr. A guide or substitute never changes the race or
@@ -844,7 +900,7 @@ worked with mobile emulation on and all 64 worked with it off. I repeated
 the complete edit five times, checking the request count, saved values
 and scene. I did not test a physical phone or tablet.
 
-I repeated 72 UI tests with the installed Edge browser and Playwright's
+I repeated all 151 UI tests with the installed Edge browser and Playwright's
 device scale factor set to 1.5. At this scale, the 768 × 1024 layout left
 491.4375 CSS pixels above the docked editor for the scene. Rounding that
 height before scaling produced a 736-pixel buffer instead of 737. The editor now scales
@@ -877,6 +933,8 @@ Node 22.23.4. Both builds used fresh archives of the committed frontend
 and clean installs. Linux also used a new npm cache. I checked the copied
 Sage bundles and ran the editor tests on both systems. The 1,252 Sage files in the
 Linux and Windows builds matched byte for byte, excluding source maps.
+The same two CSS ordering warnings for the navigation bar and back-to-top
+control also appeared when building the unchanged base branch.
 Docker's Linux engine was unavailable locally.
 
 One Rivervale visit showed 142 source spawns instead of 148. On Windows,
