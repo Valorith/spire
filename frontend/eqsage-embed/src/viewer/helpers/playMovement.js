@@ -98,30 +98,35 @@ export class PlayMovement {
     this.world.prepare(p);
     const before = p.clone();
     this.slide(dx, dz);
+    this.velocity = Math.max(-54, this.velocity - 48 * DT);
+    const dy = this.velocity * DT;
     const lift = this.grounded ? STEP : 0.01;
     const floor = () => this.world.cast(above(p, lift), DOWN, lift + STEP + 1);
-    let hit = floor();
+    const landingOffset = hit => dy <= 0 && hit && Math.abs(hit.normal.y) >= 0.65 &&
+      hit.distance <= lift + (this.grounded ? STEP : -dy) + 0.001
+      ? lift - hit.distance : null;
+    const hit = floor();
     const rise = hit ? lift - hit.distance : 0;
+    // Measure from the feet at the end of this step. A floor farther
+    // below a falling player cannot supply headroom until they reach it.
+    let landing = landingOffset(hit);
+    const offset = landing ?? Math.min(0, dy);
     if ((hit && Math.abs(hit.normal.y) < 0.65 && rise > 0) ||
-        this.world.cast(above(p, 0.05 + Math.max(0, rise)), UP, HEIGHT - 0.05)) {
-      // A stair top below a low beam is not a valid standing position.
+        this.world.cast(above(p, 0.05 + offset), UP, HEIGHT - 0.05)) {
       p.copyFrom(before);
-      hit = floor();
+      landing = landingOffset(floor());
     }
     const travel = Vector3.Distance(p, before);
     this.moving = travel > 0.001;
 
-    this.velocity = Math.max(-54, this.velocity - 48 * DT);
-    const dy = this.velocity * DT;
     if (dy > 0) {
       const ceiling = this.world.cast(above(p, HEIGHT), UP, dy + 0.01);
       if (ceiling) this.velocity = 0;
       else p.y += dy;
       return;
     }
-    if (hit && Math.abs(hit.normal.y) >= 0.65 &&
-        hit.distance <= lift + (this.grounded ? STEP : -dy) + 0.001) {
-      p.y += lift - hit.distance;
+    if (landing !== null) {
+      p.y += landing;
       this.velocity = 0;
       this.grounded = true;
     } else {

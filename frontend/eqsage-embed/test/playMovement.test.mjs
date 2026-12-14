@@ -62,6 +62,28 @@ test('step up short stairs but keep the player out from under a low beam', () =>
   }
 });
 
+test('check a downward step against the ceiling above its lower floor', () => {
+  const upper = [-5,1,-5, 5,1,-5, 5,1,0, -5,1,0];
+  for (const ceiling of [6, 5.5]) {
+    const player = new PlayMovement(world(upper, floor(0), floor(ceiling, 0)), new Vector3(0, 1, -2.1));
+    walk(player, ['forward']);
+    assert.equal(player.feet.z > 0, ceiling === 6);
+    assert.ok(Math.abs(player.feet.y - (ceiling === 6 ? 0 : 1)) < 0.001);
+    assert.ok(player.grounded);
+  }
+});
+
+test('only use the lower floor for headroom once a fall reaches it', () => {
+  const player = new PlayMovement(world(floor(0), floor(6, 0)), new Vector3(0, 1.5, -0.1));
+  player.grounded = false;
+  player.velocity = -48;
+  player.step(0, 0.25);
+  assert.ok(player.feet.z < 0 && !player.grounded);
+  player.step(0, 0.25);
+  assert.ok(player.feet.z > 0 && player.grounded);
+  assert.ok(Math.abs(player.feet.y) < 0.001);
+});
+
 test('jump once, stop at the ceiling, land and reset', () => {
   const player = new PlayMovement(world(floor(0), floor(7)), Vector3.Zero());
   player.jump();
