@@ -1375,10 +1375,11 @@ export class S3DDecoder {
     }
 
     const bytes = await io.writeBinary(document);
-    await this.assetWriter.write(path, diskFileName, bytes);
-    if (path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
+    const written = await this.assetWriter.write(path, diskFileName, bytes);
+    if (written && path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
       this.targetExported = true;
     }
+    return written;
   }
 
   async exportRequestedActors(file, isCancelled) {
@@ -1392,12 +1393,24 @@ export class S3DDecoder {
         if (actor.actorType !== ActorType.STATIC || !this.requestedMesh(actor.name)) {
           continue;
         }
-        const mesh = actor.fragments[0]?.reference;
-        if (!mesh) {
+        try {
+          const mesh = actor.fragments[0]?.reference;
+          const path = this.options.targetItem ? 'items' : 'objects';
+          if (!mesh || !await this.exportStaticActor(wld, mesh, actor.name, path)) {
+            continue;
+          }
+        } catch (error) {
+          if (isCancelled()) return exported;
+          this.assetWriter.assertCurrent();
+          if (error?.name === 'AbortError') throw error;
+          console.warn(`Could not export ${actor.name} from ${file.name}`, error);
           continue;
         }
-        await this.exportStaticActor(wld, mesh, actor.name, this.options.targetItem ? 'items' : 'objects');
-        exported.push(actor.name.toLowerCase());
+        // Other archives can retry failed writes without overwriting a
+        // successful local definition if the next actor is corrupt.
+        const name = actor.name.toLowerCase();
+        this.options.targetObjects?.delete(name);
+        exported.push(name);
         if (this.options.targetItem) {
           return exported;
         }

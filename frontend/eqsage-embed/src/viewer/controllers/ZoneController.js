@@ -1247,10 +1247,15 @@ class ZoneController extends GameControllerChild {
         );
         if (mergedMesh) {
           if (splitHull) {
-            const hull = Mesh.MergeMeshes(hulls, true, true);
-            if (hull) {
-              hull.name = hull.id = `${modelName}_${idx}-boundary`;
-              hull.parent = mergedMesh;
+            // Retain each collision primitive and its glTF transform, even
+            // when the hull uses several materials. Drafts never enter Play.
+            for (const [i, hull] of hulls.entries()) {
+              if (options.preview) {
+                hull.dispose();
+                continue;
+              }
+              hull.setParent(mergedMesh, true);
+              hull.name = hull.id = `${modelName}_${idx}_${i}-boundary`;
               this.addZoneOverlay(hull, true);
             }
           }

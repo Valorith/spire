@@ -109,12 +109,12 @@ function useZonePanel(inZone, session, dialogState, rightDrawerOpen) {
   return panelOpen;
 }
 
-function PlayOverlay({ session, panelOpen }) {
+function PlayOverlay({ session, panelOpen, children }) {
   return <>
     {!panelOpen && <PlayToolbar session={session} />}
     <SceneTools session={session} />
     <DoorKeyPicker session={session} />
-    {panelOpen && <Suspense fallback={null}><Drawer /></Suspense>}
+    {children}
     <Suspense fallback={null}><Compass playing /></Suspense>
   </>;
 }
@@ -230,8 +230,20 @@ export const SpireOverlay = ({ inZone }) => {
       await retryRecords();
     }
   };
+  const panels = (
+    <PanelBoundary key={Object.keys(dialogState).filter((key) => dialogState[key]).join(',')}
+      onClose={closeDialogs}
+      onReload={async () => {
+        if (await leaveEditor()) window.location.reload();
+      }}>
+      <Suspense fallback={null}>
+        {!session && <OverlayDialogs />}
+        {(session ? panelOpen : dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
+      </Suspense>
+    </PanelBoundary>
+  );
   if (inZone && session) {
-    return <PlayOverlay session={session} panelOpen={panelOpen} />;
+    return <PlayOverlay session={session} panelOpen={panelOpen}>{panelOpen && panels}</PlayOverlay>;
   }
   const headerText = zoneTitle(current);
   return (
@@ -439,16 +451,7 @@ export const SpireOverlay = ({ inZone }) => {
           Could not load {loadFailures.join(', ')}
         </Alert>
       )}
-      <PanelBoundary key={Object.keys(dialogState).filter((key) => dialogState[key]).join(',')}
-        onClose={closeDialogs}
-        onReload={async () => {
-          if (await leaveEditor()) window.location.reload();
-        }}>
-        <Suspense fallback={null}>
-          <OverlayDialogs />
-          {(dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
-        </Suspense>
-      </PanelBoundary>
+      {panels}
       {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
       {inZone && !loadingRecords && <DoorKeyPicker />}
       {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`} onPlay={play.start} />}

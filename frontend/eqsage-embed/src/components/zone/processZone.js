@@ -607,15 +607,11 @@ export async function prepareDoorModels(zone, models, root, isCancelled) {
       sharedDoorArchive: !local.test(file.name),
     });
     try {
-      const exported = await decoder.exportRequestedActors(file, isCancelled);
-      for (const name of exported) {
-        targetObjects.delete(name);
-      }
+      await decoder.exportRequestedActors(file, isCancelled);
     } catch (error) {
+      if (isCancelled() || error?.name === 'AbortError') return;
       // A damaged archive must not take the other doors out of the scene.
-      if (!isCancelled()) {
-        console.warn(`Could not restore doors from ${file.name}`, error);
-      }
+      console.warn(`Could not restore doors from ${file.name}`, error);
     }
   }
 }

@@ -128,7 +128,12 @@ test('hinged door opens from either side, clears collision, waits for the doorwa
       } }),
     };
     const prop = { ...door, dataReference: { opentype: 55 }, getIndices: () => [] };
-    const map = new PlayWorld({ doorNode, getSurfaceMeshes: () => [door, prop], boundaryMeshes: [] });
+    // One side also has an invisible collision face slightly in front of the panel.
+    const hull = {
+      ...geometry([0,0,0.2, 8,0,0.2, 8,9,0.2, 0,9,0.2]), parent: door,
+      computeWorldMatrix: () => door.computeWorldMatrix(),
+    };
+    const map = new PlayWorld({ doorNode, getSurfaceMeshes: () => [door, prop], boundaryMeshes: side > 0 ? [hull] : [] });
     const feet = new Vector3(0,0,side * 7);
     map.prepare(feet);
     const yaw = side < 0 ? 0 : Math.PI;

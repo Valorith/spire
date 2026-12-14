@@ -5624,6 +5624,11 @@ test.describe('Sage preview UI', () => {
     expect(saved.links.filter((link: any) => link.lootdrop_id === 2886)).toHaveLength(1)
     expect(saved.loot[0].lootdrop_id).toBeGreaterThan(2886)
     expect(saved.drops.map((d: any) => d.id)).toContain(saved.loot[0].lootdrop_id)
+    await drop.click()
+    await page.getByRole('option', { name: /Gems/ }).click()
+    // The exiting listbox must not swallow Escape after selection.
+    await page.keyboard.press('Escape')
+    await expect(btn('Add item')).toBeHidden()
     expect(errors).toEqual([])
   })
 
@@ -7190,6 +7195,64 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('keeps both collision materials on saved doors and neither on a cancelled Play draft', async ({ page }) => {
+    const { btn, action, errors } = await openSceneTools(page)
+    // One solid panel and two separate collision triangles under different transforms.
+    const data = Buffer.from(new Float32Array([0, 0, 0, 0, 2, 0, 0, 0, 1]).buffer)
+    const glb = jsonGlb({
+      asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0, 1, 2] }],
+      buffers: [{ uri: 'data:application/octet-stream;base64,' + data.toString('base64'), byteLength: data.length }],
+      bufferViews: [{ buffer: 0, byteLength: data.length }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [0, 2, 1] }],
+      nodes: [0, -2, 2].map((x, mesh) => ({ mesh, translation: [x, 0, 0] })),
+      meshes: [0, 1, 2].map(material => ({ primitives: [{ attributes: { POSITION: 0 }, material }] })),
+      materials: ['oak', 'left', 'right'].map((name, i) => ({ name, extras: { boundary: i > 0 } })),
+    })
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const count = () => page.evaluate(() => (window as any).gameController.ZoneController.boundaryMeshes.size)
+    const initial = await count()
+    const saved = await page.evaluate(async bytes => {
+      const gc = (window as any).gameController
+      const zone = gc.ZoneController
+      const load = gc.loadEQGltfFile.bind(gc)
+      gc.loadEQGltfFile = (folder: string, name: string) => folder === 'objects' && name === 'door1.glb'
+        ? new Uint8Array(bytes).buffer : load(folder, name)
+      const [mesh] = await zone.instantiateObjects('door1', [
+        { x: 12, y: 1, z: 6, rotateX: 0, rotateY: 0, rotateZ: 0, scale: 1 },
+      ], { editable: true })
+      const hulls = mesh.getChildMeshes().filter((m: any) => zone.boundaryMeshes.has(m))
+      const x = hulls.flatMap((h: any) => {
+        const v = h.getVerticesData('position')
+        const matrix = h.computeWorldMatrix(true)
+        const V = mesh.position.constructor
+        return Array.from({ length: v.length / 3 }, (_, i) =>
+          V.TransformCoordinates(V.FromArray(v, i * 3), matrix).x)
+      })
+      mesh.dispose()
+      return x.map(Math.round).sort((a: number, b: number) => a - b)
+    }, [...glb])
+    expect(saved).toEqual([10, 10, 10, 14, 14, 14])
+    expect(await count()).toBe(initial)
+    await btn('Place content').click()
+    await action('Door')
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.ZoneController.pickingRaycast)).toBe(true)
+    await page.mouse.click(735, 585)
+    await page.getByRole('combobox', { name: 'Select Door' }).fill('door1')
+    await page.getByRole('option', { name: /\bdoor1$/i }).first().click()
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.currentScene
+      .getMeshByName('door-preview')?.getTotalVertices())).toBe(3)
+    expect(await count()).toBe(initial)
+    await btn('Close Doors').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    expect(await count()).toBe(initial)
+    expect(await page.evaluate(() => {
+      const play = (window as any).gameController.CameraController.play
+      return play.player.world.meshes.some((m: any) => m.isDisposed() || m.name === 'door-preview')
+    })).toBe(false)
+    expect(errors).toEqual([])
+  })
+
   test('keeps collision-only faces separate from visible switches and releases them with the door', async ({ page }) => {
     test.setTimeout(180000)
     const files = ['potranquility.s3d', 'potranquility_obj.s3d', 'poknowledge_obj.s3d', 'povalor_obj.s3d']
@@ -7224,6 +7287,54 @@ test.describe('Sage preview UI', () => {
         return { hidden, shown, focused, visible, released: overlay?.isDisposed() && !zone.boundaryMeshes.has(overlay) }
       })
       expect(result).toEqual({ hidden: true, shown: true, focused: true, visible: true, released: true })
+    })
+  })
+
+  test('retries only failed door writes and keeps later actors from the same archive', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['iceclad.s3d', 'iceclad_obj.s3d', 'iceclad_2_obj.s3d'], async root => {
+      const names = ['ICROCK202A', 'ICROCK202C', 'ICROCK203C', 'ICROCK205C']
+      await page.route('**/api/v1/doors?*', route => route.fulfill({
+        json: names.map((name, i) => ({
+          id: i + 1, doorid: i + 1, name, zone: 'iceclad', version: 0, opentype: 58, size: 100,
+          pos_x: i * 50, pos_y: 100, pos_z: 10, heading: 0, incline: 0,
+        })),
+      }))
+      await enterDoorArchive(page, root, 'iceclad', names.length)
+      await page.goto('about:blank')
+      // Restore four missing actors with a second archive available for retries.
+      await fs.promises.copyFile(path.join(root, 'iceclad_2_obj.s3d'), path.join(root, 'iceclad_3_obj.s3d'))
+      for (const name of names) {
+        const params = new URLSearchParams({ root, path: path.join(root, 'eqsage', 'objects', name.toLowerCase() + '.glb') })
+        expect((await page.request.delete(`${previewBaseUrl}/api/v1/app/sage-fs/delete-file?${params}`)).ok()).toBeTruthy()
+      }
+      await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+      await page.waitForFunction(() => (window as any).__spireSageRootFileSystemHandle)
+      await page.evaluate(() => {
+        const dir = Object.getPrototypeOf((window as any).__spireSageRootFileSystemHandle)
+        const get = dir.getFileHandle
+        const writes: string[] = []
+        ;(window as any).actorWrites = writes
+        dir.getFileHandle = async function (name: string, options: any) {
+          const handle = await get.call(this, name, options)
+          if (options?.create && /^icrock.*\.glb$/.test(name)) {
+            writes.push(name)
+            if (writes.length === 1) throw new DOMException('Unavailable destination', 'NotFoundError')
+            if (writes.length === 3) handle.createWritable = async () => { throw new Error('Write failed') }
+          }
+          return handle
+        }
+      })
+      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('iceclad')
+      await page.getByRole('option', { name: / - iceclad$/ }).click()
+      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await waitForRealZoneReadiness(page)
+      const writes: string[] = await page.evaluate(() => (window as any).actorWrites)
+      expect(writes.slice(0, 4).sort()).toEqual(names.map(n => n.toLowerCase() + '.glb'))
+      expect(writes.slice(4)).toEqual([writes[0], writes[2]])
+      expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
+        pass: true, sceneDoorCount: names.length, missingModels: [],
+      })
     })
   })
 
@@ -8161,6 +8272,30 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
     await zone.fill('tutorial')
     await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeDisabled()
+  })
+
+  test('recovers in place when the Play placement drawer fails to load', async ({ page }) => {
+    await page.route(/\/drawer-[^/]+\.js$/, route => route.abort('failed'))
+    const { btn, action } = await openSceneTools(page)
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const state = () => page.evaluate(() => {
+      const session = (window as any).gameController.CameraController.play
+      return { feet: session?.player.feet.asArray(), paused: session?.paused }
+    })
+    const initial = await state()
+    await btn('Place content').click()
+    await action('Door')
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.ZoneController.pickingRaycast)).toBe(true)
+    await page.mouse.click(735, 585)
+    const notice = page.getByRole('alert').filter({ hasText: 'Could not open panel' })
+    await expect(notice).toBeVisible()
+    expect((await state()).paused).toBe(true)
+    await notice.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await expect.poll(state).toEqual(initial)
+    await btn('Find in zone').click()
+    await expect(page.getByRole('complementary', { name: 'Find in zone' })).toBeVisible()
   })
 
   test('recovers the zone after an editor panel bundle fails to load', async ({ page }) => {

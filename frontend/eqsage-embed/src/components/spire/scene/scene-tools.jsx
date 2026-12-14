@@ -4,7 +4,7 @@ import MoreHoriz from '@mui/icons-material/MoreHoriz';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { sceneSubject, nextVisibleSpawn } from '../../../viewer/helpers/scenePicking';
 import { spawnPreviewEntry } from '../../../viewer/helpers/spawnPlacement';
-import { canUseSceneShortcut, isEditingText } from '../../../viewer/common/shortcuts';
+import { canUseSceneShortcut, hasScenePopup, isEditingText } from '../../../viewer/common/shortcuts';
 import { useAlertContext } from '../../../context/alerts';
 import { useZoneContext } from '../../zone/zone-context';
 import { useOverlayContext } from '../provider';
@@ -133,7 +133,7 @@ export function SceneTools({ session, onPlay }) {
         select(nextVisibleSpawn(gameController, target));
       }
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat ||
-          isEditingText(event) || document.querySelector('[role=dialog],[role=menu],[role=listbox]')) {
+          isEditingText(event) || hasScenePopup()) {
         return;
       }
       const id = session ? target : actors.selectedSpawnId;

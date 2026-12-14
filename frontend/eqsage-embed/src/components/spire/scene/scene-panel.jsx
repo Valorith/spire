@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { Alert, Button, CircularProgress, IconButton } from '@mui/material';
 import Undo from '@mui/icons-material/Undo';
 import Redo from '@mui/icons-material/Redo';
-import { isEditingText } from '../../../viewer/common/shortcuts';
+import { hasScenePopup, isEditingText } from '../../../viewer/common/shortcuts';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { useDiscardGuard } from '../provider';
 import { useDraftFrame } from './draft-actor';
@@ -76,7 +76,7 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
   useEffect(() => {
     const key = event => {
       if (history && (event.metaKey || event.ctrlKey) && !event.altKey && !isEditingText(event) &&
-          !document.querySelector('[role=listbox],[role=menu],[role=dialog]')) {
+          !hasScenePopup()) {
         const key = event.key.toLowerCase();
         if (key === 'y' || key === 'z') {
           event.preventDefault();
@@ -87,7 +87,7 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
         }
         return;
       }
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role=listbox],[role=menu],[role=dialog]')) {
+      if (event.key !== 'Escape' || event.defaultPrevented || hasScenePopup()) {
         return;
       }
       event.preventDefault();

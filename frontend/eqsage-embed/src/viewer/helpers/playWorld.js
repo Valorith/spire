@@ -9,7 +9,14 @@ export class PlayWorld {
     this.zone = zone;
     const meshes = zone.getSurfaceMeshes();
     this.doors = new PlayDoors(meshes.filter(mesh => zone.doorNode && mesh.parent === zone.doorNode));
-    this.meshes = [...meshes.filter(mesh => !this.doors.leaves.has(mesh)), ...zone.boundaryMeshes];
+    this.meshes = meshes.filter(mesh => !this.doors.leaves.has(mesh));
+    this.moving = [...this.doors.leaves.keys()];
+    // A separate collision face must swing with its door and hit the same
+    // interaction target. Static triangles would block the open doorway.
+    for (const hull of zone.boundaryMeshes) {
+      const group = this.doors.leaves.has(hull.parent) ? this.moving : this.meshes;
+      group.push(hull);
+    }
     this.water = [];
     this.ray = new Ray(Vector3.Zero(), Vector3.Down());
     this.triangles = [];
@@ -28,7 +35,7 @@ export class PlayWorld {
 
   refreshDoors() {
     this.triangles.length = this.staticCount;
-    this.collect(this.doors.leaves.keys(), this.triangles);
+    this.collect(this.moving, this.triangles);
   }
 
   collect(meshes, target, reach = 48) {
@@ -44,6 +51,7 @@ export class PlayWorld {
       const vertices = mesh.getVerticesData('position');
       const indices = mesh.getIndices();
       if (!vertices || !indices) continue;
+      const owner = this.doors.leaves.has(mesh.parent) ? mesh.parent : mesh;
       const a = new Vector3(), b = new Vector3(), c = new Vector3();
       const read = (index, out) => {
         const i = index * 3;
@@ -60,7 +68,7 @@ export class PlayWorld {
         if (target === this.water && Math.abs(normal.y) < 0.95) {
           continue;
         }
-        target.push({ mesh, x0, x1, z0, z1, normal, a: a.clone(), b: b.clone(), c: c.clone() });
+        target.push({ mesh: owner, x0, x1, z0, z1, normal, a: a.clone(), b: b.clone(), c: c.clone() });
       }
     }
   }

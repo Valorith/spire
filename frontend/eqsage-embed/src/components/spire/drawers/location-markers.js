@@ -193,7 +193,7 @@ export function useObjectPreview(model, row, folder = 'objects', kind = 'object'
       if (item && !await prepareGroundItem(model, gameController.rootFileSystemHandle, isCancelled)) return;
       if (isCancelled() || !latestPlacement.current) return;
       const [result] = await zone.instantiateObjects(model, [latestPlacement.current], {
-        folder, scene, editable: true, isCancelled,
+        folder, scene, editable: true, preview: true, isCancelled,
       });
       if (!result) return;
       if (isCancelled()) return result.dispose();
