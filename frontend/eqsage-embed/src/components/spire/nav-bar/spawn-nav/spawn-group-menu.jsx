@@ -22,11 +22,13 @@ export function SpawnGroupMenu({ anchor, row, currentId, onChoose, onClose }) {
           <MenuItem key={entry.npc_id} role="menuitemradio" aria-checked={selected}
             selected={selected} disabled={!npc} onClick={() => {
               onClose();
-              if (!selected) onChoose(row, entry.npc_id);
+              if (!selected) {
+                onChoose(row, entry.npc_id);
+              }
             }}>
             {selected && <CheckIcon />}
             <span>{name}</span>
-            <span>{npc?.level != null ? `Lv. ${npc.level}` : ''}</span>
+            <span>{Number.isFinite(npc?.level) ? `Lv. ${npc.level}` : ''}</span>
             <span>{spawnWeightLabel(entry, entries)}</span>
           </MenuItem>
         );

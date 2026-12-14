@@ -23,12 +23,18 @@ export class PlaySession {
 
   pause() {
     const token = Symbol();
-    if (!this.paused) this.editView = this.controller.captureReloadView();
+    if (!this.paused) {
+      this.editView = this.controller.captureReloadView();
+    }
     this.pauses.add(token);
-    if (this.pauses.size === 1) this.pauseListeners.forEach(listener => listener());
+    if (this.pauses.size === 1) {
+      this.pauseListeners.forEach(listener => listener());
+    }
     this.controller.releaseInput();
     return () => {
-      if (!this.pauses.delete(token) || this.paused || this.controller.play !== this) return;
+      if (!this.pauses.delete(token) || this.paused || this.controller.play !== this) {
+        return;
+      }
       // Editors may frame a remote door, item or NPC. Resume from the
       // player's original viewpoint and preserve the free camera history.
       this.controller.releaseInput();
@@ -45,7 +51,9 @@ export class PlaySession {
     // moves or deletes so the player collides with the new geometry.
     this.player.world.doors.reset();
     return () => {
-      if (this.controller.play !== this || !this.controller.ZoneController.zoneLoaded) return;
+      if (this.controller.play !== this || !this.controller.ZoneController.zoneLoaded) {
+        return;
+      }
       this.player.world = new PlayWorld(this.controller.ZoneController);
       this.player.world.prepare(this.player.feet);
     };
@@ -142,24 +150,32 @@ export class PlaySession {
     if (this.paused) {
       // A finder or inspector can frame content far from the paused player.
       player.world.prepare(camera.position);
-      this.setUnderwater(player.world.waterLevel(camera.position) != null);
+      this.setUnderwater(Number.isFinite(player.world.waterLevel(camera.position)));
       return;
     }
     const { x: pitch, y: yaw } = camera.rotation;
-    if (player.world.doors.update(Math.min(seconds, 0.15), player.feet)) player.world.refreshDoors();
+    if (player.world.doors.update(Math.min(seconds, 0.15), player.feet)) {
+      player.world.refreshDoors();
+    }
     player.advance(seconds, movementKeys, yaw, pitch);
     camera.position.copyFrom(player.feet);
     camera.position.y += 5.1;
     // The chase camera and avatar root have no dependency on the human
     // archive. Place both now, even if a tool pauses the first frame.
-    if (avatar) this.follow(pitch, yaw);
-    this.setUnderwater(player.world.waterLevel(camera.position) != null);
+    if (avatar) {
+      this.follow(pitch, yaw);
+    }
+    this.setUnderwater(Number.isFinite(player.world.waterLevel(camera.position)));
   }
 
   setUnderwater(underwater) {
-    if (!!this.fog === underwater) return;
+    if (!!this.fog === underwater) {
+      return;
+    }
     const scene = this.controller.currentScene;
-    if (!scene || scene.isDisposed) return;
+    if (!scene || scene.isDisposed) {
+      return;
+    }
     if (underwater) {
       const { fogMode, fogDensity, fogColor } = scene;
       this.fog = { fogMode, fogDensity, fogColor };

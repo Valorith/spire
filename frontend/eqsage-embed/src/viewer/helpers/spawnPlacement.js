@@ -6,7 +6,9 @@ export const spawnYaw = (heading) =>
 // points along the actor's local -X axis (negative EQ Y), half a turn
 // from atan2's +Y reference. The placement arrow uses this same axis.
 export function spawnHeadingForDirection(dx, dy) {
-  if (dx === 0 && dy === 0) return 0;
+  if (dx === 0 && dy === 0) {
+    return 0;
+  }
   return (Math.atan2(dx, dy) * 256 / Math.PI + 256) % 512;
 }
 

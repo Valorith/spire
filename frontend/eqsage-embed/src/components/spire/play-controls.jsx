@@ -15,7 +15,9 @@ export function startPlay(onChange, drop, preview) {
   const { safe_x, safe_y, safe_z } = controller.state.zoneInfo ?? {};
   const safe = eqtoBabylonVector(...[safe_x, safe_y, safe_z].map(Number));
   const session = PlaySession.start(controller, safe, () => onChange(null), drop, preview);
-  if (session) onChange(session);
+  if (session) {
+    onChange(session);
+  }
   return session;
 }
 
@@ -140,7 +142,9 @@ export function PlayLauncher({ onChange }) {
 
 export function PlayToolbar({ session }) {
   const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
-  if (paused) return null;
+  if (paused) {
+    return null;
+  }
   return <div className="sage-play-controls playing">
     <button type="button" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Exit Play</button>
     <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>

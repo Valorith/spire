@@ -25,30 +25,32 @@ const invalid = (form, [key, , min, max, step]) => {
   const n = Number(form[key]);
   return form[key] === '' || !Number.isFinite(n) || n < min || n > max || (!step && !Number.isInteger(n));
 };
-const percent = n => Number(Number(n).toFixed(3)) + '%';
+const percent = n => `${Number(Number(n).toFixed(3))}%`;
 
 function ItemSlot({ item }) {
   return <span className="sage-key-slot" aria-hidden="true">
-    {item.icon ? <span className={'item-' + item.icon} /> : <Inventory2Outlined />}
+    {item.icon ? <span className={`item-${item.icon}`} /> : <Inventory2Outlined />}
   </span>;
 }
 
 function itemById(data, id) {
-  return data.items?.[id] ?? { id, name: 'Missing item #' + id, missing: true };
+  return data.items?.[id] ?? { id, name: `Missing item #${id}`, missing: true };
 }
 
 function dropName(data, id) {
-  if (!id) return 'New loot drop';
+  if (!id) {
+    return 'New loot drop';
+  }
   const name = data.drops?.find(d => d.id === id)?.name;
-  return (name || 'Drop') + ' #' + id;
+  return `${name || 'Drop'} #${id}`;
 }
 
 function draftFor(row, item, drop) {
   return {
-    item_id: item.id, slot: row?.slot ?? 0, drop_id: row?.lootdrop_id ?? drop,
-    chance: row?.chance ?? 100, charges: row?.item_charges ?? 1, multiplier: row?.multiplier ?? 1,
-    equip: !!row?.equip_item, probability: row?.probability ?? 100, level: row?.level_required ?? 0,
-    faction: row?.faction_required ?? -100, alt_cost: row?.alt_currency_cost ?? 0,
+    item_id    : item.id, slot       : row?.slot ?? 0, drop_id    : row?.lootdrop_id ?? drop,
+    chance     : row?.chance ?? 100, charges    : row?.item_charges ?? 1, multiplier : row?.multiplier ?? 1,
+    equip      : !!row?.equip_item, probability: row?.probability ?? 100, level      : row?.level_required ?? 0,
+    faction    : row?.faction_required ?? -100, alt_cost   : row?.alt_currency_cost ?? 0,
   };
 }
 
@@ -56,7 +58,9 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
   const query = filter.trim().toLowerCase();
   const rows = (loot ? data.loot : data.stock) ?? [];
   const visible = rows.filter(row => {
-    if (loot && drop && row.lootdrop_id !== drop) return false;
+    if (loot && drop && row.lootdrop_id !== drop) {
+      return false;
+    }
     const item = itemById(data, row.item_id ?? row.item);
     return !query || item.name.toLowerCase().includes(query) || String(item.id).includes(query);
   });
@@ -80,14 +84,95 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
       {!!rows.length && !visible.length && <span>No matching items</span>}
       {visible.map(row => {
         const item = itemById(data, row.item_id ?? row.item);
-        return <button type="button" key={loot ? row.lootdrop_id + '-' + item.id : row.slot}
+        return <button type="button" key={loot ? `${row.lootdrop_id}-${item.id}` : row.slot}
           className="scene-item" onClick={() => select(item, row)}>
           <ItemSlot item={item} /><span>{item.name}</span>
-          <small>{loot ? percent(row.chance) : 'Slot ' + row.slot}</small>
+          <small>{loot ? percent(row.chance) : `Slot ${row.slot}`}</small>
         </button>;
       })}
     </div>
   </Stack>;
+}
+
+function InventorySearch({ data, draft, drop, loot, select, edit }) {
+  const { item, row, picking } = draft;
+  const excluded = loot
+    ? (data.loot ?? []).filter(r => r.lootdrop_id === (row?.lootdrop_id ?? drop)).map(r => r.item_id)
+    : (data.stock ?? []).map(r => r.item);
+  return <Stack spacing={1.7}>
+    {picking && <div className="scene-item"><ItemSlot item={item} /><span>{item.name}</span>
+      {!item.missing && <small>#{item.id}</small>}</div>}
+    <EntitySearch kind="Item" label="Find item by name or ID" selected={null} exclude={excluded}
+      onSelect={next => {
+        if (next && picking) {
+          edit({ replacement: next, picking: false, shared: false });
+        } else if (next) {
+          select(next);
+        }
+      }} disablePortal={false}
+      componentsProps={{ popper: { sx: { zIndex: 200160 } }, paper: { className: 'sage-key-options' } }}
+      renderOption={(props, record) => <li {...props} key={record.id}>
+        <ItemSlot item={record} />{record.name}<small>#{record.id}</small>
+      </li>} />
+  </Stack>;
+}
+
+function InventoryForm({ data, draft, loot, form, fields, multiple, tables, duplicateDrop, saving, edit }) {
+  const { item, row, changes = {}, shared, remove, replacement } = draft;
+  const shown = replacement ?? item;
+  const change = next => edit({ changes: { ...changes, ...next } });
+  const link = data?.links?.find(l => l.lootdrop_id === form.drop_id);
+  return <Stack spacing={1.7}>
+    <div className="scene-item"><ItemSlot item={shown} /><span>{shown.name}</span>
+      {!shown.missing && <small>#{shown.id}</small>}
+      {row && !remove && <IconButton disabled={saving} sx={{ ml: shown.missing ? 'auto' : 0, color: '#edca82' }}
+        title={replacement ? `Restore ${item.name}` : 'Replace item'}
+        aria-label={replacement ? 'Undo replacement' : 'Replace item'}
+        onClick={() => edit(replacement ? { replacement: null } : { picking: true })}>
+        {replacement ? <Restore /> : <SwapHoriz />}
+      </IconButton>}
+    </div>
+    {loot && (row
+      ? <div className="scene-roll"><span>Drop #{form.drop_id}</span>
+        {link && <small>Roll {percent(link.probability)} × {link.multiplier}</small>}</div>
+      : <TextField fullWidth select size="small" label="Loot drop" value={form.drop_id}
+        error={!!duplicateDrop}
+        disabled={saving} onChange={e => edit({ shared: false, changes: { ...changes, drop_id: e.target.value } })}>
+        <MenuItem value={0}>New loot drop</MenuItem>
+        {data.drops?.map(d => <MenuItem key={d.id} value={d.id}>{dropName(data, d.id)}</MenuItem>)}
+      </TextField>)}
+    {!remove && <div className="scene-stock-fields">
+      {fields.map(field => {
+        const [key, label, min, max, step = 1] = field;
+        return <TextField size="small" key={key} type="number" inputProps={{ min, max, step }}
+          value={form[key]} disabled={saving} error={invalid(form, field)} label={label}
+          onChange={e => change({ [key]: e.target.value === '' ? '' : Number(e.target.value) })} />;
+      })}
+      {loot && <FormControlLabel label="Equip" sx={{ ml: 0 }}
+        control={<Checkbox size="small" checked={form.equip} disabled={saving}
+          onChange={(_, equip) => change({ equip })} />} />}
+    </div>}
+    {multiple && <div className="scene-switch" role="group" aria-label="Apply changes to">
+      <button type="button" aria-pressed={!shared} disabled={saving} onClick={() => edit({ shared: false })}>This NPC</button>
+      <button type="button" aria-pressed={!!shared} disabled={saving} onClick={() => edit({ shared: true })}>
+        {tables > 1 ? `All ${tables} tables` : data.global ? 'Shared + global' : `All ${data.users} NPCs`}
+      </button>
+    </div>}
+  </Stack>;
+}
+
+function inventoryDraft(data, draft, loot, drop) {
+  const fields = loot ? lootFields : stockFields;
+  const { item, row, changes = {}, remove, replacement } = draft ?? {};
+  const original = item && draftFor(row, item, drop);
+  const form = { ...original, ...changes };
+  const dirty = !!item && (!row || remove || !!replacement || Object.keys(changes).some(k => form[k] !== original[k]));
+  const tables = data?.shared?.[form.drop_id] ?? 0;
+  const multiple = data?.users > 1 || data?.global > 0 || tables > 1;
+  const duplicateDrop = loot && !row && !!item &&
+    data.loot?.some(r => r.lootdrop_id === form.drop_id && r.item_id === item.id);
+  const invalidInput = duplicateDrop || fields.some(field => invalid(form, field));
+  return { fields, original, form, dirty, tables, multiple, duplicateDrop, invalidInput };
 }
 
 export function NPCInventory({ kind, npc, onClose }) {
@@ -103,22 +188,29 @@ export function NPCInventory({ kind, npc, onClose }) {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(false);
   const loot = kind === 'loot';
-  const fields = loot ? lootFields : stockFields;
-  const { item, row, changes = {}, shared, remove, picking, replacement } = draft ?? {};
+  const { item, row, shared, remove, picking, replacement } = draft ?? {};
   const shown = replacement ?? item;
-  const original = item && draftFor(row, item, drop);
-  const form = { ...original, ...changes };
-  const dirty = !!item && (!row || remove || !!replacement || Object.keys(changes).some(k => form[k] !== original[k]));
+  const { fields, original, form, dirty, tables, multiple, duplicateDrop, invalidInput } =
+    inventoryDraft(data, draft, loot, drop);
   const edit = values => setDraft(old => ({ ...old, ...values }));
-  const change = next => edit({ changes: { ...changes, ...next } });
   const select = (item, row = null) => setDraft({ item, row });
   const close = () => {
-    if (saving) return;
-    if (!draft) return onClose();
-    if (picking) return edit({ picking: false });
-    if (remove) return edit({ remove: false });
+    if (saving) {
+      return;
+    }
+    if (!draft) {
+      return onClose();
+    }
+    if (picking) {
+      return edit({ picking: false });
+    }
+    if (remove) {
+      return edit({ remove: false });
+    }
     setDraft(null);
-    if (!reload) setError('');
+    if (!reload) {
+      setError('');
+    }
   };
   const refresh = () => {
     setDraft(null);
@@ -131,42 +223,54 @@ export function NPCInventory({ kind, npc, onClose }) {
 
   useEffect(() => {
     let live = true;
-    Spire.SpireApi.v1().get('sage-edit/' + kind + '/' + npc.id).then(({ data }) => {
-      if (data?.npc_id !== npc.id || !data.revision) throw new Error();
-      if (live) setData(data);
+    Spire.SpireApi.v1().get(`sage-edit/${kind}/${npc.id}`).then(({ data }) => {
+      if (data?.npc_id !== npc.id || !data.revision) {
+        throw new Error();
+      }
+      if (live) {
+        setData(data);
+      }
     }).catch(err => {
-      if (!live) return;
+      if (!live) {
+        return;
+      }
       setError(editRejectionMessage(err, 'Could not load items') || 'Could not load items');
       setReload(true);
     });
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
   }, [Spire, npc.id, kind, revision]);
 
-  const link = data?.links?.find(l => l.lootdrop_id === form.drop_id);
-  const tables = data?.shared?.[form.drop_id] ?? 0;
-  const multiple = data?.users > 1 || data?.global > 0 || tables > 1;
-  const duplicateDrop = loot && !row && !!item &&
-    data.loot?.some(r => r.lootdrop_id === form.drop_id && r.item_id === item.id);
-  const invalidInput = duplicateDrop || fields.some(field => invalid(form, field));
   const save = async () => {
-    if (!dirty || saving || reload || (!remove && invalidInput)) return;
+    if (!dirty || saving || reload || (!remove && invalidInput)) {
+      return;
+    }
     setSaving(true);
     setError('');
     try {
-      const request = { ...(remove ? original : form), npc_id: npc.id, revision: data.revision, scope: multiple && shared ? 'shared' : 'npc',
-        replacement_id: replacement?.id, action: remove ? 'remove' : replacement ? 'replace' : row ? 'update' : 'add' };
+      const request = { ...(remove ? original : form), npc_id        : npc.id, revision      : data.revision, scope         : multiple && shared ? 'shared' : 'npc',
+        replacement_id: replacement?.id, action        : remove ? 'remove' : replacement ? 'replace' : row ? 'update' : 'add' };
       const saved = await trackEdit(postEdit(Spire, kind, request));
-      if (!(saved?.list_id > 0)) throw new Error('Unexpected response');
+      if (!(saved?.list_id > 0)) {
+        throw new Error('Unexpected response');
+      }
       const key = loot ? 'loottable_id' : 'merchant_id';
-      if (Spire.Npcs?.npc) delete Spire.Npcs.npc[npc.id];
+      if (Spire.Npcs?.npc) {
+        delete Spire.Npcs.npc[npc.id];
+      }
       setSpawns(rows => rows.map(spawn => {
-        if (!spawn.spawnentries?.some(e => e?.npc_id === npc.id)) return spawn;
+        if (!spawn.spawnentries?.some(e => e?.npc_id === npc.id)) {
+          return spawn;
+        }
         const spawnentries = spawn.spawnentries.map(e => e?.npc_id === npc.id
           ? { ...e, npc_type: { ...e.npc_type, [key]: saved.list_id } } : e);
         return { ...spawn, spawnentries };
       }));
       for (const actor of Object.values(gameController.SpawnController.spawns)) {
-        if (actor.spawnEntry?.npcTypeId === npc.id) actor.spawnEntry[key] = saved.list_id;
+        if (actor.spawnEntry?.npcTypeId === npc.id) {
+          actor.spawnEntry[key] = saved.list_id;
+        }
       }
       openAlert((remove ? 'Removed ' : replacement ? 'Replaced with ' : row ? 'Updated ' : 'Added ') + shown.name);
       setFilter('');
@@ -180,11 +284,8 @@ export function NPCInventory({ kind, npc, onClose }) {
     }
   };
   const list = data?.list_id;
-  const detail = list ? (loot ? 'Table #' : 'List #') + list : 'NPC #' + npc.id;
+  const detail = list ? (loot ? 'Table #' : 'List #') + list : `NPC #${npc.id}`;
   const title = remove ? 'Remove item?' : picking ? 'Replace item' : (loot ? 'Loot' : 'Merchant stock');
-  const excluded = !draft || (item && !picking) ? [] : loot
-    ? (data.loot ?? []).filter(r => r.lootdrop_id === (row?.lootdrop_id ?? drop)).map(r => r.item_id)
-    : (data.stock ?? []).map(r => r.item);
   return <ScenePanel title={title} icon={loot ? SellOutlined : Storefront} detail={detail}
     error={duplicateDrop ? 'Item already in this drop' : error}
     onClose={close} busy={saving} dirty={dirty} disabled={reload || (!remove && invalidInput)}
@@ -193,58 +294,10 @@ export function NPCInventory({ kind, npc, onClose }) {
     actions={reload ? <Button onClick={refresh}>Reload</Button> : row && !remove && !picking && !replacement &&
       <IconButton title="Remove item" aria-label="Remove item" disabled={saving} onClick={() => edit({ remove: true })}
         sx={{ color: '#f99780', mr: 'auto' }}><DeleteOutline /></IconButton>}>
-    {(!data && !error || saving) && <LinearProgress />}
+    {((!data && !error) || saving) && <LinearProgress />}
     {data && !draft && <InventoryRows {...{ data, loot, select, filter, setFilter, drop, setDrop }}
       add={() => setDraft({})} />}
-    {draft && (!item || picking) && <Stack spacing={1.7}>
-      {picking && <div className="scene-item"><ItemSlot item={item} /><span>{item.name}</span>
-        {!item.missing && <small>#{item.id}</small>}</div>}
-      <EntitySearch kind="Item" label="Find item by name or ID" selected={null} exclude={excluded}
-        onSelect={next => {
-          if (next && picking) edit({ replacement: next, picking: false, shared: false });
-          else if (next) select(next);
-        }} disablePortal={false}
-        componentsProps={{ popper: { sx: { zIndex: 200160 } }, paper: { className: 'sage-key-options' } }}
-        renderOption={(props, record) => <li {...props} key={record.id}>
-          <ItemSlot item={record} />{record.name}<small>#{record.id}</small>
-        </li>} />
-    </Stack>}
-    {item && !picking && <Stack spacing={1.7}>
-      <div className="scene-item"><ItemSlot item={shown} /><span>{shown.name}</span>
-        {!shown.missing && <small>#{shown.id}</small>}
-        {row && !remove && <IconButton disabled={saving} sx={{ ml: shown.missing ? 'auto' : 0, color: '#edca82' }}
-          title={replacement ? 'Restore ' + item.name : 'Replace item'}
-          aria-label={replacement ? 'Undo replacement' : 'Replace item'}
-          onClick={() => edit(replacement ? { replacement: null } : { picking: true })}>
-          {replacement ? <Restore /> : <SwapHoriz />}
-        </IconButton>}
-      </div>
-      {loot && (row
-        ? <div className="scene-roll"><span>Drop #{form.drop_id}</span>
-          {link && <small>Roll {percent(link.probability)} × {link.multiplier}</small>}</div>
-        : <TextField fullWidth select size="small" label="Loot drop" value={form.drop_id}
-          error={!!duplicateDrop}
-          disabled={saving} onChange={e => edit({ shared: false, changes: { ...changes, drop_id: e.target.value } })}>
-          <MenuItem value={0}>New loot drop</MenuItem>
-          {data.drops?.map(d => <MenuItem key={d.id} value={d.id}>{dropName(data, d.id)}</MenuItem>)}
-        </TextField>)}
-      {!remove && <div className="scene-stock-fields">
-        {fields.map(field => {
-          const [key, label, min, max, step = 1] = field;
-          return <TextField size="small" key={key} type="number" inputProps={{ min, max, step }}
-            value={form[key]} disabled={saving} error={invalid(form, field)} label={label}
-            onChange={e => change({ [key]: e.target.value === '' ? '' : Number(e.target.value) })} />;
-        })}
-        {loot && <FormControlLabel label="Equip" sx={{ ml: 0 }}
-          control={<Checkbox size="small" checked={form.equip} disabled={saving}
-            onChange={(_, equip) => change({ equip })} />} />}
-      </div>}
-      {multiple && <div className="scene-switch" role="group" aria-label="Apply changes to">
-        <button type="button" aria-pressed={!shared} disabled={saving} onClick={() => edit({ shared: false })}>This NPC</button>
-        <button type="button" aria-pressed={!!shared} disabled={saving} onClick={() => edit({ shared: true })}>
-          {tables > 1 ? 'All ' + tables + ' tables' : data.global ? 'Shared + global' : 'All ' + data.users + ' NPCs'}
-        </button>
-      </div>}
-    </Stack>}
+    {draft && (!item || picking) && <InventorySearch {...{ data, draft, drop, loot, select, edit }} />}
+    {item && !picking && <InventoryForm {...{ data, draft, loot, form, fields, multiple, tables, duplicateDrop, saving, edit }} />}
   </ScenePanel>;
 }

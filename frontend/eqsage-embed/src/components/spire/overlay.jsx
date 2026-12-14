@@ -75,6 +75,56 @@ const placementButton = (activate) => ({
   },
 });
 
+function useZonePanel(inZone, session, dialogState, rightDrawerOpen) {
+  const editingDoors = !!dialogState.doors;
+  const panelOpen = Boolean(editingDoors || rightDrawerOpen || dialogState.items || dialogState.locations);
+  useLayoutEffect(() => {
+    if (session && panelOpen) {
+      return session.pause();
+    }
+  }, [session, panelOpen]);
+  useLayoutEffect(() => {
+    if (session && editingDoors) {
+      return session.editDoors();
+    }
+  }, [session, editingDoors]);
+  useLayoutEffect(() => {
+    const controller = window.gameController;
+    const canvas = controller?.canvas;
+    if (!canvas || !inZone || !panelOpen) {
+      return;
+    }
+    // On a narrow window the panel sits below the stage. Resize the actual
+    // rendering surface so pointer picks and the projection use the same rect.
+    const setPanel = (open) => {
+      const height = canvas.clientHeight;
+      canvas.classList.toggle('spire-zone-panel-open', open);
+      if (canvas.clientHeight !== height && controller.canvas === canvas) {
+        controller.resize();
+      }
+    };
+    setPanel(true);
+    return () => setPanel(false);
+  }, [inZone, panelOpen]);
+  return panelOpen;
+}
+
+function PlayOverlay({ session, panelOpen }) {
+  return <>
+    {!panelOpen && <PlayToolbar session={session} />}
+    <SceneTools session={session} />
+    <DoorKeyPicker session={session} />
+    {panelOpen && <Suspense fallback={null}><Drawer /></Suspense>}
+    <Suspense fallback={null}><Compass /></Suspense>
+  </>;
+}
+
+function zoneTitle(current) {
+  return current?.long_name
+    ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
+    : 'Select a Zone';
+}
+
 export const SpireOverlay = ({ inZone }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
@@ -141,29 +191,7 @@ export const SpireOverlay = ({ inZone }) => {
     return () => zone.removeClickCallback(openDoor);
   }, [inZone, dialogState.doors, toggleDialog]);
 
-  const panelOpen = Boolean(dialogState.doors || rightDrawerOpen || dialogState.items || dialogState.locations);
-  useLayoutEffect(() => {
-    if (session && panelOpen) return session.pause();
-  }, [session, panelOpen]);
-  useLayoutEffect(() => {
-    if (session && dialogState.doors) return session.editDoors();
-  }, [session, !!dialogState.doors]);
-  useLayoutEffect(() => {
-    const controller = window.gameController;
-    const canvas = controller?.canvas;
-    if (!canvas || !inZone || !panelOpen) return;
-    // On a narrow window the panel sits below the stage. Resize the actual
-    // rendering surface so pointer picks and the projection use the same rect.
-    const setPanel = (open) => {
-      const height = canvas.clientHeight;
-      canvas.classList.toggle('spire-zone-panel-open', open);
-      if (canvas.clientHeight !== height && controller.canvas === canvas) {
-        controller.resize();
-      }
-    };
-    setPanel(true);
-    return () => setPanel(false);
-  }, [inZone, panelOpen]);
+  const panelOpen = useZonePanel(inZone, session, dialogState, rightDrawerOpen);
 
   const leaveEditor = useCallback(async () => {
     // Browser Back skips the focus change caused by clicking the toolbar.
@@ -202,17 +230,9 @@ export const SpireOverlay = ({ inZone }) => {
     }
   };
   if (inZone && session) {
-    return <>
-      {!panelOpen && <PlayToolbar session={session} />}
-      <SceneTools session={session} />
-      <DoorKeyPicker session={session} />
-      {panelOpen && <Suspense fallback={null}><Drawer /></Suspense>}
-      <Suspense fallback={null}><Compass /></Suspense>
-    </>;
+    return <PlayOverlay session={session} panelOpen={panelOpen} />;
   }
-  const headerText = current?.long_name
-    ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
-    : 'Select a Zone';
+  const headerText = zoneTitle(current);
   return (
     <>
       <img

@@ -30,23 +30,37 @@ function PatrolPlayer({ path, spawn, npc }) {
     setTime(value);
   };
   useEffect(() => {
-    if (status !== 'ready' || !route.duration) return;
+    if (status !== 'ready' || !route.duration) {
+      return;
+    }
     const { SpawnController: actors, currentScene: scene } = gameController;
     const actor = actors.spawns[previewId];
-    if (!actor) return;
+    if (!actor) {
+      return;
+    }
     const root = actor.rootNode;
     const offset = root.position.y - actors.getSpawnGroundY(actor);
     const groups = actor.animationGroups;
     const walk = groups.find(g => /^(l01$|walk|.*[_-]walk[_-])/i.test(actor.getAnimationBaseName(g)));
     const idle = actor.getPreferredVisualAnimationGroup();
     let active;
-    for (const group of groups) if (group.isPlaying) group.stop();
+    for (const group of groups) {
+      if (group.isPlaying) {
+        group.stop();
+      }
+    }
     let last = -1;
     const tick = () => {
-      if (!root || root.isDisposed()) return;
-      if (running) clock.current = Math.min(route.duration,
-        clock.current + Math.min(0.15, scene.getEngine().getDeltaTime() / 1000) * speed);
-      if (clock.current === last) return;
+      if (!root || root.isDisposed()) {
+        return;
+      }
+      if (running) {
+        clock.current = Math.min(route.duration,
+          clock.current + Math.min(0.15, scene.getEngine().getDeltaTime() / 1000) * speed);
+      }
+      if (clock.current === last) {
+        return;
+      }
       last = clock.current;
       const sample = patrolSample(route, last);
       root.position.set(sample.y, sample.z + offset, sample.x);
@@ -60,36 +74,55 @@ function PatrolPlayer({ path, spawn, npc }) {
         active = next;
       }
       setTime(last);
-      if (last >= route.duration) setRunning(false);
+      if (last >= route.duration) {
+        setRunning(false);
+      }
     };
     scene.registerBeforeRender(tick);
     return () => {
       scene.unregisterBeforeRender(tick);
-      if (!root.isDisposed()) active?.stop();
+      if (!root.isDisposed()) {
+        active?.stop();
+      }
     };
   }, [route, status, speed, running]);
   const sample = patrolSample(route, time);
-  if (status === 'missing') return <span>Model unavailable in this client</span>;
-  if (!sample) return <span>Place two different waypoints to preview the route.</span>;
+  if (status === 'missing') {
+    return <span>Model unavailable in this client</span>;
+  }
+  if (!sample) {
+    return <span>Place two different waypoints to preview the route.</span>;
+  }
   return <Stack spacing={1}>
     {status !== 'ready' && <LinearProgress />}
     <div className="scene-route">
       <IconButton aria-label={running ? 'Pause route' : 'Play route'} onClick={() => {
-        if (time >= route.duration) seek(0);
+        if (time >= route.duration) {
+          seek(0);
+        }
         setRunning(v => !v);
       }}>{running ? <Pause /> : <PlayArrow />}</IconButton>
       <span>Waypoint {sample.number}</span>
       <small>{time.toFixed(1)} / {route.duration.toFixed(1)}s</small>
-      <IconButton aria-label="Restart route" onClick={() => { seek(0); setRunning(true); }}><Replay /></IconButton>
+      <IconButton aria-label="Restart route" onClick={() => {
+        seek(0);
+        setRunning(true);
+      }}><Replay /></IconButton>
     </div>
     <Slider value={time} aria-label="Route position" max={route.duration} step={0.01}
-      onChange={(_, value) => { setRunning(false); seek(value); }} />
+      onChange={(_, value) => {
+        setRunning(false);
+        seek(value);
+      }} />
     <div className="scene-switch">
       {[0.5, 1, 2, 4].map(rate => <button key={rate} type="button" aria-pressed={speed === rate}
         onClick={() => setSpeed(rate)}>{rate}×</button>)}
     </div>
     <FormControlLabel label="Include waypoint pauses" control={<Checkbox size="small" checked={pauses}
-      onChange={(_, value) => { setPauses(value); seek(0); }} />} />
+      onChange={(_, value) => {
+        setPauses(value);
+        seek(0);
+      }} />} />
   </Stack>;
 }
 
@@ -99,13 +132,17 @@ export function Patrol({ spawn, npc, onClose }) {
   const [pick, setPick] = useState(null);
   const [preview, setPreview] = useState(null);
   const close = () => {
-    if (pick) setPick(null);
-    else if (preview) setPreview(null);
-    else onClose();
+    if (pick) {
+      setPick(null);
+    } else if (preview) {
+      setPreview(null);
+    } else {
+      onClose();
+    }
   };
   return <ScenePanel title={preview ? 'Walk waypoints' : 'Patrol'} icon={Route}
     closeText={pick ? 'Cancel' : preview ? 'Back' : 'Close'}
-    detail={spawn.pathgrid ? 'Grid #' + spawn.pathgrid : ''} onClose={close} busy={busy}
+    detail={spawn.pathgrid ? `Grid #${spawn.pathgrid}` : ''} onClose={close} busy={busy}
     onPoint={pick && (point => {
       setPick(null);
       const { x, y, z } = atPoint(point, 0);

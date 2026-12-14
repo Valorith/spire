@@ -3,15 +3,21 @@ import { useCallback, useReducer } from 'react';
 const empty = value => ({ value, undo: [], redo: [], group: null });
 
 function history(state, { action, value, group, time }) {
-  if (action === 'reset') return empty(value);
+  if (action === 'reset') {
+    return empty(value);
+  }
   if (action === 'undo' || action === 'redo') {
     const stack = state[action];
-    if (!stack.length) return state;
+    if (!stack.length) {
+      return state;
+    }
     const other = action === 'undo' ? 'redo' : 'undo';
     return { value: stack.at(-1), [action]: stack.slice(0, -1), [other]: [...state[other], state.value], group: null };
   }
   const next = typeof value === 'function' ? value(state.value) : value;
-  if (next === state.value) return state;
+  if (next === state.value) {
+    return state;
+  }
   // A pointer drag has one token, no matter how many frames it crosses.
   // Coalesce quick successive keystrokes in a number field as well.
   const combine = group && group === state.group && (typeof group === 'symbol' || time - state.time < 500);
@@ -24,7 +30,7 @@ export function useDraftHistory(initial) {
   const reset = useCallback(value => dispatch({ action: 'reset', value }), []);
   return {
     value: state.value, set, reset,
-    undo: state.undo.length ? () => dispatch({ action: 'undo' }) : null,
-    redo: state.redo.length ? () => dispatch({ action: 'redo' }) : null,
+    undo : state.undo.length ? () => dispatch({ action: 'undo' }) : null,
+    redo : state.redo.length ? () => dispatch({ action: 'redo' }) : null,
   };
 }

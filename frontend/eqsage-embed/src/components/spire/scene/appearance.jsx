@@ -15,15 +15,15 @@ const variants = [['face', 'Face'], ['texture', 'Body'], ['helmtexture', 'Head']
 const sexes = ['Male', 'Female', 'Neutral'];
 const races = raceData.filter(race => race.name && Object.keys(race).some(key =>
   ['0', '1', '2'].includes(key) && race[key])).sort((a, b) => a.name.localeCompare(b.name));
-const raceName = race => race.name + ' #' + race.id;
+const raceName = race => `${race.name} #${race.id}`;
 
 function Variant({ label, value, update, disabled, error }) {
   return <div className="scene-variant">
-    <IconButton size="small" aria-label={'Previous ' + label} disabled={disabled || !(Number(value) > 0)}
+    <IconButton size="small" aria-label={`Previous ${label}`} disabled={disabled || !(Number(value) > 0)}
       onClick={() => update(Number(value) - 1)}><ChevronLeft /></IconButton>
     <TextField fullWidth type="number" size="small" label={label} value={value} disabled={disabled}
       error={error} inputProps={{ min: 0, max: 255 }} onChange={event => update(event.target.value)} />
-    <IconButton size="small" aria-label={'Next ' + label} disabled={disabled || Number(value) >= 255}
+    <IconButton size="small" aria-label={`Next ${label}`} disabled={disabled || Number(value) >= 255}
       onClick={() => update(Number(value) + 1)}><ChevronRight /></IconButton>
   </div>;
 }
@@ -34,7 +34,9 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
   const [model, setModel] = useState(original);
   const queued = useMemo(() => {
     const npc = { ...original };
-    for (const [key, value] of Object.entries(draft)) npc[key] = Number(value);
+    for (const [key, value] of Object.entries(draft)) {
+      npc[key] = Number(value);
+    }
     return npc;
   }, [original, draft]);
   const point = useMemo(() => new Vector3(spawn.y, spawn.z, spawn.x), [spawn.x, spawn.y, spawn.z]);
@@ -43,10 +45,14 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
   const busy = panel.busy;
   const invalidCount = invalid.size;
   useEffect(() => {
-    if (!panel.dirty) setCompare(false);
+    if (!panel.dirty) {
+      setCompare(false);
+    }
   }, [panel.dirty]);
   useEffect(() => {
-    if (invalidCount) return;
+    if (invalidCount) {
+      return;
+    }
     const timer = setTimeout(() => setModel(queued), 160);
     return () => clearTimeout(timer);
   }, [queued, invalidCount]);

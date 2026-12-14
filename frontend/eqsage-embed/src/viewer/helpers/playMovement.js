@@ -35,9 +35,11 @@ export class PlayMovement {
         const depth = hit?.distance ?? 10000;
         const water = world.cast(origin, DOWN, depth, false, world.water);
         const level = water ? origin.y - water.distance : world.regionWaterLevel(origin, FLOAT_DEPTH);
-        if (level != null && level - FLOAT_DEPTH > origin.y - depth) {
+        if (Number.isFinite(level) && level - FLOAT_DEPTH > origin.y - depth) {
           const feet = new Vector3(origin.x, level - FLOAT_DEPTH, origin.z);
-          if (!world.cast(above(feet, 0.05), UP, HEIGHT)) return feet;
+          if (!world.cast(above(feet, 0.05), UP, HEIGHT)) {
+            return feet;
+          }
         }
         if (!hit) continue;
         if (Math.abs(hit.normal.y) < 0.65) break;
@@ -61,17 +63,22 @@ export class PlayMovement {
 
   inDeepWater() {
     const level = this.world.waterLevel(this.feet);
-    return level != null && level - this.feet.y >= FLOAT_DEPTH - 0.01;
+    return Number.isFinite(level) && level - this.feet.y >= FLOAT_DEPTH - 0.01;
   }
 
   jump() {
     if (this.swimming) {
       // A fresh jump at the surface lets the player climb onto a bank.
-      if (this.world.waterLevel(this.feet) - this.feet.y > FLOAT_DEPTH + 0.15) return;
+      if (this.world.waterLevel(this.feet) - this.feet.y > FLOAT_DEPTH + 0.15) {
+        return;
+      }
       this.swimming = false;
       this.velocity = 21;
-    } else if (this.grounded) this.velocity = 18;
-    else return;
+    } else if (this.grounded) {
+      this.velocity = 18;
+    } else {
+      return;
+    }
     this.grounded = false;
   }
 
@@ -146,7 +153,7 @@ export class PlayMovement {
     // there would sample a body of water on top of the ceiling.
     const probe = this.grounded || this.swimming ? STEP : 0.01;
     let water = this.world.waterLevel(above(p, probe));
-    if (water != null && water - p.y >= FLOAT_DEPTH - 0.01 &&
+    if (Number.isFinite(water) && water - p.y >= FLOAT_DEPTH - 0.01 &&
         (this.swimming || this.velocity <= 0)) {
       this.swim(before, water, dive);
       return;
@@ -185,11 +192,13 @@ export class PlayMovement {
       this.velocity = 0;
       this.grounded = true;
     } else {
-      if (water != null && dy < 0 && p.y >= water - FLOAT_DEPTH && p.y + dy <= water - FLOAT_DEPTH) {
+      if (Number.isFinite(water) && dy < 0 && p.y >= water - FLOAT_DEPTH && p.y + dy <= water - FLOAT_DEPTH) {
         p.y = water - FLOAT_DEPTH;
         this.velocity = 0;
         this.swimming = true;
-      } else p.y += dy;
+      } else {
+        p.y += dy;
+      }
       this.grounded = false;
     }
     if (p.y < this.start.y - 2000) this.reset();

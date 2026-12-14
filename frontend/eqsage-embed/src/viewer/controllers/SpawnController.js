@@ -308,7 +308,9 @@ class SpawnController extends GameControllerChild {
       const root = spawn.rootNode;
       // Distance culling can re-enable roots without another layout. Keep
       // their slots, excluding only an actor replaced by a live preview.
-      if (!root || root.isDisposed() || spawn.showingDraft || !plane || plane.isDisposed()) continue;
+      if (!root || root.isDisposed() || spawn.showingDraft || !plane || plane.isDisposed()) {
+        continue;
+      }
       const { baseY, planeHeight } = plane.metadata;
       plane.metadata.stackOffset = 0;
       plane.metadata.stack = null;
@@ -332,7 +334,9 @@ class SpawnController extends GameControllerChild {
       let top = -Infinity;
       let previous;
       for (const { plane, bottom, height, scale } of labels) {
-        if (plane.isDisposed()) continue;
+        if (plane.isDisposed()) {
+          continue;
+        }
         const offset = Math.max(0, top - bottom);
         plane.metadata.stack = null;
         plane.isPickable = false;
@@ -657,14 +661,18 @@ class SpawnController extends GameControllerChild {
         const p = root.position;
         const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
         const label = spawn.nameplateMesh;
-        if (label) sizeWorldNameplate(label, view, focal, width, labels);
+        if (label) {
+          sizeWorldNameplate(label, view, focal, width, labels);
+        }
         spawn.setBodyCulled(spawn !== selected && !spawn.isDraft && spawn.animationBoundsSafety?.pass === true &&
           (!camera.isInFrustum(spawn) ||
             (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
       }
       this.spaceNameplateStacks();
       separateNameplates(labels, view, focal, width, height);
-    } else this.spaceNameplateStacks();
+    } else {
+      this.spaceNameplateStacks();
+    }
     if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
         performance.now() - this.lastDistanceCheck > 150) {
       this.setSpawnLOD(distance);
@@ -3613,7 +3621,7 @@ class SpawnController extends GameControllerChild {
         metadata.preserveRequestedGroundY = !restored;
         spawn.normalizeToSpawnGround?.(infSpawn.z, {
           snapToZone: restored,
-          clearance: metadata.groundClearanceY ?? 0,
+          clearance : metadata.groundClearanceY ?? 0,
         });
         this.layoutSpawnNameplates();
       }

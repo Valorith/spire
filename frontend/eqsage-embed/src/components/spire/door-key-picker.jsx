@@ -43,29 +43,43 @@ function DoorKeyDialog({ door, node, session, close }) {
 
   useEffect(() => {
     const id = original.keyitem;
-    if (!id) return;
+    if (!id) {
+      return;
+    }
     let current = true;
     const api = new Spire.SpireApiTypes.ItemApi(...Spire.SpireApi.cfg());
     const resolve = (record) => {
-      if (current) setItem(prev => prev?.id === id && !prev.name ? record : prev);
+      if (current) {
+        setItem(prev => prev?.id === id && !prev.name ? record : prev);
+      }
     };
     api.getItemsBulk({ body: { ids: [id] } })
       .then(({ data }) => resolve(data.find(row => row.id === id) ?? { id, name: 'Missing item' }))
       .catch(() => resolve({ id, name: 'Item unavailable' }));
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [original, Spire]);
 
   const save = async () => {
-    if (saving || !valid || !Object.keys(changes).length || node.isDisposed()) return;
+    if (saving || !valid || !Object.keys(changes).length || node.isDisposed()) {
+      return;
+    }
     setSaving(true);
     setError('');
     const api = new Spire.SpireApiTypes.DoorApi(...Spire.SpireApi.cfg());
     try {
       await trackEdit(edits.save(door, changes, () => patchDoor(Spire, api, original, changes, fields), draft => {
-        if (node !== gameController.ZoneController.doorNode || node.isDisposed()) return;
+        if (node !== gameController.ZoneController.doorNode || node.isDisposed()) {
+          return;
+        }
         const mesh = node.getChildren().find(child => child.dataReference?.id === door.id);
         // Never reapply the saved placement to an open or moving door.
-        if (mesh) for (const field of fields) mesh.dataReference[field] = draft[field];
+        if (mesh) {
+          for (const field of fields) {
+            mesh.dataReference[field] = draft[field];
+          }
+        }
         setDoors(rows => [...rows]);
       }));
       close();
@@ -87,12 +101,15 @@ function DoorKeyDialog({ door, node, session, close }) {
             <div>{item ? item.name || 'Loading…' : 'No key required'}
               {item && <small>#{item.id}</small>}</div>
             {item && <IconButton aria-label="Remove key" title="Remove key" disabled={saving}
-              onClick={() => { setItem(null); setNoRing(false); }}><CloseIcon /></IconButton>}
+              onClick={() => {
+                setItem(null);
+                setNoRing(false);
+              }}><CloseIcon /></IconButton>}
           </div>
           <EntitySearch kind="Item" label={item ? 'Replace key by name or ID' : 'Find key by name or ID'}
             selected={null} onSelect={setItem} disabled={saving} disablePortal={false}
             componentsProps={{ popper: { sx: { zIndex: 200160 } },
-              paper: { className: 'sage-key-options' } }}
+              paper : { className: 'sage-key-options' } }}
             renderOption={(props, row) => <li {...props} key={row.id}>
               <KeyIcon item={row} />{row.name}<small>#{row.id}</small>
             </li>} />
@@ -126,7 +143,7 @@ export function DoorKeyPicker({ session }) {
     canvas?.addEventListener('sage-door-key', show);
     return () => canvas?.removeEventListener('sage-door-key', show);
   }, [node]);
-  const door = id != null && doors.find(row => row.id === id);
+  const door = id !== null && doors.find(row => row.id === id);
   return door && node ? <DoorKeyDialog key={id} door={door} node={node}
     session={session} close={() => setId(null)} /> : null;
 }

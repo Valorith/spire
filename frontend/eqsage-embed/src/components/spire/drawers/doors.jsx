@@ -40,7 +40,9 @@ export function DoorsDrawer({ initialId, initialPoint }) {
   const [pose, setPose] = useState({ heading: 0, size: 100 });
   useGroundMarker(placement, -pose.heading * Math.PI / 256);
   useEffect(() => {
-    if (selectedId != null) setPlacement(null);
+    if (selectedId !== null) {
+      setPlacement(null);
+    }
   }, [selectedId]);
   const [model, setModel] = useState(null);
   const previewRow = useMemo(() => placement && {
@@ -117,8 +119,12 @@ export function DoorsDrawer({ initialId, initialPoint }) {
   // scene and survive closing and reopening the drawer. Only Play needs
   // to wait for their final collision state before resuming movement.
   useEffect(() => registerCloseGuard(async () => {
-    if (mutation.current && !await mutation.current) return false;
-    if (gameController.CameraController.play) await edits?.flush();
+    if (mutation.current && !await mutation.current) {
+      return false;
+    }
+    if (gameController.CameraController.play) {
+      await edits?.flush();
+    }
     return true;
   }), [edits, registerCloseGuard]);
 
@@ -159,7 +165,9 @@ export function DoorsDrawer({ initialId, initialPoint }) {
   // Reload the scene after a structural change. A failed refresh should never
   // invite a second create or delete after the write already succeeded.
   const mutate = (action, operation) => {
-    if (mutation.current) return mutation.current;
+    if (mutation.current) {
+      return mutation.current;
+    }
     setBusy(true);
     mutation.current = trackEdit((async () => {
       await edits.flush();
@@ -259,12 +267,16 @@ export function DoorsDrawer({ initialId, initialPoint }) {
   };
 
   const adjustPreview = () => {
-    if (locked || !preview || controller.pickingRaycast) return;
+    if (locked || !preview || controller.pickingRaycast) {
+      return;
+    }
     setPlacing(true);
     controller.editMesh(preview, commit => {
       cancelPlacement.current = null;
       setPlacing(false);
-      if (!commit) return;
+      if (!commit) {
+        return;
+      }
       const { heading, size } = toDoorPayload(previewRow, selectedZone, preview);
       setPose({ heading, size: Math.min(size, 65535) });
       setPlacement(preview.position.clone());
@@ -286,7 +298,9 @@ export function DoorsDrawer({ initialId, initialPoint }) {
       return mutate('create', async () => {
         const latest = await fetchDoorsForZone(Spire, selectedZone);
         const door = newDoor(selectedZone, model.name, latest, point);
-        if (placement) Object.assign(door, pose);
+        if (placement) {
+          Object.assign(door, pose);
+        }
         const { data } = await api.createDoor({ door });
         const created = Array.isArray(data) ? data[0] : data;
         setPlacement(null);
@@ -294,7 +308,9 @@ export function DoorsDrawer({ initialId, initialPoint }) {
         return created.id;
       });
     };
-    if (placement) return create(placement);
+    if (placement) {
+      return create(placement);
+    }
     setPlacing(true);
     controller.pickRaycastForLoc(create);
     const finish = controller.activeRaycastCleanup;

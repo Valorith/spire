@@ -15,8 +15,8 @@ import { footprintExtent, groundFor, useFootprints, radii, roamColor } from './f
 import { useGroundMarker } from './ground-marker';
 
 const panels = {
-  ranges: ['Aggro & assist', Radar],
-  roam: ['Roam area', CropFree],
+  ranges    : ['Aggro & assist', Radar],
+  roam      : ['Roam area', CropFree],
   appearance: ['Appearance', FaceRetouchingNatural],
 };
 
@@ -24,14 +24,18 @@ export function VisualProperties(props) {
   const { view, id, original, onClose, onSave, saving, problem, dirty, disabled, reload, setDraft } = props;
   const [title, icon] = panels[view];
   const panel = {
-    title, icon, detail: (view === 'roam' ? 'Group #' : 'NPC #') + id, onClose, onSave, busy: saving,
-    history: props.history, dirty, disabled, error: problem, actions: problem
+    title, icon, detail : (view === 'roam' ? 'Group #' : 'NPC #') + id, onClose, onSave, busy   : saving,
+    history: props.history, dirty, disabled, error  : problem, actions: problem
       ? <Button onClick={reload}>Reload</Button>
       : <IconButton sx={{ mr: 'auto' }} size="small" title="Reset changes" aria-label="Reset changes"
         disabled={!dirty || saving} onClick={() => setDraft({})}><Restore /></IconButton>,
   };
-  if (!original) return <ScenePanelFrame {...panel}>{!problem && <LinearProgress />}</ScenePanelFrame>;
-  if (view === 'appearance') return <Appearance {...props} panel={panel} />;
+  if (!original) {
+    return <ScenePanelFrame {...panel}>{!problem && <LinearProgress />}</ScenePanelFrame>;
+  }
+  if (view === 'appearance') {
+    return <Appearance {...props} panel={panel} />;
+  }
   return <Boundaries {...props} panel={panel} />;
 }
 
@@ -41,7 +45,7 @@ function Boundaries({ panel, view, spawn, original, draft, setDraft, invalid }) 
   const [active, setActive] = useState(roam ? '' : radii[0].key);
   const [first, setFirst] = useState(null);
   const change = next => setDraft(prev => ({ ...prev, ...next }), Object.keys(next).join());
-  const center = useMemo(() => groundFor(spawn), [spawn.id, spawn.x, spawn.y, spawn.z]);
+  const center = useMemo(() => groundFor(spawn), [spawn]);
   const data = { ...original, ...draft };
   const shapes = useMemo(() => {
     const value = key => Number(draft[key] ?? original[key]) || 0;
@@ -56,14 +60,18 @@ function Boundaries({ panel, view, spawn, original, draft, setDraft, invalid }) 
       change({ [active]: Math.round(Math.hypot(point.x - center.x, point.z - center.z)) });
       return;
     }
-    if (!first) return setFirst(point);
+    if (!first) {
+      return setFirst(point);
+    }
     const width = Math.abs(first.z - point.z);
     const height = Math.abs(first.x - point.x);
-    if (width < 0.01 || height < 0.01) return;
+    if (width < 0.01 || height < 0.01) {
+      return;
+    }
     change({
       min_x: fixed(Math.min(first.z, point.z)), max_x: fixed(Math.max(first.z, point.z)),
       min_y: fixed(Math.min(first.x, point.x)), max_y: fixed(Math.max(first.x, point.x)),
-      dist: Number(data.dist) > 0 ? data.dist : fixed(Math.min(width, height) / 2),
+      dist : Number(data.dist) > 0 ? data.dist : fixed(Math.min(width, height) / 2),
     });
     setFirst(null);
     setActive('');
@@ -87,8 +95,8 @@ function Boundaries({ panel, view, spawn, original, draft, setDraft, invalid }) 
           }}>Clear area</button>
         </div>
         {['x', 'y'].map(axis => <Stack key={axis} direction="row" spacing={1.5}>
-          {number('min_' + axis, 'Min ' + axis.toUpperCase())}
-          {number('max_' + axis, 'Max ' + axis.toUpperCase())}
+          {number(`min_${axis}`, `Min ${axis.toUpperCase()}`)}
+          {number(`max_${axis}`, `Max ${axis.toUpperCase()}`)}
         </Stack>)}
         {number('dist', 'Roam distance')}
       </> : shapes.map(({ key, color, label, radius }) => (
@@ -97,11 +105,14 @@ function Boundaries({ panel, view, spawn, original, draft, setDraft, invalid }) 
             inputProps={{ min: 0 }} sx={{ width: 92, flexShrink: 0 }}
             error={invalid.has(key)} disabled={panel.busy} onFocus={() => setActive(key)}
             onChange={e => change({ [key]: e.target.value })} />
-          <Slider aria-label={label + ' radius'} value={radius} max={Math.max(150, original[key] || 0)}
-            sx={{ color: color + ' !important' }} disabled={panel.busy}
-            onChange={(_, value) => { setActive(key); change({ [key]: value }); }} />
-          <IconButton aria-pressed={active === key} disabled={panel.busy} aria-label={'Set ' + label + ' on ground'}
-            title={'Set ' + label + ' on ground'} sx={active === key ? { color, bgcolor: color + '24' } : {}}
+          <Slider aria-label={`${label} radius`} value={radius} max={Math.max(150, original[key] || 0)}
+            sx={{ color: `${color} !important` }} disabled={panel.busy}
+            onChange={(_, value) => {
+              setActive(key);
+              change({ [key]: value });
+            }} />
+          <IconButton aria-pressed={active === key} disabled={panel.busy} aria-label={`Set ${label} on ground`}
+            title={`Set ${label} on ground`} sx={active === key ? { color, bgcolor: `${color}24` } : {}}
             onClick={() => setActive(active === key ? '' : key)}><MyLocation /></IconButton>
         </Stack>
       ))}

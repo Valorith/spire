@@ -21,14 +21,16 @@ import { groundFor } from './footprints';
 import { useDraftHistory } from './draft-history';
 
 function faceCamera(point) {
-  if (!point) return 0;
+  if (!point) {
+    return 0;
+  }
   const { x, z } = gameController.CameraController.camera.position;
   return Math.round(spawnHeadingForDirection(z - point.z, x - point.x)) % 512;
 }
 
 function NPCSearch({ label = 'NPC name or ID', ...props }) {
   return <EntitySearch label={label} {...props}
-    getOptionLabel={npc => sceneName(npc) + ' #' + npc.id}
+    getOptionLabel={npc => `${sceneName(npc)} #${npc.id}`}
     disablePortal={false} componentsProps={{ popper: { sx: { zIndex: 200160 } }, paper: { className: 'sage-key-options' } }}
     renderOption={(props, npc) => <li {...props} key={npc.id}>
       <span>{sceneName(npc)}</span><small>Lv. {npc.level} · #{npc.id}</small>
@@ -49,23 +51,30 @@ export function AssignNPC({ spawn, npc, onSelect, onClose, onSave, busy }) {
     [spawn, status]);
   useGroundMarker(marker, spawnYaw(spawn.heading));
   useEffect(() => {
-    if (status === 'ready') frameDraft(spawn, true);
-    else if (!npc) frameDraft(spawn);
-  }, [spawn.id, status, !!npc]);
+    if (status === 'ready') {
+      frameDraft(spawn, true);
+    } else if (!npc) {
+      frameDraft(spawn);
+    }
+  }, [spawn, status, npc]);
   useEffect(() => {
     let live = true;
     const api = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
     const query = new Spire.SpireQueryBuilder().where('spawngroupID', '=', group).get();
     api.getSpawn2sCount(query).then(({ data }) => {
       const total = Number(data?.count ?? data);
-      if (live && total > 0) setCount(total);
+      if (live && total > 0) {
+        setCount(total);
+      }
     }).catch(() => {}); // The group ID remains visible if counting is unavailable.
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
   }, [Spire, group]);
-  return <ScenePanelFrame title="Assign NPC" closeUp={spawn} icon={PersonAddAlt} detail={'Group #' + group}
+  return <ScenePanelFrame title="Assign NPC" closeUp={spawn} icon={PersonAddAlt} detail={`Group #${group}`}
     dirty={!!npc} disabled={status === 'loading'} busy={busy} onClose={onClose} onSave={onSave}
     error={status === 'missing' && 'Model unavailable in this client'}
-    saveText={count > 1 ? 'Assign to ' + count + ' spawns' : 'Assign to group'}>
+    saveText={count > 1 ? `Assign to ${count} spawns` : 'Assign to group'}>
     <NPCSearch selected={npc} onSelect={onSelect} disabled={busy} />
     {status === 'loading' && <LinearProgress />}
   </ScenePanelFrame>;
@@ -97,17 +106,23 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; };
+    return () => {
+      live.current = false;
+    };
   }, []);
   const status = useDraftActor(model, point, heading, moving ? spawn.id : null);
   // A name edit only needs new lettering. Leave the model, pose and
   // ground marker in place while typing and never mutate the source NPC.
   useEffect(() => {
-    if (status !== 'ready') return;
+    if (status !== 'ready') {
+      return;
+    }
     const actor = gameController.SpawnController.spawns[previewId];
     const entry = actor?.spawnEntry.spawnentries?.[0];
     const label = template && !invalidName ? newName : model?.name;
-    if (!label || !entry?.npc_type || entry.npc_type.name === label) return;
+    if (!label || !entry?.npc_type || entry.npc_type.name === label) {
+      return;
+    }
     entry.npc_type = { ...entry.npc_type, name: label };
     actor.createNameplate();
     gameController.SpawnController.layoutSpawnNameplates();
@@ -121,7 +136,9 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   const title = moving ? 'Move & turn' : spawn ? 'Duplicate spawn' : 'Place NPC';
 
   const save = async () => {
-    if (!dirty || busy || uncertain || invalidName) return;
+    if (!dirty || busy || uncertain || invalidName) {
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -131,17 +148,23 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
         if (saved === null) {
           // The zone writer reconciles the underlying spawn on failure.
           // Keep the independent preview so the user can retry or cancel.
-          if (live.current) setError('Could not confirm this move.');
+          if (live.current) {
+            setError('Could not confirm this move.');
+          }
           return;
         }
-        if (live.current) onPlaced({ ...spawn, ...saved });
+        if (live.current) {
+          onPlaced({ ...spawn, ...saved });
+        }
         return;
       }
       const created = await trackEdit(single ? createSpawn(Spire, selectedZone, model, point, {
         heading, respawntime: spawn?.respawntime, variance: spawn?.variance, newName: template ? newName : undefined,
       }) : committedSpawn(spawn, flushSpawn).then(source =>
         copySpawn(Spire, selectedZone, source, atPoint(point, heading), mode)));
-      if (!live.current) return;
+      if (!live.current) {
+        return;
+      }
       const placedNpc = template ? created.spawnentries[0].npc_type : model;
       try {
         await loadCallback({ type: 'create', spawn: created });
@@ -153,22 +176,32 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
         openAlert('Spawn saved. Reload the zone to refresh the model.', 'warning');
         return onClose();
       }
-      if (!live.current) return;
-      if (template) openAlert('Created ' + sceneName(placedNpc) + ' #' + placedNpc.id);
-      if (!repeat) return onPlaced(created);
+      if (!live.current) {
+        return;
+      }
+      if (template) {
+        openAlert(`Created ${sceneName(placedNpc)} #${placedNpc.id}`);
+      }
+      if (!repeat) {
+        return onPlaced(created);
+      }
       if (template) {
         // Repeat places another instance of the NPC we just created.
         setMode('single');
         setModel(placedNpc);
         setName('');
-      } else openAlert('Placed ' + sceneName(model));
+      } else {
+        openAlert(`Placed ${sceneName(model)}`);
+      }
       history.reset({ point: null, heading });
     } catch (err) {
       const message = editRejectionMessage(err, 'Could not place NPC');
       setError(message || 'Save unconfirmed. Reload the zone before retrying.');
       setUncertain(!message);
     } finally {
-      if (live.current) setBusy(false);
+      if (live.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -186,7 +219,10 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
       {moving || !single ? <strong>{spawnName(spawn, model)}</strong> :
         <NPCSearch label={template ? 'NPC template' : undefined} selected={model} onSelect={setModel} disabled={busy} />}
       {tool.kind === 'duplicate' && <TextField select label="Spawn group" value={mode} size="small"
-        disabled={busy} onChange={event => { setMode(event.target.value); setModel(npc); }}>
+        disabled={busy} onChange={event => {
+          setMode(event.target.value);
+          setModel(npc);
+        }}>
         <MenuItem value="copy">Copy group and chances</MenuItem>
         <MenuItem value="link">Share group #{spawn.spawngroup_id}</MenuItem>
         <MenuItem value="single">New group with one NPC</MenuItem>

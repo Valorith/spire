@@ -57,7 +57,9 @@ export class PlayWorld {
         const z0 = Math.min(a.z, b.z, c.z), z1 = Math.max(a.z, b.z, c.z);
         if (x1 < left || x0 > right || z1 < near || z0 > far) continue;
         const normal = Vector3.Cross(b.subtract(a), c.subtract(a)).normalize();
-        if (target === this.water && Math.abs(normal.y) < 0.95) continue;
+        if (target === this.water && Math.abs(normal.y) < 0.95) {
+          continue;
+        }
         target.push({ mesh, x0, x1, z0, z1, normal, a: a.clone(), b: b.clone(), c: c.clone() });
       }
     }
@@ -91,10 +93,16 @@ export class PlayWorld {
   regionWaterLevel(p, dropDepth = 0) {
     let level = null;
     for (const { minVertex: min, maxVertex: max, regionType } of this.zone.metadata?.regions ?? []) {
-      if (![1, 5, 6].includes(regionType) || !min || !max || max[1] <= min[1]) continue;
-      if (p.x < min[0] || p.x > max[0] || p.z < min[2] || p.z > max[2]) continue;
+      if (![1, 5, 6].includes(regionType) || !min || !max || max[1] <= min[1]) {
+        continue;
+      }
+      if (p.x < min[0] || p.x > max[0] || p.z < min[2] || p.z > max[2]) {
+        continue;
+      }
       if (dropDepth ? max[1] > p.y || max[1] - min[1] < dropDepth
-        : p.y < min[1] - 0.1 || p.y >= max[1]) continue;
+        : p.y < min[1] - 0.1 || p.y >= max[1]) {
+        continue;
+      }
       level = Math.max(level ?? -Infinity, max[1]);
     }
     return level;
@@ -107,7 +115,9 @@ export class PlayWorld {
     const up = Vector3.Up();
     const hit = this.cast(start, up, 10000, false, this.water);
     const level = hit ? start.y + hit.distance : this.regionWaterLevel(p);
-    if (level == null || this.cast(start, up, level - start.y)) return null;
+    if (!Number.isFinite(level) || this.cast(start, up, level - start.y)) {
+      return null;
+    }
     return level;
   }
 }

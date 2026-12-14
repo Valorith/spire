@@ -34,7 +34,7 @@ export const validChances = (entries) =>
 // entry columns belong in the snapshot, never the joined NPC or group.
 export const entryPayload = (row, groupId) => ({
   spawngroup_id: groupId,
-  npc_id: row.npc_id,
+  npc_id       : row.npc_id,
   ...Object.fromEntries(entryFields.map((key) => [key, row[key]])),
 });
 

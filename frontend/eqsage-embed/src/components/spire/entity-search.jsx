@@ -37,7 +37,9 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
           builder.where('name', 'like', term);
           if (kind === 'NPC') {
             const stored = term.replace(/\s+/g, '_');
-            if (stored !== term) builder.whereOr('name', 'like', stored);
+            if (stored !== term) {
+              builder.whereOr('name', 'like', stored);
+            }
             builder.whereOr('lastname', 'like', term);
           }
         }

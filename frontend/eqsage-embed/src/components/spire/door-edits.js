@@ -9,7 +9,9 @@ export async function patchDoor(Spire, api, door, fields, guards = []) {
   const identity = ['id', 'zone', 'version', 'doorid', 'name', 'opentype',
     ...guards.filter(key => !Object.hasOwn(fields, key))];
   mergeRecord(door, data, fields, identity);
-  if (Object.keys(fields).every(key => data[key] === fields[key])) return { data };
+  if (Object.keys(fields).every(key => data[key] === fields[key])) {
+    return { data };
+  }
   return { data: await patchRecord(Spire, 'door', door.id, data, fields, identity) };
 }
 

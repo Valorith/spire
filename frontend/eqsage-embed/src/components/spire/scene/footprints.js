@@ -19,11 +19,15 @@ export function groundFor(spawn) {
 
 function outline(center, shape) {
   const { radius, min_x, min_y, max_x, max_y } = shape;
-  if (radius > 0) return Array.from({ length: 97 }, (_, i) => {
-    const angle = i * Math.PI / 48;
-    return new Vector3(center.x + Math.sin(angle) * radius, center.y, center.z + Math.cos(angle) * radius);
-  });
-  if (!(min_x < max_x && min_y < max_y)) return [];
+  if (radius > 0) {
+    return Array.from({ length: 97 }, (_, i) => {
+      const angle = i * Math.PI / 48;
+      return new Vector3(center.x + Math.sin(angle) * radius, center.y, center.z + Math.cos(angle) * radius);
+    });
+  }
+  if (!(min_x < max_x && min_y < max_y)) {
+    return [];
+  }
   const corners = [[min_y, min_x], [min_y, max_x], [max_y, max_x], [max_y, min_x]];
   const points = corners.flatMap(([x, z], i) => {
     const [x2, z2] = corners[(i + 1) % 4];
@@ -34,8 +38,12 @@ function outline(center, shape) {
 
 export function footprintExtent(center, shapes) {
   return Math.max(0, ...shapes.map(({ radius, min_x, max_x, min_y, max_y }) => {
-    if (radius !== undefined) return radius;
-    if (!(min_x < max_x && min_y < max_y)) return 0;
+    if (radius !== undefined) {
+      return radius;
+    }
+    if (!(min_x < max_x && min_y < max_y)) {
+      return 0;
+    }
     return Math.max(Math.abs(min_x - center.z), Math.abs(max_x - center.z),
       Math.abs(min_y - center.x), Math.abs(max_y - center.x));
   }));
@@ -49,7 +57,9 @@ export function useFootprints(center, shapes) {
   const terrain = useMemo(() => {
     const world = new PlayWorld(zone);
     world.center = center;
-    if (reach) world.collect(zone.terrainMeshes, world.triangles, reach);
+    if (reach) {
+      world.collect(zone.terrainMeshes, world.triangles, reach);
+    }
     return world;
   }, [zone, center, reach]);
   useEffect(() => {
@@ -57,7 +67,9 @@ export function useFootprints(center, shapes) {
     const meshes = [];
     for (const shape of shapes) {
       const path = outline(center, shape);
-      if (!path.length) continue;
+      if (!path.length) {
+        continue;
+      }
       for (const point of path) {
         point.y += 4;
         const floor = terrain.cast(point, down, 10);
@@ -67,8 +79,8 @@ export function useFootprints(center, shapes) {
       // coplanar opaque tubes otherwise flicker or show only one range.
       const same = shapes.length > 1 && shapes[0].radius === shapes[1].radius;
       const mesh = MeshBuilder.CreateTube('spawn-footprint', {
-        path, radius: 0.085, tessellation: 6, sideOrientation: Mesh.DOUBLESIDE,
-        radiusFunction: same ? index => (Math.floor(index / 3) % 2 === shapes.indexOf(shape) ? 0.085 : 0) : undefined,
+        path, radius         : 0.085, tessellation   : 6, sideOrientation: Mesh.DOUBLESIDE,
+        radiusFunction : same ? index => (Math.floor(index / 3) % 2 === shapes.indexOf(shape) ? 0.085 : 0) : undefined,
       }, scene);
       const material = new StandardMaterial('footprint', scene);
       material.emissiveColor = Color3.FromHexString(shape.color);

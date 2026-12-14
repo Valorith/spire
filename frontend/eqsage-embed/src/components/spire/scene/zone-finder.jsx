@@ -21,15 +21,15 @@ import { ScenePanel } from './scene-panel';
 import { isMerchant, sceneName, spawnName } from './scene-menu';
 
 const categories = {
-  all: ['All content', Layers],
-  npc: ['NPCs', Person],
-  unassigned: ['Unassigned spawns', PersonOff],
-  merchant: ['Merchants', Storefront],
-  door: ['Doors', DoorFront],
+  all        : ['All content', Layers],
+  npc        : ['NPCs', Person],
+  unassigned : ['Unassigned spawns', PersonOff],
+  merchant   : ['Merchants', Storefront],
+  door       : ['Doors', DoorFront],
   groundSpawn: ['Ground items', Inventory2Outlined],
-  object: ['Objects', ViewInAr],
-  trap: ['Traps', AutoAwesome],
-  zonePoint: ['Zone points', AddLocationAlt],
+  object     : ['Objects', ViewInAr],
+  trap       : ['Traps', AutoAwesome],
+  zonePoint  : ['Zone points', AddLocationAlt],
 };
 
 // Only while the finder is open. A small set of projected, keyboard-free
@@ -52,10 +52,14 @@ function Pins({ rows, active, select, highlight }) {
         const y = Math.round(rect.top + (1 - screen.y) * rect.height / 2);
         const visible = screen.z > 0 && screen.z < 1 && Math.abs(screen.x) < 0.97 && Math.abs(screen.y) < 0.95 &&
           !used.some(p => Math.abs(p.x - x) < 32 && Math.abs(p.y - y) < 32);
-        if (element.hidden === visible) element.hidden = !visible;
-        if (!visible) continue;
+        if (element.hidden === visible) {
+          element.hidden = !visible;
+        }
+        if (!visible) {
+          continue;
+        }
         used.push({ x, y });
-        element.style.transform = 'translate(' + (x - 15) + 'px,' + (y - 15) + 'px)';
+        element.style.transform = `translate(${x - 15}px,${y - 15}px)`;
       }
     };
     project();
@@ -75,8 +79,9 @@ function Pins({ rows, active, select, highlight }) {
 
 function focus(entry) {
   const { SpawnController: actors, CameraController: camera, ZoneController: zone } = gameController;
-  if (entry.actor || entry.kind === 'unassigned') actors.focusSpawn(entry.record, true);
-  else {
+  if (entry.actor || entry.kind === 'unassigned') {
+    actors.focusSpawn(entry.record, true);
+  } else {
     const mesh = entry.kind === 'door' && zone.doorNode?.getChildren().find(node =>
       node.dataReference?.id === entry.record.id);
     camera.focusPlacement(entry.point, { mesh, panelWidth: 380 });
@@ -104,53 +109,80 @@ export function ZoneFinder({ onClose, select, switching }) {
         try {
           const rows = await locationApi(Spire, key, selectedZone).load();
           records[key] = rows;
-          if (key !== 'groundSpawn' || !rows.length) return;
+          if (key !== 'groundSpawn' || !rows.length) {
+            return;
+          }
           const ids = [...new Set(rows.map(row => row.item))];
           const api = new Spire.SpireApiTypes.ItemApi(...Spire.SpireApi.cfg());
           const { data } = await api.getItemsBulk({ body: { ids } });
           const items = new Map(data.map(item => [item.id, item.name]));
           records[key] = rows.map(row => ({ ...row, itemName: items.get(row.item) }));
-        } catch { failed.push(categories[key][0]); }
+        } catch {
+          failed.push(categories[key][0]);
+        }
       }));
-      if (live) { setLocations(records); setUnavailable(failed); }
+      if (live) {
+        setLocations(records);
+        setUnavailable(failed);
+      }
     };
     load();
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
   }, [Spire, selectedZone]);
   const matches = useMemo(() => {
     const entries = [];
     const text = query.replace(/_/g, ' ').trim().toLowerCase();
     const add = (type, record, title, extra, npc) => {
-      if (kind !== 'all' && kind !== type && !(kind === 'npc' && npc)) return;
-      if (text && ![title, record.id, extra].join(' ').replace(/_/g, ' ').toLowerCase().includes(text)) return;
+      if (kind !== 'all' && kind !== type && !(kind === 'npc' && npc)) {
+        return;
+      }
+      if (text && ![title, record.id, extra].join(' ').replace(/_/g, ' ').toLowerCase().includes(text)) {
+        return;
+      }
       const point = positionOf(type, record);
-      if (!point) return;
+      if (!point) {
+        return;
+      }
       const distance = Math.round(Math.hypot(origin.x - point.x, origin.y - point.y, origin.z - point.z));
-      entries.push({ key: type + '-' + record.id, kind: type, title, distance, record, actor: npc, point });
+      entries.push({ key: `${type}-${record.id}`, kind: type, title, distance, record, actor: npc, point });
     };
     for (const row of spawns) {
       // These spawn points have no actor to click. Preserve the record even
       // when the API omits an empty collection or a deleted relationship.
       if (!spawnPreviewEntry(row.spawnentries)) {
         const ids = row.spawnentries?.map(e => e?.npc_id).join(' ') ?? '';
-        add('unassigned', row, spawnName(row), row.spawngroup_id + ' ' + ids);
+        add('unassigned', row, spawnName(row), `${row.spawngroup_id} ${ids}`);
         continue;
       }
       const current = actors.spawns[row.id]?.spawnEntry?.npcTypeId;
       const entries = row.spawnentries?.filter(e => e?.npc_type &&
         (kind !== 'merchant' || isMerchant(e.npc_type))) ?? [];
-      const match = text && entries.find(e => (sceneName(e.npc_type) + ' ' + e.npc_id).toLowerCase().includes(text));
+      const match = text && entries.find(e => (`${sceneName(e.npc_type)} ${e.npc_id}`).toLowerCase().includes(text));
       const npc = (match || spawnPreviewEntry(entries, current))?.npc_type;
-      if (npc) add(isMerchant(npc) ? 'merchant' : 'npc', row, sceneName(npc), npc.id, npc);
+      if (npc) {
+        add(isMerchant(npc) ? 'merchant' : 'npc', row, sceneName(npc), npc.id, npc);
+      }
     }
-    for (const row of doors) add('door', row, row.name || 'Door', row.doorid);
+    for (const row of doors) {
+      add('door', row, row.name || 'Door', row.doorid);
+    }
     const zoneNames = new Map(zones.map(z => [z.zoneidnumber, z.long_name || z.short_name]));
-    for (const row of locationsByKind?.zonePoint ?? []) add('zonePoint', row,
-      zoneNames.get(row.target_zone_id) || 'Zone ' + row.target_zone_id, row.number);
-    for (const row of locationsByKind?.object ?? []) add('object', row, row.display_name || row.objectname || 'Object', row.objectname);
-    for (const row of locationsByKind?.trap ?? []) add('trap', row, row.message || 'Trap #' + row.id, row.effect);
-    for (const row of locationsByKind?.groundSpawn ?? []) add('groundSpawn', row,
-      row.itemName || row.name || 'Item #' + row.item, row.item);
+    for (const row of locationsByKind?.zonePoint ?? []) {
+      add('zonePoint', row,
+        zoneNames.get(row.target_zone_id) || `Zone ${row.target_zone_id}`, row.number);
+    }
+    for (const row of locationsByKind?.object ?? []) {
+      add('object', row, row.display_name || row.objectname || 'Object', row.objectname);
+    }
+    for (const row of locationsByKind?.trap ?? []) {
+      add('trap', row, row.message || `Trap #${row.id}`, row.effect);
+    }
+    for (const row of locationsByKind?.groundSpawn ?? []) {
+      add('groundSpawn', row,
+        row.itemName || row.name || `Item #${row.item}`, row.item);
+    }
     return entries.sort((a, b) => a.distance - b.distance || a.record.id - b.record.id);
   }, [query, kind, locationsByKind, spawns, doors, actors, origin, zones]);
   const pins = useMemo(() => {
@@ -166,13 +198,16 @@ export function ZoneFinder({ onClose, select, switching }) {
   return <>
     <Pins rows={pins} active={highlight} select={select} highlight={setHighlight} />
     <ScenePanel title="Find in zone" icon={Search} detail={matches.length.toLocaleString()} onClose={onClose}
-      error={unavailable.length > 0 && 'Unavailable · ' + unavailable.join(', ')}>
+      error={unavailable.length > 0 && `Unavailable · ${unavailable.join(', ')}`}>
       <Stack spacing={1.2}>
         <TextField fullWidth autoFocus type="search" size="small" value={query}
           inputProps={{ 'aria-label': 'Name or ID' }} placeholder="Name or ID"
           InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
           onChange={e => change(setQuery, e.target.value)} onKeyDown={e => {
-            if (e.key === 'Enter' && matches.length) { e.preventDefault(); focus(matches[0]); }
+            if (e.key === 'Enter' && matches.length) {
+              e.preventDefault();
+              focus(matches[0]);
+            }
           }} />
         <div className="scene-kinds" role="group" aria-label="Content type">
           {Object.entries(categories).map(([key, [name, Icon]]) => <IconButton key={key} size="small" title={name}
@@ -185,11 +220,11 @@ export function ZoneFinder({ onClose, select, switching }) {
             const loading = switching?.spawnId === entry.record.id && switching?.npcId === entry.actor?.id;
             return <div key={entry.key} className="scene-found" data-focused={highlight === entry.key}
               onPointerEnter={() => setHighlight(entry.key)} onPointerLeave={() => setHighlight(null)}>
-              <button type="button" aria-busy={loading} onClick={() => select(entry)} title={categories[entry.kind][0] + ' #' + entry.record.id}>
+              <button type="button" aria-busy={loading} onClick={() => select(entry)} title={`${categories[entry.kind][0]} #${entry.record.id}`}>
                 {loading ? <CircularProgress size={19} aria-hidden="true" /> : <Icon />}
                 <span>{entry.title}</span><small title="Distance">{entry.distance} u</small>
               </button>
-              <IconButton size="small" title="Focus" aria-label={'Focus ' + entry.title}
+              <IconButton size="small" title="Focus" aria-label={`Focus ${entry.title}`}
                 onClick={() => focus(entry)}><CenterFocusStrong /></IconButton>
             </div>;
           })}

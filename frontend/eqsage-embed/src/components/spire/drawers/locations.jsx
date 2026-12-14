@@ -269,5 +269,8 @@ export function LocationsDrawer({ initial }) {
   const [kind, setKind] = useState(initial?.kind ?? 'zonePoint');
   const [selection, setSelection] = useState(initial);
   return <LocationPanel kind={kind} key={kind} initialPoint={selection?.point} initialId={selection?.id}
-    setKind={value => { setSelection(null); setKind(value); }} />;
+    setKind={value => {
+      setSelection(null);
+      setKind(value);
+    }} />;
 }

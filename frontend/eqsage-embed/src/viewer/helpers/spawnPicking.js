@@ -45,7 +45,7 @@ function hitText(hit) {
   if (!uv || !textWidth) return false;
   // Exclude the transparent padding on the power-of-two label texture.
   const width = mesh.getBoundingInfo().boundingBox.extendSize.x * 2;
-  if (groupU != null && Math.abs(uv.x - groupU) * width <= planeHeight / 2) {
+  if (Number.isFinite(groupU) && Math.abs(uv.x - groupU) * width <= planeHeight / 2) {
     hit.groupIcon = true;
     return true;
   }

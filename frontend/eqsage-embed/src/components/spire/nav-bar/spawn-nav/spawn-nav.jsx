@@ -152,7 +152,9 @@ export default function SpawnNavBar({ loadingRecords }) {
   const locked = busy || picking || Boolean(editor);
   useEffect(() => {
     const canvas = gameController.canvas;
-    if (!canvas || loadingRecords || locked) return;
+    if (!canvas || loadingRecords || locked) {
+      return;
+    }
     const show = (event) => setGroup(event.detail);
     canvas.addEventListener('sage-spawn-group', show);
     canvas.addEventListener('sage-close-spawn', close);
@@ -185,7 +187,9 @@ export default function SpawnNavBar({ loadingRecords }) {
       currentId={controller.spawns[group.id]?.spawnEntry.npcTypeId}
       onChoose={previewNpc} onClose={() => setGroup(null)} />
   );
-  if (!spawn) return menu || null;
+  if (!spawn) {
+    return menu || null;
+  }
 
   const remove = async () => {
     try {

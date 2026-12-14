@@ -13,9 +13,14 @@ const scenes = new WeakMap();
 const hiddenIcons = new WeakSet();
 
 export function showGroupIcons(scene, visible) {
-  if (visible) hiddenIcons.delete(scene);
-  else hiddenIcons.add(scene);
-  for (const label of scenes.get(scene)?.labels.values() ?? []) label.icon?.(visible);
+  if (visible) {
+    hiddenIcons.delete(scene);
+  } else {
+    hiddenIcons.add(scene);
+  }
+  for (const label of scenes.get(scene)?.labels.values() ?? []) {
+    label.icon?.(visible);
+  }
 }
 
 const drawLabel = (scene, measure, line, group) => {
@@ -59,8 +64,11 @@ const drawLabel = (scene, measure, line, group) => {
     }
     texture.update();
   } : null;
-  if (icon) icon(!hiddenIcons.has(scene));
-  else texture.update();
+  if (icon) {
+    icon(!hiddenIcons.has(scene));
+  } else {
+    texture.update();
+  }
 
   const material = new StandardMaterial('nameplate', scene);
   material.diffuseTexture = texture;
@@ -73,8 +81,8 @@ const drawLabel = (scene, measure, line, group) => {
   material.disableLighting = true;
   material.fogEnabled = false;
   return {
-    material, texture, users: 0, icon,
-    groupU: group ? iconX / textureWidth : null,
+    material, texture, users     : 0, icon,
+    groupU    : group ? iconX / textureWidth : null,
     planeWidth: PLANE_HEIGHT * textureWidth / HEIGHT,
     textWidth: PLANE_HEIGHT * (width + PADDING) / HEIGHT,
   };
@@ -90,7 +98,9 @@ export const createSpawnNameplate = (root, spawn, textLines) => {
   const { measure, labels } = scenes.get(scene);
   const group = spawn.spawnentries?.filter(entry => entry?.npc_type).length > 1;
   const key = JSON.stringify([textLines, group]);
-  if (!labels.has(key)) labels.set(key, drawLabel(scene, measure, textLines[0], group));
+  if (!labels.has(key)) {
+    labels.set(key, drawLabel(scene, measure, textLines[0], group));
+  }
   const label = labels.get(key);
 
   const plane = MeshBuilder.CreatePlane('textPlane', {

@@ -17,6 +17,7 @@ export function ScenePanel(props) {
 export function ScenePanelFrame({ title, icon: Icon, detail, children, error, busy, dirty, disabled, closeUp,
   onClose, onSave, saveText = 'Save', closeText, onPoint, actions, history, draggable = false }) {
   const { canvas, ZoneController: zone } = gameController;
+  const picking = !!onPoint;
   const pickState = useRef();
   pickState.current = { onPoint, busy, draggable };
   // Dock beside or below a compact viewport. Keep the preview and its
@@ -33,27 +34,35 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
         canvas.clientWidth !== clientWidth);
     };
     const resized = dock(true);
-    if (resized) gameController.resize();
+    if (resized) {
+      gameController.resize();
+    }
     if (closeUp) {
       controller.restoreNearPlane();
       avatar?.setEnabled(false);
       frameDraft(closeUp);
     }
     return () => {
-      if (visible && !avatar.isDisposed()) avatar.setEnabled(true);
+      if (visible && !avatar.isDisposed()) {
+        avatar.setEnabled(true);
+      }
       const resize = dock(false);
-      if (closeUp || resized || resize) restore(!!closeUp);
-      if (resize) gameController.resize();
+      if (closeUp || resized || resize) {
+        restore(!!closeUp);
+      }
+      if (resize) {
+        gameController.resize();
+      }
     };
-  }, [canvas, closeUp?.id]);
+  }, [canvas, closeUp]);
   useLayoutEffect(() => {
     zone.pickingRaycast = true;
-    canvas.classList.toggle('sage-pick-point', !!onPoint);
+    canvas.classList.toggle('sage-pick-point', picking);
     return () => {
       zone.pickingRaycast = false;
       canvas.classList.remove('sage-pick-point');
     };
-  }, [zone, canvas, !!onPoint]);
+  }, [zone, canvas, picking]);
   useEffect(() => {
     const key = event => {
       if (history && (event.metaKey || event.ctrlKey) && !event.altKey && !isEditingText(event) &&
@@ -62,14 +71,20 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
         if (key === 'y' || key === 'z') {
           event.preventDefault();
           event.stopPropagation();
-          if (!busy) (key === 'y' || event.shiftKey ? history.redo : history.undo)?.();
+          if (!busy) {
+            (key === 'y' || event.shiftKey ? history.redo : history.undo)?.();
+          }
         }
         return;
       }
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role=listbox],[role=menu],[role=dialog]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role=listbox],[role=menu],[role=dialog]')) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      if (!busy) onClose();
+      if (!busy) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
@@ -82,13 +97,18 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
       if (!busy && onPoint) {
         const hit = zone.pickZoneSurface(event, { objects: true });
         if (hit?.getNormal(true, false)?.y >= 0.5) {
-          if (drag) onPoint(hit.pickedPoint, drag.token);
-          else onPoint(hit.pickedPoint);
+          if (drag) {
+            onPoint(hit.pickedPoint, drag.token);
+          } else {
+            onPoint(hit.pickedPoint);
+          }
         }
       }
     };
     const pick = event => {
-      if (event.button !== 0 || !event.isPrimary) return;
+      if (event.button !== 0 || !event.isPrimary) {
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       canvas.focus({ preventScroll: true });
@@ -99,14 +119,20 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
       point(event);
     };
     const move = event => {
-      if (drag?.id !== event.pointerId) return;
+      if (drag?.id !== event.pointerId) {
+        return;
+      }
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => point(event));
     };
     const finish = event => {
-      if (drag?.id !== event.pointerId) return;
+      if (drag?.id !== event.pointerId) {
+        return;
+      }
       cancelAnimationFrame(frame);
-      if (event.type === 'pointerup') point(event);
+      if (event.type === 'pointerup') {
+        point(event);
+      }
       drag = null;
     };
     canvas.addEventListener('pointerdown', pick, true);
@@ -115,7 +141,9 @@ export function ScenePanelFrame({ title, icon: Icon, detail, children, error, bu
     canvas.addEventListener('lostpointercapture', finish);
     return () => {
       cancelAnimationFrame(frame);
-      if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
+      if (drag && canvas.hasPointerCapture(drag.id)) {
+        canvas.releasePointerCapture(drag.id);
+      }
       canvas.removeEventListener('pointerdown', pick, true);
       canvas.removeEventListener('pointermove', move);
       canvas.removeEventListener('pointerup', finish);

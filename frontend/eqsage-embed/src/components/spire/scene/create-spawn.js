@@ -6,13 +6,13 @@ import { entryPayload, makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries
 export async function createSpawn(Spire, zone, npc, point, { heading = 0, respawntime = 1200, variance = 0, newName } = {}) {
   const template = newName !== undefined;
   const created = await postEdit(Spire, template ? 'spawn_template' : 'spawn_2', {
-    name: v4(), npc_id: npc.id,
+    name  : v4(), npc_id: npc.id,
     ...(template && { template_name: npc.name, npc_name: newName }),
-    spawn: {
-      _condition: 0, cond_value: 1, heading, max_expansion: -1, min_expansion: -1,
-      pathgrid: 0, respawntime, variance,
-      version: Number(zone.version ?? 0), zone: zone.short_name,
-      x: point.z, y: point.x, z: point.y,
+    spawn : {
+      _condition   : 0, cond_value   : 1, heading, max_expansion: -1, min_expansion: -1,
+      pathgrid     : 0, respawntime, variance,
+      version      : Number(zone.version ?? 0), zone         : zone.short_name,
+      x            : point.z, y            : point.x, z            : point.y,
     },
   });
   if (template) {

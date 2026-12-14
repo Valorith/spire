@@ -28,10 +28,14 @@ export const sceneName = npc => npc?.name?.replace(/^#+/, '').replace(/_/g, ' ')
 export const isMerchant = npc => npc?.merchant_id > 0 || npc?.class === 41;
 
 export function spawnName(row, npc) {
-  if (npc) return sceneName(npc);
-  if (!row.spawngroup) return 'Missing group #' + row.spawngroup_id;
+  if (npc) {
+    return sceneName(npc);
+  }
+  if (!row.spawngroup) {
+    return `Missing group #${row.spawngroup_id}`;
+  }
   const missing = row.spawnentries?.find(entry => entry?.npc_id);
-  return missing ? 'Missing NPC #' + missing.npc_id : 'Empty spawn #' + row.id;
+  return missing ? `Missing NPC #${missing.npc_id}` : `Empty spawn #${row.id}`;
 }
 
 export function SceneMenu({ anchor, row, npc, playing, choose, close }) {
@@ -75,15 +79,18 @@ export function SceneMenu({ anchor, row, npc, playing, choose, close }) {
   const side = left + 335 < window.innerWidth || left < window.innerWidth / 2;
   const gap = row ? 44 : 16;
   const activate = key => {
-    if (key === 'settings' || key === 'back') setDetails(key === 'settings');
-    else choose(key);
+    if (key === 'settings' || key === 'back') {
+      setDetails(key === 'settings');
+    } else {
+      choose(key);
+    }
   };
   return <Menu key={String(details)} open onClose={close} anchorReference="anchorPosition"
     anchorPosition={{ left: left + (side ? gap : -gap), top: top - 12 }}
     transformOrigin={{ horizontal: side ? 'left' : 'right', vertical: 'top' }} transitionDuration={105}
     sx={{ zIndex: 200140 }} PaperProps={{ className: 'sage-scene-menu' }}
-    MenuListProps={{ 'aria-label': title, subheader: <ListSubheader disableSticky>
-      {row ? <Person /> : <NearMe />}<span>{title}</span>{npc?.level != null && <small>Lv. {npc.level}</small>}
+    MenuListProps={{ 'aria-label': title, subheader   : <ListSubheader disableSticky>
+      {row ? <Person /> : <NearMe />}<span>{title}</span>{Number.isFinite(npc?.level) && <small>Lv. {npc.level}</small>}
     </ListSubheader> }}>
     {actions.filter(Boolean).map(([key, Icon, title, shortcut]) =>
       <MenuItem key={key} onClick={() => activate(key)} data-action={key}>

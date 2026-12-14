@@ -2906,7 +2906,9 @@ export class BabylonSpawn {
     if (anim && this.isDynamicVisualAnimationGroup(anim)) {
       const boundsSafety = this.validateAnimationBounds(anim);
       if (boundsSafety.pass) {
-        if (!keepClips) this.retainSelectedVisualAnimationResources(anim);
+        if (!keepClips) {
+          this.retainSelectedVisualAnimationResources(anim);
+        }
         this.disableLoopedAnimation();
         anim.play(true);
       } else {
