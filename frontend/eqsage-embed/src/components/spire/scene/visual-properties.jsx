@@ -13,6 +13,7 @@ import { ScenePanelFrame } from './scene-panel';
 import { Appearance } from './appearance';
 import { footprintExtent, groundFor, useFootprints, radii, roamColor } from './footprints';
 import { useGroundMarker } from './ground-marker';
+import { BoundaryHandles } from './workspace/boundaries';
 
 const panels = {
   ranges    : ['Aggro & assist', Radar],
@@ -83,6 +84,8 @@ function Boundaries({ panel, view, spawn, original, draft, setDraft, invalid }) 
     <Stack spacing={1.7}>
       <FootprintMap center={center} shapes={shapes} spawn={spawn} first={first} />
       {roam ? <>
+        {!active && <BoundaryHandles kind="roam" row={shapes[0]} center={center} disabled={panel.busy}
+          change={(values, token) => setDraft(prev => ({ ...prev, ...values }), token)} />}
         <div className="scene-switch">
           <button disabled={panel.busy} type="button" aria-pressed={!!active} onClick={() => {
             setFirst(null);

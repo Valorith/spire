@@ -1,3 +1,5 @@
+import { currentJournal } from './scene/workspace/journal.js';
+
 export class RecordConflict extends Error {
   constructor(current, message = 'Record changed on the server') {
     super(message);
@@ -47,6 +49,7 @@ export async function patchRecord(Spire, resource, id, current, changes, guard =
     body.expected_path = path.points;
     body.revision = path.revision;
   }
+  const journal = currentJournal(Spire);
   const data = await editResult(Spire.SpireApi.v1().patch(`sage-edit/${resource}/${id}`, body));
   const matched = resource === 'grid_entry'
     ? data?.gridid === id && data.zoneid === current.zoneid && data.number === current.number
@@ -54,7 +57,23 @@ export async function patchRecord(Spire, resource, id, current, changes, guard =
   if (!matched) {
     throw new Error('Unexpected edit response');
   }
+  journal?.record([{ resource, id, expected, changes }], [data]);
   return data;
+}
+
+// A single row uses the same endpoint as the detailed editor. Never split a
+// group across separate HTTP writes, even on a server without layout support.
+export async function writeLayout(Spire, rows, { replay = false, label } = {}) {
+  const journal = currentJournal(Spire);
+  const [{ resource, id, expected, changes }] = rows;
+  const result = rows.length === 1
+    ? [await editResult(Spire.SpireApi.v1().patch(`sage-edit/${resource}/${id}`, { expected, changes }))]
+    : await postEdit(Spire, 'scene_layout', { rows });
+  if (!Array.isArray(result) || rows.length !== result.length || rows.some((row, i) => result[i]?.id !== row.id)) {
+    throw new Error('Unexpected layout response');
+  }
+  if (!replay) journal?.record(rows, result, label);
+  return result;
 }
 
 export function mergeRecord(saved, latest, changes, identity = ['id', 'zone', 'version']) {

@@ -13,7 +13,7 @@ const axes = [
 ];
 const degrees = (x, y) => Math.atan2(y, x) * 180 / Math.PI;
 
-function project(point) {
+export function project(point) {
   const { canvas, ZoneController: { scene } } = gameController;
   const rect = canvas.getBoundingClientRect();
   const camera = scene.activeCamera;

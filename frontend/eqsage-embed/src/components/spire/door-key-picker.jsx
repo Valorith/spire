@@ -13,6 +13,7 @@ import { EntitySearch } from './entity-search';
 import { useItemTooltip } from './item-tooltip';
 import { doorEdits, patchDoor } from './door-edits';
 import { RecordConflict } from './record-edit';
+import { TransformButton } from './scene/workspace/launch';
 import superFancyBg from '../images/super_fancy_bg.png';
 
 const fields = ['keyitem', 'nokeyring', 'lockpick'];
@@ -128,6 +129,7 @@ function DoorKeyDialog({ door, node, session, close }) {
         </Stack>
       </DialogContent>
       <DialogActions>
+        <TransformButton kind="door" row={door} close={close} disabled={saving || !valid || !!Object.keys(changes).length} />
         <Button disabled={saving} onClick={close}>Cancel</Button>
         <Button variant="contained" onClick={save} disabled={saving || !valid || !Object.keys(changes).length}>
           Save door

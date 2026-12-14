@@ -4,7 +4,7 @@ import { pickSceneSpawn } from './spawnPicking';
 
 // The ordinary scene picker skips non-pickable terrain. Test visibility
 // the same way for targeting, context menus and double-click placement.
-export function sceneSubject(controller, event) {
+export function sceneSubject(controller, event, includeLocations = false) {
   const { ZoneController: zone, canvas } = controller;
   const spawn = pickSceneSpawn(zone, canvas, event);
   if (spawn) {
@@ -15,7 +15,7 @@ export function sceneSubject(controller, event) {
   const ray = scene.createPickingRay(event.clientX - rect.left, event.clientY - rect.top, null, scene.activeCamera);
   const hit = zone.pickVisibleSurface(ray);
   const drop = event.type === 'dblclick';
-  if (event.button === 2 || drop) {
+  if (includeLocations || event.button === 2 || drop) {
     const location = scene.pickWithRay(ray, mesh => mesh.metadata?.sceneLocation && mesh.isEnabled() && mesh.isVisible);
     if (location?.hit && (!hit || location.distance < hit.distance + 0.01)) {
       return { location: location.pickedMesh.metadata.sceneLocation };

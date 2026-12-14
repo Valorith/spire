@@ -372,6 +372,9 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 		// Composite operations have no standalone CRUD permission. Check a
 		// required table here, then let the handler check the whole operation.
 		switch resource {
+		case "scene_layout":
+			// The layout handler also requires read and write on each edited table.
+			return s.CanAccessRoute(c, user, connectionId, "/api/v1/zone", false)
 		case "loot":
 			resource = "loottable"
 		case "merchant":

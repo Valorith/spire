@@ -24,6 +24,7 @@ import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import './spawn-nav.scss';
+import { TransformButton } from '../../scene/workspace/launch';
 
 const emptyEntries = [];
 
@@ -241,6 +242,7 @@ export default function SpawnNavBar({ loadingRecords }) {
         <Stack key={spawn.id} spacing={1.5}>
           <Stack direction="row" alignItems="center">
             <Typography variant="h6" sx={{ flex: 1 }}>Spawn #{spawn.id}</Typography>
+            <TransformButton kind="npc" row={spawn} disabled={locked} />
             <IconButton aria-label="Spawn actions" title="Spawn actions" disabled={locked}
               onClick={event => {
                 const { left, bottom } = event.currentTarget.getBoundingClientRect();

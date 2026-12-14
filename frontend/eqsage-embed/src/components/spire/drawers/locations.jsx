@@ -9,6 +9,8 @@ import { effects, locations, modelKey, newLocation } from './location-data';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { PlacementActions, placementFields } from './placement-fields';
 import { usePlacedRecords } from './use-placed-records';
+import { BoundaryHandles } from '../scene/workspace/boundaries';
+import { TransformButton } from '../scene/workspace/launch';
 
 const limitChoices = createFilterOptions({ limit: 80 });
 const rowStyle = { direction: 'row', spacing: 1 };
@@ -247,11 +249,13 @@ function LocationPanel({ kind, setKind, initialPoint, initialId }) {
       )}
       {draft && (
         <Stack spacing={1.5} key={`${draft.id ?? 'new'}-${editor.revision}`}>
+          <BoundaryHandles kind={kind} row={draft} change={editor.change} disabled={locked} />
           <Stack {...rowStyle}>
             <Button fullWidth disabled={locked} variant="outlined" onClick={move}>
               {position ? 'Move' : 'Place'}
             </Button>
             <Button fullWidth disabled={locked || !position} onClick={() => focus(mesh)}>Teleport</Button>
+            {saved && <TransformButton kind={kind} row={saved} disabled={locked || !position || editor.dirty} />}
           </Stack>
           <Stack {...rowStyle}>{axis('x')}{axis('y')}{axis('z')}</Stack>
           {kind === 'zonePoint' && <ZonePointFields editor={editor} zones={destinations} />}

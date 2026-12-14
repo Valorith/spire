@@ -52,7 +52,7 @@ export function footprintExtent(center, shapes) {
 
 // Grow in steps while dragging a radius. Keep this query local to the
 // outline and independent of the player's own collision cache.
-export function useFootprints(center, shapes) {
+export function useFootprints(center, shapes, followTerrain = true) {
   const { currentScene: scene, ZoneController: zone } = gameController;
   const reach = Math.ceil(footprintExtent(center, shapes) / 64) * 64;
   // The radius changes every frame during a drag. Keep the strip textures
@@ -63,13 +63,14 @@ export function useFootprints(center, shapes) {
     bands.clear();
   }, [bands]);
   const terrain = useMemo(() => {
+    if (!followTerrain) return null;
     const world = new PlayWorld(zone);
     world.center = center;
     if (reach) {
       world.collect(zone.terrainMeshes, world.triangles, reach);
     }
     return world;
-  }, [zone, center, reach]);
+  }, [zone, center, reach, followTerrain]);
   useEffect(() => {
     const down = Vector3.Down();
     const meshes = [];
@@ -80,10 +81,10 @@ export function useFootprints(center, shapes) {
       }
       for (const point of path) {
         point.y += 4;
-        const floor = terrain.cast(point, down, 10);
+        const floor = terrain?.cast(point, down, 10);
         point.y = center.y + 0.14 + (floor && Math.abs(floor.normal.y) > 0.45 ? 4 - floor.distance : 0);
       }
-      const same = shapes.length > 1 && shapes[0].radius === shapes[1].radius;
+      const same = shapes.length > 1 && shape.radius > 0 && shapes[0].radius === shapes[1].radius;
       const style = shape.key ?? 'roam';
       const key = style + (same ? '-alternate' : '');
       if (!bands.has(key)) bands.set(key, ringMaterial(scene, style, shape.color, same, shape.label ?? 'Roam'));

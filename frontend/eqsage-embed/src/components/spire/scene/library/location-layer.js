@@ -63,6 +63,9 @@ export function createLocationLayer(kind, zone, setRows) {
       previous = previous.then(() => render(name, poses)).catch(() => {});
       for (const { id } of poses) renders.set(id, previous);
     }
+    if (fresh.length) previous.then(() => {
+      if (!stale() && meshes.size) setRows([...records.values()]);
+    });
   };
 
   return {

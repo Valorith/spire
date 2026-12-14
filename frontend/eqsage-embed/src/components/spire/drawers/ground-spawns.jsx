@@ -10,6 +10,8 @@ import { itemModel } from './location-data';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { usePlacedRecords } from './use-placed-records';
 import { PlacementActions } from './placement-fields';
+import { BoundaryHandles } from '../scene/workspace/boundaries';
+import { TransformButton } from '../scene/workspace/launch';
 
 const coversArea = (row) => !!row && (row.max_x !== row.min_x || row.max_y !== row.min_y);
 
@@ -98,6 +100,7 @@ export function GroundSpawnsDrawer({ initialPoint, initialId }) {
               {position ? 'Move Item' : 'Place Item'}
             </Button>
             <Button fullWidth disabled={locked || !position} onClick={() => focus(mesh)}>Teleport</Button>
+            {saved && <TransformButton kind="groundSpawn" row={saved} disabled={locked || !position || editor.dirty} />}
           </Stack>
           <Stack direction="row" spacing={1}>
             <FormControlLabel label="Area" control={<Checkbox size="small" checked={area} disabled={locked}
@@ -110,6 +113,7 @@ export function GroundSpawnsDrawer({ initialPoint, initialId }) {
             <FormControlLabel label="Fix Z" control={<Checkbox size="small" checked={!!draft.fix_z} disabled={locked}
               onChange={(_, checked) => change({ fix_z: Number(checked) })} />} />
           </Stack>
+          {area && <BoundaryHandles kind="groundSpawn" row={draft} area change={change} disabled={locked} />}
           {area && <Stack direction="row" spacing={1}>
             {numeric('min_x', 'Min X')}{numeric('min_y', 'Min Y')}
           </Stack>}

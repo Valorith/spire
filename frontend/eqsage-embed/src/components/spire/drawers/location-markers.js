@@ -77,7 +77,7 @@ function makeMarker(scene, kind, selected) {
 
 // EQEmu tests a square footprint from Z - 10 to Z + height for virtual
 // zone points. Traps use horizontal radius and an absolute Z difference.
-function boundsLines(kind, row) {
+export function boundsLines(kind, row) {
   if (kind === 'groundSpawn') {
     const { min_x, min_y, max_x, max_y } = row;
     if (max_x === min_x && max_y === min_y) {

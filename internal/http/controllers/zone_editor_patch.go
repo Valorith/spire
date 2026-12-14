@@ -66,8 +66,11 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 	if err != nil || id <= 0 || model == nil || resource == "spawnentry" || c.Bind(&in) != nil {
 		return zoneEdit{}, errors.New("Invalid editor request")
 	}
-	columns := editorColumns(model)
-	remove := c.Request().Method == http.MethodDelete
+	return prepareRowEdit(resource, id, in, c.Request().Method == http.MethodDelete)
+}
+
+func prepareRowEdit(resource string, id int, in rowEdit, remove bool) (zoneEdit, error) {
+	columns := editorColumns(editorTable(resource))
 	if remove {
 		switch resource {
 		case "spawn_2", "door", "object", "trap", "ground_spawn", "zone_point":
@@ -145,6 +148,7 @@ func parseRowEdit(c echo.Context, resource string) (zoneEdit, error) {
 		readOnly = []string{"zone"}
 	}
 	sort.Strings(fields)
+	model := editorTable(resource)
 	description := fmt.Sprintf("Updated %s %v fields %s", model.TableName(), keyFields, strings.Join(fields, ", "))
 	if remove {
 		description = fmt.Sprintf("Deleted %s %v", model.TableName(), keyFields)

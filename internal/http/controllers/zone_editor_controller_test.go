@@ -77,6 +77,10 @@ func TestZoneEditorRejectsInvalidRequests(t *testing.T) {
 	}
 	for _, tc := range []struct{ path, body string }{
 		{"/zone_point", `{"zone":"test","target_zone_id":0}`},
+		{"/scene_layout", `{"rows":[]}`},
+		{"/scene_layout", `{"rows":[{"resource":"door","id":22,"changes":{"pos_x":3}}]}`},
+		{"/scene_layout", `{"rows":[{"resource":"door","id":22,"expected":{"zone":"qeynos"},"changes":{"zone":"other"}}]}`},
+		{"/scene_layout", `{"rows":[{"resource":"object","id":1,"expected":{"xpos":2},"changes":{"xpos":5}},{"resource":"object","id":1,"expected":{"xpos":5},"changes":{"xpos":6}}]}`},
 		{"/spawnentry", `{"group_id":1,"expected":[],"entries":[]}`},
 		{"/spawnentry", `{"group_id":1,"expected":[],"entries":[{"spawngroup_id":1,"npc_id":1,"chance":1},{"spawngroup_id":1,"npc_id":1,"chance":2}]}`},
 		{"/spawnentry", `{"group_id":1,"expected":[],"entries":[{"spawngroup_id":2,"npc_id":1,"chance":100}]}`},
@@ -479,6 +483,20 @@ func TestZoneEditorIntegration(t *testing.T) {
 	}
 	// Simulate two editors. The second may save unrelated fields, but not a
 	// stale version of a field changed by the first, even on a nullable column.
+	positions := []echo.Map{
+		{"resource": "object", "id": 3, "expected": echo.Map{"xpos": 1}, "changes": echo.Map{"xpos": 2}},
+		{"resource": "door", "id": 1, "expected": echo.Map{"pos_x": 7.5}, "changes": echo.Map{"pos_x": 15}},
+	}
+	post("/scene_layout", echo.Map{"rows": positions}, 409, nil)
+	check("SELECT COUNT(*) FROM doors WHERE pos_x=7.5", 1)
+	positions[0]["expected"] = echo.Map{"xpos": 0.25}
+	var layoutResult []echo.Map
+	post("/scene_layout", echo.Map{"rows": positions}, 200, &layoutResult)
+	if len(layoutResult) != 2 || layoutResult[0]["xpos"] != float64(2) || layoutResult[1]["pos_x"] != float64(15) {
+		t.Fatalf("bad layout response: %v", layoutResult)
+	}
+	exec("UPDATE doors SET pos_x=7.5 WHERE id=1")
+	exec("UPDATE object SET xpos=0.25 WHERE id=3")
 	patch("/zone/1", echo.Map{"version": 0, "safe_y": 0}, echo.Map{"safe_y": 185}, 200, nil)
 	patch("/zone/1", echo.Map{"version": 0, "safe_x": 0, "shard_at_player_count": 5}, echo.Map{"safe_x": -19.25, "shard_at_player_count": nil}, 200, nil)
 	check("SELECT COUNT(*) FROM zone WHERE safe_x=-19.25 AND safe_y=185 AND shard_at_player_count IS NULL", 1)

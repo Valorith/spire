@@ -8,6 +8,7 @@ import Restore from '@mui/icons-material/Restore';
 import Stop from '@mui/icons-material/Stop';
 import SwitchCamera from '@mui/icons-material/SwitchCamera';
 import Search from '@mui/icons-material/Search';
+import Construction from '@mui/icons-material/Construction';
 import ArrowDropDown from '@mui/icons-material/ArrowDropDown';
 import Add from '@mui/icons-material/Add';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
@@ -97,6 +98,9 @@ function SceneButtons() {
   return <>
     <button type="button" title="Find in zone (Ctrl+K)" aria-label="Find in zone"
       onClick={event => open('find', event)}><Search /></button>
+    <button type="button" title="Scene tools" aria-label="Scene tools" onClick={event => open('tools', event)}>
+      <Construction />
+    </button>
     <button type="button" title="Add to scene (Insert)" aria-label="Add to scene" className="sage-add-entity"
       onClick={event => open('library', event)}><Add />Add</button>
     <button type="button" title="Pick a location first" aria-label="Place content" className="sage-place-menu"

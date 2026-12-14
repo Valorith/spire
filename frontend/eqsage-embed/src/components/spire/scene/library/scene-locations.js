@@ -42,7 +42,7 @@ export function useSceneLocations() {
   const objects = useLayer('object', !!dialogState.locations);
   const items = useLayer('groundSpawn', !!dialogState.items);
   return {
-    object: objects.rows, groundSpawn: items.rows, retryGround: items.reload,
+    object: objects.rows, groundSpawn: items.rows, retryGround: items.reload, retryObjects: objects.reload,
     add(kind, row) {
       return (kind === 'object' ? objects : items).add(row);
     },

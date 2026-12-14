@@ -47,8 +47,8 @@ export const wrapHeading = value => (value % 512 + 512) % 512;
 export const turn = (value, snap) => wrapHeading(snap ? Math.round(value * 24 / 512) * 512 / 24 : value);
 export const resize = (percent, snap) => Math.max(1, Math.min(65535,
   snap ? Math.round(percent / 10) * 10 : Math.round(percent)));
-export const canScale = entry => entry.kind !== 'groundSpawn' &&
-  (entry.kind !== 'npc' || ![49, 158].includes(Number(entry.row.race)));
+export const canScale = entry => entry.scalable ?? (entry.kind !== 'groundSpawn' &&
+  (entry.kind !== 'npc' || ![49, 158].includes(Number(entry.row.race))));
 
 // One detent per wheel event. Precision pads send many small deltas, so
 // respond immediately, then collect travel until the next step.
@@ -72,7 +72,7 @@ export function wheelSteps() {
 
 export function wheelPose(pose, field, direction, snap, fine) {
   const size = field === 'scale';
-  if (!direction || (size && !canScale(pose.entry))) return pose;
+  if (!direction || (size ? !canScale(pose.entry) : pose.entry.rotatable === false)) return pose;
   const grid = snap && !fine;
   const step = fine ? 1 : grid ? (size ? 10 : 15) : 5;
   const next = size ? resize(pose.scale + direction * step, grid)

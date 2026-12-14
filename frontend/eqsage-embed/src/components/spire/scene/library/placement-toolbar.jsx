@@ -40,9 +40,10 @@ function WheelMetric({ scale, value }) {
 }
 
 export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, toggleSnap, focus, repeat,
-  toggleRepeat, details, toggleDetails, cancel, save, error, disabled, loading, reportInvalid }) {
+  toggleRepeat, details, toggleDetails, cancel, save, error, disabled, loading, reportInvalid,
+  inspector, name, saveText, children }) {
   const { entry, point, scale, heading } = pose;
-  const copy = copyName(pose) !== undefined;
+  const copy = !inspector && copyName(pose) !== undefined;
   const npc = entry.kind === 'npc';
   const prop = entry.kind === 'door' || entry.kind === 'object';
   const change = (field, value) => history.set(current => ({ ...current, [field]: value }), field);
@@ -59,26 +60,27 @@ export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, tog
           next[axis] = value;
           change('point', next);
         }} />)}
-      {number('heading', 'Heading', 0, 512, 'any')}
+      {entry.rotatable !== false && number('heading', 'Heading', 0, 512, 'any')}
       {canScale(entry) && number('scale', 'Size (%)', 1, 65535)}
-      {prop && number('incline', 'Incline', -32768, 32767)}
-      {entry.kind === 'door' && <>
+      {prop && (!inspector || entry.kind === 'door' || entry.row.type === 0) && number('incline', 'Incline', -32768, 32767)}
+      {!inspector && entry.kind === 'door' && <>
         {number('closeTimer', 'Close (ms)', 0, 65535)}
         <label><input type="checkbox" checked={pose.stayOpen} disabled={busy}
           onChange={e => change('stayOpen', e.target.checked)} />Stay open</label>
       </>}
-      {!prop && number('timer', 'Respawn (s)', 0, 4294967295)}
-      {npc && <label><input type="checkbox" disabled={busy || scale !== 100} checked={copy}
+      {!inspector && !prop && number('timer', 'Respawn (s)', 0, 4294967295)}
+      {!inspector && npc && <label><input type="checkbox" disabled={busy || scale !== 100} checked={copy}
         onChange={e => change('copy', e.target.checked)} />New NPC copy</label>}
-      {entry.kind === 'object' && <TextField size="small" label="Display name" value={pose.displayName}
+      {!inspector && entry.kind === 'object' && <TextField size="small" label="Display name" value={pose.displayName}
         inputProps={{ maxLength: 64 }} disabled={busy} onChange={e => change('displayName', e.target.value)} />}
     </div>}
     <div className="placement-controls">
       {error && <div className="placement-alert" role="alert">{error}</div>}
       <div className="placement-strip">
+        {children}
         <div className="placement-readout">
           {copy ? <input aria-label="NPC copy name" value={pose.name} maxLength={64} disabled={busy}
-            onChange={e => change('name', e.target.value)} /> : <strong>{labelFor(entry)}</strong>}
+            onChange={e => change('name', e.target.value)} /> : <strong>{name ?? labelFor(entry)}</strong>}
           <output>{loading ? 'Loading…' : coordinates}</output>
         </div>
         <div className="placement-actions" role="group" aria-label="Placement tools"
@@ -87,7 +89,7 @@ export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, tog
             if (document.activeElement?.closest('.placement-fields, .placement-readout')) document.activeElement.blur();
           }}>
           <div>
-            {modes.map(([key, icon, title]) => (key !== 'scale' || canScale(entry)) &&
+            {modes.map(([key, icon, title]) => (key !== 'scale' || canScale(entry)) && (key !== 'rotate' || entry.rotatable !== false) &&
               <Tool key={key} icon={icon} title={title} pressed={mode === key}
                 disabled={busy} action={() => setMode(key)}>
                 {key === 'rotate' && <WheelMetric value={(heading * 360 / 512).toFixed(1) + '°'} />}
@@ -98,7 +100,7 @@ export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, tog
             <Tool icon={Grid4x4} title="Snap (Shift · 1 unit, 15°, 10%)" pressed={snap} disabled={busy} action={toggleSnap} />
             <Tool icon={CenterFocusStrong} title="Frame selection (F)" disabled={busy} action={focus} />
             <Tool icon={Tune} title="Properties" pressed={details} disabled={busy} action={toggleDetails} />
-            <Tool icon={Repeat} title="Repeat placement" pressed={repeat} disabled={busy} action={toggleRepeat} />
+            {toggleRepeat && <Tool icon={Repeat} title="Repeat placement" pressed={repeat} disabled={busy} action={toggleRepeat} />}
           </div>
           <div>
             <Tool icon={Undo} title="Undo (Ctrl+Z)" disabled={busy || !history.undo} action={history.undo} />
@@ -107,7 +109,7 @@ export function PlacementToolbar({ pose, mode, setMode, busy, history, snap, tog
           <div>
             <Tool icon={Close} title="Cancel placement (Esc)" action={cancel} disabled={busy} />
             <button type="button" className="placement-save" disabled={disabled || busy} onClick={save}
-              title="Save placement (Enter)"><Check />{busy ? 'Saving…' : copy ? 'Save NPC copy' : 'Save'}</button>
+              title="Save placement (Enter)"><Check />{busy ? 'Saving…' : saveText ?? (copy ? 'Save NPC copy' : 'Save')}</button>
           </div>
         </div>
       </div>

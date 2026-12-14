@@ -4,7 +4,8 @@ import { gameController } from '../../../../viewer/controllers/GameController';
 
 // Saved props can support a new item or NPC. Leave them out of ordinary
 // terrain, door and character picking everywhere else in the editor.
-const placedObject = mesh => mesh.metadata?.sceneLocation?.kind === 'object' && mesh.isVisible && mesh.isEnabled();
+const placedObject = mesh => mesh.metadata?.sceneLocation?.kind === 'object' &&
+  !mesh.metadata.layoutPreview && mesh.isVisible && mesh.isEnabled();
 
 // Use the same surface predicate for the moving ghost and the final drop.
 // If snapping would move it over a ledge, leave it at the original hit.

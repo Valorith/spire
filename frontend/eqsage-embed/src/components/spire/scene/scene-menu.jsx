@@ -7,6 +7,7 @@ import Person from '@mui/icons-material/Person';
 import Groups from '@mui/icons-material/Groups';
 import ContentCopy from '@mui/icons-material/ContentCopy';
 import OpenWith from '@mui/icons-material/OpenWith';
+import Transform from '@mui/icons-material/Transform';
 import AutoAwesome from '@mui/icons-material/AutoAwesome';
 import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined';
 import Settings from '@mui/icons-material/Settings';
@@ -62,6 +63,7 @@ export function SceneMenu({ anchor, row, npc, playing, canPlay, choose, close })
     ['patrol', Route, 'Patrol'],
     ['loot', SellOutlined, 'Loot'],
     isMerchant(npc) && ['merchant', Storefront, 'Merchant stock'],
+    ['layout', Transform, 'Transform', 'T'],
     ['move', OpenWith, 'Move & turn'],
     ['duplicate', ContentCopy, 'Duplicate', 'Ctrl D'],
     ['settings', Tune, 'Spawn settings', <ChevronRight />],

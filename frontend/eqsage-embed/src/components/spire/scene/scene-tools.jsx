@@ -19,6 +19,11 @@ import { NpcAdjustments } from './npc-adjustments';
 import { ZoneFinder } from './zone-finder';
 import { SceneLibrary } from './library/scene-library';
 import { useSceneLocations } from './library/scene-locations';
+import { collectTargets, listenForSelection } from './workspace/selection';
+import { LayoutEditor } from './workspace/layout-editor';
+import { ToolsMenu, SelectInScene } from './workspace/tools';
+import { EditHistory } from './workspace/history';
+import { TransformButton } from './workspace/launch';
 import './scene.scss';
 
 const activeNpc = row => spawnPreviewEntry(row?.spawnentries, gameController.SpawnController.spawns[row?.id]?.spawnEntry.npcTypeId);
@@ -27,7 +32,7 @@ const emptyEntries = [];
 
 export function SceneTools({ session, onPlay }) {
   const { openAlert } = useAlertContext();
-  const { spawns } = useZoneContext();
+  const { spawns, doors, journal } = useZoneContext();
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
   const [target, setTarget] = useState(null);
   const [adjusting, setAdjusting] = useState(false);
@@ -80,6 +85,25 @@ export function SceneTools({ session, onPlay }) {
   }, [actors, spawns]);
 
   const active = !!(tool || switching);
+  const transform = refs => {
+    if (refs.length > 64) {
+      openAlert('Select up to 64 entities.', 'warning');
+      return;
+    }
+    if (!session) canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
+    setTool({ kind: 'layout', refs });
+  };
+  useEffect(() => {
+    if (active || !canvas || adjusting || Object.values(dialogState).some(Boolean)) return;
+    return listenForSelection(() => collectTargets(spawns, doors, locations), (refs, tap) => {
+      if (zone.pickingRaycast || session?.paused) return;
+      const current = session ? target : actors.selectedSpawnId;
+      if (tap && current && !(refs[0].kind === 'npc' && refs[0].id === current)) {
+        refs.unshift({ kind: 'npc', id: current });
+      }
+      transform(refs);
+    }, true, () => zone.pickingRaycast || session?.paused || actors.planeDragTarget);
+  }, [active, adjusting, dialogState, spawns, doors, locations, target, session, canvas, zone, actors]);
   useLayoutEffect(() => {
     if (!active) {
       return;
@@ -133,7 +157,8 @@ export function SceneTools({ session, onPlay }) {
       onPlay(point);
     };
     const quick = async ({ detail }) => {
-      if (zone.pickingRaycast || session?.paused || document.querySelector('[role=dialog],[role=menu]')) {
+      const layout = detail.action === 'layout';
+      if (zone.pickingRaycast || (!layout && (session?.paused || hasScenePopup()))) {
         return;
       }
       if (Object.values(dialogState).some(Boolean) && !await closeDialogs()) {
@@ -142,7 +167,7 @@ export function SceneTools({ session, onPlay }) {
       if (!session) {
         canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
       }
-      setTool(['find', 'library'].includes(detail.action) ? { kind: detail.action } : { ...detail, kind: 'menu' });
+      setTool({ ...detail, kind: detail.action === 'create' ? 'menu' : detail.action });
     };
     const key = event => {
       if (zone.pickingRaycast || session?.paused || event.defaultPrevented) {
@@ -158,6 +183,21 @@ export function SceneTools({ session, onPlay }) {
       if (event.key === 'F8' && session && canUseSceneShortcut(event)) {
         event.preventDefault();
         select(nextVisibleSpawn(gameController, target));
+      }
+      const selectedId = session ? target : actors.selectedSpawnId;
+      if (selectedId && event.key.toLowerCase() === 't' && canUseSceneShortcut(event) && !event.shiftKey) {
+        event.preventDefault();
+        quick({ detail: { action: 'layout', refs: [{ kind: 'npc', id: selectedId }] } });
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !isEditingText(event) && !hasScenePopup() &&
+          !Object.values(dialogState).some(Boolean) && ['z', 'y'].includes(event.key.toLowerCase())) {
+        const redo = event.shiftKey || event.key.toLowerCase() === 'y';
+        if (!journal.snapshot()[redo ? 'future' : 'past'].length) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) quick({ detail: { action: 'history', direction: redo ? 'redo' : 'undo' } });
+        return;
       }
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat ||
           isEditingText(event) || hasScenePopup()) {
@@ -193,7 +233,7 @@ export function SceneTools({ session, onPlay }) {
       canvas.removeEventListener('sage-quick-tool', quick);
       window.removeEventListener('keydown', key, true);
     };
-  }, [session, onPlay, canvas, zone, actors, tool, switching, target, select, spawns, dialogState, closeDialogs, toggleDialog]);
+  }, [session, onPlay, canvas, zone, actors, tool, switching, target, select, spawns, dialogState, closeDialogs, toggleDialog, journal]);
 
   useEffect(() => {
     if (tool?.kind !== 'pick' || !zone.scene) {
@@ -302,6 +342,11 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'pick') {
     return null;
   }
+  if (tool?.kind === 'tools') return <ToolsMenu anchor={tool} open={kind => setTool({ kind })} close={close} />;
+  if (tool?.kind === 'select') return <SelectInScene locations={locations} select={transform} close={close} />;
+  if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
+  if (tool?.kind === 'layout') return <LayoutEditor locations={locations} session={session} close={close}
+    refs={tool.refs ?? [{ kind: 'npc', id: tool.id }]} select={transform} />;
   if (tool?.kind === 'library') {
     return <SceneLibrary session={session} initialPoint={tool.point} recent={recent} locations={locations}
       onNpcDrop={({ spawn, entry }) => setTool({ kind: entry.kind === 'npc' ? 'entries' : 'loot',
@@ -379,6 +424,7 @@ export function SceneTools({ session, onPlay }) {
         {Number.isFinite(selectedNpc?.level) && <small>Lv. {selectedNpc.level}</small>}
         <MoreHoriz />
       </button>
+      <TransformButton kind="npc" row={selected} disabled={adjusting} />
       <button type="button" aria-label="Clear target" disabled={adjusting} onClick={() => select(null)}><Close /></button>
     </div>
     {selectedNpc && <NpcAdjustments key={target + '/' + selectedNpc.id} spawn={selected} npc={selectedNpc}
