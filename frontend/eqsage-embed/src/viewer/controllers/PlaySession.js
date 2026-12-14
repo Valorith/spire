@@ -10,6 +10,12 @@ export class PlaySession {
   distance = 0;
   avatar = null;
   pauses = new Set();
+  pauseListeners = new Set();
+
+  subscribePause = listener => {
+    this.pauseListeners.add(listener);
+    return () => this.pauseListeners.delete(listener);
+  };
 
   get paused() {
     return this.pauses.size > 0;
@@ -19,14 +25,16 @@ export class PlaySession {
     const token = Symbol();
     if (!this.paused) this.editView = this.controller.captureReloadView();
     this.pauses.add(token);
+    if (this.pauses.size === 1) this.pauseListeners.forEach(listener => listener());
     this.controller.releaseInput();
     return () => {
       if (!this.pauses.delete(token) || this.paused || this.controller.play !== this) return;
       // Editors may frame a remote door, item or NPC. Resume from the
       // player's original viewpoint and preserve the free camera history.
       this.controller.clearSelectionView();
-      this.controller.restoreReloadView(this.editView);
+      this.controller.restoreReloadView(this.editView, { exact: true });
       this.editView = null;
+      this.pauseListeners.forEach(listener => listener());
     };
   }
 
@@ -130,6 +138,12 @@ export class PlaySession {
   update(seconds) {
     const { controller, player, avatar } = this;
     const { camera, movementKeys } = controller;
+    if (this.paused) {
+      // A finder or inspector can frame content far from the paused player.
+      player.world.prepare(camera.position);
+      this.setUnderwater(player.world.waterLevel(camera.position) != null);
+      return;
+    }
     const { x: pitch, y: yaw } = camera.rotation;
     if (player.world.doors.update(Math.min(seconds, 0.15), player.feet)) player.world.refreshDoors();
     player.advance(seconds, movementKeys, yaw, pitch);

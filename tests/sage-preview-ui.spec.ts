@@ -4330,6 +4330,18 @@ test.describe('Sage preview UI', () => {
     const original = preview.state.spawns.find((row: any) => row.zone === 'befallen')
     preview.state.spawns.push({ ...original, id: extraId, pathgrid: 0 })
     const errors = await openBefallen(page)
+    const initiallyHidden = await page.evaluate(id => {
+      const { SpawnController: actors, CameraController: { camera } } = (window as any).gameController
+      const position = camera.position.clone()
+      camera.position.x += 10000
+      actors.setSpawnLOD(80)
+      actors.layoutSpawnNameplates()
+      const hidden = !actors.spawns[id].rootNode.isEnabled()
+      camera.position.copyFrom(position)
+      actors.setSpawnLOD(50000)
+      return hidden && actors.spawns[id].nameplateMesh.metadata.stackOffset > 0
+    }, extraId)
+    expect(initiallyHidden).toBe(true)
     await page.getByRole('button', { name: 'Spawns', exact: true }).click()
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
     await expect(page.getByRole('complementary', { name: 'Spawn editor' })).toBeVisible()
@@ -4839,6 +4851,73 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  async function delayGroupPreview(page: Page) {
+    await page.evaluate(() => {
+      const actors = (window as any).gameController.SpawnController
+      const resolve = actors.resolveAvailableSpawnModel.bind(actors)
+      actors.resolveAvailableSpawnModel = async (npc: any) => {
+        actors.resolveAvailableSpawnModel = resolve
+        await new Promise<void>(done => { actors.releasePreview = done })
+        return resolve(npc)
+      }
+    })
+    return {
+      started: () => page.waitForFunction(() => !!(window as any).gameController.SpawnController.releasePreview),
+      release: () => page.evaluate(() => (window as any).gameController.SpawnController.releasePreview()),
+    }
+  }
+
+  test('scene tools edit the displayed NPC when selection changes during a group preview', async ({ page }) => {
+    const state = preview.state
+    const [first, second] = state.spawns.filter((s: any) => s.zone === 'befallen')
+    const base = state.spawnentries.find((e: any) => e.spawngroup_id === second.spawngroup_id)
+    const other = { ...state.npcTypes.find((n: any) => n.id === base.npc_id), id: 99107, name: 'a_second_keeper' }
+    state.npcTypes.push(other)
+    state.spawnentries.push({ ...base, npc_id: other.id, chance: 30 })
+    const { errors, btn } = await openSceneTools(page)
+    await selectSpawnFromScene(page, first.id)
+    await expect(page.getByRole('heading', { name: 'Spawn #' + first.id })).toBeVisible()
+    const slow = await delayGroupPreview(page)
+    await page.evaluate(id => (window as any).gameController.canvas.dispatchEvent(
+      new CustomEvent('sage-spawn-group', { detail: { id, left: 290, top: 240 } })), second.id)
+    await page.getByRole('menuitemradio').filter({ hasText: 'second keeper' }).click()
+    await slow.started()
+    await selectSpawnFromScene(page, second.id)
+    await expect(page.getByRole('heading', { name: 'Spawn #' + second.id })).toBeVisible()
+    await expect(btn('Edit NPC')).toBeDisabled()
+    await slow.release()
+    await btn('Edit NPC').click()
+    await expect(page.getByRole('dialog')).toContainText('NPC #' + other.id)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools close a pending finder preview without reopening or retargeting Play Mode', async ({ page }) => {
+    const state = preview.state
+    const row = state.spawns.find((s: any) => s.zone === 'befallen')
+    const base = state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const other = { ...state.npcTypes.find((n: any) => n.id === base.npc_id), id: 99503, name: 'Temple_Warden' }
+    state.npcTypes.push(other)
+    state.spawnentries.push({ ...base, npc_id: other.id, chance: 10 })
+    const { errors, btn } = await openSceneTools(page)
+    await btn('Play').click()
+    await btn('Find in zone').click()
+    const slow = await delayGroupPreview(page)
+    const panel = page.getByRole('complementary', { name: 'Find in zone' })
+    await panel.getByRole('searchbox').fill('Warden')
+    await panel.getByRole('button', { name: /^Temple Warden/ }).click()
+    await slow.started()
+    await panel.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await slow.release()
+    await expect.poll(() => page.evaluate(id => {
+      const { SpawnController: actors, CameraController: camera } = (window as any).gameController
+      return [actors.spawnUpdates.has(id), actors.spawns[id].spawnEntry.npcTypeId, actors.selectedSpawnId, camera.play.paused]
+    }, row.id)).toEqual([false, base.npc_id, null, false])
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(btn('Exit Play')).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
   test('scene tools show the previewed group member on nearby map dots', async ({ page }) => {
     const state = preview.state
     const origin = state.spawns.find((s: any) => s.zone === 'befallen')
@@ -4900,6 +4979,125 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await expect(btn('Play')).toHaveCount(1)
     expect((await state()).ring).toBeNull()
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools replace a clean Locations draft and respect a canceled switch', async ({ page }) => {
+    const { btn, action, errors } = await openSceneTools(page)
+    const panel = page.getByRole('complementary', { name: 'Locations' })
+    await btn('Locations').click()
+    await expect(btn('New Zone Point')).toBeEnabled()
+    const place = async (name: string, x: number) => {
+      await page.mouse.click(x, 538, { button: 'right' })
+      await action(name)
+    }
+    await place('Trap', 475)
+    await expect(btn('Traps')).toHaveAttribute('aria-pressed', 'true')
+    const x = panel.getByRole('spinbutton', { name: 'X', exact: true })
+    await expect(x).toBeVisible()
+    const first = await x.inputValue()
+    await place('Object', 690)
+    await btn('Keep editing').click()
+    await expect(btn('Traps')).toHaveAttribute('aria-pressed', 'true')
+    await expect(x).toHaveValue(first)
+    await place('Object', 690)
+    await btn('Discard').click()
+    await expect(btn('Objects')).toHaveAttribute('aria-pressed', 'true')
+    await expect(x).not.toHaveValue(first)
+    await btn('Close Locations').click()
+    await btn('Discard').click()
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools restore the overview, framed selections and Back after a compact close-up', async ({ page }) => {
+    const { source, btn, action, errors } = await openSceneTools(page)
+    const pose = () => page.evaluate(() => {
+      const { CameraController: c } = (window as any).gameController
+      return [c.camera.position.asArray(), c.camera.rotation.asArray(),
+        c.previousView?.position.asArray(), c.previousView?.rotation.asArray()]
+    })
+    const open = async (name: string) => {
+      await page.evaluate(id => (window as any).gameController.canvas.dispatchEvent(
+        new CustomEvent('sage-spawn-tools', { detail: { id, left: 280, top: 160 } })), source.id)
+      await action(name)
+      await expect(page.getByRole('complementary', { name, exact: true })).toBeVisible()
+    }
+    await page.evaluate(() => (window as any).gameController.ZoneController.showOverview())
+    const overview = await pose()
+    await open('Appearance')
+    await expect.poll(pose).not.toEqual(overview)
+    await btn('Cancel').click()
+    await expect.poll(pose).toEqual(overview)
+    await page.setViewportSize({ width: 568, height: 320 })
+    await page.evaluate(async id => {
+      const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+      await new Promise(resolve => scene.onAfterRenderObservable.addOnce(resolve))
+      actors.focusSpawn(actors.spawns[id].spawnEntry, false)
+    }, source.id)
+    const framed = await pose()
+    for (const name of ['Loot', 'Appearance']) {
+      await open(name)
+      await expect.poll(() => page.locator('#renderCanvas').evaluate(el => el.clientWidth)).toBeLessThan(568)
+      await btn(name === 'Loot' ? 'Close' : 'Cancel').click()
+      await expect.poll(pose).toEqual(framed)
+    }
+    await open('Loot')
+    await page.evaluate(() => { (window as any).gameController.CameraController.camera.rotation.y += 0.75 })
+    const turned = await pose()
+    await btn('Close').click()
+    await expect.poll(pose).toEqual(turned)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools follow the water line while focusing away from a paused player', async ({ page }) => {
+    const { btn, errors } = await openSceneTools(page)
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const feet = await page.evaluate(() => {
+      const { CameraController: c, ZoneController: zone } = (window as any).gameController
+      const { x, y, z } = c.camera.position
+      zone.metadata.regions = [{ regionType: 1, minVertex: [x - 1, y - 1, z - 1], maxVertex: [x + 1, y + 1, z + 1] }]
+      return c.play.player.feet.asArray()
+    })
+    const view = () => page.evaluate(() => {
+      const session = (window as any).gameController.CameraController.play
+      return { feet: session.player.feet.asArray(), paused: session.paused, underwater: !!session.fog }
+    })
+    await expect.poll(view).toEqual({ feet, paused: false, underwater: true })
+    await btn('Find in zone').click()
+    await page.getByRole('searchbox').fill('acolyte')
+    await btn('Focus a necro acolyte').first().click()
+    await expect.poll(view).toEqual({ feet, paused: true, underwater: false })
+    await btn('Close').click()
+    await expect.poll(view).toEqual({ feet, paused: false, underwater: true })
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools project a growing range onto raised ground beyond the initial radius', async ({ page }) => {
+    const { source, target, action, btn, errors } = await openSceneTools(page)
+    const ground = await page.evaluate(row => {
+      const { SpawnController: actors, ZoneController: zone, currentScene: scene } = (window as any).gameController
+      // A low platform under the north edge of a 300-unit ring.
+      const x = row.y, z = row.x + 300, y = actors.getSpawnGroundY(actors.spawns[row.id]) + 3
+      const Mesh = zone.terrainMeshes.values().next().value.constructor
+      const platform = new Mesh('raised-ground', scene)
+      platform.setVerticesData('position', [x-5,y,z-5, x+5,y,z-5, x+5,y,z+5, x-5,y,z+5])
+      platform.setIndices([0, 1, 2, 0, 2, 3])
+      platform.computeWorldMatrix(true)
+      zone.terrainMeshes.add(platform)
+      return { y, z }
+    }, source)
+    await target()
+    await action('Aggro & assist')
+    await expect(page.getByRole('spinbutton', { name: 'Aggro' })).toHaveValue('15')
+    await page.getByRole('spinbutton', { name: 'Aggro' }).fill('300')
+    await expect.poll(() => page.evaluate(({ y, z }) => {
+      const { meshes } = (window as any).gameController.currentScene
+      return meshes.some((mesh: any) => mesh.name === 'spawn-footprint' &&
+        mesh.getVerticesData('position').some((v: number, i: number, a: Float32Array) =>
+          i % 3 === 2 && Math.abs(v - z) < 0.2 && a[i - 1] > y))
+    }, ground)).toBe(true)
+    await btn('Cancel').click()
     expect(errors).toEqual([])
   })
 
@@ -5040,6 +5238,22 @@ test.describe('Sage preview UI', () => {
     await target()
     await action('Loot')
     const ruby = page.getByRole('button', { name: /Preview Ruby/ })
+    const findItem = page.getByRole('combobox', { name: 'Find item by name or ID' })
+    await btn('Add item').click()
+    await findItem.fill('8001')
+    await page.getByRole('option', { name: /Preview Ruby/ }).click()
+    await number('Chance (%)').fill('33')
+    await expect(page.getByRole('button', { name: 'Exit Play', includeHidden: true })).toHaveCount(0)
+    const drop = page.getByRole('combobox', { name: /^Loot drop/ })
+    await drop.click()
+    await page.getByRole('option', { name: /Gems/ }).click()
+    await expect(btn('Add')).toBeDisabled()
+    await expect(page.getByRole('alert')).toContainText('Item already in this drop')
+    await drop.click()
+    await page.getByRole('option', { name: 'New loot drop' }).click()
+    await expect(btn('Add')).toBeEnabled()
+    await expect(number('Chance (%)')).toHaveValue('33')
+    await btn('Cancel').click()
     await ruby.click()
     await expect(btn('This NPC')).toHaveAttribute('aria-pressed', 'true')
     await number('Chance (%)').fill('16.25')
@@ -5054,7 +5268,6 @@ test.describe('Sage preview UI', () => {
     expect(owner.loottable_id).not.toBe(other.loottable_id)
     expect(original.loot[0].chance).toBe(25)
     await ruby.click()
-    const findItem = page.getByRole('combobox', { name: 'Find item by name or ID' })
     const emerald = page.getByRole('button', { name: /Preview Emerald/ })
     await btn('Replace item').click()
     await findItem.fill('8002')
@@ -5093,6 +5306,12 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('option', { name: /Preview Ruby/ }).click()
     await btn('Replace').click()
     await expect(ruby).toContainText('Slot 1')
+    await btn('Add item').click()
+    await findItem.fill('Preview')
+    await expect(page.getByRole('option', { name: /Preview Emerald/ })).toBeVisible()
+    await expect(page.getByRole('option', { name: /Preview Ruby/ })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await btn('Cancel').click()
     await page.getByRole('complementary', { name: 'Merchant stock' }).getByRole('button', { name: 'Close' }).click()
     expect(preview.state.inventories['merchant:' + owner.merchant_id].stock).toMatchObject([
       { item: 8001, slot: 1, level_required: 15, probability: 75 },
@@ -5170,6 +5389,87 @@ test.describe('Sage preview UI', () => {
       return CameraController.play.player.world.doors.leaves.has(mesh)
     }, door.id)).toBe(true)
     expect(preview.state.spawns.find((s: any) => s.id === source.id).heading).toBe(53)
+    expect(errors).toEqual([])
+  })
+
+  test('scene tools find unassigned points and preview a shared group before assigning its first NPC', async ({ page }) => {
+    const { spawns, spawngroups, spawnentries } = preview.state
+    const base = spawns.find((s: any) => s.zone === 'befallen')
+    const group = 93001
+    spawngroups.push({ id: group, name: 'Empty' }, { id: group + 1, name: 'Broken' })
+    spawnentries.push({ ...spawnentries[0], spawngroup_id: group + 1, npc_id: 98877 })
+    for (const [index, id] of [group, group, group + 1, group + 2].entries()) {
+      spawns.push({ ...base, id: 94001 + index, spawngroup_id: id, pathgrid: 0,
+        x: -117, y: -840 + index * 5, z: -66, heading: 0 })
+    }
+    // The real API omits empty relationships.
+    await page.route('**/api/v1/spawn_2s?*', async route => {
+      const response = await route.fetch()
+      const rows = await response.json()
+      for (const row of rows) if (!row.spawnentries?.length) delete row.spawnentries
+      await route.fulfill({ response, json: rows })
+    })
+    const { errors, npc, btn, action } = await openSceneTools(page)
+    const finder = page.getByRole('complementary', { name: 'Find in zone' })
+    const select = async (id: number) => {
+      await page.keyboard.press('Control+k')
+      await btn('Unassigned spawns').click()
+      await finder.getByRole('searchbox').fill(String(id))
+      await finder.locator('.scene-found button:first-child').click()
+    }
+    await select(94004)
+    await expect(page.getByRole('menu', { name: 'Missing group #93003' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Assign NPC' })).toHaveCount(0)
+    await action('Move & turn')
+    await page.getByRole('spinbutton', { name: 'Facing' }).fill('93')
+    await expect(btn('Save')).toBeEnabled()
+    await btn('Cancel').click()
+    expect(spawns.find((s: any) => s.id === 94004).heading).toBe(0)
+    await select(98877)
+    await action('Repair entries')
+    await expect(page.getByRole('dialog')).toContainText('NPC #98877')
+    await page.keyboard.press('Escape')
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const models = () => page.evaluate(() => {
+      const gc = (window as any).gameController
+      const rows = gc.SpawnController.spawns
+      return { paused: gc.CameraController.play?.paused, draft: rows[Number.MAX_SAFE_INTEGER]?.spawnEntry.npcTypeId,
+        assigned: [94001, 94002].map(id => rows[id]?.spawnEntry.npcTypeId ?? null) }
+    })
+    await select(94001)
+    await action('Assign NPC')
+    const pick = async () => {
+      await page.getByRole('combobox', { name: 'NPC name or ID' }).fill(String(npc.id))
+      await page.getByRole('option', { name: /a necro acolyte/ }).click()
+      await expect.poll(models).toMatchObject({ paused: true, draft: npc.id, assigned: [null, null] })
+      await expect(btn('Assign to 2 spawns')).toBeEnabled()
+      const placement = await page.evaluate(() => {
+        const { SpawnController: actors, currentScene: scene } = (window as any).gameController
+        const actor = actors.spawns[Number.MAX_SAFE_INTEGER]
+        const floor = actors.getSpawnGroundY(actor)
+        const ring = scene.getMeshByName('placement-guide').position
+        const screen = ring.constructor.TransformCoordinates(ring, scene.getTransformMatrix())
+        return { floor, height: ring.y - floor, visible: Math.abs(screen.y) < 1, target: actors.targetRing?.isEnabled() }
+      })
+      expect(placement.floor).toBeLessThan(-68)
+      expect(placement.height).toBeCloseTo(0.12, 2)
+      expect(placement.visible).toBe(true)
+      expect(placement.target).toBeFalsy()
+    }
+    await pick()
+    await btn('Cancel').click()
+    await expect.poll(models).toEqual({ paused: false, assigned: [null, null] })
+    expect(preview.state.spawnentries.some((e: any) => e.spawngroup_id === group)).toBe(false)
+    await btn('Target actions').click()
+    await action('Assign NPC')
+    await pick()
+    await btn('Assign to 2 spawns').click()
+    await expect.poll(models).toEqual({ paused: false, assigned: [npc.id, npc.id] })
+    expect(preview.state.spawnentries.filter((e: any) => e.spawngroup_id === group))
+      .toMatchObject([{ chance: 100, npc_id: npc.id }])
+    expect(preview.state.spawns.find((s: any) => s.id === 94001).z).toBe(-66)
+    await expect(page.getByRole('group', { name: 'Target', exact: true })).toContainText('a necro acolyte')
     expect(errors).toEqual([])
   })
 

@@ -86,20 +86,27 @@ export class PlayWorld {
     return surface && { distance: ray.length, normal: surface.normal, mesh: surface.mesh };
   }
 
+  // A drop looks for the highest swimmable surface below the pointer.
+  // During movement the probe instead needs to be inside the volume.
+  regionWaterLevel(p, dropDepth = 0) {
+    let level = null;
+    for (const { minVertex: min, maxVertex: max, regionType } of this.zone.metadata?.regions ?? []) {
+      if (![1, 5, 6].includes(regionType) || !min || !max || max[1] <= min[1]) continue;
+      if (p.x < min[0] || p.x > max[0] || p.z < min[2] || p.z > max[2]) continue;
+      if (dropDepth ? max[1] > p.y || max[1] - min[1] < dropDepth
+        : p.y < min[1] - 0.1 || p.y >= max[1]) continue;
+      level = Math.max(level ?? -Infinity, max[1]);
+    }
+    return level;
+  }
+
   waterLevel(p) {
     // Prefer actual horizontal water faces over bounding boxes. A roof
     // or cave floor between the player and the surface keeps the room dry.
     const start = new Vector3(p.x, p.y + 0.05, p.z);
     const up = Vector3.Up();
     const hit = this.cast(start, up, 10000, false, this.water);
-    let level = hit && start.y + hit.distance;
-    if (level == null) {
-      for (const { minVertex: min, maxVertex: max, regionType } of this.zone.metadata?.regions ?? []) {
-        if (![1, 5, 6].includes(regionType) || !min || !max || max[1] <= min[1]) continue;
-        if (p.x >= min[0] && p.x <= max[0] && p.z >= min[2] && p.z <= max[2] &&
-            p.y >= min[1] - 0.1 && p.y < max[1]) level = Math.max(level ?? -Infinity, max[1]);
-      }
-    }
+    const level = hit ? start.y + hit.distance : this.regionWaterLevel(p);
     if (level == null || this.cast(start, up, level - start.y)) return null;
     return level;
   }

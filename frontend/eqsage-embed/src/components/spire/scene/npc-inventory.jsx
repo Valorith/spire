@@ -145,7 +145,9 @@ export function NPCInventory({ kind, npc, onClose }) {
   const link = data?.links?.find(l => l.lootdrop_id === form.drop_id);
   const tables = data?.shared?.[form.drop_id] ?? 0;
   const multiple = data?.users > 1 || data?.global > 0 || tables > 1;
-  const invalidInput = fields.some(field => invalid(form, field));
+  const duplicateDrop = loot && !row && !!item &&
+    data.loot?.some(r => r.lootdrop_id === form.drop_id && r.item_id === item.id);
+  const invalidInput = duplicateDrop || fields.some(field => invalid(form, field));
   const save = async () => {
     if (!dirty || saving || reload || (!remove && invalidInput)) return;
     setSaving(true);
@@ -180,10 +182,11 @@ export function NPCInventory({ kind, npc, onClose }) {
   const list = data?.list_id;
   const detail = list ? (loot ? 'Table #' : 'List #') + list : 'NPC #' + npc.id;
   const title = remove ? 'Remove item?' : picking ? 'Replace item' : (loot ? 'Loot' : 'Merchant stock');
-  const excluded = !picking ? [] : loot
-    ? data.loot.filter(r => r.lootdrop_id === row.lootdrop_id).map(r => r.item_id)
-    : data.stock.map(r => r.item);
-  return <ScenePanel title={title} icon={loot ? SellOutlined : Storefront} detail={detail} error={error}
+  const excluded = !draft || (item && !picking) ? [] : loot
+    ? (data.loot ?? []).filter(r => r.lootdrop_id === (row?.lootdrop_id ?? drop)).map(r => r.item_id)
+    : (data.stock ?? []).map(r => r.item);
+  return <ScenePanel title={title} icon={loot ? SellOutlined : Storefront} detail={detail}
+    error={duplicateDrop ? 'Item already in this drop' : error}
     onClose={close} busy={saving} dirty={dirty} disabled={reload || (!remove && invalidInput)}
     onSave={item && !picking ? save : null} saveText={remove ? 'Remove' : replacement ? 'Replace' : row ? 'Save' : 'Add'}
     closeText={draft ? 'Cancel' : 'Close'}
@@ -220,6 +223,7 @@ export function NPCInventory({ kind, npc, onClose }) {
         ? <div className="scene-roll"><span>Drop #{form.drop_id}</span>
           {link && <small>Roll {percent(link.probability)} × {link.multiplier}</small>}</div>
         : <TextField fullWidth select size="small" label="Loot drop" value={form.drop_id}
+          error={!!duplicateDrop}
           disabled={saving} onChange={e => edit({ shared: false, changes: { ...changes, drop_id: e.target.value } })}>
           <MenuItem value={0}>New loot drop</MenuItem>
           {data.drops?.map(d => <MenuItem key={d.id} value={d.id}>{dropName(data, d.id)}</MenuItem>)}

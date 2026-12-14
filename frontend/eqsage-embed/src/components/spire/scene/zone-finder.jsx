@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { IconButton, InputAdornment, LinearProgress, Stack, TextField } from '@mui/material';
 import Search from '@mui/icons-material/Search';
 import Person from '@mui/icons-material/Person';
+import PersonOff from '@mui/icons-material/PersonOff';
 import DoorFront from '@mui/icons-material/DoorFront';
 import Storefront from '@mui/icons-material/Storefront';
 import AddLocationAlt from '@mui/icons-material/AddLocationAlt';
@@ -17,11 +18,12 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useMainContext } from '../../main/context';
 import { locationApi, locations, positionOf } from '../drawers/location-data';
 import { ScenePanel } from './scene-panel';
-import { isMerchant, sceneName } from './scene-menu';
+import { isMerchant, sceneName, spawnName } from './scene-menu';
 
 const categories = {
   all: ['All content', Layers],
   npc: ['NPCs', Person],
+  unassigned: ['Unassigned spawns', PersonOff],
   merchant: ['Merchants', Storefront],
   door: ['Doors', DoorFront],
   groundSpawn: ['Ground items', Inventory2Outlined],
@@ -73,7 +75,7 @@ function Pins({ rows, active, select, highlight }) {
 
 function focus(entry) {
   const { SpawnController: actors, CameraController: camera, ZoneController: zone } = gameController;
-  if (entry.actor) actors.focusSpawn(entry.record, true);
+  if (entry.actor || entry.kind === 'unassigned') actors.focusSpawn(entry.record, true);
   else {
     const mesh = entry.kind === 'door' && zone.doorNode?.getChildren().find(node =>
       node.dataReference?.id === entry.record.id);
@@ -127,6 +129,13 @@ export function ZoneFinder({ onClose, select }) {
       entries.push({ key: type + '-' + record.id, kind: type, title, distance, record, actor: npc, point });
     };
     for (const row of spawns) {
+      // These spawn points have no actor to click. Preserve the record even
+      // when the API omits an empty collection or a deleted relationship.
+      if (!spawnPreviewEntry(row.spawnentries)) {
+        const ids = row.spawnentries?.map(e => e?.npc_id).join(' ') ?? '';
+        add('unassigned', row, spawnName(row), row.spawngroup_id + ' ' + ids);
+        continue;
+      }
       const current = actors.spawns[row.id]?.spawnEntry?.npcTypeId;
       const entries = row.spawnentries?.filter(e => e?.npc_type &&
         (kind !== 'merchant' || isMerchant(e.npc_type))) ?? [];

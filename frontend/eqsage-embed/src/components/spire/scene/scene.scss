@@ -202,7 +202,7 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
       inset: 0 0 auto auto;
       width: $side;
       height: 100dvh;
-      .scene-kinds button { padding: 5px; }
+      .scene-kinds button { padding: 4px; }
     }
     @media (max-width: 760px) {
       .scene-actions { gap: 4px; }
@@ -256,7 +256,7 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
   gap: 1px;
   padding-bottom: 10px;
   border-bottom: 1px solid #927f5859;
-  button { border-radius: 4px; padding: 8px; }
+  button { border-radius: 4px; padding: 6px; }
   button[aria-pressed=true] {
     background-color: #344a60;
     box-shadow: inset 0 0 0 1px #e9c47d87;

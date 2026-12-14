@@ -29,7 +29,6 @@ const emptyEntries = [];
 export default function SpawnNavBar({ loadingRecords }) {
   const [selectedId, setSelectedId] = useState(null);
   const [index, setIndex] = useState(0);
-  const [npcId, setNpcId] = useState(null);
   const [editor, setEditor] = useState(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -42,14 +41,15 @@ export default function SpawnNavBar({ loadingRecords }) {
   const { spawns, loadCallback, changeSpawn, flushSpawn, trackEdit, revision } = useZoneContext();
   const spawn = spawns.find((s) => s.id === selectedId);
   const entries = useMemo(() => spawn?.spawnentries?.filter(Boolean) ?? emptyEntries, [spawn?.spawnentries]);
-  const npc = spawnPreviewEntry(entries, npcId);
   const confirm = useConfirm();
   const controller = gameController.SpawnController;
+  // A preview may finish while the user selects this or another spawn.
+  // Resolve the editor's NPC from the committed visual on every render.
+  const npc = spawnPreviewEntry(entries, controller.spawns[selectedId]?.spawnEntry?.npcTypeId);
 
   const close = useCallback(() => {
     setGroup(null);
     cancelPick.current?.(null);
-    preview.current = null;
     setSelectedId(null);
     setEditor(null);
     controller.clearSpawnSelection();
@@ -94,15 +94,15 @@ export default function SpawnNavBar({ loadingRecords }) {
       if (!await closeDialogs()) {
         return false;
       }
-      preview.current = null;
       setSelectedId(row.id);
       setEditor(null);
-      setNpcId(controller.spawns[row.id]?.spawnEntry?.npcTypeId ?? null);
       setIndex(0);
     };
     controller.addClickCallback(select);
     return () => {
       controller.removeClickCallback(select);
+      preview.current = null;
+      setBusy(false);
       close();
     };
   }, [selectedZone, controller, closeDialogs, close]);
@@ -168,15 +168,15 @@ export default function SpawnNavBar({ loadingRecords }) {
     setBusy(true);
     try {
       await controller.updateSpawn(row, nextId);
-      if (preview.current === request && controller.selectedSpawnId === row.id) {
-        setNpcId(nextId);
-      }
     } catch {
       if (preview.current === request) {
         openAlert(`Could not preview NPC #${nextId}`, 'warning');
       }
     } finally {
-      setBusy(false);
+      if (preview.current === request) {
+        preview.current = null;
+        setBusy(false);
+      }
     }
   };
   const groupSpawn = group && spawns.find(row => row.id === group.id);
@@ -235,7 +235,7 @@ export default function SpawnNavBar({ loadingRecords }) {
         <Stack key={spawn.id} spacing={1.5}>
           <Stack direction="row" alignItems="center">
             <Typography variant="h6" sx={{ flex: 1 }}>Spawn #{spawn.id}</Typography>
-            <IconButton aria-label="Spawn actions" title="Spawn actions" disabled={locked || !npc}
+            <IconButton aria-label="Spawn actions" title="Spawn actions" disabled={locked}
               onClick={event => {
                 const { left, bottom } = event.currentTarget.getBoundingClientRect();
                 gameController.canvas.dispatchEvent(new CustomEvent('sage-spawn-tools', {

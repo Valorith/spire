@@ -27,15 +27,27 @@ import SellOutlined from '@mui/icons-material/SellOutlined';
 export const sceneName = npc => npc?.name?.replace(/^#+/, '').replace(/_/g, ' ').replace(/\d+$/, '').trim() || 'Unknown NPC';
 export const isMerchant = npc => npc?.merchant_id > 0 || npc?.class === 41;
 
+export function spawnName(row, npc) {
+  if (npc) return sceneName(npc);
+  if (!row.spawngroup) return 'Missing group #' + row.spawngroup_id;
+  const missing = row.spawnentries?.find(entry => entry?.npc_id);
+  return missing ? 'Missing NPC #' + missing.npc_id : 'Empty spawn #' + row.id;
+}
+
 export function SceneMenu({ anchor, row, npc, playing, choose, close }) {
   const variants = row?.spawnentries?.filter(e => e?.npc_type).length > 1;
   const [details, setDetails] = useState(false);
-  const actions = details ? [
-    ['back', ArrowBack, 'Back'],
-    ['entries', FormatListBulleted, 'Spawn entries'],
+  const unassigned = row && !npc;
+  const hasGroup = npc || row?.spawngroup;
+  const actions = details || unassigned ? [
+    details && ['back', ArrowBack, 'Back'],
+    hasGroup && (unassigned && !row.spawnentries?.length
+      ? ['assign', PersonAddAlt, 'Assign NPC']
+      : ['entries', FormatListBulleted, unassigned ? 'Repair entries' : 'Spawn entries']),
+    unassigned && ['move', OpenWith, 'Move & turn'],
     ['spawn', Tune, 'Spawn rules'],
-    ['group', Groups, 'Edit group'],
-    ['roam', CropFree, 'Roam area'],
+    hasGroup && ['group', Groups, 'Edit group'],
+    hasGroup && ['roam', CropFree, 'Roam area'],
     !playing && ['inspect', Settings, 'Spawn editor'],
   ] : row ? [
     variants && ['groupPreview', Groups, 'Preview spawn'],
@@ -58,7 +70,7 @@ export function SceneMenu({ anchor, row, npc, playing, choose, close }) {
     anchor.point && !playing && ['play', AccessibilityNew, 'Play here'],
     anchor.point && ['copy', ContentCopy, 'Copy coordinates'],
   ];
-  const title = row ? sceneName(npc) : anchor.point ? 'Place here' : 'Place content';
+  const title = row ? spawnName(row, npc) : anchor.point ? 'Place here' : 'Place content';
   const { left, top } = anchor;
   const side = left + 335 < window.innerWidth || left < window.innerWidth / 2;
   const gap = row ? 44 : 16;

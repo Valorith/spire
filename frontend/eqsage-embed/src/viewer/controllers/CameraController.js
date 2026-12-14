@@ -71,10 +71,10 @@ class CameraController extends GameControllerChild {
     };
   }
 
-  restoreReloadView({ current, previous, clipForeground }) {
+  restoreReloadView({ current, previous, clipForeground }, { exact = false } = {}) {
     // Newly visible scenery may change the overview bounds. Keep manual
     // views exact, but use the new overview for either history entry.
-    const overview = this.ZoneController.overviewPose;
+    const overview = exact ? null : this.ZoneController.overviewPose;
     if (!current.overview || !overview) {
       this.camera.position.copyFrom(current.position);
       this.camera.rotation.copyFrom(current.rotation);
@@ -84,6 +84,31 @@ class CameraController extends GameControllerChild {
       this.safePointClip = { ...current, minZ: this.camera.minZ };
       this.camera.minZ = Math.max(this.camera.minZ, 2);
     }
+  }
+
+  // Capture before a tool resizes the canvas. Restoring a temporary camera
+  // must keep Back, overview detection, and the focused nameplate intact.
+  captureToolView() {
+    const view = this.captureReloadView();
+    const focus = this.selectionView;
+    const zoom = focus?.selection.label?.scaling.y;
+    const { camera, play } = this;
+    const pose = this.ZoneController.overviewPose;
+    return (closeUp) => {
+      if (this.camera !== camera || this.play !== play || camera.isDisposed() || (play && !play.paused)) return;
+      // A user who navigated elsewhere while editing should stay there.
+      if (!closeUp && (!focus || this.selectionView?.selection !== focus.selection ||
+          !camera.position.equalsWithEpsilon(this.selectionView.position) ||
+          !camera.rotation.equalsWithEpsilon(this.selectionView.rotation))) return;
+      this.clearSelectionView();
+      this.restoreNearPlane();
+      this.restoreReloadView(view, { exact: true });
+      if (view.current.overview) this.ZoneController.overviewPose = pose;
+      if (focus && !focus.selection.label?.isDisposed() && !focus.selection.subject?.isDisposed()) {
+        this.selectionView = focus;
+        focusNameplate(focus.selection.label, zoom);
+      }
+    };
   }
 
   goTo(position, target) {
@@ -737,7 +762,7 @@ class CameraController extends GameControllerChild {
     this.keyboardMoveObserver =
       this.currentScene.onBeforeRenderObservable.add(() => {
         if (this.play) {
-          if (!this.play.paused) this.play.update(this.engine.getDeltaTime() / 1000);
+          this.play.update(this.engine.getDeltaTime() / 1000);
           return;
         }
         if (this.pendingWheel) {

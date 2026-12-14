@@ -18,6 +18,7 @@ export const Drawer = () => {
 
   return (
     <Box
+      key={(dialogState.doors || dialogState.items || dialogState.locations).requestId}
       className="drawer-bg drawer-bg-open"
       component="aside"
       aria-label={title}

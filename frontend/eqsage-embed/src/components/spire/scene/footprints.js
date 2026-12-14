@@ -32,16 +32,26 @@ function outline(center, shape) {
   return [...points, points[0].clone()];
 }
 
-// One bounded terrain query per tool, independent of the player's own
-// collision cache. Stay on this floor rather than jumping to a roof above it.
+export function footprintExtent(center, shapes) {
+  return Math.max(0, ...shapes.map(({ radius, min_x, max_x, min_y, max_y }) => {
+    if (radius !== undefined) return radius;
+    if (!(min_x < max_x && min_y < max_y)) return 0;
+    return Math.max(Math.abs(min_x - center.z), Math.abs(max_x - center.z),
+      Math.abs(min_y - center.x), Math.abs(max_y - center.x));
+  }));
+}
+
+// Grow in steps while dragging a radius. Keep this query local to the
+// outline and independent of the player's own collision cache.
 export function useFootprints(center, shapes) {
   const { currentScene: scene, ZoneController: zone } = gameController;
+  const reach = Math.ceil(footprintExtent(center, shapes) / 64) * 64;
   const terrain = useMemo(() => {
     const world = new PlayWorld(zone);
     world.center = center;
-    world.collect(zone.terrainMeshes, world.triangles, 220);
+    if (reach) world.collect(zone.terrainMeshes, world.triangles, reach);
     return world;
-  }, [zone, center]);
+  }, [zone, center, reach]);
   useEffect(() => {
     const down = Vector3.Down();
     const meshes = [];

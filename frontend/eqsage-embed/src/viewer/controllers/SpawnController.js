@@ -306,7 +306,9 @@ class SpawnController extends GameControllerChild {
     for (const spawn of Object.values(this.spawns)) {
       const plane = spawn.nameplateMesh;
       const root = spawn.rootNode;
-      if (!root?.isEnabled() || !plane || plane.isDisposed()) continue;
+      // Distance culling can re-enable roots without another layout. Keep
+      // their slots, excluding only an actor replaced by a live preview.
+      if (!root || root.isDisposed() || spawn.showingDraft || !plane || plane.isDisposed()) continue;
       const { baseY, planeHeight } = plane.metadata;
       plane.metadata.stackOffset = 0;
       plane.metadata.stack = null;
@@ -2427,7 +2429,7 @@ class SpawnController extends GameControllerChild {
     const token = this.spawnLoadToken;
     const update = { source: spawn };
     this.spawnUpdates.set(id, update);
-    const current = () => token === this.spawnLoadToken && this.spawnUpdates.get(id) === update;
+    const current = () => !options.signal?.aborted && token === this.spawnLoadToken && this.spawnUpdates.get(id) === update;
     try {
       const realModel = this.gc.settings.showSpawns
         ? await this.resolveAvailableSpawnModel(firstSpawn)
@@ -2460,7 +2462,7 @@ class SpawnController extends GameControllerChild {
         this.selectSpawn(entry, { showPath: false });
       }
     } finally {
-      if (current()) {
+      if (this.spawnUpdates.get(id) === update) {
         this.spawnUpdates.delete(id);
       }
     }

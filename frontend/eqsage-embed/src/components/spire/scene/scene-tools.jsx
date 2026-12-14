@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Close from '@mui/icons-material/Close';
 import MoreHoriz from '@mui/icons-material/MoreHoriz';
 import { gameController } from '../../../viewer/controllers/GameController';
@@ -12,7 +12,7 @@ import { SpawnGroupMenu } from '../nav-bar/spawn-nav/spawn-group-menu';
 import { SpawnPropertiesDialog } from '../nav-bar/spawn-nav/spawn-properties-dialog';
 import { AddEditSpawnDialog } from '../nav-bar/spawn-nav/add-edit-spawn-dialog';
 import { startPlay } from '../play-controls';
-import { SceneMenu, sceneName } from './scene-menu';
+import { SceneMenu, spawnName } from './scene-menu';
 import { SpawnPlacement } from './spawn-placement';
 import { Patrol } from './patrol';
 import { NPCInventory } from './npc-inventory';
@@ -21,6 +21,7 @@ import './scene.scss';
 
 const activeNpc = row => spawnPreviewEntry(row?.spawnentries, gameController.SpawnController.spawns[row?.id]?.spawnEntry.npcTypeId);
 const drawerFor = kind => kind === 'groundSpawn' ? 'items' : kind === 'door' ? 'doors' : 'locations';
+const emptyEntries = [];
 
 export function SceneTools({ session, onPlay }) {
   const { openAlert } = useAlertContext();
@@ -30,13 +31,20 @@ export function SceneTools({ session, onPlay }) {
   const [placed, setPlaced] = useState(null);
   const [tool, setTool] = useState(null);
   const [switching, setSwitching] = useState(false);
+  const pendingPreview = useRef(null);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
   const row = tool?.id && spawns.find(s => s.id === tool.id);
   const entry = activeNpc(row);
   const npc = entry?.npc_type;
   const selected = target && spawns.find(s => s.id === target);
   const selectedNpc = activeNpc(selected)?.npc_type;
-  const close = () => setTool(null);
+  const close = () => {
+    pendingPreview.current?.abort();
+    pendingPreview.current = null;
+    setSwitching(false);
+    setTool(null);
+  };
+  useLayoutEffect(() => () => { pendingPreview.current?.abort(); }, []);
   // The previous editor's busy guard is released by its unmount effect.
   // Select the saved row only once that has happened.
   useEffect(() => {
@@ -103,6 +111,7 @@ export function SceneTools({ session, onPlay }) {
       } else if (id && event.key.toLowerCase() === 'd') {
         event.preventDefault();
         event.stopPropagation();
+        if (!activeNpc(spawns.find(s => s.id === id))) return;
         if (!session) canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
         setTool({ kind: 'duplicate', id });
       }
@@ -118,7 +127,7 @@ export function SceneTools({ session, onPlay }) {
       canvas.removeEventListener('sage-quick-tool', quick);
       window.removeEventListener('keydown', key, true);
     };
-  }, [session, canvas, zone, tool, switching, target, select, dialogState, closeDialogs]);
+  }, [session, canvas, zone, tool, switching, target, select, spawns, dialogState, closeDialogs]);
 
   useEffect(() => {
     if (tool?.kind !== 'pick' || !zone.scene) return;
@@ -159,14 +168,18 @@ export function SceneTools({ session, onPlay }) {
       canvas.dispatchEvent(new CustomEvent('sage-spawn-group', { detail: tool }));
       return;
     }
-    if (Object.values(dialogState).some(Boolean) && !await closeDialogs()) return close();
+    if (tool.action !== 'create' && ['groundSpawn', 'object', 'trap', 'zonePoint', 'door'].includes(kind)) {
+      // Let the drawer own the discard decision. Leaving this menu mounted
+      // would put its backdrop in front of the confirmation.
+      close();
+      return toggleDialog(drawerFor(kind), { kind, point });
+    }
+    if (Object.values(dialogState).some(Boolean)) {
+      close();
+      if (!await closeDialogs()) return;
+    }
     if (tool.action === 'create') {
       setTool({ kind: 'pick', placement: kind });
-      return;
-    }
-    if (['groundSpawn', 'object', 'trap', 'zonePoint', 'door'].includes(kind)) {
-      close();
-      await toggleDialog(drawerFor(kind), { kind, point });
       return;
     }
     if (!session) canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
@@ -178,13 +191,20 @@ export function SceneTools({ session, onPlay }) {
     setTool({ ...tool, kind });
   };
   const preview = async (spawn, id) => {
+    const request = new AbortController();
+    pendingPreview.current = request;
     setSwitching(true);
     try {
-      await actors.updateSpawn(spawn, id);
+      await actors.updateSpawn(spawn, id, { signal: request.signal });
+      return !request.signal.aborted && actors.spawns[spawn.id]?.spawnEntry.npcTypeId === id;
     } catch {
-      openAlert('Could not preview this NPC', 'warning');
+      if (!request.signal.aborted) openAlert('Could not preview this NPC', 'warning');
+      return false;
     } finally {
-      setSwitching(false);
+      if (!request.signal.aborted) {
+        pendingPreview.current = null;
+        setSwitching(false);
+      }
     }
   };
 
@@ -192,13 +212,12 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'find') {
     return <ZoneFinder onClose={close} select={async ({ record, kind, actor }) => {
       if (switching) return;
-      if (!actor) {
+      if (!actor && kind !== 'unassigned') {
         if (await toggleDialog(drawerFor(kind), { id: record.id, kind })) close();
         return;
       }
-      if (actor.id !== activeNpc(record)?.npc_id) {
-        await preview(record, actor.id);
-        if (actors.spawns[record.id]?.spawnEntry.npcTypeId !== actor.id) return;
+      if (actor && actor.id !== activeNpc(record)?.npc_id) {
+        if (!await preview(record, actor.id)) return;
       }
       if (session) select(record.id);
       setTool({ kind: 'menu', id: record.id, left: window.innerWidth - 12, top: window.innerHeight / 3 });
@@ -216,8 +235,9 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'patrol' && row) {
     return <Patrol spawn={row} npc={npc} onClose={close} />;
   }
-  if (tool?.kind === 'entries' && row) {
-    return <AddEditSpawnDialog spawn={row} entries={row.spawnentries} onClose={close} />;
+  if (['entries', 'assign'].includes(tool?.kind) && row) {
+    return <AddEditSpawnDialog spawn={row} entries={row.spawnentries ?? emptyEntries}
+      assign={tool.kind === 'assign'} onClose={close} />;
   }
   if (['appearance', 'ranges', 'roam'].includes(tool?.kind) && row) {
     return <SpawnPropertiesDialog spawn={row} npc={entry} kind={tool.kind === 'roam' ? 'group' : 'npc'}
@@ -236,7 +256,7 @@ export function SceneTools({ session, onPlay }) {
       const rect = event.currentTarget.getBoundingClientRect();
       setTool({ kind: 'menu', id: target, left: rect.left, top: rect.bottom + 16 });
     }}>
-      <span>{sceneName(selectedNpc)}</span>
+      <span>{spawnName(selected, selectedNpc)}</span>
       {selectedNpc?.level != null && <small>Lv. {selectedNpc.level}</small>}
       <MoreHoriz />
     </button>

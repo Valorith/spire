@@ -32,9 +32,11 @@ export class PlayMovement {
       for (const lift of [0.1, 3, 8]) {
         const origin = above(point, lift);
         const hit = world.cast(origin, DOWN, 10000);
-        const water = world.cast(origin, DOWN, hit?.distance ?? 10000, false, world.water);
-        if (water && (!hit || hit.distance - water.distance > FLOAT_DEPTH)) {
-          const feet = above(origin, -water.distance - FLOAT_DEPTH);
+        const depth = hit?.distance ?? 10000;
+        const water = world.cast(origin, DOWN, depth, false, world.water);
+        const level = water ? origin.y - water.distance : world.regionWaterLevel(origin, FLOAT_DEPTH);
+        if (level != null && level - FLOAT_DEPTH > origin.y - depth) {
+          const feet = new Vector3(origin.x, level - FLOAT_DEPTH, origin.z);
           if (!world.cast(above(feet, 0.05), UP, HEIGHT)) return feet;
         }
         if (!hit) continue;
@@ -123,6 +125,9 @@ export class PlayMovement {
     const motion = Math.max(rise, dy);
     if (this.world.cast(above(p, 0.05 + Math.max(0, rise)), UP, HEIGHT - 0.05)) {
       p.copyFrom(before);
+      this.swimming = this.inDeepWater();
+      this.moving = false;
+      return;
     } else if (motion <= 0 || !this.world.cast(above(p, HEIGHT), UP, motion)) {
       p.y += motion;
     }
@@ -137,10 +142,12 @@ export class PlayMovement {
     this.world.prepare(p);
     const before = p.clone();
     this.slide(dx, dz);
-    const water = this.world.waterLevel(above(p, STEP));
+    // Airborne feet can pass just below a ledge. A stair-height probe
+    // there would sample a body of water on top of the ceiling.
+    const probe = this.grounded || this.swimming ? STEP : 0.01;
+    let water = this.world.waterLevel(above(p, probe));
     if (water != null && water - p.y >= FLOAT_DEPTH - 0.01 &&
         (this.swimming || this.velocity <= 0)) {
-      this.swimming = true;
       this.swim(before, water, dive);
       return;
     }
@@ -161,6 +168,7 @@ export class PlayMovement {
     if ((hit && Math.abs(hit.normal.y) < 0.65 && rise > 0) ||
         this.world.cast(above(p, 0.05 + offset), UP, HEIGHT - 0.05)) {
       p.copyFrom(before);
+      water = this.world.waterLevel(above(p, probe));
       landing = landingOffset(floor());
     }
     const travel = Vector3.Distance(p, before);
@@ -177,7 +185,7 @@ export class PlayMovement {
       this.velocity = 0;
       this.grounded = true;
     } else {
-      if (water != null && p.y + dy <= water - FLOAT_DEPTH) {
+      if (water != null && dy < 0 && p.y >= water - FLOAT_DEPTH && p.y + dy <= water - FLOAT_DEPTH) {
         p.y = water - FLOAT_DEPTH;
         this.velocity = 0;
         this.swimming = true;

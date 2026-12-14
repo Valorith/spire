@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Autocomplete, Button, IconButton, LinearProgress, Slider, Stack, TextField } from '@mui/material';
 import ChevronLeft from '@mui/icons-material/ChevronLeft';
 import ChevronRight from '@mui/icons-material/ChevronRight';
@@ -8,8 +8,7 @@ import RotateRight from '@mui/icons-material/RotateRight';
 import FaceRetouchingNatural from '@mui/icons-material/FaceRetouchingNatural';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import raceData from '../../../viewer/common/raceData.json';
-import { gameController } from '../../../viewer/controllers/GameController';
-import { previewId, useDraftActor } from './draft-actor';
+import { frameDraft, useDraftActor } from './draft-actor';
 import { ScenePanelFrame } from './scene-panel';
 
 const variants = [['face', 'Face'], ['texture', 'Body'], ['helmtexture', 'Head']];
@@ -17,35 +16,6 @@ const sexes = ['Male', 'Female', 'Neutral'];
 const races = raceData.filter(race => race.name && Object.keys(race).some(key =>
   ['0', '1', '2'].includes(key) && race[key])).sort((a, b) => a.name.localeCompare(b.name));
 const raceName = race => race.name + ' #' + race.id;
-
-function frame(spawn, preview = false) {
-  const { SpawnController: actors, CameraController: camera } = gameController;
-  const framing = actors.getSpawnFraming(preview ? { ...spawn, id: previewId } : spawn, true);
-  if (!framing) return;
-  camera.clearSelectionView();
-  camera.fitSelection(framing);
-}
-
-// A temporary close-up must leave both the player's facing and the free
-// camera's Back history intact, even if the player switches to another zone.
-function useCloseUp(spawn) {
-  useLayoutEffect(() => {
-    const controller = gameController.CameraController;
-    const { camera, play } = controller;
-    const avatar = play?.avatar?.root;
-    const visible = avatar?.isEnabled(false);
-    const previous = controller.captureReloadView();
-    controller.restoreNearPlane();
-    avatar?.setEnabled(false);
-    frame(spawn);
-    return () => {
-      if (visible && !avatar.isDisposed()) avatar.setEnabled(true);
-      if (controller.camera !== camera || controller.play !== play || camera.isDisposed()) return;
-      controller.clearSelectionView();
-      controller.restoreReloadView(previous);
-    };
-  }, [spawn.id]);
-}
 
 function Variant({ label, value, update, disabled, error }) {
   return <div className="scene-variant">
@@ -72,7 +42,6 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
     point, (Number(spawn.heading) + angle) % 512, spawn.id);
   const busy = panel.busy;
   const invalidCount = invalid.size;
-  useCloseUp(spawn);
   useEffect(() => {
     if (!panel.dirty) setCompare(false);
   }, [panel.dirty]);
@@ -90,7 +59,7 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
     setCompare(false);
     setAngle(value => (value + 512 + delta) % 512);
   };
-  return <ScenePanelFrame {...panel} icon={FaceRetouchingNatural} title="Appearance"
+  return <ScenePanelFrame {...panel} closeUp={spawn} icon={FaceRetouchingNatural} title="Appearance"
     error={panel.error || (status === 'missing' && 'This model is unavailable in the current client.')}>
     <Stack spacing={1.6}>
       <Autocomplete options={races} size="small" disableClearable disabled={busy} value={race}
@@ -119,7 +88,7 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
       <Stack direction="row" alignItems="center" spacing={0.5}>
         <IconButton title="Turn left" aria-label="Turn left" disabled={busy} onClick={() => turn(-64)}><RotateLeft /></IconButton>
         <IconButton title="Frame model" aria-label="Frame model" disabled={busy}
-          onClick={() => frame(spawn, status === 'ready')}><CenterFocusStrong /></IconButton>
+          onClick={() => frameDraft(spawn, status === 'ready')}><CenterFocusStrong /></IconButton>
         <IconButton title="Turn right" aria-label="Turn right" disabled={busy} onClick={() => turn(64)}><RotateRight /></IconButton>
         <Button sx={{ ml: 'auto !important', textTransform: 'none' }} disabled={busy || !panel.dirty}
           aria-pressed={compare} onClick={() => setCompare(value => !value)}>{compare ? 'Show changes' : 'Show original'}</Button>

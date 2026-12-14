@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
@@ -139,6 +139,8 @@ export function PlayLauncher({ onChange }) {
 }
 
 export function PlayToolbar({ session }) {
+  const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
+  if (paused) return null;
   return <div className="sage-play-controls playing">
     <button type="button" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Exit Play</button>
     <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>

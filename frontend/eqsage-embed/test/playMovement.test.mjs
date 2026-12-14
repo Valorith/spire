@@ -177,6 +177,40 @@ test('water drops float, dive, tread, stop at the bottom and resurface', () => {
   assert.ok(player.swimming);
 });
 
+test('start at the surface of a deep water region and respect shallow floors and ceilings', () => {
+  const region = { regionType: 1, minVertex: [-50,-30,-50], maxVertex: [50,0,50] };
+  const drop = (height, ...surfaces) => {
+    const map = world(...surfaces);
+    map.zone.metadata = { regions: [region] };
+    return PlayMovement.findStart(map, [new Vector3(0, height, 0)]);
+  };
+  assert.equal(drop(12, floor(-20)).y, -4.35);
+  assert.equal(drop(0, floor(-20)).y, -4.35);
+  assert.ok(Math.abs(drop(12, floor(-2)).y + 2) < 0.001);
+  assert.ok(Math.abs(drop(0, floor(-20), floor(1)).y + 20) < 0.001);
+  assert.ok(Math.abs(drop(12, floor(4)).y - 4) < 0.001);
+  region.regionType = 2;
+  assert.ok(Math.abs(drop(12, floor(-20)).y + 20) < 0.001);
+});
+
+test('reject water above an overhang when a jump is blocked at its apex', () => {
+  const roof = [-100,20,-100, 100,20,-100, 100,20,0, -100,20,0];
+  const map = world(floor(0), roof, floor(4.25, 0));
+  map.zone.waterMeshes = [geometry(floor(100))];
+  const player = new PlayMovement(map, new Vector3(0, 0, -0.1));
+  player.reset();
+  player.feet.y = 3.2267;
+  player.grounded = false;
+  player.velocity = 0.4;
+  player.step(0, 0.25);
+  assert.equal(player.feet.z, -0.1);
+  assert.ok(player.feet.y < 3.2267 && player.feet.y > 3.21);
+  assert.equal(player.swimming, false);
+  player.step(0, 0.25);
+  assert.equal(player.swimming, false);
+  assert.ok(player.feet.y < 4);
+});
+
 test('walk out of water on a sloped bank and stay dry in caves and lava', () => {
   const map = world(floor(-30), [-5,-6,0, 5,-6,0, 5,2,10, -5,2,10]);
   const region = { regionType: 1, minVertex: [-50,-30,-50], maxVertex: [50,0,50] };

@@ -404,6 +404,7 @@ const DB_DOOR_COLUMNS = [
 const DB_SPAWN_COLUMNS = [
   'spawn_id',
   'spawngroup_id',
+  'resolved_group_id',
   'spawn_zone',
   'spawn_version',
   'spawn_x',
@@ -491,6 +492,7 @@ const normalizeDbSpawnRows = (rows) => {
         pathgrid              : row.pathgrid ?? 0,
         respawntime           : row.respawntime ?? 0,
         spawnentries          : [],
+        spawngroup            : row.resolved_group_id ? { id: row.resolved_group_id } : null,
         spawngroup_id         : row.spawngroup_id,
         variance              : row.variance ?? 0,
         version               : row.spawn_version ?? 0,
@@ -638,6 +640,7 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv(), execute = execFile) 
           `SELECT
              s.id AS spawn_id,
              s.spawngroupID AS spawngroup_id,
+             sg.id AS resolved_group_id,
              s.zone AS spawn_zone,
              s.version AS spawn_version,
              s.x AS spawn_x,
@@ -687,6 +690,8 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv(), execute = execFile) 
              nt.version AS npc_version,
              nt.model AS npc_model
            FROM spawn2 s
+           LEFT JOIN spawngroup sg
+             ON sg.id = s.spawngroupID
            LEFT JOIN spawnentry se
              ON se.spawngroupID = s.spawngroupID
            LEFT JOIN npc_types nt
@@ -1636,13 +1641,14 @@ const buildSpawnEntryPayload = (state, spawnentry) => ({
   ),
 });
 
-const buildSpawnPayload = (state, spawn) => {
+const buildSpawnPayload = (state, spawn, includeGroup = false) => {
   const spawnentries = state.spawnentries
     .filter((entry) => entry.spawngroup_id === spawn.spawngroup_id)
     .map((entry) => buildSpawnEntryPayload(state, entry));
 
   return {
     ...clone(spawn),
+    ...(includeGroup && { spawngroup: clone(state.spawngroups.find(row => row.id === spawn.spawngroup_id) ?? null) }),
     spawnentries,
   };
 };
@@ -2155,11 +2161,12 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
       json(res, 200, clone(databaseSpawns));
       return;
     }
+    const includeGroup = reqUrl.searchParams.get('includes')?.split(',').includes('Spawngroup');
     json(
       res,
       200,
       applyQuery(state.spawns, reqUrl.searchParams).map((spawn) =>
-        buildSpawnPayload(state, spawn)
+        buildSpawnPayload(state, spawn, includeGroup)
       )
     );
     return;

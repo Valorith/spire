@@ -11,7 +11,7 @@ import { spawnPreviewEntry } from '../../../viewer/helpers/spawnPlacement';
 import { sceneName } from './scene-menu';
 import { ScenePanelFrame } from './scene-panel';
 import { Appearance } from './appearance';
-import { groundFor, useFootprints, radii, roamColor } from './footprints';
+import { footprintExtent, groundFor, useFootprints, radii, roamColor } from './footprints';
 import { useGroundMarker } from './ground-marker';
 
 const panels = {
@@ -116,12 +116,7 @@ function FootprintMap({ center, shapes, spawn, first }) {
   const actors = gameController.SpawnController.spawns;
   const player = gameController.CameraController.play?.player.feet;
   const scale = 58 / Math.max(8, first ? Math.max(Math.abs(first.z - center.z), Math.abs(first.x - center.x)) : 0,
-    ...shapes.map(shape => {
-      if (shape.radius !== undefined) return shape.radius;
-      if (shape.min_x >= shape.max_x || shape.min_y >= shape.max_y) return 0;
-      return Math.max(Math.abs(shape.min_x - center.z), Math.abs(shape.max_x - center.z),
-        Math.abs(shape.min_y - center.x), Math.abs(shape.max_y - center.x));
-    }));
+    footprintExtent(center, shapes));
   const x = value => (center.z - value) * scale;
   const y = value => (center.x - value) * scale;
   return <svg viewBox="-150 -68 300 136" role="img" aria-label="Spawn area" className="scene-map">

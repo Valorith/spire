@@ -13,9 +13,9 @@ import { copySpawn, createSpawn } from './create-spawn';
 import { committedSpawn } from '../nav-bar/spawn-nav/spawn-edits';
 import { EntitySearch } from '../entity-search';
 import { editRejectionMessage } from '../record-edit';
-import { ScenePanel } from './scene-panel';
-import { sceneName } from './scene-menu';
-import { atPoint, previewId, useDraftActor } from './draft-actor';
+import { ScenePanel, ScenePanelFrame } from './scene-panel';
+import { sceneName, spawnName } from './scene-menu';
+import { atPoint, frameDraft, previewId, useDraftActor } from './draft-actor';
 import { useGroundMarker } from './ground-marker';
 import { groundFor } from './footprints';
 import { useDraftHistory } from './draft-history';
@@ -24,6 +24,51 @@ function faceCamera(point) {
   if (!point) return 0;
   const { x, z } = gameController.CameraController.camera.position;
   return Math.round(spawnHeadingForDirection(z - point.z, x - point.x)) % 512;
+}
+
+function NPCSearch({ label = 'NPC name or ID', ...props }) {
+  return <EntitySearch label={label} {...props}
+    getOptionLabel={npc => sceneName(npc) + ' #' + npc.id}
+    disablePortal={false} componentsProps={{ popper: { sx: { zIndex: 200160 } }, paper: { className: 'sage-key-options' } }}
+    renderOption={(props, npc) => <li {...props} key={npc.id}>
+      <span>{sceneName(npc)}</span><small>Lv. {npc.level} · #{npc.id}</small>
+    </li>} />;
+}
+
+// Empty groups have no actor to frame. Preview the first entry at the
+// chosen point and show the full group scope before committing the edit.
+export function AssignNPC({ spawn, npc, onSelect, onClose, onSave, busy }) {
+  const { Spire } = useMainContext();
+  const [count, setCount] = useState(null);
+  const group = spawn.spawngroup_id;
+  const point = useMemo(() => new Vector3(spawn.y, spawn.z, spawn.x), [spawn.x, spawn.y, spawn.z]);
+  const status = useDraftActor(npc, point, spawn.heading, spawn.id);
+  // Database Z can sit well above a slope. Match the loaded model's
+  // actual feet, keeping the stored spawn position unchanged.
+  const marker = useMemo(() => status === 'ready' ? groundFor({ ...spawn, id: previewId }) : null,
+    [spawn, status]);
+  useGroundMarker(marker, spawnYaw(spawn.heading));
+  useEffect(() => {
+    if (status === 'ready') frameDraft(spawn, true);
+    else if (!npc) frameDraft(spawn);
+  }, [spawn.id, status, !!npc]);
+  useEffect(() => {
+    let live = true;
+    const api = new Spire.SpireApiTypes.Spawn2Api(...Spire.SpireApi.cfg());
+    const query = new Spire.SpireQueryBuilder().where('spawngroupID', '=', group).get();
+    api.getSpawn2sCount(query).then(({ data }) => {
+      const total = Number(data?.count ?? data);
+      if (live && total > 0) setCount(total);
+    }).catch(() => {}); // The group ID remains visible if counting is unavailable.
+    return () => { live = false; };
+  }, [Spire, group]);
+  return <ScenePanelFrame title="Assign NPC" closeUp={spawn} icon={PersonAddAlt} detail={'Group #' + group}
+    dirty={!!npc} disabled={status === 'loading'} busy={busy} onClose={onClose} onSave={onSave}
+    error={status === 'missing' && 'Model unavailable in this client'}
+    saveText={count > 1 ? 'Assign to ' + count + ' spawns' : 'Assign to group'}>
+    <NPCSearch selected={npc} onSelect={onSelect} disabled={busy} />
+    {status === 'loading' && <LinearProgress />}
+  </ScenePanelFrame>;
 }
 
 export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
@@ -72,7 +117,7 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
   // the floor. Keep their database Z on a turn and draw at the actual feet.
   const marker = useMemo(() => atOrigin ? groundFor(spawn) : point, [atOrigin, spawn, point]);
   useGroundMarker(marker, spawnYaw(heading));
-  const dirty = !!point && !!model && (!atOrigin || heading !== spawn.heading);
+  const dirty = !!point && (moving || !!model) && (!atOrigin || heading !== spawn.heading);
   const title = moving ? 'Move & turn' : spawn ? 'Duplicate spawn' : 'Place NPC';
 
   const save = async () => {
@@ -138,13 +183,8 @@ export function SpawnPlacement({ tool, spawn, npc, onClose, onPlaced }) {
         <button type="button" aria-pressed={!template} disabled={busy} onClick={() => setMode('single')}>Existing NPC</button>
         <button type="button" aria-pressed={template} disabled={busy} onClick={() => setMode('template')}>New from template</button>
       </div>}
-      {moving || !single ? <strong>{sceneName(model)}</strong> :
-        <EntitySearch label={template ? 'NPC template' : 'NPC name or ID'} selected={model} onSelect={setModel} disabled={busy}
-          getOptionLabel={npc => sceneName(npc) + ' #' + npc.id}
-          disablePortal={false} componentsProps={{ popper: { sx: { zIndex: 200160 } }, paper: { className: 'sage-key-options' } }}
-          renderOption={(props, npc) => <li {...props} key={npc.id}>
-            <span>{sceneName(npc)}</span><small>Lv. {npc.level} · #{npc.id}</small>
-          </li>} />}
+      {moving || !single ? <strong>{spawnName(spawn, model)}</strong> :
+        <NPCSearch label={template ? 'NPC template' : undefined} selected={model} onSelect={setModel} disabled={busy} />}
       {tool.kind === 'duplicate' && <TextField select label="Spawn group" value={mode} size="small"
         disabled={busy} onChange={event => { setMode(event.target.value); setModel(npc); }}>
         <MenuItem value="copy">Copy group and chances</MenuItem>

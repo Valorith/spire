@@ -310,6 +310,7 @@ picking and framing. Closing the tool restores the full view.
 | --- | --- |
 | Find content | Press **Ctrl+K** or use the magnifying glass. Search by name or ID and filter by type. Results are ordered by distance from where you opened the search. |
 | Inspect a result | Use the crosshair or press Enter to frame the first match. Click a row or map pin to edit it. Pins can reveal triggers, exits and objects behind walls. |
+| Find empty spawns | Filter by **Unassigned spawns**. Choose **Assign NPC** to preview the first NPC for an empty group. **Repair entries** opens a group with missing NPCs. A missing group is identified by ID. |
 | Target in Play | Left-click an NPC or press **F8** to cycle through nearby visible NPCs. Click the target name for actions or the X to clear it. |
 | Place content | Use **Place content** and pick a point, or right-click the floor first. Choose an NPC, door, ground item, object, trap or zone point. |
 | Create an NPC | Choose **Place NPC → New from template**, search for a starting model and type a name. Check the nameplate and facing, then choose **Create & place**. |
@@ -329,6 +330,12 @@ stats can then change independently. Loot, merchant stock, spells and
 faction still reference the template's lists. **Repeat** places more
 instances of the new type, each with its own group. The template's name
 and appearance stay unchanged.
+
+**Assign NPC** fills an existing empty group. Every spawn that uses the
+group gets the new entry. The button shows the number of affected spawns
+when the group is shared and the count is available. In Toxxulia Forest
+I previewed Poacher Shelli on sloping terrain, canceled five placements,
+then saved one assignment and checked its group in a disposable database.
 
 ### NPC appearance and movement
 
@@ -364,7 +371,10 @@ keep the original, or **Replace** to save the swap.
 When other NPCs, loot tables or global rules share data, it copies the
 affected list or drop before editing. The other option edits the shared
 data explicitly. Changes are transactional. If another editor changes the
-list, use **Reload** to inspect the current contents before trying again.
+list, its owners or the global loot rules, use **Reload** to inspect the
+current contents before trying again. Existing stock is left out of search.
+When adding loot, choosing a drop that already contains the item lets you
+pick a different drop without losing your draft.
 
 In a disposable database I copied Befallen's spawn 7036, changed the
 Damask Sash chance on NPC 36011 and verified the other nine NPCs kept

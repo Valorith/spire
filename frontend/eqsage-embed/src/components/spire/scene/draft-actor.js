@@ -7,6 +7,14 @@ import { makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 export const previewId = Number.MAX_SAFE_INTEGER;
 export const atPoint = (point, heading) => ({ x: point.z, y: point.x, z: point.y, heading });
 
+export function frameDraft(spawn, preview = false) {
+  const { SpawnController: actors, CameraController: camera } = gameController;
+  const framing = actors.getSpawnFraming(preview ? { ...spawn, id: previewId } : spawn, true);
+  if (!framing) return;
+  camera.clearSelectionView();
+  camera.fitSelection(framing);
+}
+
 export function useDraftActor(npc, point, heading, replaceId, patrol = false) {
   const actors = gameController.SpawnController;
   const [status, setStatus] = useState('');
