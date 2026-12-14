@@ -7,6 +7,7 @@ import Replay from '@mui/icons-material/Replay';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { SpawnGrid } from '../nav-bar/spawn-nav/spawn-grid';
 import { ScenePanel } from './scene-panel';
+import { RouteSketch } from './workspace/route-sketch';
 import { previewId, useDraftActor, atPoint } from './draft-actor';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { patrolRoute, patrolSample } from '../../../viewer/helpers/patrol';
@@ -131,6 +132,7 @@ export function Patrol({ spawn, npc, onClose }) {
   const [index, setIndex] = useState(0);
   const [pick, setPick] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [drawing, setDrawing] = useState(null);
   const close = () => {
     if (pick) {
       setPick(null);
@@ -140,6 +142,8 @@ export function Patrol({ spawn, npc, onClose }) {
       onClose();
     }
   };
+  if (drawing) return <RouteSketch path={drawing.path} spawn={spawn} npc={npc} Player={PatrolPlayer}
+    close={() => setDrawing(null)} saved={onClose} />;
   return <ScenePanel title={preview ? 'Walk waypoints' : 'Patrol'} icon={Route}
     closeText={pick ? 'Cancel' : preview ? 'Back' : 'Close'}
     detail={spawn.pathgrid ? `Grid #${spawn.pathgrid}` : ''} onClose={close} busy={busy}
@@ -152,10 +156,12 @@ export function Patrol({ spawn, npc, onClose }) {
     {pick && <span>Pick a point on the ground</span>}
     <div className="scene-grid" hidden={!!(preview || pick)}>
       <SpawnGrid {...{ spawn, index, setIndex, busy, setBusy }} pickLocation={commit => setPick(() => commit)}
-        preview={path => path?.points.length > 1 && (
-          <Button disabled={busy} startIcon={<PlayArrow />} variant="outlined" onClick={() => setPreview(path)}>
-            Walk waypoints
-          </Button>)} />
+        preview={(path, locked) => <Stack direction="row" spacing={1}>
+          <Button disabled={locked || path?.points.length > 512} startIcon={<Route />} variant="contained"
+            onClick={() => setDrawing({ path })}>Draw route</Button>
+          {path?.points.length > 1 && <Button disabled={busy} startIcon={<PlayArrow />} variant="outlined"
+            onClick={() => setPreview(path)}>Walk waypoints</Button>}
+        </Stack>} />
     </div>
   </ScenePanel>;
 }

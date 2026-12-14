@@ -29,6 +29,15 @@ const pathError = (error, fallback) => {
     ? data.error : fallback;
 };
 
+export function publishGrid(setSpawns, controller, id, snapshot, gridId = snapshot?.grid.id ?? 0) {
+  const changes = { grid: snapshot?.points ?? [], pathgrid: gridId };
+  const matches = s => s.id === id || (gridId && s.pathgrid === gridId);
+  setSpawns(list => list.map(s => matches(s) ? { ...s, ...changes } : s));
+  for (const visual of Object.values(controller.spawns)) {
+    if (visual.spawnEntry && matches(visual.spawnEntry)) Object.assign(visual.spawnEntry, changes);
+  }
+}
+
 export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation, preview }) {
   const { selectedZone, Spire } = useMainContext();
   const { spawns, setSpawns, trackEdit, flushSpawn } = useZoneContext();
@@ -73,14 +82,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation,
   const publish = useCallback((snapshot, gridId = snapshot?.grid.id ?? 0) => {
     setPath(snapshot);
     setLoadError(null);
-    const changes = { grid: snapshot?.points ?? [], pathgrid: gridId };
-    const matches = (s) => s.id === id || (gridId && s.pathgrid === gridId);
-    setSpawns((list) => list.map((s) => matches(s) ? { ...s, ...changes } : s));
-    for (const visual of Object.values(controller.spawns)) {
-      if (visual.spawnEntry && matches(visual.spawnEntry)) {
-        Object.assign(visual.spawnEntry, changes);
-      }
-    }
+    publishGrid(setSpawns, controller, id, snapshot, gridId);
   }, [id, controller, setSpawns]);
 
   useEffect(() => {
@@ -300,7 +302,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation,
         )}
       </Stack>
       {loadError && <Button disabled={busy} onClick={retryGrid}>Retry grid</Button>}
-      {preview?.(path)}
+      {preview?.(path, locked)}
       <Stack direction="row" spacing={0.75}>
         <Button fullWidth size="small" variant="outlined" disabled={locked} onClick={() => pickLocation(add)}>
           Place waypoint

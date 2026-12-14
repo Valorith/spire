@@ -48,7 +48,7 @@ function grips(kind, row, center, area) {
   ];
 }
 
-export function ProjectedHandle({ point, label, color, vertical, onChange, disabled, children, ...props }) {
+export function ProjectedHandle({ point, label, color, vertical, terrain, onStart, onChange, disabled, children, ...props }) {
   const ref = useRef();
   const latest = useRef();
   latest.current = point;
@@ -72,13 +72,20 @@ export function ProjectedHandle({ point, label, color, vertical, onChange, disab
     if (!anchor) return;
     event.preventDefault();
     event.stopPropagation();
+    onStart?.();
     const x = event.clientX, y = event.clientY;
     const token = Symbol();
     const update = e => {
       const dx = e.clientX - x, dy = e.clientY - y;
       if (!dx && !dy) return;
       const p = point.clone();
-      if (vertical) {
+      if (terrain) {
+        const hit = gameController.ZoneController.pickZoneSurface({
+          clientX: anchor.x + dx, clientY: anchor.y + dy,
+        }, { objects: true });
+        if (!(hit?.getNormal(true, false)?.y >= 0.5)) return;
+        p.copyFrom(hit.pickedPoint);
+      } else if (vertical) {
         p.y -= dy * anchor.directions.y.units;
       } else {
         const rect = canvas.getBoundingClientRect();

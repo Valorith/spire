@@ -21,6 +21,7 @@ type pathEdit struct {
 	Expected []models.GridEntry `json:"expected"`
 	Revision string             `json:"revision"`
 	Point    *models.GridEntry  `json:"point"`
+	Drawing  []drawWaypoint     `json:"drawing"`
 	Number   int                `json:"number"`
 }
 
@@ -39,9 +40,14 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 		apply:       in.apply,
 	}
 	switch in.Action {
-	case "add":
-		if in.Point == nil || in.SpawnID <= 0 {
+	case "add", "draw":
+		if in.SpawnID <= 0 || in.Action == "add" && in.Point == nil {
 			return zoneEdit{}, errors.New("Missing waypoint or spawn")
+		}
+		if in.Action == "draw" {
+			if err := in.validateDrawing(); err != nil {
+				return zoneEdit{}, err
+			}
 		}
 		if in.GridID == 0 {
 			if len(in.Expected) > 0 {
@@ -66,7 +72,7 @@ func parsePathEdit(c echo.Context) (zoneEdit, error) {
 // grids yet. An existing grid is always scoped by both parts of its key.
 func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 	var grid models.Grid
-	if in.Action == "add" {
+	if in.Action == "add" || in.Action == "draw" {
 		var spawn models.Spawn2
 		if err := tx.Clauses(lockRow).Take(&spawn, in.SpawnID).Error; err != nil {
 			return nil, err
@@ -104,7 +110,12 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 		return nil, err
 	}
 	result := echo.Map{}
-	if in.Action == "add" {
+	if in.Action == "draw" {
+		if err := in.saveDrawing(tx, saved); err != nil {
+			return nil, err
+		}
+		result["grid"] = grid
+	} else if in.Action == "add" {
 		point := *in.Point
 		point.Zoneid, point.Gridid, point.Number = in.ZoneID, in.GridID, 1
 		if len(saved) > 0 {
@@ -117,16 +128,6 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 			return nil, err
 		}
 		result["point"] = point
-		if creating {
-			update := tx.Model(&models.Spawn2{}).Where("id=? AND pathgrid=0", in.SpawnID).UpdateColumn("pathgrid", in.GridID)
-			if update.Error != nil {
-				return nil, update.Error
-			}
-			if update.RowsAffected != 1 {
-				return nil, operationalEditorConflict("Could not link the new grid")
-			}
-			result["grid"] = grid
-		}
 	} else {
 		removed := tx.Where("gridid=? AND zoneid=? AND number=?", in.GridID, in.ZoneID, in.Number).Delete(&models.GridEntry{})
 		if removed.Error != nil {
@@ -139,6 +140,16 @@ func (in pathEdit) apply(tx *gorm.DB) (any, error) {
 		if err := tx.Exec("UPDATE grid_entries SET number=number-1 WHERE gridid=? AND zoneid=? AND number>? ORDER BY number ASC", in.GridID, in.ZoneID, in.Number).Error; err != nil {
 			return nil, err
 		}
+	}
+	if creating {
+		update := tx.Model(&models.Spawn2{}).Where("id=? AND pathgrid=0", in.SpawnID).UpdateColumn("pathgrid", in.GridID)
+		if update.Error != nil {
+			return nil, update.Error
+		}
+		if update.RowsAffected != 1 {
+			return nil, operationalEditorConflict("Could not link the new grid")
+		}
+		result["grid"] = grid
 	}
 	updated := []models.GridEntry{}
 	if err := tx.Where("gridid=? AND zoneid=?", in.GridID, in.ZoneID).Order("number").Find(&updated).Error; err != nil {

@@ -68,6 +68,40 @@
 }
 .sage-grip.sage-selected { pointer-events: none; }
 .sage-grip.sage-selected::before { width: 9px; height: 9px; background: #ffdf93; }
+.sage-grip.sage-route-node, .sage-grip.sage-route-add, .route-numbers > button:not(.MuiButton-root) {
+  width: 27px;
+  height: 27px;
+  font: bold 14px/1 Arial, sans-serif;
+  background: radial-gradient(circle at 48% 0, #455168, #111923 78%);
+  color: #ffe7b0;
+  border: 1px solid #c8ab68;
+  border-radius: 50%;
+  box-shadow: 0 1px 5px 1px #0009, inset 0 0 0 2px #17202b;
+  touch-action: none;
+  padding: 0;
+  &:hover, &[aria-pressed=true] {
+    background: #ffdf8b;
+    border-color: #ffeaab;
+    color: #111e2e;
+  }
+}
+.sage-grip.sage-route-add {
+  width: 19px;
+  height: 19px;
+  cursor: pointer;
+  opacity: .78;
+}
+.route-numbers {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-height: 112px;
+  overflow: auto;
+  align-items: center;
+  padding: 3px;
+  button { cursor: pointer; }
+}
+.route-draft .scene-route strong { flex: 1; }
 @media (prefers-reduced-motion: reduce) {
   .sage-grip::before { transition: none; }
 }

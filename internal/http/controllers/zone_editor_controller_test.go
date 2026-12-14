@@ -858,6 +858,29 @@ func TestZoneEditorIntegration(t *testing.T) {
 	move(same, 409)
 	move(readPath(8), 200)
 	check("SELECT x FROM grid_entries WHERE gridid=8 AND zoneid=36 AND number=1", 9)
+	original := readPath(8)
+	draw := pathEdit{Action: "draw", SpawnID: created.ID, ZoneID: 36, GridID: 8, Expected: original.Points, Revision: original.Revision}
+	firstPoint, last := original.Points[0], original.Points[1]
+	firstPoint.Pause = 12
+	draw.Drawing = []drawWaypoint{
+		{Source: &firstPoint.Number, Point: &firstPoint},
+		{Point: &models.GridEntry{X: 33, Y: 6, Heading: -1}},
+		{Source: &last.Number, Point: &last},
+	}
+	post("/grid_entry", draw, 200, &path)
+	if len(path.Points) != 3 || path.Points[0].Pause != 12 || path.Points[1].X != 33 || path.Points[2].Y != last.Y || path.Points[2].Number != 3 {
+		t.Fatalf("draw did not preserve the route: %+v", path)
+	}
+	post("/grid_entry", draw, 409, nil)
+	draw.Expected = path.Points
+	draw.Revision = path.Revision
+	draw.Drawing = []drawWaypoint{{Source: &path.Points[2].Number, Point: &last}, {Source: &firstPoint.Number, Point: &firstPoint}}
+	post("/grid_entry", draw, 400, nil)
+	draw.Drawing = draw.Drawing[:1]
+	post("/grid_entry", draw, 200, &path)
+	if len(path.Points) != 1 || path.Points[0].Number != 1 || path.Points[0].Y != last.Y {
+		t.Fatalf("expected one retained waypoint: %+v", path)
+	}
 	patch("/grid/2", echo.Map{"zoneid": 36, "type_2": 1}, echo.Map{"type_2": 0}, 200, nil)
 	check("SELECT x FROM grid_entries WHERE gridid=2 AND zoneid=36 AND number=2", 9)
 	check("SELECT type2 FROM grid WHERE zoneid=36 AND id=2", 0)

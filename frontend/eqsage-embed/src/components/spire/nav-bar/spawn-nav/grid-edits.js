@@ -42,6 +42,15 @@ export function gridEditor(Spire, zoneid) {
       }
       return latest.pathgrid;
     },
+    async draw(spawn, path, points) {
+      const result = await postEdit(Spire, 'grid_entry', {
+        action: 'draw', zoneid, gridid: spawn.pathgrid ?? 0, spawn_id: spawn.id,
+        expected: path?.points ?? [], revision: path?.revision,
+        drawing: points.map(({ source, x, y, z, heading, pause, centerpoint }) =>
+          ({ source, point: { x, y, z, heading, pause, centerpoint } })),
+      });
+      return snapshot(spawn.pathgrid || result.grid?.id, result);
+    },
     async add(spawn, path, location) {
       const points = path?.points ?? [];
       const last = points.at(-1);
