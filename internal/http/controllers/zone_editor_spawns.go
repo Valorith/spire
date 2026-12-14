@@ -21,12 +21,18 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 		Spawn        models.Spawn2 `json:"spawn"`
 		NPCName      string        `json:"npc_name"`
 		TemplateName string        `json:"template_name"`
+		NPCSize      *float32      `json:"npc_size"`
 	}
 	if c.Bind(&in) != nil || strings.TrimSpace(in.Name) == "" || len(in.Name) > 64 || in.NPCID <= 0 ||
 		in.Spawn.ID != 0 || in.Spawn.Pathgrid != 0 || in.Spawn.Zone.String == "" {
 		return zoneEdit{}, errors.New("Invalid spawn")
 	}
 	template := c.Param("resource") == "spawn_template"
+	// Size belongs to npc_types. A placement must never resize all the
+	// existing spawns that share the selected NPC.
+	if in.NPCSize != nil && (!template || *in.NPCSize <= 0) {
+		return zoneEdit{}, errors.New("Invalid size for NPC copy")
+	}
 	writes := []string{"spawngroup", "spawn_2", "spawnentry"}
 	reads := []string{"zone"}
 	description := fmt.Sprintf("Created spawn for NPC %d in %s, group %s", in.NPCID, in.Spawn.Zone.String, in.Name)
@@ -63,7 +69,7 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 			var npc *models.NpcType
 			if template {
 				var err error
-				npc, err = createNPCFromTemplate(tx, in.NPCID, in.TemplateName, in.NPCName)
+				npc, err = createNPCFromTemplate(tx, in.NPCID, in.TemplateName, in.NPCName, in.NPCSize)
 				if err != nil {
 					return nil, err
 				}
@@ -94,12 +100,13 @@ func parseSpawnCreation(c echo.Context) (zoneEdit, error) {
 
 // Copy the locked row, including server-specific fields. The database assigns
 // the ID. Loot and merchant lists stay linked until edited for this NPC.
-func createNPCFromTemplate(tx *gorm.DB, id int, expected, name string) (*models.NpcType, error) {
+func createNPCFromTemplate(tx *gorm.DB, id int, expected, name string, size *float32) (*models.NpcType, error) {
 	columns, err := copyableColumns(tx, []string{"npc_types"})
 	if err != nil {
 		return nil, err
 	}
 	targets, values := []string{"name"}, []string{"?"}
+	args := []any{name}
 	for _, field := range columns["npc_types"] {
 		switch strings.ToLower(field) {
 		case "name":
@@ -108,11 +115,17 @@ func createNPCFromTemplate(tx *gorm.DB, id int, expected, name string) (*models.
 			return nil, operationalEditorConflict("NPC IDs must support automatic allocation.")
 		}
 		quoted := copyIdentifier(field)
-		targets, values = append(targets, quoted), append(values, quoted)
+		targets = append(targets, quoted)
+		if size != nil && strings.EqualFold(field, "size") {
+			values = append(values, "?")
+			args = append(args, *size)
+		} else {
+			values = append(values, quoted)
+		}
 	}
 	stmt := "INSERT INTO npc_types (" + strings.Join(targets, ",") + ") SELECT " +
 		strings.Join(values, ",") + " FROM npc_types WHERE id = ? AND BINARY name = ?"
-	insert := tx.Exec(stmt, name, id, expected)
+	insert := tx.Exec(stmt, append(args, id, expected)...)
 	if insert.Error != nil {
 		return nil, insert.Error
 	}
@@ -123,7 +136,7 @@ func createNPCFromTemplate(tx *gorm.DB, id int, expected, name string) (*models.
 	if err := tx.Where("id = LAST_INSERT_ID()").Take(&created).Error; err != nil {
 		return nil, err
 	}
-	if created.ID <= 0 || created.ID == id || created.Name != name {
+	if created.ID <= 0 || created.ID == id || created.Name != name || (size != nil && created.Size != *size) {
 		return nil, operationalEditorConflict("Could not confirm the new NPC.")
 	}
 	return &created, nil

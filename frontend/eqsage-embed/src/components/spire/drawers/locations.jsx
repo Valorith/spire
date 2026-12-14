@@ -5,14 +5,13 @@ import {
 import { useMainContext } from '../../main/context';
 import { loadDoorModelCatalog } from '../door-loader';
 import { EntitySearch } from '../entity-search';
-import { effects, locations, newLocation } from './location-data';
+import { effects, locations, modelKey, newLocation } from './location-data';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { PlacementActions, placementFields } from './placement-fields';
 import { usePlacedRecords } from './use-placed-records';
 
 const limitChoices = createFilterOptions({ limit: 80 });
 const rowStyle = { direction: 'row', spacing: 1 };
-const modelKey = (name) => name?.trim().replace(/_ACTORDEF$/i, '').toLowerCase();
 const zoneLabel = (row) => `${row.short_name} (#${row.zoneidnumber})`;
 const filterDestinations = createFilterOptions({
   limit: 80,

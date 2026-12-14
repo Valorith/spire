@@ -316,6 +316,8 @@ function editPreview(state, method, resource, id, body, allocation = state) {
     const { name, spawn } = body;
     let { npc_id } = body;
     if (!name || !spawn?.zone || spawn.id || spawn.pathgrid) return invalid();
+    if (body.npc_size != null && (resource !== 'spawn_template' || !Number.isFinite(body.npc_size) ||
+      body.npc_size <= 0 || !Number.isFinite(Math.fround(body.npc_size)))) return invalid();
     if (!state.zoneData.some((row) => row.short_name === spawn.zone &&
         (spawn.version === -1 || (row.version ?? 0) === (spawn.version ?? 0)))) {
       return conflict('Zone no longer exists. Reload the zone.');
@@ -332,6 +334,7 @@ function editPreview(state, method, resource, id, body, allocation = state) {
       if (source.name !== body.template_name) return conflict('NPC template changed. Select it again.');
       npc_id = state.npcTypes.reduce((id, row) => Math.max(id, row.id), 0) + 1;
       npc = { ...source, id: npc_id, name: npcName };
+      if (body.npc_size != null) npc.size = body.npc_size;
       state.npcTypes.push(npc);
     }
     const spawngroup_id = state.nextSpawngroupId++;

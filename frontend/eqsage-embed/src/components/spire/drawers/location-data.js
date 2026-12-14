@@ -2,6 +2,9 @@ import { deleteRecord, mergeRecord, patchRecord, postEdit, RecordConflict } from
 import { toDoorPlacement } from '../door-placement.js';
 import { groundCenter, groundSpawnError, moveGroundSpawn } from './ground-spawn.js';
 
+export const modelKey = name => name?.trim().replace(/_ACTORDEF$/i, '').toLowerCase();
+export const itemModel = name => /^it\d+$/.test(modelKey(name)) ? modelKey(name) : null;
+
 export const locations = {
   zonePoint  : { name: 'Zone Point', model: 'ZonePoint', field: 'zone' },
   object     : { name: 'Object', model: 'Object', field: 'zoneid' },

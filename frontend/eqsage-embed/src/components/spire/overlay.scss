@@ -139,6 +139,8 @@
     &[aria-pressed] { color: #ffcc56; cursor: grab; }
     &:hover, &:focus-visible, &[aria-pressed='true'] { background: #93733266; }
     &[aria-pressed='true'] { cursor: grabbing; }
+    &.sage-add-entity { color: #ffe1a0; padding-inline: 7px 12px; }
+    &.sage-place-menu { padding-inline: 0; min-width: 30px; color: #ffe1a0; }
     svg { fill: currentColor; }
   }
 }

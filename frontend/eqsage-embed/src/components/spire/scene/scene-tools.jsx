@@ -16,6 +16,8 @@ import { SpawnPlacement } from './spawn-placement';
 import { Patrol } from './patrol';
 import { NPCInventory } from './npc-inventory';
 import { ZoneFinder } from './zone-finder';
+import { SceneLibrary } from './library/scene-library';
+import { useSceneLocations } from './library/scene-locations';
 import './scene.scss';
 
 const activeNpc = row => spawnPreviewEntry(row?.spawnentries, gameController.SpawnController.spawns[row?.id]?.spawnEntry.npcTypeId);
@@ -31,6 +33,8 @@ export function SceneTools({ session, onPlay }) {
   const [tool, setTool] = useState(null);
   const [switching, setSwitching] = useState(null);
   const pendingPreview = useRef(null);
+  const recent = useRef([]);
+  const locations = useSceneLocations();
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
   const row = tool?.id && spawns.find(s => s.id === tool.id);
   const entry = activeNpc(row);
@@ -95,6 +99,10 @@ export function SceneTools({ session, onPlay }) {
         return;
       }
       const subject = sceneSubject(gameController, event);
+      if (subject?.location && event.button === 2) {
+        toggleDialog(drawerFor(subject.location.kind), subject.location);
+        return;
+      }
       if (session && event.button === 0) {
         if (subject?.door) {
           session.useDoor(event);
@@ -122,10 +130,17 @@ export function SceneTools({ session, onPlay }) {
       if (!session) {
         canvas.dispatchEvent(new CustomEvent('sage-close-spawn'));
       }
-      setTool(detail.action === 'find' ? { kind: 'find' } : { ...detail, kind: 'menu' });
+      setTool(['find', 'library'].includes(detail.action) ? { kind: detail.action } : { ...detail, kind: 'menu' });
     };
     const key = event => {
       if (zone.pickingRaycast || session?.paused || event.defaultPrevented) {
+        return;
+      }
+      if (event.key === 'Insert' && !event.shiftKey && canUseSceneShortcut(event) &&
+          !gameController.CameraController.drag && !document.pointerLockElement) {
+        event.preventDefault();
+        event.stopPropagation();
+        quick({ detail: { action: 'library' } });
         return;
       }
       if (event.key === 'F8' && session && canUseSceneShortcut(event)) {
@@ -164,7 +179,7 @@ export function SceneTools({ session, onPlay }) {
       canvas.removeEventListener('sage-quick-tool', quick);
       window.removeEventListener('keydown', key, true);
     };
-  }, [session, canvas, zone, actors, tool, switching, target, select, spawns, dialogState, closeDialogs]);
+  }, [session, canvas, zone, actors, tool, switching, target, select, spawns, dialogState, closeDialogs, toggleDialog]);
 
   useEffect(() => {
     if (tool?.kind !== 'pick' || !zone.scene) {
@@ -227,7 +242,7 @@ export function SceneTools({ session, onPlay }) {
         return;
       }
     }
-    if (tool.action === 'create') {
+    if (tool.action === 'create' && kind !== 'library') {
       setTool({ kind: 'pick', placement: kind });
       return;
     }
@@ -272,6 +287,17 @@ export function SceneTools({ session, onPlay }) {
 
   if (tool?.kind === 'pick') {
     return null;
+  }
+  if (tool?.kind === 'library') {
+    return <SceneLibrary session={session} initialPoint={tool.point} recent={recent} locations={locations}
+      onClose={close} onEdit={async (kind, id) => {
+        if (kind === 'npc') {
+          select(id);
+          setTool({ kind: 'menu', id, left: window.innerWidth - 12, top: window.innerHeight / 3 });
+        } else if (await toggleDialog(drawerFor(kind), { kind, id })) {
+          close();
+        }
+      }} />;
   }
   if (tool?.kind === 'find') {
     return <ZoneFinder onClose={close} switching={switching} select={async ({ record, kind, actor }) => {

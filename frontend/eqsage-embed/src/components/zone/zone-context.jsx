@@ -1121,10 +1121,11 @@ export const ZoneProvider = ({ children }) => {
   const invalidateRefresh = useCallback(() => ++refreshRunRef.current, []);
   const [recordLoad, setRecordLoad] = useState(null);
   const edits = useZoneEdits({ gameController, selectedZone, setSpawns, Spire });
+  const { reconcilePlacements } = edits;
 
   const loadCallback = useCallback(
     async (
-      { type, spawn, reuseSpawns } = {
+      { type, spawn, npcId, reuseSpawns } = {
         type : 'refresh',
         spawn: null,
       }
@@ -1133,8 +1134,17 @@ export const ZoneProvider = ({ children }) => {
         if (!spawn) {
           return;
         }
-        await gameController.SpawnController.addSpawns([spawn], true);
+        const actors = gameController.SpawnController;
+        await actors.addSpawns([spawn], true);
         setSpawns(s => [...s, spawn]);
+        // Batch loading can skip a failed model without throwing. Retry
+        // just this actor, preserving the saved row and selected variant.
+        const missing = () => npcId != null && gameController.settings.showSpawns &&
+          actors.spawns[spawn.id]?.spawnEntry?.npcTypeId !== npcId;
+        if (missing()) {
+          await actors.updateSpawn(spawn, npcId);
+          if (missing()) throw new Error('Could not display the new NPC');
+        }
       } else if (type === 'updateSpawn') {
         setSpawns(spawns => spawns.map(s => s.id === spawn.id ? spawn : s));
         await gameController.SpawnController.updateSpawn(spawn);
@@ -1148,6 +1158,7 @@ export const ZoneProvider = ({ children }) => {
         }
         const refreshRun = invalidateRefresh();
         const scene = zoneController.scene;
+        const generation = zoneController.loadGeneration;
         const isCurrent = () => refreshRun === refreshRunRef.current &&
           zoneController.scene === scene && zoneController.zoneLoaded;
         setRecordLoad(reuseSpawns ? { ...reuseSpawns, failures: [], loadingDoors: true } : null);
@@ -1205,6 +1216,12 @@ export const ZoneProvider = ({ children }) => {
               missingModels  : [],
               renderableDoors: [],
             };
+        if (!reuseSpawns && spawnResult.status === 'fulfilled' && Array.isArray(spawnResult.value)) {
+          reconcilePlacements('npc', generation);
+        }
+        if (doorResult.status === 'fulfilled' && !doorResult.value?.cancelled && Array.isArray(doorResult.value?.doors)) {
+          reconcilePlacements('door', generation);
+        }
         setDoors(doorPoints);
         if (!reuseSpawns) {
           linkSpawnGrids(spawnPoints, gridPoints);
@@ -1236,7 +1253,7 @@ export const ZoneProvider = ({ children }) => {
         });
       }
     },
-    [gameController, selectedZone, Spire, invalidateRefresh, setSpawns]
+    [gameController, selectedZone, Spire, invalidateRefresh, setSpawns, reconcilePlacements]
   );
 
   useEffect(() => {

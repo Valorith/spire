@@ -23,6 +23,7 @@ import Route from '@mui/icons-material/Route';
 import Storefront from '@mui/icons-material/Storefront';
 import DoorFront from '@mui/icons-material/DoorFront';
 import SellOutlined from '@mui/icons-material/SellOutlined';
+import AddBoxOutlined from '@mui/icons-material/AddBoxOutlined';
 
 export const sceneName = npc => npc?.name?.replace(/^#+/, '').replace(/_/g, ' ').replace(/\d+$/, '').trim() || 'Unknown NPC';
 export const isMerchant = npc => npc?.merchant_id > 0 || npc?.class === 41;
@@ -65,6 +66,7 @@ export function SceneMenu({ anchor, row, npc, playing, canPlay, choose, close })
     ['duplicate', ContentCopy, 'Duplicate', 'Ctrl D'],
     ['settings', Tune, 'Spawn settings', <ChevronRight />],
   ] : [
+    ['library', AddBoxOutlined, 'Browse models', 'Insert'],
     ['create', PersonAddAlt, 'Place NPC'],
     ['door', DoorFront, 'Door'],
     ['groundSpawn', Inventory2Outlined, 'Ground item'],

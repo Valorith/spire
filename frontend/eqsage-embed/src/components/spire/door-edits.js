@@ -1,6 +1,13 @@
 import { stripDoorEditorFields } from './door-placement.js';
 import { mergeRecord, patchRecord } from './record-edit.js';
 
+export async function createDoor(api, door) {
+  const { data } = await api.createDoor({ door });
+  const saved = Array.isArray(data) ? data[0] : data;
+  if (!(saved?.id > 0)) throw new Error('Missing saved door');
+  return saved;
+}
+
 export async function patchDoor(Spire, api, door, fields, guards = []) {
   const { data } = await api.getDoor({ id: door.id });
   // A lost response may already have committed the requested key. Let the

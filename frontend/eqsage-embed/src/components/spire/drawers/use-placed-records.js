@@ -4,7 +4,7 @@ import { useAlertContext } from '../../../context/alerts';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { useMainContext } from '../../main/context';
 import { useZoneContext } from '../../zone/zone-context';
-import { RecordConflict } from '../record-edit';
+import { editRejectionMessage, RecordConflict } from '../record-edit';
 import { degreesToEqHeading } from '../door-placement';
 import { useDiscardGuard } from '../provider';
 import { locationApi, locationError, locations, newLocation, placeAt, positionOf } from './location-data';
@@ -14,7 +14,7 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
   const pendingPoint = useRef(initialPoint);
   const pendingId = useRef(initialId ?? null);
   const { selectedZone, Spire } = useMainContext();
-  const { trackEdit } = useZoneContext();
+  const { trackEdit, placementWarning, markUnconfirmedPlacement, reconcilePlacements } = useZoneContext();
   const { openAlert } = useAlertContext();
   const confirm = useConfirm();
   const [rows, setRows] = useState([]);
@@ -44,11 +44,13 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
 
   useEffect(() => {
     let current = true;
+    const generation = gameController.ZoneController.loadGeneration;
     setStatus('loading');
     api.load().then((data) => {
       if (!current) {
         return;
       }
+      reconcilePlacements(kind, generation);
       setRows(data);
       if (pendingId.current !== null) {
         const found = data.find(row => row.id === pendingId.current);
@@ -73,7 +75,7 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
       current = false;
       cancel.current?.(null);
     };
-  }, [api, attempt, kind, name, openAlert, selectedZone]);
+  }, [api, attempt, kind, name, openAlert, selectedZone, reconcilePlacements]);
 
   const saved = rows.find((row) => row.id === draft?.id);
   const dirty = Boolean(draft && (invalidFields.size || !saved || Object.keys(draft).some((key) => draft[key] !== saved[key])));
@@ -98,7 +100,7 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
   const locked = busy || picking;
   const change = (fields) => setDraft((prev) => ({ ...prev, ...fields }));
   const position = positionOf(kind, draft);
-  const invalid = draft && (locationError(kind, draft, rows) || invalidFields.size > 0);
+  const invalid = draft && ((!saved && placementWarning(kind)) || locationError(kind, draft, rows) || invalidFields.size > 0);
   const reset = () => {
     setDraft(saved ?? null);
     setRevision((n) => n + 1);
@@ -175,6 +177,8 @@ export function usePlacedRecords(kind, initialPoint, initialId) {
     } catch (error) {
       if (error instanceof RecordConflict) {
         setConflict(true);
+      } else if (!deleting && !saved && !editRejectionMessage(error, 'Could not save')) {
+        markUnconfirmedPlacement(kind);
       } else {
         openAlert(`Could not ${ deleting ? 'delete ' : 'save ' }${label}`, 'warning');
       }

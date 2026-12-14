@@ -79,6 +79,8 @@ export const MainProvider = ({
   ] = usePermissions();
   const { remoteUrl } = useSettingsContext();
   const [selectedZone, setSelectedZone] = useState(null);
+  // Reload remounts the zone provider before we know which reads succeeded.
+  const [unconfirmedPlacements, setUnconfirmedPlacements] = useState({});
   const [modelExporter, setModelExporter] = useState(modelReviewRequested);
   const [zoneDialogOpen, setZoneDialogOpen] = useState(
     () =>
@@ -338,6 +340,8 @@ export const MainProvider = ({
         setCanvasState,
         selectedZone,
         setSelectedZone,
+        unconfirmedPlacements,
+        setUnconfirmedPlacements,
         zoneDialogOpen,
         setZoneDialogOpen,
         statusDialogOpen,

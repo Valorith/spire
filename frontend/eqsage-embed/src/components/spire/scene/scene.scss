@@ -11,6 +11,12 @@
   svg { flex-shrink: 0; }
 }
 
+.scene-library {
+  .asset-drawer, button.asset-cancel, .placement-actions, .placement-readout, .placement-fields, .placement-alert {
+    @include window;
+  }
+}
+
 .sage-notice.MuiSnackbar-root {
   .MuiAlert-root {
     @include window;
