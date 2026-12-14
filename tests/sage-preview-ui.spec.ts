@@ -28,6 +28,17 @@ async function withArchiveFixture(page: Page, archives: string[], run: (root: st
   }
 }
 
+async function enterDoorArchive(page: Page, root: string, zone: string, count: number) {
+  await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
+  await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(zone)
+  await page.getByRole('option', { name: new RegExp(' - ' + zone + '$') }).click()
+  await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+  await waitForRealZoneReadiness(page)
+  expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
+    pass: true, requested: count, sceneDoorCount: count, missingModels: [], duplicateVisualIdCount: 0,
+  })
+}
+
 async function seedEqDirectory(page: Page) {
   await page.addInitScript(() => {
     const encodeJson = (value: unknown) =>
@@ -5986,6 +5997,44 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('keeps a door without a client model editable from the Play Mode finder', async ({ page }) => {
+    const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
+    Object.assign(door, { name: 'NOASSET503', opentype: 58, keyitem: 8001, lockpick: 25 })
+    Object.assign(preview.state.items[0], { name: 'Charred Bone Key' })
+    const original = { ...door }
+    const errors = await openBefallen(page)
+    const btn = (name: string) => page.getByRole('button', { name, exact: true })
+    await expect.poll(() => page.evaluate(() => (window as any).__spireSageDoorStats.missingModels))
+      .toContain('noasset503')
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    const player = () => page.evaluate(() => {
+      const { play } = (window as any).gameController.CameraController
+      return { feet: play?.player.feet.asArray(), paused: play?.paused }
+    })
+    const initial = await player()
+    await page.keyboard.press('Control+k')
+    const finder = page.getByRole('complementary', { name: 'Find in zone' })
+    await finder.getByRole('searchbox').fill(String(door.id))
+    await btn('Focus NOASSET503').click()
+    await finder.getByRole('button', { name: /^NOASSET503/ }).click()
+    const panel = page.getByRole('complementary', { name: 'Doors' })
+    await expect(panel.getByRole('combobox', { name: /Placed Doors/ })).toHaveValue(/NOASSET503/)
+    await expect(btn('Move [R]')).toBeEnabled()
+    await btn('Door key').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('Charred Bone Key')
+    await btn('Remove key').click()
+    await expect(dialog).toContainText('No key required')
+    await btn('Cancel').click()
+    await expect(panel).toBeVisible()
+    expect((await player()).paused).toBe(true)
+    await btn('Close Doors').click()
+    await expect.poll(player).toEqual(initial)
+    expect(preview.state.doors.find((row: any) => row.id === original.id)).toEqual(original)
+    expect(errors).toEqual([])
+  })
+
   test('right-click edits door keys in the editor and Play Mode without moving the door', async ({ page }) => {
     const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
     Object.assign(door, {
@@ -6983,6 +7032,74 @@ test.describe('Sage preview UI', () => {
     })
   }
 
+  test('loads the static Butcherblock ship from the character archive alongside normal doors', async ({ page }) => {
+    test.setTimeout(180000)
+    await withArchiveFixture(page, ['butcher.s3d', 'butcher_obj.s3d', 'butcher_2_obj.s3d', 'butcher_chr.s3d'], async root => {
+      await page.route('**/api/v1/doors?*', route => route.fulfill({
+        json: [
+          { id: 12878, doorid: 1, zone: 'butcher', name: 'SHIP', opentype: 55, size: 100,
+            pos_x: 3146.31, pos_y: 2122.04, pos_z: -13.7109, version: 0, heading: 89, incline: 0 },
+          { id: 12891, doorid: 2, zone: 'butcher', name: 'KALHSEDR', opentype: 0, size: 100,
+            pos_x: 1200, pos_y: 1800, pos_z: 10, version: 0, heading: 0, incline: 0 },
+        ],
+      }))
+      await enterDoorArchive(page, root, 'butcher', 2)
+      expect(await previewCacheFile(page, root, 'objects', 'ship.glb')).toBeTruthy()
+      expect(await page.evaluate(() => (window as any).gameController.ZoneController.doorNode.getChildren()
+        .map((mesh: any) => mesh.metadata.doorModelName).sort())).toEqual(['kalhsedr', 'ship'])
+    })
+  })
+
+  test('restores shared dungeon gates and exits without importing the donor zone', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['rujd.s3d', 'rujd_obj.s3d', 'rujb_obj.s3d', 'obequip_lexit.s3d'], async root => {
+      const models = ['RUJPORTAL701E', 'RUJGATELEFT', 'RUJGATERIGHT']
+      await page.route('**/api/v1/doors?*', route => route.fulfill({
+        json: models.map((name, i) => ({
+          id: 25128 + i, doorid: i + 1, name, zone: 'rujd', version: 0, opentype: [58, 0, 5][i],
+          pos_x: -588, pos_y: 380 + i * 12, pos_z: -27, size: 100, heading: 0, incline: 0,
+        })),
+      }))
+      await enterDoorArchive(page, root, 'rujd', models.length)
+      for (const model of models) {
+        expect(await previewCacheFile(page, root, 'objects', model.toLowerCase() + '.glb')).toBeTruthy()
+      }
+      expect(await previewCacheFile(page, root, 'objects', 'gkportal701e.glb')).toBeNull()
+      expect(await previewCacheFile(page, root, 'zones', 'rujb.glb')).toBeNull()
+    })
+  })
+
+  test('keeps collision-only faces separate from visible switches and releases them with the door', async ({ page }) => {
+    test.setTimeout(180000)
+    const files = ['potranquility.s3d', 'potranquility_obj.s3d', 'poknowledge_obj.s3d', 'povalor_obj.s3d']
+    await withArchiveFixture(page, files, async root => {
+      const models = ['INVISWITCH10', 'POVDOOR500', 'POKDOOR500']
+      await page.route('**/api/v1/doors?*', route => route.fulfill({
+        json: models.map((name, i) => ({
+          id: 1 + i, doorid: i + 1, name, zone: 'potranquility', version: 0, opentype: [58, 2, 0][i],
+          pos_x: 100, pos_y: 90 + i * 45, pos_z: 0, size: 100, heading: 64, incline: 0,
+        })),
+      }))
+      await enterDoorArchive(page, root, 'potranquility', models.length)
+      const result = await page.evaluate(() => {
+        const zone = (window as any).gameController.ZoneController
+        const actor = zone.doorNode.getChildren().find((m: any) => m.metadata.doorModelName === 'inviswitch10')
+        const materials = actor.material.subMaterials ?? [actor.material]
+        const overlay = actor.getChildMeshes().find((m: any) => zone.boundaryMeshes.has(m))
+        const hidden = overlay && !overlay.isEnabled()
+        zone.showBoundaries(true)
+        const shown = overlay?.isEnabled() && overlay.material.wireframe &&
+          !overlay.isPickable && !overlay.checkCollisions && !zone.getSurfaceMeshes().includes(overlay)
+        zone.showBoundaries(false)
+        const visible = actor.isEnabled() && actor.getTotalIndices() > 0 &&
+          materials.every((m: any) => !m?.metadata?.gltf?.extras?.boundary)
+        actor.dispose()
+        return { hidden, shown, visible, released: overlay?.isDisposed() && !zone.boundaryMeshes.has(overlay) }
+      })
+      expect(result).toEqual({ hidden: true, shown: true, visible: true, released: true })
+    })
+  })
+
   test('repairs only missing door actors from a secondary archive and reuses them on return', async ({ page }) => {
     test.setTimeout(180000)
     await withArchiveFixture(page, ['iceclad.s3d', 'iceclad_obj.s3d', 'iceclad_2_obj.s3d'], async root => {
@@ -6993,16 +7110,7 @@ test.describe('Sage preview UI', () => {
           pos_x: i * 50, pos_y: 100, pos_z: 10, heading: 0, incline: 0,
         })),
       }))
-      const enter = async () => {
-        await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('iceclad')
-        await page.getByRole('option', { name: / - iceclad$/ }).click()
-        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
-        await waitForRealZoneReadiness(page)
-        expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
-          pass: true, requested: 3, sceneDoorCount: 3, missingModels: [],
-        })
-      }
+      const enter = () => enterDoorArchive(page, root, 'iceclad', actors.length)
       await enter()
       await page.goto('about:blank')
       const missing = [['objects', 'icrock202a.glb'], ['objects', 'icrock202c.glb']]

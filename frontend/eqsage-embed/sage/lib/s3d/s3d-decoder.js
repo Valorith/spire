@@ -178,7 +178,9 @@ export class S3DDecoder {
     // These bitmaps have different content under identical filenames in
     // neighboring archives. Preserve the archive's texture and UV pairing.
     const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
-    if (this.options.targetItem && source) return `${source}__`;
+    if ((this.options.targetItem || this.options.sharedDoorArchive) && source) {
+      return `${source}__`;
+    }
     // Acrylia's two Grimling sets also share names. The gargoyle eye
     // bitmap is identical but uses different alpha in Kael and Befallen.
     const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml|gm[fmn]|gol)[a-z]{2,3}\d{4}|garhe0004|chr_eye\d+)$/i;

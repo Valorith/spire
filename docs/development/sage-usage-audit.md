@@ -423,6 +423,18 @@ and their snow texture from an isolated cache. It verifies that Sage reads
 the secondary object archive once, leaves the terrain and the third model
 alone, and reuses the repaired files on the next visit.
 
+Butcherblock stores its ship in `butcher_chr.s3d`. High Keep, the Plane of
+Tranquility and the Plane of Earth use some actors from other zones. Sage
+looks for exact matches after checking local objects and imports only the
+requested actors and their textures. The populated checks recovered the
+ship, two notice boards, 75 placements in Tranquility and two in Earth.
+The dungeon check also loads both Rujarkian gate leaves and the exit
+without importing the neighboring zone.
+
+For a switch with a collision hull, toggle **Collision Boundaries** in
+**Settings**. Only the wireframe should come and go. The visible switch
+stays selectable, and removing the door releases the wireframe.
+
 ## Door keys
 
 Right-click a visible door in the editor or Play Mode. You can also use

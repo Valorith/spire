@@ -554,6 +554,7 @@ class ZoneController extends GameControllerChild {
       mesh.material = material;
       mesh.alphaIndex = 2;
       this.boundaryMeshes.add(mesh);
+      mesh.onDisposeObservable.addOnce(() => this.boundaryMeshes.delete(mesh));
       mesh.setEnabled(this.gc.settings.importBoundary === true);
     } else {
       // Draw translucent water before the region and collision overlays.
@@ -1218,13 +1219,19 @@ class ZoneController extends GameControllerChild {
         if (!rootNode) {
           continue;
         }
-        const meshes = rootNode.getChildMeshes().filter((mesh) => mesh.getTotalVertices() > 0);
-        if (!meshes.length) {
+        const parts = rootNode.getChildMeshes().filter((mesh) => mesh.getTotalVertices() > 0);
+        if (!parts.length) {
           continue;
         }
         const hasAnimations = instanceContainer.animationGroups.length > 0;
         const instanceSkeleton = instanceContainer.skeletons[0];
         const skeletonRoot = rootNode.getChildren(undefined, true)[0];
+        // Some switches and planters include a separate collision hull.
+        // Keep it out of the visible object's material, picks and bounds.
+        const hulls = folder === 'objects' && !instanceSkeleton && !hasAnimations
+          ? parts.filter(part => hasBoundaryMaterial(part.material)) : [];
+        const splitHull = hulls.length > 0 && hulls.length < parts.length;
+        const meshes = splitHull ? parts.filter(part => !hulls.includes(part)) : parts;
         // Keep a fountain's stonework solid when its water is hidden. Only
         // split the static zone layer, never an editable model or a rig.
         const water = options.zoneLayers && !instanceSkeleton && !hasAnimations
@@ -1239,6 +1246,14 @@ class ZoneController extends GameControllerChild {
           true
         );
         if (mergedMesh) {
+          if (splitHull) {
+            const hull = Mesh.MergeMeshes(hulls, true, true);
+            if (hull) {
+              hull.name = hull.id = `${modelName}_${idx}-boundary`;
+              hull.parent = mergedMesh;
+              this.addZoneOverlay(hull, true);
+            }
+          }
           if (mixed) {
             const effect = Mesh.MergeMeshes(water, true, true, undefined, true, true);
             if (effect) {
