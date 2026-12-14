@@ -268,6 +268,24 @@ async function waitForRealZoneReadiness(page: Page) {
   )
 }
 
+// Keep the move in flight through the click even when a slow frame lasts
+// longer than the autosave delay. The earlier handler supplies the failure.
+async function addWaypointDuringMove(page: Page, url: string, x: Locator, value: number, add: Locator) {
+  let release!: () => void
+  const clicked = new Promise<void>(resolve => { release = resolve })
+  await page.route(url, async route => {
+    await clicked
+    return route.fallback()
+  }, { times: 1 })
+  try {
+    await x.fill(String(value))
+    await add.click()
+    await expect(add).toBeDisabled()
+  } finally {
+    release()
+  }
+}
+
 async function holdSpawnRecovery(page: Page, url: string) {
   let release!: () => void
   const blocked = new Promise<void>(resolve => { release = resolve })
@@ -607,6 +625,23 @@ test.describe('Sage preview UI', () => {
 
   test.afterEach(async () => {
     await preview?.close()
+  })
+
+  test('a late dismissal of one notice cannot hide a new save warning', async ({ page }) => {
+    await page.goto(previewBaseUrl + '/sage')
+    await page.waitForFunction(() => typeof (window as any).__spireSageOpenAlert === 'function')
+    const alert = page.locator('.sage-notice [role=alert]')
+    await page.evaluate(() => (window as any).__spireSageOpenAlert('Saving a spawn', 'info'))
+    await expect(alert).toHaveText('Saving a spawn')
+    // Deliver a save warning in the same turn as the previous notice's close.
+    await alert.getByRole('button', { name: 'Close' }).evaluate(button => {
+      ;(window as any).__spireSageOpenAlert('Spawn changed on the server', 'warning')
+      ;(button as HTMLElement).click()
+    })
+    await expect(alert).toHaveText('Spawn changed on the server')
+    await expect(alert).toBeVisible()
+    await alert.getByRole('button', { name: 'Close' }).click()
+    await expect(alert).toHaveCount(0)
   })
 
   test('loads the native sage startup without the quests dialog popping open', async ({ page }) => {
@@ -10187,8 +10222,7 @@ test.describe('Sage preview UI', () => {
     }, { times: 1 })
     await page.route(base + '/spawn_2/' + row.id,
       route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 })
-    await x.fill(String(originalX + 17))
-    await add.click()
+    await addWaypointDuringMove(page, base + '/sage-edit/spawn_2/' + row.id, x, originalX + 17, add)
     await expect(x).toHaveValue(String(originalX))
     await expect(add).toBeEnabled()
     expect(attempts).toEqual([])
@@ -10221,8 +10255,7 @@ test.describe('Sage preview UI', () => {
     })
     await page.route(base + '/sage-edit/spawn_2/' + original.id,
       route => route.fulfill({ status: 503, json: { error: 'write rejected' } }), { times: 1 })
-    await spawnX.fill(String(originalX + 27))
-    await add.click()
+    await addWaypointDuringMove(page, base + '/sage-edit/spawn_2/' + original.id, spawnX, originalX + 27, add)
     await expect(spawnX).toHaveValue(String(originalX))
     await expect(add).toBeEnabled()
     expect((await read()).pathgrid).toBe(0)

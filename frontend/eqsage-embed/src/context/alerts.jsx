@@ -8,21 +8,18 @@ export const useAlertContext = () => useContext(AlertContext);
 const OPEN_ALERT_KEY = '__spireSageOpenAlert';
 
 export const AlertProvider = ({ children }) => {
-  const [open, setOpen] = useState(false);
-  const [message, setMessage] = useState('');
-  const [severity, setSeverity] = useState('success');
+  const [notice, setNotice] = useState({ id: 0, open: false, message: '', severity: 'success' });
 
   const handleClose = (_event, reason) => {
     if (reason === 'clickaway') {
       return;
     }
-    setOpen(false);
+    // A delayed click or timeout belongs to the notice that created it.
+    setNotice((current) => current.id === notice.id ? { ...current, open: false } : current);
   };
 
   const openAlert = useCallback((message, severity = 'success') => {
-    setOpen(true);
-    setMessage(message);
-    setSeverity(severity);
+    setNotice((current) => ({ id: current.id + 1, open: true, message, severity }));
   }, []);
 
   useEffect(() => {
@@ -47,9 +44,9 @@ export const AlertProvider = ({ children }) => {
           A fixed notice must stay at its edge, clear of the selected NPC. */}
       <Portal>
         <Snackbar
-          key={message}
+          key={notice.id}
           className="sage-notice"
-          open={open}
+          open={notice.open}
           autoHideDuration={3000}
           onClose={handleClose}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
@@ -59,9 +56,9 @@ export const AlertProvider = ({ children }) => {
             maxWidth     : 'calc(100vw - 32px)',
           }}
         >
-          <Alert onClose={handleClose} severity={severity} variant="filled"
+          <Alert onClose={handleClose} severity={notice.severity} variant="filled"
             sx={{ width: 'auto', maxWidth: 560, pointerEvents: 'auto' }}>
-            {message}
+            {notice.message}
           </Alert>
         </Snackbar>
       </Portal>
