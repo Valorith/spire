@@ -39,8 +39,10 @@ function chooseLayer(layers, tile, row, column, quads, units) {
   return surfaces[0];
 }
 
+// glTF reserves the all-ones index for primitive restart.
+const maxVertices = 65535;
+
 // Share neighboring vertices within a tile, keeping material seams separate.
-// Limit each primitive to 16-bit indices, reserving 0xffff for glTF restart.
 export function terrainPrimitives(zone, eco) {
   const { quadsPerTile: quads, unitsPerVert: units } = zone.header;
   const stride = quads + 1;
@@ -61,10 +63,12 @@ export function terrainPrimitives(zone, eco) {
       const col = quad % quads;
       const layer = chooseLayer(layers, tile, row, col, quads, units);
       let mesh = tileMeshes.get(layer);
-      if (!mesh) {
+      // Layers with different UV scales may append to the same texture group
+      // between quads. Recheck room for all four corners before reusing it.
+      if (!mesh || mesh.group.positions.length / 3 + 4 > maxVertices) {
         const texture = layer?.texture;
         let group = current.get(texture);
-        if (!group || group.positions.length / 3 + stride * stride > 65535) {
+        if (!group || group.positions.length / 3 + stride * stride > maxVertices) {
           group = { texture, positions: [], indices: [], uv: [] };
           current.set(texture, group);
           result.push(group);
@@ -80,14 +84,14 @@ export function terrainPrimitives(zone, eco) {
           group.uv.push(x * scale, y * scale);
           return vertices[index];
         };
-        mesh = { vertex, indices: group.indices };
+        mesh = { vertex, group };
         tileMeshes.set(layer, mesh);
       }
       const a = mesh.vertex(row, col);
       const b = mesh.vertex(row + step, col);
       const c = mesh.vertex(row + step, col + step);
       const d = mesh.vertex(row, col + step);
-      mesh.indices.push(d, c, b, b, a, d);
+      mesh.group.indices.push(d, c, b, b, a, d);
     }
   }
   return result;

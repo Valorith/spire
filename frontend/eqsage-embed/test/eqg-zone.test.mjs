@@ -113,3 +113,24 @@ test('large tiled surfaces split primitives before exhausting the glTF index ran
     assert.ok(mesh.indices.every(i => i < 65535 && i < mesh.positions.length / 3));
   }
 });
+
+test('interleaved layers sharing a texture split safely partway through a tile', () => {
+  const grid = { ...tile, floats: Array(25).fill(0) };
+  // 2,620 grids leave room for one more 5x5 grid, but not two overlapping
+  // grids with independent UV scales on the last checkerboard tile.
+  const tiles = Array(2620).fill(grid);
+  const mask = Array.from({ length: 16 }, (_, i) => (i + Math.floor(i / 4)) % 2 * 255);
+  tiles.push({ ...grid, overlays: [{ material: 'path', size: 4, mask }] });
+  const meshes = terrainPrimitives({
+    files: { 'grass.dds': true }, terrain: { tiles }, header: { quadsPerTile: 4, unitsPerVert: 2 },
+  }, {
+    grass: { textureLayers: [layer('grass.dds')] },
+    path: { textureLayers: [{ ...layer('grass.dds'), detailRepeat: 4 }] },
+  });
+  assert.equal(meshes.reduce((n, mesh) => n + mesh.indices.length, 0), tiles.length * 16 * 6);
+  for (const mesh of meshes) {
+    assert.equal(mesh.texture, 'grass');
+    assert.equal(mesh.uv.length / 2, mesh.positions.length / 3);
+    assert.ok(mesh.indices.every(i => i < 65535 && i < mesh.positions.length / 3));
+  }
+});
