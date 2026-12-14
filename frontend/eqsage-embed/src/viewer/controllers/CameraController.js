@@ -46,6 +46,16 @@ class CameraController extends GameControllerChild {
     return this.canvas && getComputedStyle(this.canvas).getPropertyValue('--spire-panel-below').trim() === '1';
   }
 
+  get editorPanelOpen() {
+    return this.canvas?.classList.contains('spire-zone-panel-open') || this.canvas?.classList.contains('sage-tool-open');
+  }
+
+  // During a scene edit the camera can leave the paused player. Menus and
+  // modal pickers alone must never hand keyboard input to the free camera.
+  get freeCamera() {
+    return !this.play || (this.play.paused && this.editorPanelOpen);
+  }
+
   rememberView() {
     this.restoreNearPlane();
     this.releaseInput();
@@ -174,8 +184,7 @@ class CameraController extends GameControllerChild {
     // a model must never undo a manual turn or move.
     if (!selection || !this.camera?.position.equalsWithEpsilon(position) ||
         !this.camera.rotation.equalsWithEpsilon(rotation) || selection.subject?.isDisposed() || selection.label?.isDisposed() ||
-        (selection.panelWidth && !this.canvas?.classList.contains('spire-zone-panel-open') &&
-          !this.canvas?.classList.contains('sage-tool-open'))) {
+        (selection.panelWidth && !this.editorPanelOpen)) {
       this.clearSelectionView();
       return;
     }
@@ -597,7 +606,7 @@ class CameraController extends GameControllerChild {
         event.isPrimary === false || event.button < 0 || event.button > 2) return;
     canvas.focus({ preventScroll: true });
     this.canvasInputActive = true;
-    if (this.play && event.button === 1) {
+    if (!this.freeCamera && event.button === 1) {
       event.preventDefault();
       return;
     }
@@ -761,7 +770,7 @@ class CameraController extends GameControllerChild {
     this.keyboardMoveScene = this.currentScene;
     this.keyboardMoveObserver =
       this.currentScene.onBeforeRenderObservable.add(() => {
-        if (this.play) {
+        if (!this.freeCamera) {
           this.play.update(this.engine.getDeltaTime() / 1000);
           return;
         }
@@ -769,6 +778,7 @@ class CameraController extends GameControllerChild {
           this.applyWheelMovement();
         }
         this.applyKeyboardMovement();
+        this.play?.update(0);
         if (this.selectionView && (
           !this.camera.position.equalsWithEpsilon(this.selectionView.position, 0.05) ||
           !this.camera.rotation.equalsWithEpsilon(this.selectionView.rotation, 0.05)
@@ -907,7 +917,7 @@ class CameraController extends GameControllerChild {
       return;
     }
     event.preventDefault();
-    if (this.play) {
+    if (!this.freeCamera) {
       if (this.play.paused) return;
       const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.canvas.clientHeight : 1;
       this.play.zoom(event.deltaY * units * 0.04);
@@ -998,7 +1008,7 @@ class CameraController extends GameControllerChild {
   };
 
   keyDownHandler = (e) => {
-    if (this.play) {
+    if (!this.freeCamera) {
       if (this.play.paused) return;
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1008,7 +1018,7 @@ class CameraController extends GameControllerChild {
         if (move || [' ', 'Shift', 'r', 'R', 'f', 'F'].includes(e.key)) e.preventDefault();
         if (e.key.toLowerCase() === 'f' && !e.repeat) this.play.useDoor();
         if (e.key === ' ') this.movementKeys.add('surface');
-        if (move) this.movementKeys.add(move);
+        if (move && !e.repeat) this.movementKeys.add(move);
         if (e.key === 'Shift') this.movementKeys.add('sprint');
         if (e.key === ' ' && !e.repeat) this.play.player.jump();
         if (e.key.toLowerCase() === 'r' && !e.repeat) this.play.reset();

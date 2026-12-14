@@ -4820,6 +4820,56 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene tools pan, zoom and fly around a draft while the player stays put', async ({ page }) => {
+    const { source, target, btn, action, errors } = await openSceneTools(page)
+    const before = { ...source }
+    const view = () => page.evaluate(() => {
+      const { CameraController: c } = (window as any).gameController
+      const point = (v: any) => v.asArray().map((n: number) => +n.toFixed(4))
+      return {
+        feet: point(c.play.player.feet), position: point(c.camera.position), rotation: point(c.camera.rotation),
+        distance: c.play.distance, paused: c.play.paused, keys: c.movementKeys.size, speed: c.camera.speed,
+      }
+    })
+    // Sample the synchronous first frame, before the human model resolves.
+    const initial = await btn('Play').evaluate(el => {
+      el.click()
+      const { play, camera } = (window as any).gameController.CameraController
+      const eye = play.player.feet.clone()
+      eye.y += 5.1
+      return { ready: play.avatar.ready, distance: camera.position.subtract(eye).length() }
+    })
+    expect(initial.ready).toBe(false)
+    expect(initial.distance).toBeGreaterThan(3)
+    await expect(btn('Exit Play')).toBeVisible()
+    const start = await view()
+    await target()
+    await action('Move & turn')
+    await page.mouse.click(365, 530)
+    await expect(btn('Save')).toBeEnabled()
+    await page.mouse.move(430, 460)
+    await page.mouse.wheel(0, -100)
+    await expect.poll(async () => (await view()).position).not.toEqual(start.position)
+    const zoom = await view()
+    expect(zoom).toMatchObject({ feet: start.feet, distance: start.distance, paused: true })
+    await page.mouse.down({ button: 'middle' })
+    await page.mouse.move(497, 425, { steps: 4 })
+    await page.mouse.up({ button: 'middle' })
+    const pan = await view()
+    expect(pan.position).not.toEqual(zoom.position)
+    await page.keyboard.down('Shift')
+    await page.keyboard.down('e')
+    await expect.poll(async () => (await view()).position[1]).toBeGreaterThan(pan.position[1])
+    expect((await view()).feet).toEqual(start.feet)
+    await page.keyboard.press('Escape')
+    await expect(btn('Exit Play')).toBeVisible()
+    await page.keyboard.up('e')
+    await page.keyboard.up('Shift')
+    await expect.poll(view).toEqual(start)
+    expect(source).toEqual(before)
+    expect(errors).toEqual([])
+  })
+
   test('scene tools keep a rejected move visible for retry in Play Mode', async ({ page }) => {
     const { source, target, btn, action, errors } = await openSceneTools(page)
     const before = { ...source }

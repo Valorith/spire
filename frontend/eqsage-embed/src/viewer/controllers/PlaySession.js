@@ -31,6 +31,7 @@ export class PlaySession {
       if (!this.pauses.delete(token) || this.paused || this.controller.play !== this) return;
       // Editors may frame a remote door, item or NPC. Resume from the
       // player's original viewpoint and preserve the free camera history.
+      this.controller.releaseInput();
       this.controller.clearSelectionView();
       this.controller.restoreReloadView(this.editView, { exact: true });
       this.editView = null;
@@ -149,7 +150,9 @@ export class PlaySession {
     player.advance(seconds, movementKeys, yaw, pitch);
     camera.position.copyFrom(player.feet);
     camera.position.y += 5.1;
-    if (avatar?.ready) this.follow(pitch, yaw);
+    // The chase camera and avatar root have no dependency on the human
+    // archive. Place both now, even if a tool pauses the first frame.
+    if (avatar) this.follow(pitch, yaw);
     this.setUnderwater(player.world.waterLevel(camera.position) != null);
   }
 

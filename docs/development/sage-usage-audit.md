@@ -298,8 +298,11 @@ the scene. The terrain spans 1,024 pixels in a 1,280-pixel window.
 
 Right-click an NPC or its name to edit it. Right-click a walkable surface
 to place content there. A right drag still turns the camera. In Play Mode,
-opening a tool pauses movement and door timers. Closing it returns you to
-the same position and facing, even if you inspected a distant record.
+opening a tool pauses the player and door timers. While a panel is open,
+right-drag to turn, middle-drag to pan or scroll toward a detail. Use
+**WASD** to fly around a placement and **Q** or **E** to change height.
+Closing the panel returns you to the same position and facing, even if
+you inspected a distant record.
 **Saving changes writes to the connected database in either mode.**
 
 On compact screens the scene and tools share the window side by side in
