@@ -5597,6 +5597,36 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene tools identify missing loot drops and keep new items out of broken links', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const owner = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    owner.loottable_id = 11
+    const links = [2885, 2886].map(lootdrop_id => ({ lootdrop_id, probability: 100, multiplier: 1 }))
+    preview.state.inventories['loot:11'] = { links, drops: [{ id: 2885, name: 'Gems' }], stock: [], loot: [] }
+    const { btn, target, action, errors } = await openSceneTools(page)
+    await target()
+    await action('Loot')
+    const drop = page.getByRole('combobox', { name: /^Loot drop/ })
+    await drop.click()
+    await expect(page.getByRole('option', { name: /2886/ })).toBeDisabled()
+    await page.getByRole('option', { name: /Gems/ }).click()
+    await btn('Add item').click()
+    await page.getByRole('combobox', { name: 'Find item by name or ID' }).fill('8001')
+    await page.getByRole('option', { name: /Preview Ruby/ }).click()
+    await expect(drop).toContainText('Gems')
+    await drop.click()
+    await expect(page.getByRole('option', { name: /2886/ })).toHaveCount(0)
+    await page.getByRole('option', { name: 'New loot drop' }).click()
+    await btn('Add').click()
+    await expect(page.getByRole('button', { name: /Preview Ruby/ })).toBeVisible()
+    const saved = preview.state.inventories['loot:' + owner.loottable_id]
+    expect(saved.links.filter((link: any) => link.lootdrop_id === 2886)).toHaveLength(1)
+    expect(saved.loot[0].lootdrop_id).toBeGreaterThan(2886)
+    expect(saved.drops.map((d: any) => d.id)).toContain(saved.loot[0].lootdrop_id)
+    expect(errors).toEqual([])
+  })
+
   test('scene tools preserve unusual loot rolls when only charges change', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)

@@ -204,11 +204,12 @@ function inventory(state, method, kind, id, body) {
   const replacement = body.action === 'replace' ? body.replacement_id : item;
   if (['add', 'replace'].includes(body.action) && !state.items.some(row => row.id === replacement)) return conflict();
   let drop = body.drop_id;
-  if (loot && drop && !data.links.some(link => link.lootdrop_id === drop)) return conflict();
+  if (loot && drop && (!data.links.some(link => link.lootdrop_id === drop) ||
+    !data.drops.some(row => row.id === drop))) return conflict();
   const next = structuredClone(data);
   const adding = body.action === 'add';
   if (loot && adding && !drop) {
-    drop = 1 + Math.max(0, ...next.drops.map(row => row.id));
+    drop = 1 + Math.max(0, ...next.drops.map(row => row.id), ...next.links.map(row => row.lootdrop_id));
     next.drops.push({ id: drop, name: owner.name });
     next.links.push({ lootdrop_id: drop, probability: 100, multiplier: 1 });
   }

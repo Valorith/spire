@@ -554,6 +554,13 @@ test.describe('Sage preview API', () => {
       expect(await post('loot', { ...edit, chance: 105 })).toBe(400)
       expect(await post('loot', edit)).toBe(200)
       expect((await get('loot')).loot[0]).toMatchObject({ chance: 112.5, multiplier: 0, item_charges: 7 })
+      const current = preview.state.inventories['loot:' + source.loottable_id]
+      current.links.push({ lootdrop_id: 2886, probability: 100, multiplier: 1 })
+      const broken = await get('loot')
+      expect(await post('loot', {
+        ...loot, revision: broken.revision, item_id: 8002, drop_id: 2886,
+      })).toBe(409)
+      expect(await get('loot')).toEqual(broken)
     } finally {
       await preview.close()
     }

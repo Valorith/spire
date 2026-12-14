@@ -42,13 +42,7 @@ function itemById(data, id) {
   return data.items?.[id] ?? { id, name: `Missing item #${id}`, missing: true };
 }
 
-function dropName(data, id) {
-  if (!id) {
-    return 'New loot drop';
-  }
-  const name = data.drops?.find(d => d.id === id)?.name;
-  return `${name || 'Drop'} #${id}`;
-}
+const dropName = ({ id, name }) => `${name || 'Drop'} #${id}`;
 
 function draftFor(row, item, drop) {
   return {
@@ -62,6 +56,8 @@ function draftFor(row, item, drop) {
 function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, add }) {
   const query = filter.trim().toLowerCase();
   const rows = (loot ? data.loot : data.stock) ?? [];
+  // Older tables can still link to drops that were deleted.
+  const drops = new Map(data.drops?.map(d => [d.id, d]));
   const visible = rows.filter(row => {
     if (loot && drop && row.lootdrop_id !== drop) {
       return false;
@@ -78,9 +74,12 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
     {loot && data.links?.length > 0 && <TextField fullWidth select size="small" label="Loot drop" value={drop}
       onChange={e => setDrop(e.target.value)}>
       <MenuItem value={0}>All drops ({rows.length})</MenuItem>
-      {data.links.map(link => <MenuItem key={link.lootdrop_id} value={link.lootdrop_id}>
-        {dropName(data, link.lootdrop_id)}
-      </MenuItem>)}
+      {data.links.map(({ lootdrop_id: id }) => {
+        const linked = drops.get(id);
+        return <MenuItem key={id} value={id} disabled={!linked}>
+          {linked ? dropName(linked) : `Missing drop #${id}`}
+        </MenuItem>;
+      })}
     </TextField>}
     <div className="scene-items">
       {!rows.length && <button type="button" className="scene-empty-stock" onClick={add}>
@@ -89,10 +88,11 @@ function InventoryRows({ data, loot, select, filter, setFilter, drop, setDrop, a
       {!!rows.length && !visible.length && <span>No matching items</span>}
       {visible.map(row => {
         const item = itemById(data, row.item_id ?? row.item);
+        const missing = loot && !drops.has(row.lootdrop_id);
         return <button type="button" key={loot ? `${row.lootdrop_id}-${item.id}` : row.slot}
-          className="scene-item" onClick={() => select(item, row)}>
+          className="scene-item" disabled={missing} onClick={() => select(item, row)}>
           <ItemSlot item={item} /><span>{item.name}</span>
-          <small>{loot ? rollLabel(row.chance) : `Slot ${row.slot}`}</small>
+          <small>{missing ? `Missing drop #${row.lootdrop_id}` : loot ? rollLabel(row.chance) : `Slot ${row.slot}`}</small>
         </button>;
       })}
     </div>
@@ -144,7 +144,7 @@ function InventoryForm({ data, draft, loot, form, fields, multiple, tables, dupl
         error={!!duplicateDrop}
         disabled={saving} onChange={e => edit({ shared: false, changes: { ...changes, drop_id: e.target.value } })}>
         <MenuItem value={0}>New loot drop</MenuItem>
-        {data.drops?.map(d => <MenuItem key={d.id} value={d.id}>{dropName(data, d.id)}</MenuItem>)}
+        {data.drops?.map(d => <MenuItem key={d.id} value={d.id}>{dropName(d)}</MenuItem>)}
       </TextField>)}
     {!remove && <div className="scene-stock-fields">
       {fields.map(field => {
