@@ -4902,18 +4902,21 @@ test.describe('Sage preview UI', () => {
   })
 
   async function delayGroupPreview(page: Page) {
-    await page.evaluate(() => {
+    const index = await page.evaluate(() => {
       const actors = (window as any).gameController.SpawnController
+      const gates = actors.previewGates ??= []
+      const index = gates.length
       const resolve = actors.resolveAvailableSpawnModel.bind(actors)
       actors.resolveAvailableSpawnModel = async (npc: any) => {
         actors.resolveAvailableSpawnModel = resolve
-        await new Promise<void>(done => { actors.releasePreview = done })
+        await new Promise<void>(done => { gates[index] = done })
         return resolve(npc)
       }
+      return index
     })
     return {
-      started: () => page.waitForFunction(() => !!(window as any).gameController.SpawnController.releasePreview),
-      release: () => page.evaluate(() => (window as any).gameController.SpawnController.releasePreview()),
+      started: () => page.waitForFunction(i => !!(window as any).gameController.SpawnController.previewGates[i], index),
+      release: () => page.evaluate(i => (window as any).gameController.SpawnController.previewGates[i](), index),
     }
   }
 
@@ -4948,21 +4951,34 @@ test.describe('Sage preview UI', () => {
     const other = { ...state.npcTypes.find((n: any) => n.id === base.npc_id), id: 99503, name: 'Temple_Warden' }
     state.npcTypes.push(other)
     state.spawnentries.push({ ...base, npc_id: other.id, chance: 10 })
+    const second = { ...row, id: 99506, x: -154, y: -848, z: -68, pathgrid: 0 }
+    state.spawns.push(second)
     const { errors, btn } = await openSceneTools(page)
     await btn('Play').click()
     await btn('Find in zone').click()
-    const slow = await delayGroupPreview(page)
+    const older = await delayGroupPreview(page)
     const panel = page.getByRole('complementary', { name: 'Find in zone' })
     await panel.getByRole('searchbox').fill('Warden')
-    await panel.getByRole('button', { name: /^Temple Warden/ }).click()
+    const matches = panel.getByRole('button', { name: /^Temple Warden/ })
+    await matches.first().click()
+    await older.started()
+    await expect(matches.first()).toHaveAttribute('aria-busy', 'true')
+    const slow = await delayGroupPreview(page)
+    await matches.nth(1).click()
     await slow.started()
+    await older.release()
+    await expect.poll(() => page.evaluate(id => {
+      const actors = (window as any).gameController.SpawnController
+      return [actors.spawnUpdates.has(id), actors.spawns[id].spawnEntry.npcTypeId]
+    }, row.id)).toEqual([false, base.npc_id])
+    await expect(matches.nth(1)).toHaveAttribute('aria-busy', 'true')
     await panel.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(btn('Exit Play')).toBeVisible()
     await slow.release()
     await expect.poll(() => page.evaluate(id => {
       const { SpawnController: actors, CameraController: camera } = (window as any).gameController
       return [actors.spawnUpdates.has(id), actors.spawns[id].spawnEntry.npcTypeId, actors.selectedSpawnId, camera.play.paused]
-    }, row.id)).toEqual([false, base.npc_id, null, false])
+    }, second.id)).toEqual([false, base.npc_id, null, false])
     await expect(page.getByRole('menu')).toHaveCount(0)
     await expect(btn('Exit Play')).toBeVisible()
     expect(errors).toEqual([])

@@ -30,7 +30,7 @@ export function SceneTools({ session, onPlay }) {
   const [target, setTarget] = useState(null);
   const [placed, setPlaced] = useState(null);
   const [tool, setTool] = useState(null);
-  const [switching, setSwitching] = useState(false);
+  const [switching, setSwitching] = useState(null);
   const pendingPreview = useRef(null);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
   const row = tool?.id && spawns.find(s => s.id === tool.id);
@@ -38,13 +38,16 @@ export function SceneTools({ session, onPlay }) {
   const npc = entry?.npc_type;
   const selected = target && spawns.find(s => s.id === target);
   const selectedNpc = activeNpc(selected)?.npc_type;
-  const close = () => {
-    pendingPreview.current?.abort();
+  const cancelPreview = () => {
+    pendingPreview.current?.controller.abort();
     pendingPreview.current = null;
-    setSwitching(false);
+    setSwitching(null);
+  };
+  const close = () => {
+    cancelPreview();
     setTool(null);
   };
-  useLayoutEffect(() => () => { pendingPreview.current?.abort(); }, []);
+  useLayoutEffect(() => () => { pendingPreview.current?.controller.abort(); }, []);
   // The previous editor's busy guard is released by its unmount effect.
   // Select the saved row only once that has happened.
   useEffect(() => {
@@ -62,11 +65,12 @@ export function SceneTools({ session, onPlay }) {
     setTarget(spawn?.id ?? null);
   }, [spawns]);
 
+  const active = !!(tool || switching);
   useLayoutEffect(() => {
-    if (!tool && !switching) return;
+    if (!active) return;
     gameController.CameraController.releaseInput();
     return session?.pause();
-  }, [session, !!tool, switching]);
+  }, [session, active]);
 
   useEffect(() => {
     if (!canvas || tool || switching) return;
@@ -190,37 +194,44 @@ export function SceneTools({ session, onPlay }) {
     }
     setTool({ ...tool, kind });
   };
-  const preview = async (spawn, id) => {
-    const request = new AbortController();
+  const preview = async (spawn, id, onReady) => {
+    pendingPreview.current?.controller.abort();
+    const request = { spawnId: spawn.id, npcId: id, controller: new AbortController() };
+    const { signal } = request.controller;
+    const current = () => !signal.aborted && pendingPreview.current === request;
     pendingPreview.current = request;
-    setSwitching(true);
+    setSwitching(request);
     try {
-      await actors.updateSpawn(spawn, id, { signal: request.signal });
-      return !request.signal.aborted && actors.spawns[spawn.id]?.spawnEntry.npcTypeId === id;
+      await actors.updateSpawn(spawn, id, { signal });
+      if (!current()) return;
+      if (actors.spawns[spawn.id]?.spawnEntry.npcTypeId === id) onReady?.();
+      else openAlert('Could not preview this NPC', 'warning');
     } catch {
-      if (!request.signal.aborted) openAlert('Could not preview this NPC', 'warning');
-      return false;
+      if (current()) openAlert('Could not preview this NPC', 'warning');
     } finally {
-      if (!request.signal.aborted) {
+      if (current()) {
         pendingPreview.current = null;
-        setSwitching(false);
+        setSwitching(null);
       }
     }
   };
 
   if (tool?.kind === 'pick') return null;
   if (tool?.kind === 'find') {
-    return <ZoneFinder onClose={close} select={async ({ record, kind, actor }) => {
-      if (switching) return;
+    return <ZoneFinder onClose={close} switching={switching} select={async ({ record, kind, actor }) => {
+      const openMenu = () => {
+        if (session) select(record.id);
+        setTool({ kind: 'menu', id: record.id, left: window.innerWidth - 12, top: window.innerHeight / 3 });
+      };
+      if (actor && actor.id !== activeNpc(record)?.npc_id) {
+        return preview(record, actor.id, openMenu);
+      }
+      cancelPreview();
       if (!actor && kind !== 'unassigned') {
         if (await toggleDialog(drawerFor(kind), { id: record.id, kind })) close();
         return;
       }
-      if (actor && actor.id !== activeNpc(record)?.npc_id) {
-        if (!await preview(record, actor.id)) return;
-      }
-      if (session) select(record.id);
-      setTool({ kind: 'menu', id: record.id, left: window.innerWidth - 12, top: window.innerHeight / 3 });
+      openMenu();
     }} />;
   }
   if (tool?.kind === 'menu') {

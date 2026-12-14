@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { IconButton, InputAdornment, LinearProgress, Stack, TextField } from '@mui/material';
+import { CircularProgress, IconButton, InputAdornment, LinearProgress, Stack, TextField } from '@mui/material';
 import Search from '@mui/icons-material/Search';
 import Person from '@mui/icons-material/Person';
 import PersonOff from '@mui/icons-material/PersonOff';
@@ -83,7 +83,7 @@ function focus(entry) {
   }
 }
 
-export function ZoneFinder({ onClose, select }) {
+export function ZoneFinder({ onClose, select, switching }) {
   const { Spire, selectedZone, zones } = useMainContext();
   const { spawns, doors } = useZoneContext();
   const [locationsByKind, setLocations] = useState(null);
@@ -182,10 +182,12 @@ export function ZoneFinder({ onClose, select }) {
         <div className="scene-items scene-results" ref={list}>
           {matches.slice(0, count).map(entry => {
             const Icon = categories[entry.kind][1];
+            const loading = switching?.spawnId === entry.record.id && switching?.npcId === entry.actor?.id;
             return <div key={entry.key} className="scene-found" data-focused={highlight === entry.key}
               onPointerEnter={() => setHighlight(entry.key)} onPointerLeave={() => setHighlight(null)}>
-              <button type="button" onClick={() => select(entry)} title={categories[entry.kind][0] + ' #' + entry.record.id}>
-                <Icon /><span>{entry.title}</span><small title="Distance">{entry.distance} u</small>
+              <button type="button" aria-busy={loading} onClick={() => select(entry)} title={categories[entry.kind][0] + ' #' + entry.record.id}>
+                {loading ? <CircularProgress size={19} aria-hidden="true" /> : <Icon />}
+                <span>{entry.title}</span><small title="Distance">{entry.distance} u</small>
               </button>
               <IconButton size="small" title="Focus" aria-label={'Focus ' + entry.title}
                 onClick={() => focus(entry)}><CenterFocusStrong /></IconButton>
