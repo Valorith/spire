@@ -10,12 +10,16 @@ export function makePlayAvatar(scene) {
     x: 0, y: 0, z: 0, heading: 0,
   }, 'hum', null);
   let active, clips;
-  const animate = (name) => {
+  const animate = (name, speed = 1) => {
     const next = clips?.get(name) ?? clips?.get('p01');
-    if (!next || next === active) return;
+    if (!next) return;
+    if (next === active) {
+      if (active.speedRatio !== speed) active.speedRatio = speed;
+      return;
+    }
     active?.stop();
     active = next;
-    next.start(name !== 'l03' && name !== 'l04');
+    next.start(name !== 'l03' && name !== 'l04', speed);
   };
   const load = async () => {
     if (!await model.initializeCharacter(false, true) || root.isDisposed() || scene.isDisposed ||
@@ -65,7 +69,7 @@ export function makePlayAvatar(scene) {
       } else if (!player.grounded) {
         animate(player.moving ? 'l03' : 'l04');
       } else if (player.moving) {
-        animate(player.running ? 'l02' : 'l01');
+        animate(player.running ? 'l02' : 'l01', player.runSpeed);
       } else {
         animate('p01');
       }

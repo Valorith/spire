@@ -118,18 +118,36 @@
   box-shadow: 0 2px 8px #0009;
 
   &.playing { top: 16px; left: 16px; right: auto; }
+  .sage-run-speed {
+    &[aria-expanded=true], &:has(span) { color: #ffcf72; }
+    span { font: bold 13px Arial, sans-serif; }
+  }
+  .sage-speed-slider {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    gap: 7px;
+    min-width: 0;
+    input { width: 134px; min-width: 0; flex: 1; margin: 0; accent-color: #f5cb78; cursor: pointer; }
+    output { color: #ffde93; font: bold 14px Arial, sans-serif; font-variant-numeric: tabular-nums; }
+    button { border-left: 1px solid #c5b57e88; }
+  }
 
   @media (max-width: 540px) {
     &.playing {
       width: min(312px, calc(100vw - 32px));
       box-sizing: border-box;
-      button {
+      > button {
         flex: 1 1 0;
         min-width: 0;
         padding-inline: 3px;
         white-space: nowrap;
         &:first-child, &.sage-add-entity { flex: 0 0 auto; padding-inline: 5px; }
       }
+      .sage-run-speed { flex: 0 0 34px; flex-direction: column; gap: 0; }
+      .sage-run-speed:has(span) svg { font-size: 19px; }
+      .sage-run-speed span { font-size: 11px; }
+      .sage-speed-slider button { min-width: 32px; padding-inline: 4px; }
     }
   }
 

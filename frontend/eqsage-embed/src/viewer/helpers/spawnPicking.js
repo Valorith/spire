@@ -80,7 +80,7 @@ export function pickSceneSpawn(zone, canvas, event, openGroup) {
     if (!hit) return null;
     // Zone terrain is intentionally non-pickable for normal editor events.
     surfaces ??= zone.getSurfaceMeshes();
-    const [wall] = zone.surfaceIntersections(ray, surfaces);
+    const wall = zone.pickVisibleSurface(ray, surfaces);
     return wall && wall.distance < hit.distance ? null : hit;
   };
   const direct = visibleHit(center, true);
@@ -105,7 +105,7 @@ export function pickSceneSpawn(zone, canvas, event, openGroup) {
         if (b) hits.push(b);
       } else if (a && b && a.pickedMesh.metadata.spawn.id === b.pickedMesh.metadata.spawn.id) {
         // A narrow wall or door under the cursor still owns the click.
-        const [wall] = zone.surfaceIntersections(center, surfaces);
+        const wall = zone.pickVisibleSurface(center, surfaces);
         if (!wall || wall.distance >= Math.min(a.distance, b.distance)) hits.push(a, b);
       }
     }

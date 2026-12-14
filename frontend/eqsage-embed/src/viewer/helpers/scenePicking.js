@@ -2,8 +2,8 @@ import { Ray } from '@babylonjs/core/Culling/ray.core.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { pickSceneSpawn } from './spawnPicking';
 
-// The ordinary scene picker skips non-pickable terrain. Use the same wall
-// tests for the context menu as for selection and the follow camera.
+// The ordinary scene picker skips non-pickable terrain. Test visibility
+// the same way for targeting, context menus and double-click placement.
 export function sceneSubject(controller, event) {
   const { ZoneController: zone, canvas } = controller;
   const spawn = pickSceneSpawn(zone, canvas, event);
@@ -13,7 +13,7 @@ export function sceneSubject(controller, event) {
   const rect = canvas.getBoundingClientRect();
   const scene = zone.scene;
   const ray = scene.createPickingRay(event.clientX - rect.left, event.clientY - rect.top, null, scene.activeCamera);
-  const [hit] = zone.surfaceIntersections(ray);
+  const hit = zone.pickVisibleSurface(ray);
   const drop = event.type === 'dblclick';
   if (event.button === 2 || drop) {
     const location = scene.pickWithRay(ray, mesh => mesh.metadata?.sceneLocation && mesh.isEnabled() && mesh.isVisible);

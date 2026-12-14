@@ -3,6 +3,8 @@ import { Button, CircularProgress, Dialog } from '@mui/material';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
+import DirectionsRun from '@mui/icons-material/DirectionsRun';
+import Restore from '@mui/icons-material/Restore';
 import Stop from '@mui/icons-material/Stop';
 import SwitchCamera from '@mui/icons-material/SwitchCamera';
 import Search from '@mui/icons-material/Search';
@@ -206,16 +208,67 @@ export function PlayLauncher({ start }) {
 
 export function PlayToolbar({ session }) {
   const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
+  const [adjusting, setAdjusting] = useState(false);
+  const [speed, setSpeed] = useState(session.player.runSpeed);
+  const bar = useRef();
+  const focusScene = () => session.controller.canvas.focus({ preventScroll: true });
+  const changeSpeed = value => {
+    session.player.runSpeed = value;
+    setSpeed(value);
+  };
+  useEffect(() => {
+    if (!adjusting) return;
+    if (paused) {
+      setAdjusting(false);
+      return;
+    }
+    const outside = e => {
+      if (!bar.current?.contains(e.target)) setAdjusting(false);
+    };
+    const close = e => {
+      if (e.key !== 'Escape' && !(e.key === 'Enter' && e.target.type === 'range')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setAdjusting(false);
+      session.controller.canvas.focus({ preventScroll: true });
+    };
+    window.addEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', close, true);
+    return () => {
+      window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('keydown', close, true);
+    };
+  }, [adjusting, paused, session]);
   if (paused) {
     return null;
   }
-  return <div className="sage-play-controls playing">
+  return <div className="sage-play-controls playing" ref={bar}>
     <button type="button" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Exit Play</button>
-    <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
-    <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
-      session.zoom(session.distance >= 3 ? -session.distance : 14);
-      session.controller.canvas.focus({ preventScroll: true });
-    }}><SwitchCamera /></button>
-    <SceneButtons />
+    <button type="button" className="sage-run-speed" aria-label="Run speed" aria-expanded={adjusting}
+      title={'Run speed · ' + speed + '×'} onClick={event => {
+        setAdjusting(open => !open);
+        if (event.detail || adjusting) focusScene();
+      }}>
+      <DirectionsRun />{!adjusting && speed !== 1 && <span>{speed}×</span>}
+    </button>
+    {adjusting ? <div className="sage-speed-slider">
+      <input type="range" min="0.5" max="2" step="0.1" value={speed} aria-label="Run speed"
+        aria-valuetext={speed + '×'} onChange={e => changeSpeed(e.target.valueAsNumber)}
+        onPointerUp={focusScene} />
+      <output>{speed.toFixed(1)}×</output>
+      <button type="button" aria-label="Reset run speed" title="Reset to 1×" onClick={() => {
+        changeSpeed(1);
+        focusScene();
+      }}>
+        <Restore />
+      </button>
+    </div> : <>
+      <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
+      <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
+        session.zoom(session.distance >= 3 ? -session.distance : 14);
+        focusScene();
+      }}><SwitchCamera /></button>
+      <SceneButtons />
+    </>}
   </div>;
 }

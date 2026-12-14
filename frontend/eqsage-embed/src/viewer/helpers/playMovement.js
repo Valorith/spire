@@ -14,6 +14,7 @@ export class PlayMovement {
   velocity = 0;
   elapsed = 0;
   running = false;
+  runSpeed = 1;
   moving = false;
   swimming = false;
 
@@ -96,7 +97,7 @@ export class PlayMovement {
     this.elapsed += Math.min(seconds, 0.15);
     while (this.elapsed >= DT) {
       this.elapsed -= DT;
-      const speed = this.swimming ? (this.running ? 13 : 9) : (this.running ? 24 : 15);
+      const speed = this.swimming ? (this.running ? 13 : 9) : (this.running ? 24 : 15) * this.runSpeed;
       this.step(dx * speed, dz * speed, dive);
     }
   }

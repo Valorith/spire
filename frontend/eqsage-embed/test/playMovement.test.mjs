@@ -47,6 +47,24 @@ test('walking, sprinting, diagonal speed and frame rates', () => {
   assert.ok(Math.abs(player.feet.length() - 24) < 0.001);
 });
 
+test('run speed scales walking and sprinting and survives restart without changing swimming', () => {
+  const player = new PlayMovement(world(floor(0)), Vector3.Zero());
+  player.runSpeed = 0.5;
+  walk(player, ['forward']);
+  assert.equal(player.feet.z, 7.5);
+  player.runSpeed = 2;
+  player.reset();
+  walk(player, ['forward', 'sprint']);
+  assert.ok(Math.abs(player.feet.z - 48) < 0.001);
+  const pool = world(floor(-20));
+  pool.zone.waterMeshes = [geometry(floor(0))];
+  const swimmer = new PlayMovement(pool, new Vector3(0, -4.35, 0));
+  swimmer.runSpeed = 2;
+  swimmer.reset();
+  walk(swimmer, ['forward']);
+  assert.ok(Math.abs(swimmer.feet.z - 9) < 0.001);
+});
+
 test('stop at a wall and slide along it while holding diagonal movement', () => {
   const player = new PlayMovement(world(floor(0), wall(4)), Vector3.Zero());
   walk(player, ['right','forward']);

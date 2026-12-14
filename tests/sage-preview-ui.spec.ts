@@ -5626,16 +5626,33 @@ test.describe('Sage preview UI', () => {
     const { errors, target, btn } = await openSceneTools(page)
     await btn('Play').click()
     await expect(btn('Exit Play')).toBeVisible()
+    const speed = page.getByRole('slider', { name: 'Run speed' })
+    const multiplier = () => page.evaluate(() => (window as any).gameController.CameraController.play.player.runSpeed)
+    await btn('Run speed').click()
+    await expect(speed).toHaveValue('1')
+    await speed.fill('1.5')
+    await expect.poll(multiplier).toBe(1.5)
+    await page.keyboard.press('Escape')
+    await expect(speed).toHaveCount(0)
+    await expect(btn('Run speed')).toHaveText('1.5×')
     await target('left')
     const name = page.getByRole('button', { name: 'Target actions' }).locator('span')
     await expect(name).toHaveText('a necro acolyte')
     for (const width of [320, 390, 440, 460, 480, 680]) {
       await page.setViewportSize({ width, height: 568 })
+      if (width === 320) {
+        await btn('Run speed').click()
+        expect(await page.locator('.sage-play-controls').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+        await btn('Reset run speed').click()
+        await expect.poll(multiplier).toBe(1)
+        await btn('Run speed').click()
+      }
       const compass = (await page.locator('.sage-compass').boundingBox())!
       expect(compass.y + compass.height).toBeLessThanOrEqual(568)
       await expect(page.getByRole('slider', { name: 'NPC Size' })).toBeVisible()
       expect(await page.locator('.npc-adjust').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       for (const selector of ['.sage-play-controls', '.sage-target']) {
+        expect(await page.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
         const rect = (await page.locator(selector).boundingBox())!
         expect(rect.x + rect.width).toBeLessThanOrEqual(width)
         expect(rect.x + rect.width <= compass.x || rect.y + rect.height <= compass.y, selector).toBe(true)
@@ -5983,11 +6000,30 @@ test.describe('Sage preview UI', () => {
     await expect(btn('Pick opposite corner')).toBeVisible()
     await page.mouse.click(714, 587)
     await expect.poll(visual).toMatchObject({ paths: 1 })
-    const minX = Number(await number('Min X').inputValue())
-    expect(minX).toBeLessThan(Number(await number('Max X').inputValue()))
+    const border = await page.evaluate(() => {
+      const mesh = (window as any).gameController.currentScene.getMeshByName('spawn-footprint')
+      const uv = mesh.getVerticesData('uv')
+      // Each side has 24 samples with a U/V pair per sample.
+      const corners = [0, 1, 2, 3, 4].map(i => uv[i * 24 * 2])
+      return { texture: mesh.material.diffuseTexture?.name, pickable: mesh.isPickable, corners }
+    })
+    expect(border).toMatchObject({ texture: 'roam-band', pickable: false })
+    for (let i = 1; i <= 4; i++) {
+      const repeats = border.corners[i] - border.corners[i - 1]
+      expect(repeats).toBeGreaterThanOrEqual(1)
+      expect(repeats).toBeCloseTo(Math.round(repeats))
+    }
+    const bounds = {
+      min_x: Number(await number('Min X').inputValue()),
+      max_x: Number(await number('Max X').inputValue()),
+      min_y: Number(await number('Min Y').inputValue()),
+      max_y: Number(await number('Max Y').inputValue()),
+    }
+    expect(bounds.min_x).toBeLessThan(bounds.max_x)
+    expect(bounds.min_y).toBeLessThan(bounds.max_y)
     await btn('Save').click()
     await expect.poll(visual).toMatchObject({ paths: 0 })
-    expect(preview.state.spawngroups.find((g: any) => g.id === source.spawngroup_id).min_x).toBe(minX)
+    expect(preview.state.spawngroups.find((g: any) => g.id === source.spawngroup_id)).toMatchObject(bounds)
     expect(errors).toEqual([])
   })
 
@@ -7132,6 +7168,36 @@ test.describe('Sage preview UI', () => {
     expect(await read()).toEqual(start)
     await page.keyboard.press('Escape')
     await expect(drop).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('double-click enters Play on distant visible ground from above the dungeon', async ({ page }) => {
+    const errors = await openBefallen(page)
+    const exit = page.getByRole('button', { name: 'Exit Play' })
+    for (const height of [1200, 5000]) {
+      const target = await page.evaluate(async height => {
+        const { CameraController: { camera }, ZoneController: zone, canvas } = (window as any).gameController
+        camera.position.set(-77, height, -45)
+        camera.rotation.set(Math.PI / 2, 0, 0)
+        await new Promise(resolve => zone.scene.onAfterRenderObservable.addOnce(resolve))
+        const rect = canvas.getBoundingClientRect()
+        const x = rect.left + Math.floor(rect.width / 2)
+        const y = rect.top + Math.floor(rect.height / 2) + (height === 1200 ? 8 : 0)
+        const ray = zone.scene.createPickingRay(x - rect.left, y - rect.top, null, camera)
+        const [ceiling] = zone.surfaceIntersections(ray)
+        const floor = zone.pickZoneSurface({ clientX: x, clientY: y }, { objects: true, water: true })
+        return { x, y, ceiling: ceiling.pickedPoint.y, feet: floor.pickedPoint.asArray() }
+      }, height)
+      // The ceiling still blocks physical movement, but its back is invisible from above.
+      expect(target.ceiling).toBeGreaterThan(target.feet[1] + 5)
+      await page.mouse.dblclick(target.x, target.y)
+      await expect(exit).toBeVisible()
+      const feet = await page.evaluate(() =>
+        (window as any).gameController.CameraController.play.player.feet.asArray())
+      for (const index of [0, 1, 2]) expect(feet[index]).toBeCloseTo(target.feet[index], 2)
+      await exit.click()
+      await expect(exit).toHaveCount(0)
+    }
     expect(errors).toEqual([])
   })
 

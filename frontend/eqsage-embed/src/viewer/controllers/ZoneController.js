@@ -38,6 +38,11 @@ const {
   MultiMaterial,
 } = BABYLON;
 
+const frontFacing = (p0, p1, p2, ray) => {
+  const normal = Vector3.Cross(p0.subtract(p1), p2.subtract(p1));
+  return Vector3.Dot(ray.direction, normal) > 0;
+};
+
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 const scheduleZoneLoadCallback = (controller, callback) => {
   const generation = controller.loadGeneration;
@@ -605,11 +610,7 @@ class ZoneController extends GameControllerChild {
       (water && this.waterMeshes.has(candidate) && candidate.isEnabled()) ||
       (candidate.isPickable && candidate.isVisible && candidate.isEnabled() &&
         (actors || (objects && this.objectContainer && candidate.parent === this.objectContainer))),
-    false, this.CameraController.camera,
-    (p0, p1, p2, ray) => {
-      const normal = Vector3.Cross(p0.subtract(p1), p2.subtract(p1));
-      return Vector3.Dot(ray.direction, normal) > 0;
-    });
+    false, this.CameraController.camera, frontFacing);
     return result?.hit ? result : null;
   }
 
@@ -772,12 +773,28 @@ class ZoneController extends GameControllerChild {
     });
   }
 
-  surfaceIntersections(ray, meshes = this.getSurfaceMeshes()) {
-    const surfaces = meshes.filter((mesh) => {
+  surfaceCandidates(ray, meshes = this.getSurfaceMeshes()) {
+    return meshes.filter((mesh) => {
       const { minimumWorld, maximumWorld } = mesh.getBoundingInfo().boundingBox;
       return ray.intersectsBoxMinMax(minimumWorld, maximumWorld);
     });
-    return ray.intersectsMeshes(surfaces);
+  }
+
+  surfaceIntersections(ray, meshes) {
+    return ray.intersectsMeshes(this.surfaceCandidates(ray, meshes));
+  }
+
+  // From outside a dungeon the ceiling faces away and the floor is visible.
+  // Skip culled triangles during the test, since both can be in one mesh.
+  // Camera collision, doors and props still block from either side.
+  pickVisibleSurface(ray, meshes) {
+    let nearest = null;
+    for (const mesh of this.surfaceCandidates(ray, meshes)) {
+      const cull = this.terrainMeshes.has(mesh) && mesh.material?.backFaceCulling;
+      const hit = ray.intersectsMesh(mesh, false, cull ? frontFacing : undefined);
+      if (hit.hit && (!nearest || hit.distance < nearest.distance)) nearest = hit;
+    }
+    return nearest;
   }
 
   showOverview() {

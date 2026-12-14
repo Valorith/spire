@@ -1,10 +1,10 @@
 import { useEffect, useMemo } from 'react';
 import BABYLON from '@bjs';
 import { PlayWorld } from '../../../viewer/helpers/playWorld';
-import { ringBand, ringMaterial } from '../../../viewer/helpers/sceneRings';
+import { ringBand, ringMaterial, roamBand } from '../../../viewer/helpers/sceneRings';
 import { gameController } from '../../../viewer/controllers/GameController';
 
-const { Color3, Mesh, MeshBuilder, StandardMaterial, Vector3 } = BABYLON;
+const { Vector3 } = BABYLON;
 
 export const radii = [
   { key: 'aggroradius', label: 'Aggro', color: '#ff8d66' },
@@ -83,23 +83,14 @@ export function useFootprints(center, shapes) {
         const floor = terrain.cast(point, down, 10);
         point.y = center.y + 0.14 + (floor && Math.abs(floor.normal.y) > 0.45 ? 4 - floor.distance : 0);
       }
-      if (shape.radius > 0) {
-        const same = shapes.length > 1 && shapes[0].radius === shapes[1].radius;
-        const key = shape.key + (same ? '-alternate' : '');
-        if (!bands.has(key)) bands.set(key, ringMaterial(scene, shape.key, shape.color, same));
-        meshes.push(ringBand('spawn-footprint', path, shape.radius, bands.get(key), center));
-        continue;
-      }
-      const mesh = MeshBuilder.CreateTube('spawn-footprint', {
-        path, radius         : 0.085, tessellation   : 6, sideOrientation: Mesh.DOUBLESIDE,
-      }, scene);
-      const material = new StandardMaterial('footprint', scene);
-      material.emissiveColor = Color3.FromHexString(shape.color);
-      material.disableLighting = true;
-      mesh.material = material;
-      mesh.onDisposeObservable.addOnce(() => material.dispose());
-      mesh.isPickable = false;
-      meshes.push(mesh);
+      const same = shapes.length > 1 && shapes[0].radius === shapes[1].radius;
+      const style = shape.key ?? 'roam';
+      const key = style + (same ? '-alternate' : '');
+      if (!bands.has(key)) bands.set(key, ringMaterial(scene, style, shape.color, same, shape.label ?? 'Roam'));
+      const material = bands.get(key);
+      meshes.push(shape.radius > 0
+        ? ringBand('spawn-footprint', path, shape.radius, material, center)
+        : roamBand('spawn-footprint', path, material));
     }
     return () => meshes.forEach(mesh => mesh.dispose());
   }, [scene, center, terrain, shapes, bands]);
