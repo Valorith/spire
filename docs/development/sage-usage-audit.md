@@ -433,7 +433,23 @@ without importing the neighboring zone.
 
 For a switch with a collision hull, toggle **Collision Boundaries** in
 **Settings**. Only the wireframe should come and go. The visible switch
-stays selectable, and removing the door releases the wireframe.
+stays selectable, and removing the door releases the wireframe. **Focus**
+frames the visible switch even if the hull extends well beyond it.
+
+When the client lacks an exact model, use **Ctrl+K** to find the door by
+ID. The Doors panel marks the saved location with a small diamond. I
+opened the key picker on all 13 unmatched placements across Acrylia,
+the Arena, the Plane of Mischief, North Ro, Oasis and South Ro. The five
+Mischief records use `0` as their model name. The preview now preserves
+numeric names as text, including leading zeros.
+
+### Breakable props
+
+In the Sunken Library, selecting the five wooden boxes and three clay
+vases should leave them intact. Each has break animations and a stationary
+pose. The scene releases the instance clips after applying the pose and
+keeps the originals available for model review. The regression test also
+checks that a skeleton without a successfully applied pose still fails.
 
 ## Door keys
 

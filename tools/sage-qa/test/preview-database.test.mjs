@@ -56,6 +56,14 @@ test('an incomplete query fails after bounded retries and can recover on the nex
   assert.equal(calls, 4);
 });
 
+test('numeric door model names remain strings while coordinates and IDs stay numeric', async () => {
+  const db = createPreviewDatabaseBridge(env, async () => ({
+    stdout: '1\t2\ttest\t0\t0\t3.5\n2\t3\ttest\t0\t0042\t-6\nspire_result_end\n',
+  }));
+  const doors = await db.loadDoors('test', 0);
+  assert.deepEqual(doors.map(d => [d.id, d.name, d.pos_y]), [[1, '0', 3.5], [2, '0042', -6]]);
+});
+
 test('escaped batch values stay in their own columns and database errors are not retried', async () => {
   let calls = 0;
   const db = createPreviewDatabaseBridge(env, async (_command, args) => {

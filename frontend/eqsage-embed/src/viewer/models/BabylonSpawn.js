@@ -2516,6 +2516,8 @@ export class BabylonSpawn {
     this.animationMap = mapAnimations(this.animationGroups);
     // The first moving clip can be a destruction sequence. Leave props
     // intact on load and keep those clips available in Model Review.
+    this.restingPose = null;
+    this.restingPoseApplied = false;
     if (BREAKABLE_MODELS.has(this.resolvedModelAsset)) {
       this.restingPose = this.animationGroups.find((group) => this.isPoseAnimation(group));
     } else if (this.resolvedModelAsset === 'asm' ||
@@ -2951,6 +2953,9 @@ export class BabylonSpawn {
     if (this.disposed || !this.rootNode) {
       return false;
     }
+    if (this.restingPoseApplied) {
+      return true;
+    }
     const animationGroup = this.getPreferredVisualAnimationGroup();
     if (!animationGroup?.targetedAnimations?.length) {
       return this.applyNeutralSkeletonPose();
@@ -3010,6 +3015,11 @@ export class BabylonSpawn {
     this.staticPreviewPoseTargetCount = appliedTargetCount;
     this.staticPreviewPoseMaxDelta = maxValueDelta;
     if (this.staticPreviewPoseApplied) {
+      // Props such as boxes and vases have break clips but no moving idle.
+      // Only keep a stationary pose after releasing the instance's clips.
+      this.restingPoseApplied = animationGroup === this.restingPose &&
+        !this.isDynamicVisualAnimationGroup(animationGroup);
+      this.restingPose = null;
       this.releaseStaticAnimationResources();
     }
     return this.staticPreviewPoseApplied;
@@ -3064,7 +3074,7 @@ export class BabylonSpawn {
       this.startInitialAnimation({ schedulePostInitialize: false });
       return true;
     }
-    if (this.nativePoseOnly || this.animationBoundsRejected) {
+    if (this.restingPoseApplied || this.nativePoseOnly || this.animationBoundsRejected) {
       return false;
     }
     if (this.selectedAnimationPromotionPromise) {

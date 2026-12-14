@@ -4444,6 +4444,48 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('keeps breakable props intact when targeting them and preserves their action clips', async ({ page }) => {
+    test.skip(!['box', 'vas'].every(model => fs.existsSync(path.join(clientFixture, model + '_chr.s3d'))),
+      'requires breakable character archives')
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    const entry = preview.state.spawnentries.find((e: any) => e.spawngroup_id === row.spawngroup_id)
+    const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
+    Object.assign(npc, { race: 376, gender: 2, texture: 0, name: 'a_wooden_box' })
+    const id = 22579
+    preview.state.spawns.push({ ...row, id, x: row.x + 9, spawngroup_id: id })
+    preview.state.spawnentries.push({ ...entry, spawngroup_id: id, npc_id: id, chance: 100 })
+    preview.state.npcTypes.push({ ...npc, id, race: 379, name: 'a_clay_vase' })
+    const errors = await openBefallen(page)
+    const result = await page.evaluate(async () => {
+      const actors = (window as any).gameController.SpawnController
+      const props = Object.values(actors.spawns).filter((s: any) => ['box', 'vas'].includes(s.modelName)) as any[]
+      const before = actors.collectSpawnVisualStats()
+      const selected = []
+      for (const prop of props) {
+        actors.selectSpawn(prop.spawnEntry, { showPath: false })
+        await prop.selectedAnimationPromotionPromise
+        const source = await actors.getAssetContainer(prop.modelName)
+        selected.push({
+          model: prop.modelName, groups: prop.animationGroups.length,
+          intact: prop.staticPreviewPoseApplied && prop.staticPreviewPoseTargetCount > 0,
+          action: source.animationGroups.some((clip: any) => clip.name === 'd01' && clip.targetedAnimations.length),
+        })
+      }
+      const after = actors.collectSpawnVisualStats()
+      // A skeleton that failed to apply even the resting pose must still fail validation.
+      if (props.length) props[0].staticPreviewPoseApplied = false
+      return { selected, poses: before.staticPosedSkeletonSpawnCount, risks: after.tPoseRiskCount,
+        damaged: actors.collectSpawnVisualStats().tPoseRiskCount }
+    })
+    expect(result.selected).toHaveLength(2)
+    expect(result.selected).toEqual(expect.arrayContaining(['box', 'vas'].map(model =>
+      ({ model, groups: 0, intact: true, action: true }))))
+    expect(result.poses).toBe(2)
+    expect(result.risks).toBe(0)
+    expect(result.damaged).toBe(1)
+    expect(errors).toEqual([])
+  })
+
   test('fits Iceclad gnome labels to the selected hair and reuses the same style across tints', async ({ page }) => {
     test.skip(!fs.existsSync(path.join(clientFixture, 'lgequip.s3d')), 'requires Luclin hair')
     const errors = await openBefallen(page)
@@ -6021,6 +6063,25 @@ test.describe('Sage preview UI', () => {
     const panel = page.getByRole('complementary', { name: 'Doors' })
     await expect(panel.getByRole('combobox', { name: /Placed Doors/ })).toHaveValue(/NOASSET503/)
     await expect(btn('Move [R]')).toBeEnabled()
+    const sizes = await page.evaluate(() => {
+      const { currentScene: scene, canvas } = (window as any).gameController
+      const marker = scene.getMeshByName('location-door')
+      const camera = scene.activeCamera
+      const V = marker.position.constructor
+      return [4, 32].map(distance => {
+        camera.position.copyFrom(marker.position).z -= distance
+        camera.setTarget(marker.position)
+        scene.render()
+        const viewport = camera.viewport.toGlobal(canvas.clientWidth, canvas.clientHeight)
+        const ys = marker.getBoundingInfo().boundingBox.vectors.map((p: any) =>
+          V.Project(p, marker.getWorldMatrix(), scene.getTransformMatrix(), viewport).y)
+        return Math.max(...ys) - Math.min(...ys)
+      })
+    })
+    for (const height of sizes) {
+      expect(height).toBeLessThanOrEqual(44)
+      expect(height).toBeGreaterThanOrEqual(24)
+    }
     await btn('Door key').click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toContainText('Charred Bone Key')
@@ -6031,6 +6092,10 @@ test.describe('Sage preview UI', () => {
     expect((await player()).paused).toBe(true)
     await btn('Close Doors').click()
     await expect.poll(player).toEqual(initial)
+    await expect.poll(() => page.evaluate(() => {
+      const scene = (window as any).gameController.currentScene
+      return [...scene.meshes, ...scene.materials, ...scene.textures].filter(m => m.name === 'location-door').length
+    })).toBe(0)
     expect(preview.state.doors.find((row: any) => row.id === original.id)).toEqual(original)
     expect(errors).toEqual([])
   })
@@ -7032,6 +7097,32 @@ test.describe('Sage preview UI', () => {
     })
   }
 
+  test('frames markers below and beyond the Arena against nearby terrain without moving the target', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['arena.s3d', 'arena_obj.s3d'], async root => {
+      await page.route('**/api/v1/doors?*', route => route.fulfill({ json: [] }))
+      await enterDoorArchive(page, root, 'arena', 0)
+      const views = await page.evaluate(() => {
+        const { CameraController: view, ZoneController: zone } = (window as any).gameController
+        // The original Arena has no floor below these two database placements.
+        return [{ x: -506.56, y: -11.36, z: -9.83159 }, { x: 509.458, y: 46.6803, z: -929.454 }].map(point => {
+          view.focusPlacement(point)
+          const target = view.selectionView.selection.target
+          const ray = view.camera.getForwardRay()
+          ray.origin.copyFrom(target)
+          target.subtractToRef(view.camera.position, ray.direction)
+          ray.direction.normalize()
+          ray.length = view.camera.maxZ
+          return {
+            centered: target.x === point.x && target.y === point.y + 1 && target.z === point.z,
+            backdrop: zone.surfaceIntersections(ray, zone.getSurfaceMeshes()).some((hit: any) => hit.hit),
+          }
+        })
+      })
+      expect(views).toEqual(Array(2).fill({ centered: true, backdrop: true }))
+    })
+  })
+
   test('loads the static Butcherblock ship from the character archive alongside normal doors', async ({ page }) => {
     test.setTimeout(180000)
     await withArchiveFixture(page, ['butcher.s3d', 'butcher_obj.s3d', 'butcher_2_obj.s3d', 'butcher_chr.s3d'], async root => {
@@ -7091,12 +7182,18 @@ test.describe('Sage preview UI', () => {
         const shown = overlay?.isEnabled() && overlay.material.wireframe &&
           !overlay.isPickable && !overlay.checkCollisions && !zone.getSurfaceMeshes().includes(overlay)
         zone.showBoundaries(false)
+        // An oversized hidden collision surface must not pull focus off the visible switch.
+        overlay.position.x += 1000
+        const view = (window as any).gameController.CameraController
+        view.focusPlacement(actor.position, { mesh: actor })
+        const target = view.selectionView.selection.target
+        const focused = target.equalsWithEpsilon(actor.getBoundingInfo().boundingBox.centerWorld, 0.001)
         const visible = actor.isEnabled() && actor.getTotalIndices() > 0 &&
           materials.every((m: any) => !m?.metadata?.gltf?.extras?.boundary)
         actor.dispose()
-        return { hidden, shown, visible, released: overlay?.isDisposed() && !zone.boundaryMeshes.has(overlay) }
+        return { hidden, shown, focused, visible, released: overlay?.isDisposed() && !zone.boundaryMeshes.has(overlay) }
       })
-      expect(result).toEqual({ hidden: true, shown: true, visible: true, released: true })
+      expect(result).toEqual({ hidden: true, shown: true, focused: true, visible: true, released: true })
     })
   })
 

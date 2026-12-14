@@ -154,7 +154,7 @@ class CameraController extends GameControllerChild {
     let target = new Vector3(position.x, position.y + 1, position.z);
     let height = 2;
     if (mesh && !mesh.isDisposed()) {
-      const { min, max } = mesh.getHierarchyBoundingVectors(true);
+      const { min, max } = mesh.getHierarchyBoundingVectors(true, child => !child.metadata?.zoneOverlay);
       const size = max.subtract(min);
       if ([size.x, size.y, size.z].every((n) => Number.isFinite(n) && n >= 0)) {
         target = Vector3.Center(min, max);
@@ -268,12 +268,30 @@ class CameraController extends GameControllerChild {
   }
 
   findSelectionView(selection, { distance, rise, minReach, labelZoom }) {
-    const { target, heading, height, subject, placementSpan, label, labelY, span = 0 } = selection;
+    const { target, height, subject, placementSpan, label, labelY, span = 0 } = selection;
+    let { heading } = selection;
     const labelHalfWidth = label ? label.metadata.textWidth * Math.abs(label.parent.scaling.y) / 2 : 0;
     // Start at the requested heading, then try nearby angles before
     // resorting to the opposite side of the selection in tight rooms.
     const surfaces = this.ZoneController.getSurfaceMeshes(subject);
     const ray = this.camera.getForwardRay();
+    // A database point can sit below or beyond this client's terrain.
+    // Keep its exact position and frame it against the nearest scenery.
+    if (!subject && placementSpan === 0 && this.ZoneController.terrainMeshes.size) {
+      ray.origin.copyFrom(target);
+      ray.direction.set(0, -1, 0);
+      ray.length = this.camera.maxZ;
+      if (!this.ZoneController.surfaceIntersections(ray, surfaces).length) {
+        ray.direction.y = 1;
+        if (this.ZoneController.surfaceIntersections(ray, surfaces).length) {
+          rise = -rise;
+        } else {
+          const center = BABYLON.Mesh.Center([...this.ZoneController.terrainMeshes]);
+          heading = Math.atan2(target.x - center.x, target.z - center.z);
+          rise = 0;
+        }
+      }
+    }
     const clearance = (eye, dy, offset) => {
       ray.origin.copyFrom(target);
       ray.origin.y += dy;

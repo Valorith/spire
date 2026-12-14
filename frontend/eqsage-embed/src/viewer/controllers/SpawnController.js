@@ -3261,11 +3261,13 @@ class SpawnController extends GameControllerChild {
               targetCount: spawn.compactNativeArmTargetCount ?? 0,
             });
           }
-        } else if (spawn.nativePoseOnly && spawn.staticPreviewPoseApplied) {
+        } else if (spawn.staticPreviewPoseApplied && (spawn.nativePoseOnly || spawn.restingPoseApplied)) {
           stats.staticPosedSkeletonSpawnCount++;
           modelStats.staticPosedSkeletonSpawnCount++;
-          stats.nativePoseOnlySkeletonSpawnCount++;
-          modelStats.nativePoseOnlySkeletonSpawnCount++;
+          if (spawn.nativePoseOnly) {
+            stats.nativePoseOnlySkeletonSpawnCount++;
+            modelStats.nativePoseOnlySkeletonSpawnCount++;
+          }
         } else if (playableGroups.length === 0) {
           stats.tPoseRiskCount++;
           modelStats.tPoseRiskCount++;

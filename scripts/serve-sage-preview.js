@@ -288,11 +288,12 @@ const sqlString = (value) =>
   `'${`${value ?? ''}`.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`;
 
 const mysqlEscapes = { '0': '\0', n: '\n', t: '\t', '\\': '\\' };
-const coerceMysqlValue = (value) => {
+const coerceMysqlValue = (value, column) => {
   if (value === undefined || value === null || value === 'NULL' || value === '\\N') {
     return null;
   }
-  if (/^-?\d+(\.\d+)?$/.test(value)) {
+  // Names can look numeric. The live API keeps the model name "0" and leading zeros.
+  if (column !== 'name' && /^-?\d+(\.\d+)?$/.test(value)) {
     return Number(value);
   }
   return value.replace(/\\([0nt\\])/g, (_, escaped) => mysqlEscapes[escaped]);
@@ -307,7 +308,7 @@ const parseMysqlRows = (stdout, columns) => {
   return output.split(/\r?\n/).map((line) => {
     const values = line.split('\t');
     return columns.reduce((row, column, index) => {
-      row[column] = coerceMysqlValue(values[index]);
+      row[column] = coerceMysqlValue(values[index], column);
       return row;
     }, {});
   });

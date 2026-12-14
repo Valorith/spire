@@ -5,7 +5,7 @@ import { prepareGroundItem } from '../../zone/processZone';
 import { eqHeadingToDegrees, toDoorPlacement } from '../door-placement';
 import { objectPlacement, positionOf } from './location-data';
 
-const { Color3, MeshBuilder, StandardMaterial, Vector3 } = BABYLON;
+const { Color3, DynamicTexture, Mesh, MeshBuilder, StandardMaterial, Vector3 } = BABYLON;
 const colors = {
   door       : new Color3(0.8, 0.6, 1),
   zonePoint  : new Color3(0.4, 0.7, 1), object     : new Color3(1, 0.72, 0.16),
@@ -16,13 +16,62 @@ const meshName = (kind) => kind === 'groundSpawn' ? 'ground-item' : `location-${
 
 function makeMarker(scene, kind, selected) {
   const name = meshName(kind);
-  const marker = MeshBuilder.CreatePolyhedron(name, { type: 1, size: 0.85 }, scene);
+  const marker = MeshBuilder.CreatePlane(name, { size: 1 }, scene);
+  marker.billboardMode = Mesh.BILLBOARDMODE_ALL;
   const material = new StandardMaterial(name, scene);
-  // Changing lighting checks every mesh. Bind this one first so Babylon
-  // doesn't allocate a fallback material for the half-built marker.
   marker.material = material;
   material.disableLighting = true;
-  material.emissiveColor = selected ? active : colors[kind];
+  material.emissiveColor = Color3.White();
+  material.backFaceCulling = false;
+
+  // One outlined jewel per marker set. The dark inset keeps the colored
+  // center readable against snow, torchlight and dark interiors.
+  const icon = new DynamicTexture(name, 128, scene, false);
+  const ctx = icon.getContext();
+  ctx.translate(64, 64);
+  ctx.rotate(Math.PI / 4);
+  const diamond = (r, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(-r, -r, 2 * r, 2 * r);
+  };
+  const tint = colors[kind].toHexString();
+  diamond(44, '#100f13');
+  diamond(40, selected ? '#ffe298' : tint);
+  diamond(35, '#101824');
+  diamond(25, selected ? '#82612e' : '#27303e');
+  diamond(21, selected ? active.toHexString() : tint);
+  diamond(10, '#fff9dc');
+  icon.hasAlpha = true;
+  icon.update();
+  material.diffuseTexture = icon;
+  material.useAlphaFromDiffuseTexture = true;
+
+  // Cap the projected size on close approach. Distant markers still
+  // shrink so a whole zone of placements doesn't cover the terrain.
+  const sizeMarkers = () => {
+    const camera = scene.activeCamera;
+    const height = scene.getEngine().getRenderingCanvas()?.clientHeight;
+    if (!height || !camera) {
+      return;
+    }
+    const view = camera.getViewMatrix().m;
+    const focal = height * Math.abs(camera.getProjectionMatrix().m[5]) / 2;
+    const scale = (selected ? 36 : 26) / focal;
+    const fit = (mesh) => {
+      const { x, y, z } = mesh.position;
+      const depth = Math.abs(x * view[2] + y * view[6] + z * view[10] + view[14]);
+      const size = Math.max(0.001, Math.min(selected ? 5 : 2.5, depth * scale));
+      if (mesh.scaling.x !== size) {
+        mesh.scaling.setAll(size);
+      }
+    };
+    fit(marker);
+    for (const instance of marker.instances) {
+      fit(instance);
+    }
+  };
+  scene.registerBeforeRender(sizeMarkers);
+  marker.onDisposeObservable.addOnce(() => scene.unregisterBeforeRender(sizeMarkers));
   return marker;
 }
 
