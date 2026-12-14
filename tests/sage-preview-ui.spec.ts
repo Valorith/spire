@@ -5738,15 +5738,19 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
-  test('item tooltips follow ground-item results and selected records without interrupting edits', async ({ page }) => {
-    // The actual card renders equipment stats and effects from the full bulk record.
-    const zeros = 'light reclevel reqlevel endur haste purity damage backstabdmg delay range ' +
+  // Include the columns Spire uses to distinguish full records from list summaries.
+  function itemStatDefaults() {
+    const zeros = 'ac hp mana light reclevel reqlevel endur haste purity damage backstabdmg delay range ' +
       'astr asta aint awis aagi adex acha heroic_str heroic_sta heroic_int heroic_wis heroic_agi heroic_dex heroic_cha ' +
       'mr fr cr dr pr svcorruption heroic_mr heroic_fr heroic_cr heroic_dr heroic_pr heroic_svcorrup ' +
       'accuracy attack avoidance clairvoyance combateffects dsmitigation damageshield dotshielding enduranceregen healamt ' +
       'regen manaregen shielding spelldmg spellshield strikethrough stunresist'
+    return Object.fromEntries(zeros.split(' ').map(field => [field, 0]))
+  }
+
+  test('item tooltips follow ground-item results and selected records without interrupting edits', async ({ page }) => {
     Object.assign(preview.state.items.find((item: any) => item.id === 8002),
-      Object.fromEntries(zeros.split(' ').map(field => [field, 0])), {
+      itemStatDefaults(), {
         ac: 17, mana: 60, hp: 120, heroic_str: 3, astr: 15, weight: 12, size: 1, magic: 1, classes: 65535, races: 65535,
         worneffect: 346, proceffect: 22, itemtype: 10, icon: 675, idfile: 'IT64',
       })
@@ -6337,7 +6341,10 @@ test.describe('Sage preview UI', () => {
       name: 'DOOR1', opentype: 0, pos_x: -180.835, pos_y: -851.728, pos_z: -69.971,
       heading: 127.54, size: 100, disable_timer: 1, keyitem: 8001, nokeyring: 0, lockpick: 25,
     })
-    Object.assign(preview.state.items[0], { name: 'Charred Bone Key' })
+    Object.assign(preview.state.items[0], itemStatDefaults(), {
+      name: 'Charred Bone Key', lore: 'Charred Bone Key', itemtype: 33, icon: 1078, idfile: 'IT63',
+      weight: 1, size: 0, classes: 65535, races: 65535,
+    })
     Object.assign(preview.state.items[1], { name: 'Splintered Wooden Key' })
     const errors = await openBefallen(page)
     await page.evaluate(() => {
@@ -6363,10 +6370,16 @@ test.describe('Sage preview UI', () => {
     const read = () => preview.state.doors.find((row: any) => row.id === door.id)
     await clickDoor('right')
     await expect(dialog).toContainText('Charred Bone Key')
-    const tip = await expectItemTooltip(page, dialog.locator('.sage-key-current'), 'Charred Bone Key')
+    const current = dialog.locator('.sage-key-current')
+    await current.hover()
+    // On desktop the card should clear the entire picker, including search.
+    const tip = await expectItemTooltip(page, dialog, 'Charred Bone Key', false)
+    await expect(tip.locator('.item-bg')).toContainText('Key v1')
     await expectKeyboardPreview(page, 'Charred Bone Key', dialog.getByRole('button', { name: 'Remove key' }))
     const viewport = page.viewportSize()!
     await page.setViewportSize({ width: 320, height: 568 })
+    await expectItemTooltip(page, current, 'Charred Bone Key')
+    expect(await tip.evaluate(el => el.getBoundingClientRect().width / (el as HTMLElement).offsetWidth)).toBeGreaterThan(0.9)
     const lockpick = dialog.locator('label').filter({ hasText: 'Lockpick skill' })
     await expect.poll(() => lockpick.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
     await dialog.getByRole('combobox').fill('Wooden')

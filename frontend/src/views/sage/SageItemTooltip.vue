@@ -128,20 +128,30 @@ export default {
       if (!w || !h) return
       const width = window.innerWidth
       const height = window.innerHeight
-      const left = rect.left
-      const right = width - rect.right
-      const above = rect.top
-      const below = height - rect.bottom
-      const side = Math.max(left, right) - 3 * gap
-      const vertical = Math.max(above, below) - 2 * gap
       const full = Math.min(1, (width - 2 * gap) / w, (height - 2 * gap) / h)
-      const beside = side / w >= Math.min(full, vertical / h)
-      const scale = Math.min(full, Math.max(side / w, vertical / h))
+      const fit = (bounds, inset) => {
+        const left = bounds.left
+        const right = width - bounds.right
+        const above = bounds.top
+        const below = height - bounds.bottom
+        const side = (Math.max(left, right) - gap - inset) / w
+        const vertical = (Math.max(above, below) - 2 * gap) / h
+        const scale = Math.min(full, Math.max(side, vertical))
+        let x = rect.left + (rect.width - w * scale) / 2
+        let y = rect.top + (rect.height - h * scale) / 2
+        if (side >= scale) x = left > right ? left - inset - w * scale : bounds.right + inset
+        else y = above >= below ? above - gap - h * scale : bounds.bottom + gap
+        return { x, y, scale }
+      }
+      let placement = fit(rect, 2 * gap)
+      const panel = row.closest('[role="dialog"], [role="complementary"]')
+      if (panel) {
+        // Keep search and edit controls visible when the card fits nearby.
+        const outside = fit(panel.getBoundingClientRect(), gap)
+        if (outside.scale >= placement.scale * 0.8) placement = outside
+      }
+      const { x, y, scale } = placement
       if (scale <= 0) return this.hide()
-      let x = rect.left + (rect.width - w * scale) / 2
-      let y = rect.top + (rect.height - h * scale) / 2
-      if (beside) x = left > right ? left - 2 * gap - w * scale : rect.right + 2 * gap
-      else y = above > below ? above - gap - h * scale : rect.bottom + gap
       el.style.left = Math.max(gap, Math.min(width - w * scale - gap, x)) + "px"
       el.style.top = Math.max(gap, Math.min(height - h * scale - gap, y)) + "px"
       el.style.transform = `scale(${scale})`
@@ -155,7 +165,7 @@ export default {
 }
 </script>
 
-<style scoped>
+<style scoped lang="scss">
 .sage-item-tooltip {
   position: fixed;
   top: 0;
@@ -172,6 +182,18 @@ export default {
   width: max-content;
   margin: 0;
   box-shadow: 0 10px 32px #000b;
+}
+// Keys and other items with a single stat column need no empty columns.
+// Keep the standard card width for object art and multi-column equipment.
+.sage-item-tooltip ::v-deep .item-bg:not(:has(> span, .stat-section ~ .stat-section td)) {
+  min-width: 0 !important;
+  width: clamp(250px, calc(100vw - 68px), 288px);
+  .col-8, .stat-section {
+    flex: 1;
+    max-width: none;
+  }
+  .mt-3 { margin-top: .5rem !important; }
+  .stat-section:not(:has(td)) { display: none; }
 }
 .sage-simple-item {
   display: flex;
