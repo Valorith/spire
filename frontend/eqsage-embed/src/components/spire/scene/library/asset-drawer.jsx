@@ -1,6 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Close from '@mui/icons-material/Close';
 import History from '@mui/icons-material/History';
+import Star from '@mui/icons-material/Star';
+import StarBorder from '@mui/icons-material/StarBorder';
+import Colorize from '@mui/icons-material/Colorize';
 import Person from '@mui/icons-material/Person';
 import DoorFront from '@mui/icons-material/DoorFront';
 import ViewInAr from '@mui/icons-material/ViewInAr';
@@ -12,6 +15,9 @@ import EditOutlined from '@mui/icons-material/EditOutlined';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { useMainContext } from '../../../main/context';
 import { useZoneContext } from '../../../zone/zone-context';
+import { isEditingText, hasScenePopup } from '../../../../viewer/common/shortcuts';
+import { useAlertContext } from '../../../../context/alerts';
+import { assetsById, favorites, writeSetting } from '../workspace/preferences';
 import { loadDoorModelCatalog } from '../../door-loader';
 import { itemModel } from '../../drawers/location-data';
 import { queryEntities } from '../../entity-query';
@@ -27,18 +33,28 @@ const batch = 36;
 const empty = [];
 export const labelFor = ({ kind, row }) => kind === 'npc' ? sceneName(row) : row.name;
 
-function useLibraryRows(kind, filter, query, recent, locations) {
+function useLibraryRows(kind, filter, query, recent, locations, pins) {
   const { Spire, selectedZone } = useMainContext();
   const { spawns, doors } = useZoneContext();
   const [retry, setRetry] = useState(0);
   const [catalog, setCatalog] = useState(null);
   const [items, setItems] = useState(null);
+  const [resolved, setResolved] = useState(null);
   const [remote, setRemote] = useState({ rows: empty });
   const [limit, setLimit] = useState(batch);
   const [page, setPage] = useState(1);
   const fromDB = kind === 'npc' || kind === 'groundSpawn';
   const search = query.trim().replace(/^#(?=\d+$)/, '');
   const db = fromDB && filter === 'all';
+  const pinned = filter === 'favorites';
+  const pinnedRows = resolved?.pins === pins ? resolved.rows : null;
+  useEffect(() => {
+    if (!pinned || !fromDB) return;
+    const request = new AbortController();
+    const finish = rows => { if (!request.signal.aborted) setResolved({ pins, rows }); };
+    assetsById(Spire, kind, pins, request.signal).then(finish, () => finish(false));
+    return () => request.abort();
+  }, [pinned, pins, Spire, fromDB, kind, retry]);
   const key = [kind, filter, search].join(':');
   useLayoutEffect(() => {
     setPage(1);
@@ -89,6 +105,7 @@ function useLibraryRows(kind, filter, query, recent, locations) {
 
   const source = useMemo(() => {
     if (filter === 'recent') return recent.filter(entry => entry.kind === kind).map(entry => entry.row);
+    if (pinned && fromDB) return pinnedRows || empty;
     if (kind === 'npc') {
       if (db && search) return empty;
       return unique(spawns.flatMap(s => (s.spawnentries ?? []).map(e => e?.npc_type)));
@@ -96,13 +113,17 @@ function useLibraryRows(kind, filter, query, recent, locations) {
     if (kind === 'groundSpawn') return db ? empty : items || empty;
     if (!catalog) return empty;
     const models = modelChoices(kind, catalog, selectedZone, doors, locations.object || empty);
+    if (pinned) {
+      const index = new Map(models.map(row => [row.id, row]));
+      return pins.map(id => index.get(id)).filter(Boolean);
+    }
     return filter === 'zone' ? models.filter(row => row.here) : models;
-  }, [kind, filter, db, search, recent, spawns, items, catalog, selectedZone, doors, locations.object]);
+  }, [kind, filter, db, search, recent, spawns, items, catalog, selectedZone, doors, locations.object, pinned, pins, pinnedRows, fromDB]);
   const combined = useMemo(() => db ? unique([...source, ...remote.rows]) : source.filter(row => matches(row, search)),
     [source, remote.rows, search, db]);
-  const failed = db ? remote.failed : filter !== 'recent' && (fromDB
+  const failed = pinned && fromDB ? pinnedRows === false : db ? remote.failed : filter !== 'recent' && (fromDB
     ? kind === 'groundSpawn' && (items === false || ground === false) : catalog === false);
-  const pending = db ? remote.page !== page : filter !== 'recent' &&
+  const pending = pinned && fromDB ? pinnedRows === null : db ? remote.page !== page : filter !== 'recent' &&
     (fromDB ? kind === 'groundSpawn' && !items : !catalog);
   const more = limit < combined.length || (db && remote.more);
   return {
@@ -194,7 +215,7 @@ function ModelCard({ kind, row, thumbnails, begin, disabled }) {
 }
 
 export const AssetDrawer = React.memo(function AssetDrawer({
-  begin, close, recent, locations, hidden, dragging, initialKind, lastPlaced, onEdit,
+  begin, close, recent, locations, hidden, dragging, initialKind, lastPlaced, onEdit, sample,
 }) {
   const [kind, setKind] = useState(initialKind);
   const [query, setQuery] = useState('');
@@ -203,7 +224,32 @@ export const AssetDrawer = React.memo(function AssetDrawer({
   const input = useRef();
   const end = useRef();
   const { Spire } = useMainContext();
-  const results = useLibraryRows(kind, filter, query, recent, locations);
+  const [pins, setPins] = useState(favorites);
+  const { openAlert } = useAlertContext();
+  const results = useLibraryRows(kind, filter, query, recent, locations, pins[kind]);
+  const toggle = id => {
+    const current = pins[kind];
+    const selected = current.includes(id);
+    if (!selected && current.length >= 64) return openAlert('64 favorites per category', 'warning');
+    const next = { ...pins, [kind]: selected ? current.filter(key => key !== id) : [id, ...current] };
+    setPins(next);
+    if (!writeSetting('favorites', next)) openAlert('Browser storage unavailable', 'warning');
+  };
+  const shortcuts = !hidden && !dragging && ['favorites', 'recent'].includes(filter);
+  useEffect(() => {
+    if (!shortcuts) return;
+    const choose = e => {
+      if (!/^[1-9]$/.test(e.key) || e.defaultPrevented || e.repeat || e.isComposing || e.altKey ||
+        e.ctrlKey || e.metaKey || isEditingText(e) || hasScenePopup()) return;
+      const row = results.rows[Number(e.key) - 1];
+      if (!row) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      begin({ kind, row });
+    };
+    window.addEventListener('keydown', choose, true);
+    return () => window.removeEventListener('keydown', choose, true);
+  }, [kind, shortcuts, results.rows, begin]);
   const { scene } = gameController.ZoneController;
   const thumbnails = useMemo(() => makeThumbnails(scene), [scene]);
   useEffect(() => () => thumbnails.dispose(), [thumbnails]);
@@ -221,6 +267,7 @@ export const AssetDrawer = React.memo(function AssetDrawer({
   return <aside className={'asset-drawer' + (hidden ? ' stowed' : '')} aria-label="Add to scene"
     inert={hidden ? '' : undefined} onDragStart={e => e.preventDefault()}>
     <header><AddBoxOutlined /><span>Add to scene</span>
+      <button type="button" aria-label="Sample from scene" title="Sample from scene" onClick={sample}><Colorize /></button>
       <button type="button" aria-label="Close library" title="Close (Esc)" onClick={close}><Close /></button>
     </header>
     <div className="asset-tabs" role="group" aria-label="Entity type">
@@ -229,7 +276,7 @@ export const AssetDrawer = React.memo(function AssetDrawer({
           if (kind === key) return;
           setKind(key);
           setQuery('');
-          setFilter('all');
+          if (filter !== 'favorites') setFilter('all');
         }}><Icon />{label}</button>)}
     </div>
     <div className="asset-query"><Search />
@@ -246,18 +293,31 @@ export const AssetDrawer = React.memo(function AssetDrawer({
         <button type="button" key={key} aria-pressed={key === filter} onClick={() => setFilter(key)}>
           {key === 'recent' && <History />}{label}
         </button>)}
+      <button type="button" aria-label="Favorites" title="Favorites" aria-pressed={filter === 'favorites'}
+        onClick={() => setFilter('favorites')}><Star /></button>
     </div>
     <div className="asset-grid" ref={list} onScroll={() => {
       thumbnails.stop();
       Spire.dismissItemPreview?.();
     }}>
-      {results.rows.map(row => <ModelCard key={kind + '/' + row.id} row={row} kind={kind}
-        disabled={hidden || dragging} begin={begin} thumbnails={thumbnails} />)}
+      {results.rows.map((row, i) => {
+        const pinned = pins[kind].includes(row.id);
+        const action = (pinned ? 'Unpin ' : 'Pin ') + labelFor({ kind, row });
+        return <div className="asset-cell" key={kind + '/' + row.id}>
+          <ModelCard row={row} kind={kind} disabled={hidden || dragging} begin={begin} thumbnails={thumbnails} />
+          <button type="button" className="asset-pin" aria-pressed={pinned} aria-label={action} title={action}
+            disabled={hidden || dragging} onClick={() => toggle(row.id)}>
+            {pinned ? <Star /> : <StarBorder />}
+          </button>
+          {shortcuts && i < 9 && <kbd>{i + 1}</kbd>}
+        </div>;
+      })}
       {results.failed ? <button className="asset-empty" type="button" onClick={results.retry}>Load failed · Retry</button>
         : results.pending ? <div className="asset-empty" role="status">Loading…</div>
           : results.more ? <button className="asset-empty" ref={end} type="button" onClick={results.next}>More</button>
             : !results.rows.length && <div className="asset-empty" role="status">
-              {filter === 'recent' && !query ? 'No recent placements' : 'No matching models'}
+              {filter === 'recent' && !query ? 'No recent placements' :
+                filter === 'favorites' && !query ? 'No favorites' : 'No matching models'}
             </div>}
     </div>
     {lastPlaced && <button type="button" className="asset-placed" onClick={() => onEdit(lastPlaced.kind, lastPlaced.id)}

@@ -347,8 +347,8 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
   if (tool?.kind === 'layout') return <LayoutEditor locations={locations} session={session} close={close}
     refs={tool.refs ?? [{ kind: 'npc', id: tool.id }]} select={transform} />;
-  if (tool?.kind === 'library') {
-    return <SceneLibrary session={session} initialPoint={tool.point} recent={recent} locations={locations}
+  if (tool?.kind === 'library' || tool?.kind === 'sample') {
+    return <SceneLibrary session={session} initialPoint={tool.point} sampling={tool.kind === 'sample'} recent={recent} locations={locations}
       onNpcDrop={({ spawn, entry }) => setTool({ kind: entry.kind === 'npc' ? 'entries' : 'loot',
         id: spawn.id, addition: entry.row })}
       onClose={close} onEdit={async (kind, id) => {

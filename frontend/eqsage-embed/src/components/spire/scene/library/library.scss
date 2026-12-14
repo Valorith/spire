@@ -61,6 +61,7 @@ body:has(.scene-library[data-active=true]) #renderCanvas { cursor: crosshair; }
       font: 19px Georgia, serif;
       color: var(--gold);
       button { width: 32px; height: 32px; margin-left: auto; color: #e4dac5; }
+      button + button { margin-left: 0; }
       > svg { font-size: 21px; }
     }
   }
@@ -144,6 +145,36 @@ body:has(.scene-library[data-active=true]) #renderCanvas { cursor: crosshair; }
       padding: 15px;
       font-size: 15px;
       text-align: center;
+    }
+  }
+  .asset-cell {
+    position: relative;
+    display: grid;
+    min-width: 0;
+    .asset-pin {
+      position: absolute;
+      right: 5px;
+      top: 5px;
+      width: 27px;
+      height: 27px;
+      background-color: var(--well);
+      border-radius: 50%;
+      color: #dedcd1;
+      svg { font-size: 17px; }
+      &[aria-pressed=true] { background-color: #2c2419; }
+    }
+    &:not(:hover):not(:focus-within) .asset-pin[aria-pressed=false] { opacity: .6; }
+    kbd {
+      pointer-events: none;
+      position: absolute;
+      right: 7px;
+      top: 36px;
+      padding: 1px 5px;
+      color: var(--gold);
+      background: #101a24ed;
+      font: 13px Arial, sans-serif;
+      border: 1px solid var(--edge);
+      border-radius: 3px;
     }
   }
   .asset-card {

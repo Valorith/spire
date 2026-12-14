@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Close from '@mui/icons-material/Close';
+import Colorize from '@mui/icons-material/Colorize';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { spawnHeadingForDirection, spawnYaw } from '../../../../viewer/helpers/spawnPlacement';
 import { hasScenePopup, isEditingText } from '../../../../viewer/common/shortcuts';
@@ -10,6 +11,9 @@ import { useDiscardGuard } from '../../provider';
 import { editRejectionMessage } from '../../record-edit';
 import { useDraftHistory } from '../draft-history';
 import { useGroundMarker } from '../ground-marker';
+import { collectTargets, pickTarget, resolveTargets } from '../workspace/selection';
+import { assetsById } from '../workspace/preferences';
+import { modelKey } from '../../drawers/location-data';
 import { groundFor } from '../footprints';
 import { NpcDrop, npcAt } from './npc-drop';
 import { AssetDrawer, labelFor } from './asset-drawer';
@@ -68,12 +72,13 @@ function useGhost(pose) {
   return model;
 }
 
-export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint, recent, locations }) {
+export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint, recent, locations, sampling }) {
   const { selectedZone, Spire } = useMainContext();
-  const { spawns, trackEdit, setDoors, loadCallback, placementWarning, markUnconfirmedPlacement } = useZoneContext();
+  const { spawns, doors, trackEdit, setDoors, loadCallback, placementWarning, markUnconfirmedPlacement } = useZoneContext();
   const { openAlert } = useAlertContext();
   const { canvas, ZoneController: zone, CameraController: camera } = gameController;
   const history = useDraftHistory(null);
+  const [sample, setSample] = useState(sampling);
   const [armed, setArmed] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [target, setTarget] = useState(null);
@@ -197,6 +202,46 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
   const beginRef = useRef();
   beginRef.current = begin;
   const startFromCard = useCallback((...args) => beginRef.current(...args), []);
+  useEffect(() => {
+    if (!sample) return;
+    canvas.focus({ preventScroll: true });
+    const request = new AbortController();
+    let loading = false;
+    const down = async e => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (loading) return;
+      const ref = pickTarget(e);
+      if (!ref) return;
+      const [target] = resolveTargets(collectTargets(spawns, doors, locations), [ref]);
+      if (!target) return;
+      const { row, kind, npc } = target;
+      loading = true;
+      try {
+        let asset;
+        if (kind === 'groundSpawn') [asset] = await assetsById(Spire, kind, [row.item], request.signal);
+        else if (kind === 'npc') asset = npc;
+        else if (kind === 'object' || kind === 'door') {
+          const id = modelKey(kind === 'object' ? row.objectname : row.name);
+          if (id) asset = { id, name: id };
+        }
+        if (request.signal.aborted) return;
+        if (!asset) throw new Error();
+        setSample(false);
+        startFromCard({ kind, row: asset });
+      } catch {
+        if (!request.signal.aborted) openAlert('Model unavailable', 'warning');
+      } finally {
+        loading = false;
+      }
+    };
+    canvas.addEventListener('pointerdown', down, true);
+    return () => {
+      request.abort();
+      canvas.removeEventListener('pointerdown', down, true);
+    };
+  }, [sample, canvas, Spire, spawns, doors, locations, startFromCard, openAlert]);
 
   // A click or keyboard activation arms the next surface click. A drag
   // already owns its release and must not run this path a second time.
@@ -293,7 +338,7 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
           gesture.current();
           gesture.current = null;
           setPreview(null);
-        } : draft || armed || target || gesture.current ? reset : onClose;
+        } : sample ? () => setSample(false) : draft || armed || target || gesture.current ? reset : onClose;
       } else if (text || gesture.current || e.altKey) return;
       else if (e.ctrlKey || e.metaKey) {
         if (draft && (k === 'z' || k === 'y')) action = (e.shiftKey || k === 'y' ? history.redo : history.undo) || (() => {});
@@ -318,9 +363,13 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
     return () => window.removeEventListener('keydown', key, true);
   });
 
-  return <div className="scene-library" data-active={!!pose}>
+  return <div className="scene-library" data-active={!!pose || sample}>
     <AssetDrawer begin={startFromCard} close={onClose} recent={recent.current} locations={locations} initialKind="npc"
-      hidden={!!draft || !!target?.released || (!!armed && !dragging)} dragging={dragging} lastPlaced={lastPlaced} onEdit={onEdit} />
+      sample={() => setSample(true)} hidden={sample || !!draft || !!target?.released || (!!armed && !dragging)}
+      dragging={dragging} lastPlaced={lastPlaced} onEdit={onEdit} />
+    {sample && <button type="button" className="asset-cancel" onClick={() => setSample(false)}>
+      <Colorize />Sample from scene<Close />
+    </button>}
     {target && <NpcDrop key={target.spawn.id} target={target} cancel={reset}
       separate={() => drop(initialPose(target.entry), groundFor(target.spawn))}
       accept={() => onNpcDrop(target)} />}
