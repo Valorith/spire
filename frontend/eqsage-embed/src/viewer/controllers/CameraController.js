@@ -10,6 +10,8 @@ import {
 } from '../common/cameraSettings';
 
 const { ArcRotateCamera, UniversalCamera, Tools, Vector3 } = BABYLON;
+const CLICK_SLOP = 4;
+const BUTTON_MASKS = [1, 4, 2];
 
 // Search outwards from the requested heading in five-degree increments.
 // A narrow passage can fit between the usual 15-degree samples.
@@ -26,7 +28,12 @@ class CameraController extends GameControllerChild {
   movementKeys = new Set();
   keyboardMoveObserver = null;
   keyboardMoveScene = null;
-  mouseLookActive = false;
+  drag = null;
+
+  get mouseLookActive() {
+    return !!this.drag && this.drag.button !== 1;
+  }
+
   canvasInputActive = false;
   previousView = null;
   selectionView = null;
@@ -514,36 +521,15 @@ class CameraController extends GameControllerChild {
       this.camera = null;
     }
     this.detachKeyboardMoveObserver();
-    document.removeEventListener(
-      'pointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
-    document.removeEventListener(
-      'mspointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
-    document.removeEventListener(
-      'mozpointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
-    document.removeEventListener(
-      'webkitpointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
+    this.endDrag();
+    document.removeEventListener('pointerlockchange', this.onChangePointerLock);
     document.removeEventListener('keydown', this.keyDownHandler);
     document.removeEventListener('keyup', this.keyUpHandler);
     document.removeEventListener('keypress', this.keyPressHandler);
-    if (this.canvas && document.pointerLockElement === this.canvas) {
-      document.exitPointerLock?.();
-    }
     if (this.canvas) {
       this.canvas.removeEventListener('wheel', this.scrollHandler);
       this.canvas.removeEventListener('contextmenu', this.contextMenuHandler);
-      this.canvas.removeEventListener('pointerdown', this.pointerDownHandler);
+      this.canvas.removeEventListener('pointerdown', this.pointerDownHandler, true);
       this.canvas.removeEventListener('pointermove', this.pointerMoveHandler);
     }
     window.removeEventListener('blur', this.releaseInput);
@@ -554,7 +540,6 @@ class CameraController extends GameControllerChild {
     this.speedModified = false;
     this.unmodifiedSpeed = null;
     this.movementKeys.clear();
-    this.mouseLookActive = false;
     this.canvasInputActive = false;
   }
 
@@ -579,32 +564,62 @@ class CameraController extends GameControllerChild {
   }
 
   pointerDownHandler(event) {
-    if (!this.canvas || this.isTextInputTarget(event?.target)) {
-      return;
-    }
-    this.canvas.focus({ preventScroll: true });
+    const canvas = this.canvas;
+    if (!canvas || this.drag || this.isTextInputTarget(event.target) ||
+        event.isPrimary === false || event.button < 0 || event.button > 2) return;
+    canvas.focus({ preventScroll: true });
     this.canvasInputActive = true;
-    if (event.button === 0 && (this.ZoneController?.pickingRaycast ||
-        this.SpawnController?.planeDragTarget)) {
-      return;
+    if (this.SpawnController?.planeDragTarget ||
+        (event.button === 0 && this.ZoneController?.pickingRaycast)) return;
+
+    const drag = this.drag = {
+      button: event.button, pointerId: event.pointerId,
+      startX: event.clientX, startY: event.clientY, moved: false,
+    };
+    event.preventDefault();
+    if (event.button === 1) {
+      // Keep the point under the hand at the same depth throughout the pan.
+      const point = this.ZoneController.pickZonePoint(event, { objects: true, actors: true });
+      const depth = point
+        ? Vector3.Dot(point.subtract(this.camera.position), this.camera.getForwardRay().direction)
+        : this.camera.speed * 5;
+      drag.units = 2 * Math.max(1, depth) * Math.tan(this.camera.fov / 2) / canvas.clientHeight;
     }
-    if (event.button === 0 || event.button === 2) {
-      this.mouseLookActive = true;
-      event.preventDefault();
+    if (event.button === 2 && event.pointerType === 'mouse' && !document.pointerLockElement) {
+      // Babylon already captures ordinary drags, including when lock is
+      // denied. A quick click can end before the browser grants the lock.
+      try {
+        canvas.requestPointerLock?.()?.then(() => {
+          if (document.pointerLockElement === canvas &&
+              (this.canvas !== canvas || this.drag?.button !== 2)) document.exitPointerLock();
+        }).catch(() => {});
+      } catch {
+        // Some embedded browsers throw synchronously when lock is disabled.
+      }
     }
+  }
+
+  endDrag() {
+    const drag = this.drag;
+    this.drag = null;
+    this.isLocked = false;
+    if (this.canvas && document.pointerLockElement === this.canvas) document.exitPointerLock();
+    if (drag && this.canvas?.hasPointerCapture?.(drag.pointerId)) {
+      this.canvas.releasePointerCapture(drag.pointerId);
+    }
+    this.stopCameraMotion();
   }
 
   releaseInput = () => {
     this.pendingWheel = null;
     this.canvasInputActive = false;
-    this.mouseLookActive = false;
+    this.endDrag();
     this.movementKeys.clear();
     if (this.speedModified && this.camera) {
       this.camera.speed = clampFlySpeed(this.unmodifiedSpeed ?? this.camera.speed);
     }
     this.speedModified = false;
     this.unmodifiedSpeed = null;
-    this.stopCameraMotion();
   };
 
   globalPointerDownHandler(event) {
@@ -614,30 +629,48 @@ class CameraController extends GameControllerChild {
   }
 
   pointerMoveHandler(event) {
-    if (this.SpawnController?.planeDragTarget ||
-        (this.ZoneController?.pickingRaycast && event.buttons === 1) ||
-        !this.camera || (!this.mouseLookActive && !this.isLocked)) {
+    const drag = this.drag;
+    if (!drag || event.pointerId !== drag.pointerId || !this.camera) return;
+    // Chorded mouse buttons only emit pointerup for the last release.
+    if (!(event.buttons & BUTTON_MASKS[drag.button])) {
+      this.endDrag();
       return;
     }
-    const movementX = event.movementX ?? 0;
-    const movementY = event.movementY ?? 0;
-    if (movementX === 0 && movementY === 0) {
+    if (this.SpawnController?.planeDragTarget ||
+        (this.ZoneController?.pickingRaycast && drag.button === 0)) return;
+    let dx = event.movementX ?? 0;
+    let dy = event.movementY ?? 0;
+    if (drag.button === 0 && !drag.moved) {
+      dx = event.clientX - drag.startX;
+      dy = event.clientY - drag.startY;
+      if (Math.hypot(dx, dy) <= CLICK_SLOP) return;
+    }
+    if (!dx && !dy) return;
+    drag.moved = true;
+    event.preventDefault();
+    if (drag.button === 1) {
+      const offset = this.camera.getDirection(new Vector3(-dx, dy, 0));
+      this.camera.position.addInPlace(offset.scale(drag.units));
       return;
     }
 
-    const sensitivity = 0.0025;
+    const sensitivity = 0.0025 * (this.gc.settings?.mouseSensitivity ?? 1);
     const maxPitch = Math.PI / 2 - 0.01;
-    this.camera.rotation.y += movementX * sensitivity;
+    this.camera.rotation.y += dx * sensitivity;
     this.camera.rotation.x = Math.max(
       -maxPitch,
-      Math.min(maxPitch, this.camera.rotation.x + movementY * sensitivity)
+      Math.min(maxPitch, this.camera.rotation.x + dy * sensitivity)
     );
-    event.preventDefault();
   }
 
-  pointerUpHandler() {
-    this.mouseLookActive = false;
-    this.stopCameraMotion();
+  pointerUpHandler(event) {
+    const drag = this.drag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    this.endDrag();
+    if (!drag.moved && event.button === 0 &&
+        Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <= CLICK_SLOP) {
+      drag.onClick?.();
+    }
   }
 
   stopCameraMotion() {
@@ -732,6 +765,12 @@ class CameraController extends GameControllerChild {
 
   normalizeMovementKey(key, code = '') {
     switch (`${key}`.toLowerCase()) {
+      case 'q':
+      case 'keyq':
+        return 'descend';
+      case 'e':
+      case 'keye':
+        return 'ascend';
       case 'w':
       case 'keyw':
       case 'arrowup':
@@ -782,6 +821,8 @@ class CameraController extends GameControllerChild {
     if (this.movementKeys.has('left')) {
       move.subtractInPlace(right);
     }
+    if (this.movementKeys.has('ascend')) move.y++;
+    if (this.movementKeys.has('descend')) move.y--;
     if (move.lengthSquared() === 0) {
       return;
     }
@@ -826,9 +867,10 @@ class CameraController extends GameControllerChild {
     }
     // A trackpad can emit many events per frame. Only pick the scene once.
     const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.canvas.clientHeight : 1;
+    const rect = this.isLocked && this.canvas.getBoundingClientRect();
     this.pendingWheel = {
-      clientX: event.clientX,
-      clientY: event.clientY,
+      clientX: rect ? rect.left + rect.width / 2 : event.clientX,
+      clientY: rect ? rect.top + rect.height / 2 : event.clientY,
       delta  : (this.pendingWheel?.delta ?? 0) + event.deltaY * units,
     };
   }
@@ -892,22 +934,20 @@ class CameraController extends GameControllerChild {
   }
 
   onChangePointerLock = () => {
-    const controlEnabled =
-      document.mozPointerLockElement ||
-      document.webkitPointerLockElement ||
-      document.msPointerLockElement ||
-      document.pointerLockElement ||
-      null;
-    if (!controlEnabled) {
-      this.isLocked = false;
-      this.mouseLookActive = false;
-      this.stopCameraMotion();
-    } else {
-      this.isLocked = true;
+    if (document.pointerLockElement === this.canvas) {
+      if (this.drag?.button !== 2) document.exitPointerLock();
+      else this.isLocked = true;
+    } else if (this.isLocked) {
+      this.releaseInput();
     }
   };
 
   keyDownHandler = (e) => {
+    if (e.key === 'Escape' && this.drag) {
+      if (!this.ZoneController?.pickingRaycast) e.preventDefault();
+      this.releaseInput();
+      return;
+    }
     const movementKey = this.normalizeMovementKey(e.key, e.code);
     if (movementKey && this.shouldHandleCameraKey(e)) {
       e.preventDefault();
@@ -967,19 +1007,10 @@ class CameraController extends GameControllerChild {
    */
   sceneMouseDown(e) {
     this.pointerDownHandler(e);
-    if (e.button === 2 && !this.isLocked && this.canvas.requestPointerLock) {
-      try {
-        this.canvas.requestPointerLock()?.catch(() => {});
-      } catch {}
-    }
   }
 
-  sceneMouseUp(e) {
-    this.mouseLookActive = false;
-    this.stopCameraMotion();
-    if (e.button === 2 && document.pointerLockElement === this.canvas) {
-      document.exitPointerLock?.();
-    }
+  sceneMouseUp() {
+    this.endDrag();
     this.rotate(this.#rotating, this.#rotateSpeed);
   }
 
@@ -1055,7 +1086,8 @@ class CameraController extends GameControllerChild {
     document.addEventListener('keypress', this.keyPressHandler);
     this.canvas.addEventListener('wheel', this.scrollHandler);
     this.canvas.addEventListener('contextmenu', this.contextMenuHandler);
-    this.canvas.addEventListener('pointerdown', this.pointerDownHandler);
+    // Start the gesture before Babylon offers it to waypoint and spawn tools.
+    this.canvas.addEventListener('pointerdown', this.pointerDownHandler, true);
     this.canvas.addEventListener('pointermove', this.pointerMoveHandler);
     window.addEventListener('blur', this.releaseInput);
     document.addEventListener('pointercancel', this.releaseInput);
@@ -1063,26 +1095,7 @@ class CameraController extends GameControllerChild {
     document.addEventListener('pointerdown', this.globalPointerDownHandler, true);
     this.attachKeyboardMoveObserver();
 
-    document.addEventListener(
-      'pointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
-    document.addEventListener(
-      'mspointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
-    document.addEventListener(
-      'mozpointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
-    document.addEventListener(
-      'webkitpointerlockchange',
-      this.onChangePointerLock,
-      false
-    );
+    document.addEventListener('pointerlockchange', this.onChangePointerLock);
   };
 }
 

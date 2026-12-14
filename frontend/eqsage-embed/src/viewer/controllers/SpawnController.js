@@ -12,6 +12,7 @@ import {
   PREVIEW_ZONE_OBJECT_SOURCES,
 } from '../common/raceModelResolution';
 import { GameControllerChild } from './GameControllerChild';
+import { pickSceneSpawn } from '../helpers/spawnPicking';
 import { influencingBoneNames } from '../helpers/headSkinning';
 import { usesEffectGuide } from '../helpers/appearanceValidation';
 import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
@@ -510,7 +511,7 @@ class SpawnController extends GameControllerChild {
       this.currentScene
     );
     this.pointerObserver = this.currentScene.onPointerObservable.add(
-      this.sceneMouseDown
+      this.sceneMouseDown, PointerEventTypes.POINTERDOWN
     );
     this.currentScene.unregisterBeforeRender(this.renderCallback);
     this.currentScene.registerBeforeRender(this.renderCallback);
@@ -529,10 +530,10 @@ class SpawnController extends GameControllerChild {
     const listeners = new AbortController();
     const { signal } = listeners;
     this.planeDragTarget = node;
+    this.CameraController.endDrag();
     if (this.canvas.hasPointerCapture?.(event.pointerId) === false && event.isTrusted) {
       this.canvas.setPointerCapture(event.pointerId);
     }
-    this.CameraController.mouseLookActive = false;
 
     const finish = (commit) => {
       if (signal.aborted) {
@@ -836,40 +837,30 @@ class SpawnController extends GameControllerChild {
     }
   }
 
-  sceneMouseDown(pointerInfo) {
-    if (this.ZoneController.pickingRaycast || pointerInfo.event?.button > 0 ||
-        !pointerInfo.pickInfo || pointerInfo.type !== PointerEventTypes.POINTERDOWN ||
-        document.querySelector('[role="dialog"]')) {
+  sceneMouseDown({ event, pickInfo, type }) {
+    const zone = this.ZoneController;
+    if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast ||
+        event?.button > 0 || document.querySelector('[role="dialog"]')) return;
+
+    const mesh = pickInfo?.pickedMesh;
+    const spawn = mesh?.metadata?.spawn;
+    if (spawn?.gridIdx !== undefined) {
+      this.beginWaypointDrag(event, spawn.gridIdx);
       return;
     }
-    switch (pointerInfo.type) {
-      case PointerEventTypes.POINTERDOWN:
-        const spawn = pointerInfo.pickInfo.pickedMesh?.metadata?.spawn;
-        if (
-          pointerInfo.pickInfo.hit &&
-          spawn &&
-          typeof spawn === 'object'
-        ) {
-          if (spawn.gridIdx !== undefined) {
-            this.beginWaypointDrag(pointerInfo.event, spawn.gridIdx);
-          } else {
-            this.editSpawn(spawn);
-          }
-        }
-
-        if (
-          pointerInfo.pickInfo.hit &&
-          (pointerInfo.pickInfo.pickedMesh?.metadata?.debug ?? null) !== null
-        ) {
-          console.log(
-            'Hit debug mesh. METADATA:',
-            pointerInfo.pickInfo.pickedMesh?.metadata
-          );
-        }
-        break;
-      default:
-        break;
+    if (!event) {
+      if (spawn) this.editSpawn(spawn);
+      return;
     }
+    if (mesh?.metadata?.locationId || (zone.doorNode && mesh?.isDescendantOf(zone.doorNode))) return;
+
+    const drag = this.CameraController.drag;
+    if (drag?.button !== 0 || drag.pointerId !== event.pointerId) return;
+    drag.onClick = () => {
+      if (zone.pickingRaycast || !zone.scene || document.querySelector('[role="dialog"]')) return;
+      const row = pickSceneSpawn(zone, this.canvas, event);
+      if (row) this.editSpawn(row);
+    };
   }
 
   async rebuildCharacter(model, reason, missingTextures = []) {

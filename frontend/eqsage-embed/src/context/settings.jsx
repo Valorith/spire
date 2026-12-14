@@ -10,10 +10,11 @@ export const zoneReloadSettings = ['webgpu', 'forceReload', 'loadStaticObjects']
 
 export const globalSettings = {
   flySpeed         : CAMERA_FLY_SPEED_DEFAULT,
+  mouseSensitivity : 1,
   showRegions      : false,
   showWaterEffects : true,
   glow             : true,
-  loadStaticObjects: false,
+  loadStaticObjects: true,
   webgpu           : false,
   forceReload      : false,
   clipPlane        : 10000,
@@ -28,7 +29,7 @@ export const globalSettings = {
   exportObjects    : false,
 };
 
-const SPIRE_ZONE_EDITOR_SETTINGS_VERSION = 3;
+const SPIRE_ZONE_EDITOR_SETTINGS_VERSION = 4;
 
 const normalizeStoredOptions = (options) => {
   if (typeof window === 'undefined' || !window.__spireSagePreview) {
@@ -36,11 +37,13 @@ const normalizeStoredOptions = (options) => {
   }
 
   const normalized = { ...options };
-  const current = normalized.__spireZoneEditorSettingsVersion === SPIRE_ZONE_EDITOR_SETTINGS_VERSION;
+  const version = normalized.__spireZoneEditorSettingsVersion;
+  const hasCameraSettings = version === 3 || version === SPIRE_ZONE_EDITOR_SETTINGS_VERSION;
   const range = (value, min, max, fallback) =>
     Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
-  normalized.flySpeed = current ? clampFlySpeed(normalized.flySpeed) : CAMERA_FLY_SPEED_DEFAULT;
-  normalized.spawnLOD = current ? range(normalized.spawnLOD, 0, 50000, 50000) : 50000;
+  normalized.flySpeed = hasCameraSettings ? clampFlySpeed(normalized.flySpeed) : CAMERA_FLY_SPEED_DEFAULT;
+  normalized.mouseSensitivity = range(normalized.mouseSensitivity, 0.25, 3, 1);
+  normalized.spawnLOD = hasCameraSettings ? range(normalized.spawnLOD, 0, 50000, 50000) : 50000;
   normalized.clipPlane = range(normalized.clipPlane, 5, 30000, 10000);
   for (const [key, value] of Object.entries(globalSettings)) {
     if (typeof value === 'boolean' && typeof normalized[key] !== 'boolean') {
@@ -48,7 +51,9 @@ const normalizeStoredOptions = (options) => {
     }
   }
   normalized.glow = normalized.glow ?? false;
-  normalized.loadStaticObjects = normalized.loadStaticObjects ?? normalized.exportObjects ?? false;
+  // Version 3 persisted false even when nobody touched the scenery toggle.
+  // Drop that default once. Future explicit opt-outs survive reloads.
+  if (version === 3) delete normalized.loadStaticObjects;
   normalized.__spireZoneEditorSettingsVersion = SPIRE_ZONE_EDITOR_SETTINGS_VERSION;
   return normalized;
 };

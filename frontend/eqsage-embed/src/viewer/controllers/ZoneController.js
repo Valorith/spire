@@ -369,8 +369,6 @@ class ZoneController extends GameControllerChild {
       return;
     }
     this.scene = new Scene(this.engine);
-    this.scene.onPointerDown = this.sceneMouseDown;
-    this.scene.onPointerUp = this.sceneMouseUp;
 
     const zoneInfo = this.state.zoneInfo ?? {};
     const safePoint = [zoneInfo.safe_x, zoneInfo.safe_y, zoneInfo.safe_z].map(Number);
@@ -401,7 +399,9 @@ class ZoneController extends GameControllerChild {
     if (this.pointerObserver) {
       this.scene.onPointerObservable.remove(this.pointerObserver);
     }
-    this.pointerObserver = this.scene.onPointerObservable.add(this.onClick);
+    // Reading pickInfo on a move forces Babylon to raycast the scene on
+    // every mouse sample, even when just turning the camera.
+    this.pointerObserver = this.scene.onPointerObservable.add(this.onClick, PointerEventTypes.POINTERDOWN);
 
     // Setups
     this.SpawnController.setupSpawnController();
