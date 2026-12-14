@@ -1,6 +1,6 @@
 /* eslint-disable */
 import { vec2, vec3 } from 'gl-matrix';
-import { TypedArrayReader } from '../../util/typed-array-reader';
+import { TypedArrayReader } from '../../util/typed-array-reader.js';
 import {
   Bone,
   BoneAssignment,
@@ -8,9 +8,9 @@ import {
   Material,
   MaterialProperty,
   Polygon,
+  readModelStrings,
   Vertex,
-  Weight,
-} from './model';
+} from './model.js';
 
 const cloneBones = (bones) =>
   bones.map((source) => {
@@ -46,25 +46,24 @@ export class MDS {
     const [version, listLength, materialCount, boneCount, modelCount] =
       reader.readManyUint32(5);
     this.version = version;
-    const listIdx = reader.getCursor();
-    reader.addCursor(listLength);
+    const stringAt = readModelStrings(reader, listLength);
 
     for (let i = 0; i < materialCount; i++) {
       const material = new Material();
       reader.readInt32();
-      material.name = reader.readCStringFromIdx(listIdx + reader.readInt32());
-      material.shader = reader.readCStringFromIdx(listIdx + reader.readInt32());
+      material.name = stringAt(reader.readInt32());
+      material.shader = stringAt(reader.readInt32());
       const propertyCount = reader.readUint32();
       for (let j = 0; j < propertyCount; j++) {
         const property = new MaterialProperty();
-        property.name = reader.readCStringFromIdx(listIdx + reader.readInt32());
+        property.name = stringAt(reader.readInt32());
         property.type = reader.readUint32();
         if (property.type === 0) {
           property.valueF = reader.readFloat32();
         } else {
           const value = reader.readInt32();
           if (property.type === 2) {
-            property.valueS = reader.readCStringFromIdx(listIdx + value);
+            property.valueS = stringAt(value);
           } else {
             property.valueI = value;
           }
@@ -76,7 +75,7 @@ export class MDS {
 
     for (let i = 0; i < boneCount; i++) {
       const bone = new Bone();
-      bone.name = reader.readCStringFromIdx(listIdx + reader.readInt32());
+      bone.name = stringAt(reader.readInt32());
       bone.next = reader.readInt32();
       bone.childrenCount = reader.readUint32();
       bone.childrenIndex = reader.readInt32();
@@ -98,9 +97,7 @@ export class MDS {
     const archiveName = this.name.replace(/\.mds$/i, '').toLowerCase();
     for (let i = 0; i < modelCount; i++) {
       const mainPiece = reader.readUint32();
-      const sourceName = reader
-        .readCStringFromIdx(listIdx + reader.readInt32())
-        .toLowerCase();
+      const sourceName = stringAt(reader.readInt32()).toLowerCase();
       const vertexCount = reader.readUint32();
       const faceCount = reader.readUint32();
       const modelBoneCount = reader.readUint32();
@@ -136,38 +133,12 @@ export class MDS {
 
       if (this.bones.length > 0) {
         for (const vertex of geometry.verts) {
-          const assignment = new BoneAssignment();
-          assignment.count = reader.readInt32();
-          for (let weightIndex = 0; weightIndex < 4; weightIndex++) {
-            const weight = new Weight();
-            weight.bone = reader.readInt32();
-            weight.weight = reader.readFloat32();
-            if (weightIndex >= assignment.count) {
-              weight.bone = -1;
-              weight.weight = 0;
-            }
-            assignment.weights.push(weight);
-          }
-          vertex.boneAssignment = assignment;
+          vertex.boneAssignment = BoneAssignment.read(reader);
         }
       }
 
-      // Standalone character archives are addressed by their archive/race
-      // code, but a few production MDS files retain an internal artist name
-      // for their only mesh (for example BRX -> MBX), or mark a differently
-      // named head-shaped piece as the main model. Publish that sole/main
-      // piece under the archive code so the runtime can request the race by
-      // its canonical model name. Alternate pieces keep their source names.
-      const isCanonicalPiece = sourceName === `${archiveName}00`;
-      const isSolePiece = modelCount === 1;
-      const isExplicitMainPiece = mainPiece === 1;
-      const isFirstDefaultPiece = i === 0 && /00$/i.test(sourceName);
-      const modelName =
-        isCanonicalPiece || isSolePiece || isExplicitMainPiece || isFirstDefaultPiece
-          ? archiveName
-          : sourceName;
       this.models.push({
-        name: modelName,
+        name: sourceName,
         model: {
           name: sourceName,
           header: {
@@ -180,5 +151,24 @@ export class MDS {
         },
       });
     }
+    // Both the body and the HE attachment can be flagged as main. Giving
+    // each the archive name lets the last one overwrite the other. Resolve
+    // one body after reading every piece, regardless of file order.
+    const main = this.models.find(({ name }) => name === archiveName) ??
+      this.models.find(({ name }) => name === `${archiveName}00`) ??
+      this.models.find(({ model }) => model.header.mainPiece === 1) ??
+      this.models.find(({ name }) => /00$/.test(name)) ??
+      (modelCount === 1 ? this.models[0] : null);
+    // Some archives (DVS) contain only complete bodies with HE names.
+    // Treat their alternatives as skins, never as a second copy of the
+    // character attached to the first one.
+    if (main?.name === `${archiveName}he00`) {
+      for (const piece of this.models) {
+        if (!piece.name.startsWith(`${archiveName}he`)) continue;
+        piece.name = archiveName + piece.name.slice(archiveName.length + 2);
+        piece.model.fullBody = true;
+      }
+    }
+    if (main) main.name = archiveName;
   }
 }

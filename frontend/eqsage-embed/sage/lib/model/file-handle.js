@@ -2,7 +2,7 @@ import {
   FILE_TYPE,
   PREVIEW_CHARACTER_CACHE_VERSION,
   PREVIEW_ZONE_OBJECT_CACHE_VERSION,
-  VERSION,
+  ZONE_VERSION,
 } from './constants';
 import { S3DDecoder } from '../s3d/s3d-decoder';
 import { Document } from '@gltf-transform/core';
@@ -137,11 +137,11 @@ export class EQFileHandle {
       metadataVersion: existingMetadata?.version ?? null,
       previewCharacterCacheReady,
       previewZoneObjectCacheReady,
-      expectedVersion: VERSION,
+      expectedVersion: ZONE_VERSION,
     });
     if (
       exists &&
-      existingMetadata?.version === VERSION &&
+      existingMetadata?.version === ZONE_VERSION &&
       previewCharacterCacheReady &&
       previewZoneObjectCacheReady &&
       !this.#settings.forceReload
@@ -156,16 +156,23 @@ export class EQFileHandle {
       // leaving old UV/material data on disk.
       forceWrite:
         isSpirePreview() &&
-        (!previewCharacterCacheReady || !previewZoneObjectCacheReady),
+        !this.#options?.classicVariantsOnly &&
+        (!!this.#options?.targetCharacter || !previewCharacterCacheReady || !previewZoneObjectCacheReady ||
+          (type === FILE_TYPE.EQG && existingMetadata?.version !== ZONE_VERSION)),
     };
     if (type === FILE_TYPE.EQG) {
       logFileHandleStep(this.name, 'decoder:eqg:start');
       const eqgDecoder = new EQGDecoder(this, decoderOptions);
       await eqgDecoder.process();
+      // An EQG without a layout normally means a standalone model archive.
+      // A zone load must not export all its scenery into the character cache.
+      if (decoderOptions.requireZone && !eqgDecoder.zone) {
+        throw new Error(`Missing zone file ${this.name}.zon`);
+      }
       logFileHandleStep(this.name, 'decoder:eqg:processed');
       if (doExport) {
         logFileHandleStep(this.name, 'decoder:eqg:export:start');
-        await eqgDecoder.export();
+        if (await eqgDecoder.export() === false) return false;
         await this.#processSupplementalArchives(type, decoderOptions);
         logFileHandleStep(this.name, 'decoder:eqg:export:done', {
           seconds: ((performance.now() - startedAt) / 1000).toFixed(2),
@@ -179,7 +186,7 @@ export class EQFileHandle {
       logFileHandleStep(this.name, 'decoder:s3d:processed');
       if (doExport) {
         logFileHandleStep(this.name, 'decoder:s3d:export:start');
-        await s3dDecoder.export();
+        if (await s3dDecoder.export() === false) return false;
         await this.#processSupplementalArchives(type, decoderOptions);
         logFileHandleStep(this.name, 'decoder:s3d:export:done', {
           seconds: ((performance.now() - startedAt) / 1000).toFixed(2),

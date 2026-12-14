@@ -1,3 +1,4 @@
+import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import {
   evaluateCharacterAnimationReadiness,
@@ -10,8 +11,10 @@ import {
   getSemanticHeadOrientationPolicy,
   inspectHeadTextureOrientation,
   isKnownEffectOnlyCharacterModel,
+  vertexColorMaterials,
 } from '../../viewer/helpers/appearanceValidation';
 import raceAppearancePolicies from '../../viewer/common/raceAppearancePolicies.json';
+import { dominantSkinBone, influencingBoneNames, isPrimaryHeadBone } from '../../viewer/helpers/headSkinning';
 
 const HEAD_MATERIAL_PATTERN = /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const REQUIRED_HEAD_MODELS = new Set(
@@ -58,15 +61,67 @@ export const getReviewMeshes = (rootNode) => [
     mesh.visibility !== 0
 );
 
-export const getReviewBounds = (rootNode, { headOnly = false } = {}) => {
-  const meshes = getReviewMeshes(rootNode).filter((mesh) => {
-    if (!headOnly) {
-      return true;
+const headBone = (mesh) => mesh.skeleton?.bones?.find(({ name }) =>
+  isPrimaryHeadBone(name.replace(/^_/, '')) || /^nehe$/i.test(name)
+);
+
+// Some rigs put the face and torso in one material. For those, measure
+// just the vertices driven by the head joint in the current animated pose.
+const measureHeadSkin = (meshes, minimum, maximum) => {
+  const point = Vector3.Zero();
+  let count = 0;
+  for (const mesh of meshes) {
+    const joint = headBone(mesh)?.getIndex();
+    if (!(joint >= 0)) continue;
+    const indices = mesh.getVerticesData('matricesIndices');
+    const weights = mesh.getVerticesData('matricesWeights');
+    if (!indices || !weights) continue;
+    const matrix = mesh.computeWorldMatrix(true);
+    let positions;
+    for (let i = 0; i < indices.length; i++) {
+      if (indices[i] !== joint || weights[i] < 0.25) continue;
+      positions ??= mesh.getPositionData(true, true);
+      const offset = Math.floor(i / 4) * 3;
+      Vector3.TransformCoordinatesFromFloatsToRef(
+        positions[offset], positions[offset + 1], positions[offset + 2], matrix, point
+      );
+      minimum.minimizeInPlace(point);
+      maximum.maximizeInPlace(point);
+      count++;
     }
-    return getMaterialSlots([mesh.material]).some((material) =>
-      HEAD_MATERIAL_PATTERN.test(`${material?.name ?? ''}`)
+  }
+  return count;
+};
+
+export const getReviewBounds = (rootNode, { headOnly = false } = {}) => {
+  let meshes = getReviewMeshes(rootNode);
+  let anchor;
+  if (headOnly) {
+    const candidates = meshes.filter((mesh) =>
+      getMaterialSlots([mesh.material]).some((material) =>
+        HEAD_MATERIAL_PATTERN.test(`${material?.name ?? ''}`)
+      )
     );
-  });
+    anchor = (meshes.map(headBone).find(Boolean) ?? dominantSkinBone(candidates))?.getTransformNode();
+    // Some HE textures are shared with clothing or even boots. Prefer
+    // pieces driven exclusively by the face, neck and helmet bones.
+    const dedicated = candidates.filter((mesh) => {
+      const names = influencingBoneNames(mesh, mesh.skeleton);
+      return names.length && names.every((name) =>
+        /^_?(?:he(?:head)?\d*$|head|ne(?:neck)?\d*$|fa|eye|hair|jaw)/i.test(name));
+    });
+    if (!dedicated.length && anchor) {
+      const min = new Vector3(Infinity, Infinity, Infinity);
+      const max = new Vector3(-Infinity, -Infinity, -Infinity);
+      if (measureHeadSkin(meshes, min, max) >= 3 && Number.isFinite(max.y - min.y) && max.y > min.y) {
+        return {
+          minimum: min, maximum: max, anchor,
+          width: max.x - min.x, height: max.y - min.y, depth: max.z - min.z,
+        };
+      }
+    }
+    meshes = dedicated.length ? dedicated : candidates;
+  }
   const minimum = { x: Infinity, y: Infinity, z: Infinity };
   const maximum = { x: -Infinity, y: -Infinity, z: -Infinity };
 
@@ -92,6 +147,7 @@ export const getReviewBounds = (rootNode, { headOnly = false } = {}) => {
   return {
     minimum,
     maximum,
+    ...(anchor && { anchor }),
     width: maximum.x - minimum.x,
     height: maximum.y - minimum.y,
     depth: maximum.z - minimum.z,
@@ -187,11 +243,13 @@ export const inspectModelReviewSpawn = (spawn) => {
   const nonFiniteBoneMatrixCount = countNonFiniteBoneMatrices(spawn);
   const resolvedModel = `${
     spawn?.resolvedModelAsset ?? spawn?.loadedModelVariation ?? spawn?.modelName ?? ''
-  }`.trim().slice(0, 3).toLowerCase();
+  }`.trim().toLowerCase();
+  const raceCode = resolvedModel.slice(0, 3);
   const appearance = evaluateAppearanceVariant({
     renderPass: meshes.length > 0,
     materialSlotCount: materials.length,
     effectOnlyMaterialCount: materials.length - ordinaryMaterials.length,
+    vertexColorMaterialCount: vertexColorMaterials(meshes).size,
     texturedSlotCount: ordinaryMaterials.filter((material) => !!getTexture(material)).length,
     pendingTextureCount: ordinaryMaterials.filter((material) =>
       material?.metadata?.spireAppearanceTexturePending === true ||
@@ -216,7 +274,7 @@ export const inspectModelReviewSpawn = (spawn) => {
     headTextureSignatures,
     nonFiniteBoneMatrixCount,
   }, {
-    requireHeadTexture: REQUIRED_HEAD_MODELS.has(resolvedModel),
+    requireHeadTexture: REQUIRED_HEAD_MODELS.has(raceCode),
   });
   const animationVitality = inspectAnimationSetVitality(spawn?.animationGroups ?? []);
   const skeletonCount = spawn?.instanceContainer?.skeletons?.length ??
@@ -259,14 +317,13 @@ export const inspectModelReviewSpawn = (spawn) => {
       Number(spawn?.animationRetargeting?.unresolvedTargetCount ?? 0) === 0
     );
   const requestedModel = `${spawn?.modelName ?? ''}`.trim().toLowerCase();
-  const resolutionKind =
-    resolvedModel && resolvedModel !== requestedModel.slice(0, 3)
-      ? 'fallback'
-      : 'exact';
+  const expectedAsset = spawn?.loadedModelVariation ?? requestedModel;
+  const resolutionKind = spawn?.isInvisibleGuide ? 'editor-guide'
+    : resolvedModel && resolvedModel !== expectedAsset ? 'fallback' : 'exact';
   const incompatibleFallbackHeadAttached =
     resolutionKind === 'fallback' &&
     spawn?.hasAttachedSecondaryHead === true &&
-    spawn?.headModelName?.slice(0, 3) !== resolvedModel;
+    spawn?.headModelName?.slice(0, 3) !== raceCode;
 
   return {
     appearance,
@@ -281,6 +338,8 @@ export const inspectModelReviewSpawn = (spawn) => {
     headOrientation,
     materialCount: materials.length,
     meshCount: meshes.length,
+    eqgSkins: Object.keys(spawn?.instanceContainer?.__spireEqgSkinModels ?? {}).map(Number),
+    eqgHelms: spawn?.instanceContainer?.__spireEqgHelms,
     orientationPass,
     semanticHeadOrientation,
     nativePoseOnly: spawn?.nativePoseOnly === true,
@@ -292,7 +351,7 @@ export const inspectModelReviewSpawn = (spawn) => {
       attached: spawn?.hasAttachedSecondaryHead === true,
       remapFailureCount: Number(spawn?.secondaryHeadBoneRemapFailureCount ?? 0),
       remapFailures: spawn?.secondaryHeadBoneRemapFailures ?? [],
-      required: REQUIRED_HEAD_MODELS.has(resolvedModel),
+      required: REQUIRED_HEAD_MODELS.has(raceCode),
       incompatibleWithFallback: incompatibleFallbackHeadAttached,
     },
     pass:

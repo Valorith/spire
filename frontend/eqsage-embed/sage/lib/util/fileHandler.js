@@ -1,5 +1,5 @@
 
-import { globals } from '../globals';
+import { globals } from '../globals.js';
 
 const getActiveRootHandle = () =>
   globals.gameController?.rootFileSystemHandle ??
@@ -91,13 +91,18 @@ async function deleteFolderRecursively(handle) {
   }
 }
 export async function deleteEqFolder(name) {
+  const client = getClient();
   const dir = await getEQDir(name);
   if (dir) {
     await deleteFolderRecursively(dir);
+    clearPreviewReadCache(client);
+    advanceEQFileDirectoryRevision(client, name);
+    if (name === 'data') client.objectPaths = null;
   }
 }
 
 export async function deleteEqFileOrFolder(directory, name) {
+  const client = getClient();
   const dir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
   const entry = await dir.getFileHandle(name).catch(() => undefined);
   if (!entry) {
@@ -109,13 +114,31 @@ export async function deleteEqFileOrFolder(directory, name) {
     await deleteFolderRecursively(entry);
     await dir.removeEntry(name, { recursive: true });
   }
+  deleteCachedRead(client, getCacheKey(directory, name));
+  advanceEQFileDirectoryRevision(client, directory);
+  if (directory === 'data' && name === 'objectPaths.json') client.objectPaths = null;
 }
 
-let cachedDirHandle = null;
-const handles = {};
-const previewReadCache = new Map();
-let previewReadCacheBytes = 0;
-const directoryWriteRevisions = new Map();
+// The embed module survives navigation. Cache by directory handle so reads
+// completing after a switch can only populate the previous client's cache.
+const clients = new WeakMap();
+let nextRevision = 0;
+const getClient = () => {
+  const root = getActiveRootHandle();
+  if (!root) return null;
+  if (!clients.has(root)) {
+    clients.set(root, {
+      root,
+      directories : new Map(),
+      reads       : new Map(),
+      bytes       : 0,
+      revisions   : new Map(),
+      initialRevision: ++nextRevision,
+    });
+  }
+  return clients.get(root);
+};
+
 const MAX_PREVIEW_READ_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_PREVIEW_READ_CACHE_ENTRY_BYTES = 4 * 1024 * 1024;
 
@@ -145,21 +168,11 @@ const shouldCacheRead = (name, contents) => {
   );
 };
 
-const deleteCachedRead = (key) => {
-  const existing = previewReadCache.get(key);
+const deleteCachedRead = (client, key) => {
+  const existing = client.reads.get(key);
   if (existing) {
-    previewReadCacheBytes -= getByteLength(existing);
-    previewReadCache.delete(key);
-  }
-};
-
-const trimPreviewReadCache = () => {
-  while (
-    previewReadCacheBytes > MAX_PREVIEW_READ_CACHE_BYTES &&
-    previewReadCache.size > 0
-  ) {
-    const oldestKey = previewReadCache.keys().next().value;
-    deleteCachedRead(oldestKey);
+    client.bytes -= getByteLength(existing);
+    client.reads.delete(key);
   }
 };
 
@@ -179,94 +192,92 @@ const cloneArrayBuffer = (buffer) => {
   return buffer;
 };
 
-const cacheRead = (directory, name, contents) => {
+const cacheRead = (client, directory, name, contents) => {
   const key = getCacheKey(directory, name);
-  deleteCachedRead(key);
+  deleteCachedRead(client, key);
   if (shouldCacheRead(name, contents)) {
-    previewReadCache.set(key, contents);
-    previewReadCacheBytes += contents.byteLength;
-    trimPreviewReadCache();
+    client.reads.set(key, contents);
+    client.bytes += contents.byteLength;
+    while (client.bytes > MAX_PREVIEW_READ_CACHE_BYTES && client.reads.size) {
+      deleteCachedRead(client, client.reads.keys().next().value);
+    }
   }
 };
 
-const getCachedRead = (directory, name) => {
-  if (!shouldCacheReads()) {
-    return null;
-  }
+const getCachedRead = (client, directory, name) => {
+  if (!shouldCacheReads()) return null;
   const key = getCacheKey(directory, name);
-  const contents = previewReadCache.get(key) ?? null;
+  const contents = client.reads.get(key);
   if (contents) {
-    previewReadCache.delete(key);
-    previewReadCache.set(key, contents);
+    client.reads.delete(key);
+    client.reads.set(key, contents);
   }
   return contents;
 };
 
-export const clearPreviewReadCache = () => {
-  previewReadCache.clear();
-  previewReadCacheBytes = 0;
+export const clearPreviewReadCache = (client = getClient()) => {
+  if (!client) return;
+  client.reads.clear();
+  client.bytes = 0;
 };
 
-export const getEQFileDirectoryRevision = (directory) =>
-  directoryWriteRevisions.get(directory) ?? 0;
+// Model and texture lookups compare revisions without holding a root.
+// Assign distinct revisions even to two clients with no writes yet.
+export const getEQFileDirectoryRevision = (directory) => {
+  const client = getClient();
+  return client?.revisions.get(directory) ?? client?.initialRevision ?? 0;
+};
 
-const advanceEQFileDirectoryRevision = (directory) => {
-  directoryWriteRevisions.set(
-    directory,
-    getEQFileDirectoryRevision(directory) + 1
-  );
+const advanceEQFileDirectoryRevision = (client, directory) => {
+  client.revisions.set(directory, ++nextRevision);
+};
+
+const getClientDirectory = async (client) => {
+  if (!client.sage) {
+    client.sage = await client.root.getDirectoryHandle(globals.root, { create: true });
+  }
+  return client.sage;
 };
 
 export const getEQSageDir = async () => {
-  const rootHandle = getActiveRootHandle();
-  if (!rootHandle) {
-    return;
-  }
-  const eqsageDir =
-    cachedDirHandle ||
-    (await rootHandle.getDirectoryHandle(
-      globals.root,
-      {
-        create: true,
-      }
-    ));
-  cachedDirHandle = eqsageDir;
-
-  return eqsageDir;
+  const client = getClient();
+  if (client) return getClientDirectory(client);
 };
 
-export const getEQRootDir = () => {
-  return getActiveRootHandle();
+export const getEQRootDir = () => getActiveRootHandle();
+
+// A conversion can finish after Back and another visit to Sage. Its inputs
+// belong to the client that started it, even if a different root is now open.
+export const createAssetWriter = (root = getActiveRootHandle()) => {
+  const assertCurrent = () => {
+    if (getActiveRootHandle() !== root) {
+      throw new DOMException('The EverQuest directory changed', 'AbortError');
+    }
+  };
+  return {
+    assertCurrent,
+    write(...args) {
+      assertCurrent();
+      return writeEQFile(...args);
+    },
+    appendObjectMetadata(...args) {
+      assertCurrent();
+      return appendObjectMetadata(...args);
+    },
+  };
 };
 
-/**
- *
- * @param {string} name
- * @returns {Promise<FileSystemDirectoryHandle>}
- */
 export const getEQDir = async (name) => {
-  const rootHandle = getActiveRootHandle();
-  if (!rootHandle) {
-    return;
-  }
+  const client = getClient();
+  if (!client) return;
   try {
-    const eqsageDir =
-      cachedDirHandle ||
-      (await rootHandle.getDirectoryHandle(
-        globals.root,
-        {
-          create: true,
-        }
-      ));
-    cachedDirHandle = eqsageDir;
-    const handle =
-      handles[name] ||
-      (await eqsageDir.getDirectoryHandle(name, {
-        create: true,
-      }));
-    handles[name] = handle;
-    return handle;
-  } catch (e) {
+    if (!client.directories.has(name)) {
+      const parent = await getClientDirectory(client);
+      const handle = await parent.getDirectoryHandle(name, { create: true });
+      client.directories.set(name, handle);
+    }
+    return client.directories.get(name);
+  } catch {
     return null;
   }
 };
@@ -278,6 +289,7 @@ export const getEQDir = async (name) => {
  * @returns {Promise<boolean>}
  */
 export const writeEQFile = async (directory, name, buffer, subdir = undefined) => {
+  const client = getClient();
   let eqDir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
   if (subdir) {
     eqDir = await eqDir.getDirectoryHandle(subdir, { create: true });
@@ -293,8 +305,8 @@ export const writeEQFile = async (directory, name, buffer, subdir = undefined) =
     await writable.getWriter().releaseLock();
     await writable.close();
     if (!subdir) {
-      cacheRead(directory, name, cloneArrayBuffer(buffer));
-      advanceEQFileDirectoryRevision(directory);
+      cacheRead(client, directory, name, cloneArrayBuffer(buffer));
+      advanceEQFileDirectoryRevision(client, directory);
     }
     return true;
   }
@@ -324,13 +336,18 @@ export const writeFile = async (dirHandle, name, data) => {
  * @returns {Promise<ArrayBuffer> | Promise<object>}
  */
 export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
-  let contents = getCachedRead(directory, name);
+  const client = getClient();
+  if (!client) return false;
+  let contents = getCachedRead(client, directory, name);
   const fromCache = !!contents;
   if (!fromCache) {
+    const revision = client.revisions.get(directory);
     const dir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
     const fh = await dir.getFileHandle(name).catch(() => undefined);
     contents = await fh?.getFile().then((f) => f.arrayBuffer());
-    cacheRead(directory, name, contents);
+    if (revision === client.revisions.get(directory)) {
+      cacheRead(client, directory, name, contents);
+    }
   }
   if (!contents) {
     return false;
@@ -370,24 +387,21 @@ export const getEQFileExists = async (directory, name) => {
     .catch(() => false);
 };
 
-let existingMetadata = {};
-let needFirst = true;
 export const appendObjectMetadata = async (key, path) => {
-  existingMetadata = needFirst ? (await getEQFile('data', 'objectPaths.json', 'json')) : existingMetadata;
-  if (existingMetadata === false) {
-    existingMetadata = {};
+  const client = getClient();
+  if (!client) return;
+  if (!client.objectPaths) {
+    client.objectPaths = getEQFile('data', 'objectPaths.json', 'json')
+      .then(contents => contents || {})
+      .catch(error => {
+        client.objectPaths = null;
+        throw error;
+      });
   }
-  needFirst = false;
+  const paths = await client.objectPaths;
   const upperKey = key.toUpperCase();
-  const existing = existingMetadata[upperKey];
-  if (!existing) {
-    existingMetadata[upperKey] = path;
-    await writeEQFile(
-      'data',
-      'objectPaths.json',
-      JSON.stringify(existingMetadata, null, 4)
-    );
-  } else if (existing !== path) {
-    // console.log(`Tried writing same object ${upperKey} different path ${path}`);
+  if (client === getClient() && !paths[upperKey]) {
+    paths[upperKey] = path;
+    await writeEQFile('data', 'objectPaths.json', JSON.stringify(paths, null, 4));
   }
 };

@@ -41,6 +41,46 @@ test.describe('Sage preview API', () => {
     await closePreviewServer?.()
   })
 
+  test('responds during a frontend rebuild and serves the new index without restarting', async ({ request }, testInfo) => {
+    const distRoot = testInfo.outputPath('dist')
+    fs.mkdirSync(distRoot, { recursive: true })
+    const preview = createPreviewServer({ databaseBridge: null, distRoot })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const origin = 'http://127.0.0.1:' + preview.server.address().port
+      const get = (route: string) => request.get(origin + route, { timeout: 3000 })
+      const routes = ['/', '/sage', '/sage?sagePreviewEqDir=fixture']
+      for (const route of routes) {
+        const response = await get(route)
+        expect(response.status()).toBe(503)
+        expect(response.headers()['cache-control']).toContain('no-store')
+      }
+
+      fs.writeFileSync(path.join(distRoot, 'index.html'), '<html><head></head><body>Rebuilt</body></html>')
+      for (const route of routes) {
+        const response = await get(route)
+        expect(response.status()).toBe(200)
+        const html = await response.text()
+        expect(html).toContain('Rebuilt')
+        expect(html.includes('SagePreviewFileSystemHandle')).toBe(route.includes('sagePreviewEqDir'))
+      }
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('answers shell probes without advertising unavailable services', async () => {
+    expect(await (await api.get('/api/v1/app/update-status')).json()).toMatchObject({
+      data: { available: false, channel: 'stable' },
+    })
+    for (const prefix of ['achievement-editor', 'character-achievement-editor']) {
+      expect(await (await api.get(`/api/v1/${prefix}/schema`)).json()).toMatchObject({
+        data: { connection_id: 0, ready: false, content: { ready: false }, character: { ready: false } },
+      })
+    }
+    expect((await api.get('/api/v1/unhandled-sage-probe')).status()).toBe(404)
+  })
+
   test('scopes duplicate grid numbers and their entries to the requested zone', async () => {
     const id = 7654
     for (const zoneid of [11, 12]) {
@@ -810,7 +850,7 @@ test.describe('Sage preview API', () => {
 
   async function withClientCache(run: (root: string, url: (op: string, file: string, bridge?: string) => string) => Promise<void>) {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
-    const preview = createPreviewServer({ databaseBridge: null, isolatedCacheRoot: root })
+    const preview = createPreviewServer({ databaseBridge: null, isolatedCache: true })
     try {
       await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
       const base = 'http://127.0.0.1:' + preview.server.address().port
@@ -824,6 +864,37 @@ test.describe('Sage preview API', () => {
       await fs.promises.rm(root, { force: true, recursive: true })
     }
   }
+
+  test('keeps cache writes isolated when the selected client changes during a preview', async ({ request }) => {
+    await withClientCache(async (root, url) => {
+      const second = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-second-'))
+      try {
+        const file = (dir: string) => path.join(dir, 'eqsage', 'data', 'version.json')
+        const endpoint = (dir: string, op: string, bridge?: string) => {
+          const uri = new URL(url(op, file(dir), bridge))
+          uri.searchParams.set('root', dir)
+          return uri.href
+        }
+        for (const [dir, value] of [[root, 'first'], [second, 'second']]) {
+          await fs.promises.writeFile(path.join(dir, 'eqgame.exe'), '')
+          await fs.promises.writeFile(path.join(dir, 'tutorial.s3d'), 'archive')
+          await fs.promises.mkdir(path.dirname(file(dir)), { recursive: true })
+          await fs.promises.writeFile(file(dir), 'disk')
+          expect((await request.post(endpoint(dir, 'write-file'), { data: value })).ok()).toBe(true)
+        }
+        for (const [dir, value] of [[root, 'first'], [second, 'second']]) {
+          const read = await request.get(endpoint(dir, 'read-file', '/__sage-preview-fs/'))
+          expect(await read.text()).toBe(value)
+          expect(await fs.promises.readFile(file(dir), 'utf8')).toBe('disk')
+          expect((await request.delete(endpoint(dir, 'delete-file'))).ok()).toBe(true)
+          expect((await request.get(endpoint(dir, 'read-file'))).headers()['x-sage-preview-missing']).toBeTruthy()
+          expect(await fs.promises.readFile(file(dir), 'utf8')).toBe('disk')
+        }
+      } finally {
+        await fs.promises.rm(second, { recursive: true, force: true })
+      }
+    })
+  })
 
   test('isolates local client cache updates per preview without touching the underlying files', async ({ request }) => {
     await withClientCache(async (root, url) => {
@@ -878,34 +949,27 @@ test.describe('Sage preview API', () => {
     })
   })
 
-  test('hydrates GLB textures from the preview cache after replacement and deletion', async ({ request }) => {
-    test.skip(process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES === '1' || process.env.SAGE_PREVIEW_FULL_TEXTURES === '0',
-      'Placeholder mode disables embedding cached GLB textures')
+  test('serves original zone GLB bytes independently of texture cache edits', async ({ request }) => {
     await withClientCache(async (root, url) => {
       const texture = path.join(root, 'eqsage', 'textures', 'wall.png')
       const zone = path.join(root, 'eqsage', 'zones', 'test.glb')
       await fs.promises.mkdir(path.dirname(texture), { recursive: true })
       await fs.promises.writeFile(texture, 'disk pixels')
-      const json = JSON.stringify({ asset: { version: '2.0' }, images: [{ name: 'Wall' }] })
+      const json = JSON.stringify({
+        asset: { version: '2.0' },
+        images: [{ name: 'Wall' }, { name: 'wall.png' }, { extras: { name: 'WALL' } }],
+      })
       const size = Math.ceil(json.length / 4) * 4
       const glb = Buffer.alloc(20 + size, 32)
       for (const [i, n] of [0x46546c67, 2, glb.length, size, 0x4e4f534a].entries()) glb.writeUInt32LE(n, 4 * i)
       glb.write(json, 20)
       expect((await request.post(url('write-file', zone), { data: glb })).ok()).toBe(true)
-      const embedded = async () => {
-        const bytes = await (await request.get(url('read-file', zone))).body()
-        const end = 20 + bytes.readUInt32LE(12)
-        const doc = JSON.parse(bytes.toString('utf8', 20, end))
-        if (doc.images[0].bufferView === undefined) return null
-        const view = doc.bufferViews[doc.images[0].bufferView]
-        const start = end + 8 + view.byteOffset
-        return bytes.toString('utf8', start, start + view.byteLength)
-      }
-      expect(await embedded()).toBe('disk pixels')
+      const read = async () => (await request.get(url('read-file', zone))).body()
+      expect(await read()).toEqual(glb)
       expect((await request.post(url('write-file', texture), { data: 'new pixels' })).ok()).toBe(true)
-      expect(await embedded()).toBe('new pixels')
+      expect(await read()).toEqual(glb)
       expect((await request.delete(url('delete-file', texture))).ok()).toBe(true)
-      expect(await embedded()).toBeNull()
+      expect(await read()).toEqual(glb)
       expect(await fs.promises.readFile(texture, 'utf8')).toBe('disk pixels')
     })
   })

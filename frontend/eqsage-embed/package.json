@@ -88,17 +88,17 @@
     }
   },
   "dependencies": {
-    "@babylonjs/core": "7.2.1",
-    "@babylonjs/inspector": "7.2.1",
-    "@babylonjs/loaders": "7.2.1",
-    "@babylonjs/materials": "7.2.1",
-    "@babylonjs/serializers": "7.2.1",
+    "@babylonjs/core": "7.54.3",
+    "@babylonjs/inspector": "7.54.3",
+    "@babylonjs/loaders": "7.54.3",
+    "@babylonjs/materials": "7.54.3",
+    "@babylonjs/serializers": "7.54.3",
     "@base-ui-components/react": "^1.0.0-alpha.6",
     "@emotion/react": "^11.11.3",
     "@emotion/styled": "^11.11.0",
     "@gltf-transform/core": "^4.1.1",
     "@gltf-transform/extensions": "^4.1.1",
-    "@gltf-transform/functions": "^3.10.0",
+    "@gltf-transform/functions": "^4.1.1",
     "@monaco-editor/react": "^4.6.0",
     "@msgpack/msgpack": "^3.0.0-beta2",
     "@mui/icons-material": "^6.4.4",
@@ -164,6 +164,7 @@
     "vite-plugin-tsconfig-paths": "^1.4.1"
   },
   "scripts": {
+    "test": "node --test test/*.test.mjs",
     "dev": "vite --mode development",
     "build": "cross-env NODE_OPTIONS=--max-old-space-size=8192 vite build",
     "build:watch": "cross-env NODE_OPTIONS=--max-old-space-size=8192 vite build --watch",

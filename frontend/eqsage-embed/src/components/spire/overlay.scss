@@ -107,9 +107,7 @@
     button { min-width: 0; }
     button:nth-child(-n + 2) p, button:nth-child(n + 3) svg { display: none; }
   }
-}
 
-@media (max-width: 760px) {
   .spire-editor-logo { display: none; }
 
   .spire-editor-header:not(.has-editor) {
@@ -135,6 +133,22 @@
   }
 }
 
+// At phone widths the file formats fit beside the compass on their own.
+@media (max-width: 390px) {
+  .spire-editor-header:not(.has-editor) .zone-buttons button p {
+    margin-left: 0;
+    span { display: none; }
+  }
+}
+
+// A left-aligned header must clear the rail even on short windows.
+@media (max-width: 1000px) and (max-height: 840px) {
+  .spire-left-nav {
+    .builder-left-nav { top: 84px; height: min(80vh, 100vh - 88px); }
+    .builder-left-nav-bg { top: 81px; height: min(80vh + 6px, 100vh - 82px); }
+  }
+}
+
 .spire-left-nav {
   .builder-left-nav, .builder-left-nav-bg {
     clip-path: polygon(0 0, 100% 4%, 100% 96%, 0 100%);
@@ -157,6 +171,77 @@
 
   @media (max-height: 500px) {
     .builder-left-nav > .MuiStack-root { justify-content: flex-start; }
+  }
+}
+
+// Keep a single row of actions on short landscape screens. The header
+// sits above the canvas when docked and overlays it in side-by-side mode.
+#renderCanvas, .spire-left-nav { --spire-header-height: 82px; }
+
+@media (max-height: 540px) {
+  #renderCanvas.spire-zone-panel-open, .spire-left-nav {
+    --spire-header-height: 46px;
+  }
+
+  .spire-editor-header.has-editor {
+    .builder-header { height: calc(var(--spire-header-height) - 2px); }
+    .builder-header-bg { height: var(--spire-header-height); }
+    .zone-toolbar {
+      height: 34px;
+      > p, > hr { display: none; }
+    }
+    .zone-buttons button { height: 40px; }
+  }
+}
+
+// Dock below if the rail (84px) and editor (350px) would leave a strip
+// narrower than 65% of its height. The engine sets inline canvas sizes.
+@media (max-width: 600px), (max-width: 1000px) and (max-width: calc(434px + 65vh)) {
+  $panel-top: 56vh;
+  $header: var(--spire-header-height);
+  $rail: 84px;
+
+  #renderCanvas { --spire-panel-below: 1; }
+
+  #renderCanvas.spire-zone-panel-open {
+    inset: $header 0 auto $rail !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    width: calc(100vw - #{$rail}) !important;
+    height: calc(#{$panel-top} - #{$header}) !important;
+  }
+
+  .spire-editor-header.has-editor {
+    .builder-header, .builder-header-bg {
+      left: 0 !important;
+      width: 100vw;
+      clip-path: none;
+    }
+
+    ~ .spire-left-nav {
+      .builder-left-nav, .builder-left-nav-bg {
+        top: $header;
+        height: calc(#{$panel-top} - #{$header});
+        clip-path: none;
+      }
+
+      .builder-left-nav > .MuiStack-root {
+        padding-block: 0;
+        justify-content: flex-start;
+      }
+
+      .builder-nav-button {
+        height: 44px;
+        svg { height: 20px; }
+      }
+    }
+
+    ~ .nav-bg-open, ~ .drawer-bg-open {
+      right: 0;
+      top: $panel-top;
+      width: 100vw;
+      box-sizing: border-box;
+    }
   }
 }
 

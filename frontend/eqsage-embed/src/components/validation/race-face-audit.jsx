@@ -4,19 +4,21 @@ import { Color3 } from '@babylonjs/core/Maths/math.color';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { PointLight } from '@babylonjs/core/Lights/pointLight';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import { renderFrame } from '../../viewer/helpers/renderFrame';
 import { writeEQFile } from 'sage-core/util/fileHandler';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import raceData from '../../viewer/common/raceData.json';
 import raceModelMetadata from '../../viewer/common/raceModelMetadata.json';
 import raceAppearancePolicies from '../../viewer/common/raceAppearancePolicies.json';
 import {
-  PREVIEW_ALIAS_FIRST_MODELS,
   PREVIEW_CLIENT_FALLBACKS,
+  PREVIEW_INVISIBLE_ACTOR_GUIDES,
   PREVIEW_MODEL_ALIASES,
 } from '../../viewer/common/raceModelResolution';
 import {
   evaluateCharacterAnimationReadiness,
   inspectAnimationSetVitality,
+  isStaticProp,
   STATIC_POSE_ONLY_CHARACTER_MODELS,
 } from '../../viewer/helpers/animationValidation';
 import {
@@ -24,6 +26,7 @@ import {
   evaluateFaceVariantDeterminism,
   inspectHeadTextureOrientation,
   isKnownEffectOnlyCharacterModel,
+  vertexColorMaterials,
 } from '../../viewer/helpers/appearanceValidation';
 import { useMainContext } from '../main/context';
 
@@ -163,6 +166,10 @@ const getRenderedMaterialSlots = (meshes = []) => {
 };
 
 const isEffectOnlyMaterial = (material) =>
+  (material?.alpha === 0 && (
+    material.metadata?.gltf?.extras?.invisible === true ||
+    material.metadata?.extras?.invisible === true
+  )) ||
   material?.metadata?.boundary === true ||
   material?.metadata?.gltf?.extras?.boundary === true ||
   material?.metadata?.extras?.boundary === true;
@@ -260,7 +267,7 @@ const getTransparentSentinelTextureDiagnostic = (material) => {
 const waitForTextures = async (textures) => {
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
-      window.gameController?.currentScene?.render?.();
+      renderFrame(window.gameController?.currentScene);
     } catch (_error) {}
     if (textures.every(isTextureReady)) {
       return;
@@ -395,6 +402,7 @@ const getStatus = (result) => {
   if (result.classicFaceExpected && result.bodySkinPlaceholderCount === 0) {
     return 'body-skin-missing';
   }
+  if (result.resolutionKind === 'editor-guide') return 'pass-editor-guide';
   if (result.resolutionKind === 'client-fallback') {
     return 'pass-client-fallback';
   }
@@ -540,14 +548,16 @@ export const RaceFaceAudit = () => {
             gameController.SpawnController.sphereMat
           );
           for (const root of appearanceInstance.rootNodes ?? []) {
+            appearance.selectAppearanceParts(root);
             await appearance.applyTextureSwaps(root);
           }
-          gameController.currentScene.render();
+          renderFrame(gameController.currentScene);
           const renderedMeshes = getRenderedMeshes(appearanceInstance.rootNodes);
           const slots = getRenderedMaterialSlots(renderedMeshes);
           const texturedSlots = slots.filter((material) => getTexture(material));
+          const colored = vertexColorMaterials(renderedMeshes);
           const untexturedRenderedSlots = slots.filter(
-            (material) => !getTexture(material) && !isEffectOnlyMaterial(material)
+            (material) => !getTexture(material) && !isEffectOnlyMaterial(material) && !colored.has(material)
           );
           const textures = texturedSlots.map(getTexture);
           await waitForTextures(textures);
@@ -603,6 +613,7 @@ export const RaceFaceAudit = () => {
             suppressedTransparentSentinelSlots,
             nonFiniteBoneMatrixCount,
             effectOnlyMaterialCount: slots.filter(isEffectOnlyMaterial).length,
+            vertexColorMaterialCount: colored.size,
             untexturedRenderedSlots,
             bodySkinPlaceholderSlots,
           };
@@ -624,18 +635,14 @@ export const RaceFaceAudit = () => {
         let result;
         const archiveStages = [];
         try {
-          const preferredAlias = PREVIEW_MODEL_ALIASES[entry.model] ??
-            PREVIEW_CLIENT_FALLBACKS[entry.model];
+          const guide = PREVIEW_INVISIBLE_ACTOR_GUIDES[entry.model];
           const forceRequestedModelRefresh =
             config.forceRequestedModelRefresh &&
             config.requestedModels.length > 0 &&
             !!auditRootFileSystemHandle;
           if (forceRequestedModelRefresh) {
             try {
-              const refreshModel =
-                preferredAlias && PREVIEW_ALIAS_FIRST_MODELS.has(entry.model)
-                  ? preferredAlias
-                  : entry.model;
+              const refreshModel = guide ?? entry.model;
               const refreshSourceFiles =
                 raceModelMetadata[refreshModel]?.sourceFiles ??
                 entry.sourceFiles ??
@@ -668,33 +675,18 @@ export const RaceFaceAudit = () => {
               });
             }
           }
-          if (preferredAlias && PREVIEW_ALIAS_FIRST_MODELS.has(entry.model)) {
-            container = await loadValidatedCharacterContainer(preferredAlias);
+          if (guide) {
+            container = await loadValidatedCharacterContainer(guide);
             if (container) {
-              resolvedModel = preferredAlias;
-              resolutionKind = PREVIEW_CLIENT_FALLBACKS[entry.model]
-                ? 'client-fallback'
-                : 'model-alias';
+              resolvedModel = guide;
+              resolutionKind = 'editor-guide';
               archiveStages.push(
-                `Using preferred character model alias: ${entry.model} -> ${preferredAlias}`
+                `Using editor guide: ${entry.model} -> ${guide}`
               );
             }
           }
           if (!container) {
             container = await loadValidatedCharacterContainer(entry.model);
-          }
-          if (!container) {
-            const modelAlias = PREVIEW_MODEL_ALIASES[entry.model];
-            if (modelAlias) {
-              container = await loadValidatedCharacterContainer(modelAlias);
-              if (container) {
-                resolvedModel = modelAlias;
-                resolutionKind = 'model-alias';
-                archiveStages.push(
-                  `Using character model alias: ${entry.model} -> ${modelAlias}`
-                );
-              }
-            }
           }
           if (!container) {
             const generated = await processCharacterModelArchive(
@@ -714,6 +706,19 @@ export const RaceFaceAudit = () => {
                 'models',
                 `${entry.model}.glb`
               );
+            }
+          }
+          if (!container) {
+            const modelAlias = PREVIEW_MODEL_ALIASES[entry.model];
+            if (modelAlias) {
+              container = await loadValidatedCharacterContainer(modelAlias);
+              if (container) {
+                resolvedModel = modelAlias;
+                resolutionKind = 'model-alias';
+                archiveStages.push(
+                  `Using character model alias: ${entry.model} -> ${modelAlias}`
+                );
+              }
             }
           }
           if (!container) {
@@ -776,6 +781,7 @@ export const RaceFaceAudit = () => {
             const nativePoseOnly = isNativePoseOnlyContainer(container);
             const staticPoseFallbackAvailable =
               nativePoseOnly ||
+              isStaticProp(resolvedModel, container) ||
               STATIC_POSE_ONLY_CHARACTER_MODELS.has(resolvedModel) ||
               (container.skeletons ?? []).some((skeleton) => {
                 const boneNames = new Set(
@@ -871,12 +877,13 @@ export const RaceFaceAudit = () => {
                 }
               }
               for (const variant of requestedVariants) {
-                const appearance = await inspectAppearance(container, entry, {
+                const skin = await gameController.SpawnController.getEqgSkin(container, variant.texture);
+                const appearance = await inspectAppearance(skin?.container ?? container, entry, {
                   face: variant.face ?? 0,
                   texture: variant.texture ?? 0,
                   helmtexture: variant.helmtexture ?? 0,
                   modelName: resolvedModel,
-                  appearanceInstance: reusableAppearanceInstance,
+                  appearanceInstance: skin ? null : reusableAppearanceInstance,
                 });
                 appearanceVariants.push({
                   ...variant,
@@ -932,6 +939,7 @@ export const RaceFaceAudit = () => {
                 helmtexture,
                 renderPass: appearance?.renderPass === true,
                 materialSlotCount: appearance?.slots?.length ?? 0,
+                vertexColorMaterialCount: appearance?.vertexColorMaterialCount ?? 0,
                 effectOnlyMaterialCount:
                   appearance?.effectOnlyMaterialCount ?? 0,
                 headMaterials: (appearance?.headSlots ?? [])
@@ -1229,10 +1237,8 @@ export const RaceFaceAudit = () => {
                   // Embedded-face models do not expose a discrete head mesh.
                   target.y = previewBounds.minimum.y + height * 0.82;
                 }
-                // Skinned mesh bounds are evaluated in bind space and can sit
-                // below the visibly deformed head. Keep close-up evidence clear
-                // of the fixed top navigation chrome for every race family.
-                target.y += 1.1;
+                // getBounds already includes skeletal deformation. A fixed
+                // world offset pushes small faces to the bottom of the view.
               }
               const closeSpan = closeBounds
                 ? Math.max(
@@ -1262,7 +1268,7 @@ export const RaceFaceAudit = () => {
               previewLight.intensity = 0.65;
               previewLight.range = Math.max(20, distance * 4);
               previewRef.current.previewLight = previewLight;
-              scene.render();
+              renderFrame(scene);
             }
           } else {
             previewResult.previewInitializationFailed = true;

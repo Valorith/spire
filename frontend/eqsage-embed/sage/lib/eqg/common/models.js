@@ -3,7 +3,7 @@ import { RegionType, ZoneLineType } from '../../s3d/bsp/bsp-tree';
 export class TerrainTile {
   x = 0;
   y = 0;
-  material = '';
+  overlays = [];
   baseMaterial = '';
   allFloatsSame = true;
   /**
@@ -13,6 +13,8 @@ export class TerrainTile {
     return this.allFloatsSame;
   }
   baseWaterLevel = 0;
+  waterIndex = 0;
+  waterBounds = null;
   /**
    * @type {[Number]}
    */

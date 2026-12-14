@@ -12,6 +12,7 @@ import {
   Checkbox,
   Chip,
   FormControl,
+  IconButton,
   InputLabel,
   ListItemText,
   MenuItem,
@@ -34,7 +35,6 @@ import {
   getEQFile,
   writeEQFile,
 } from 'sage-core/util/fileHandler';
-import { Flyout, FlyoutButton } from '../common/flyout';
 import { AboutDialog } from './about-dialog';
 import { assetUrl } from '../../embed-config';
 const sameZone = (a, b) => a.short_name === b.short_name &&
@@ -78,7 +78,10 @@ export const ZoneChooserDialog = ({ open }) => {
   } = useMainContext();
   const [zoneList, setZoneList] = useState([]);
   const [expansionFilter, setExpansionFilter] = useState([]);
-  const [zone, setZone] = useState(null);
+  const [choice, setChoice] = useState(null);
+  const zone = choice?.zone;
+  const [query, setQuery] = useState('');
+  const [requestedName, setRequestedName] = useState('');
   const [loadingZones, setLoadingZones] = useState(true);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [enteringZone, setEnteringZone] = useState(false);
@@ -101,13 +104,17 @@ export const ZoneChooserDialog = ({ open }) => {
     } = event;
     const filter = typeof value === 'string' ? value.split(',').map(Number) : value;
     setExpansionFilter(filter);
+    setRequestedName('');
     if (zone && filter.length && !filter.includes(zone.expansion)) {
-      setZone(null);
+      setChoice(null);
+      setQuery('');
     }
   };
 
   useEffect(() => {
-    if (!rootFileSystemHandle) {
+    // Spire refreshes zone and character assets individually on use. Merely
+    // browsing the list must never purge an older or unversioned cache.
+    if (!rootFileSystemHandle || Spire) {
       return;
     }
     (async () => {
@@ -128,7 +135,7 @@ export const ZoneChooserDialog = ({ open }) => {
         JSON.stringify({ version: VERSION })
       );
     })();
-  }, [rootFileSystemHandle]);
+  }, [rootFileSystemHandle, Spire]);
 
   const selectAndExit = useCallback(
     async (zone, save = true) => {
@@ -151,6 +158,21 @@ export const ZoneChooserDialog = ({ open }) => {
     },
     [loadGameController, setZoneDialogOpen, setSelectedZone, setRecentList]
   );
+
+  // A fast Enter can beat the zones request. Opening a known zone as a
+  // custom file would lose its database ID, spawns and editing context.
+  useEffect(() => {
+    if (!open || loadingZones || !requestedName) return;
+    setRequestedName('');
+    const existing = zoneList.find((row) =>
+      row.short_name?.toLowerCase() === requestedName && Number(row.version ?? 0) === 0
+    );
+    if (existing) {
+      void selectAndExit(existing);
+    } else if (/^[a-z0-9_-]+$/i.test(requestedName)) {
+      void selectAndExit({ short_name: requestedName, id: -1, long_name: requestedName }, false);
+    }
+  }, [open, loadingZones, requestedName, zoneList, selectAndExit]);
 
   useEffect(() => {
     const previewZoneName = window.__spireSagePreviewZone;
@@ -179,7 +201,10 @@ export const ZoneChooserDialog = ({ open }) => {
     }
     let current = true;
     setLoadingZones(true);
-    setZone(null);
+    setZoneList([]);
+    setChoice(null);
+    setQuery('');
+    setRequestedName('');
     const focus = setTimeout(() => autocompleteRef.current?.querySelector('input')?.focus(), 0);
     const getZones = async () => {
       if (Spire) {
@@ -199,9 +224,15 @@ export const ZoneChooserDialog = ({ open }) => {
       .then((rows) => {
         if (current) {
           setZoneList(rows);
+          // A briefly mounted chooser can close before the request finishes.
+          // Keep the last loaded catalog available to the active editor.
+          setZones(rows);
         }
       })
-      .catch((error) => console.warn('Could not load zones', error))
+      .catch((error) => {
+        if (current) setRequestedName('');
+        console.warn('Could not load zones', error);
+      })
       .finally(() => {
         if (current) {
           setLoadingZones(false);
@@ -211,9 +242,7 @@ export const ZoneChooserDialog = ({ open }) => {
       current = false;
       clearTimeout(focus);
     };
-  }, [open, Spire]);
-
-  useEffect(() => setZones(zoneList), [zoneList, setZones]);
+  }, [open, Spire, setZones]);
 
   const confirm = useConfirm();
 
@@ -237,12 +266,16 @@ export const ZoneChooserDialog = ({ open }) => {
 
   const unlinkDir = () => {
     confirm({
-      description: 'Are you sure you want to unlink your EQ directory?',
-      title      : 'Unlink EQ Directory',
+      confirmationText: 'Unlink',
+      title           : 'Unlink EQ Directory',
     })
       .then(() => {
         if (window.electronAPI && window.electronFS) {
-          localStorage.removeItem('eqdir');
+          if (window.electronAPI.unlinkEqDirectory) {
+            window.electronAPI.unlinkEqDirectory();
+          } else {
+            localStorage.removeItem('eqdir');
+          }
           window.location.reload();
         } else {
           keyval.del('eqdir').then(() => {
@@ -265,7 +298,7 @@ export const ZoneChooserDialog = ({ open }) => {
         display       : open ? 'flex' : 'none',
         alignItems    : 'center',
         justifyContent: 'center',
-        padding       : 3,
+        padding       : { xs: 1.5, sm: 3 },
         background    : 'rgba(4, 6, 10, 0.35)',
         pointerEvents : 'auto',
       }}
@@ -279,8 +312,9 @@ export const ZoneChooserDialog = ({ open }) => {
           position      : 'relative',
           width         : '100%',
           maxWidth      : 520,
-          minWidth      : 350,
-          minHeight     : 240,
+          minWidth      : 0,
+          maxHeight     : '100%',
+          overflowY     : 'auto',
           border        : '1px solid rgba(221, 208, 160, 0.7)',
           background    : 'linear-gradient(180deg, rgba(17, 24, 34, 0.98), rgba(9, 13, 19, 0.98))',
           boxShadow     : '0 18px 48px rgba(0, 0, 0, 0.55)',
@@ -290,31 +324,33 @@ export const ZoneChooserDialog = ({ open }) => {
           padding       : 2,
         }}
       >
-        <Typography
-          id="spire-zone-chooser-title"
-          className="ui-dialog-title"
-          sx={{ textAlign: 'center', marginBottom: 2 }}
-        >
-          EQ Sage: Zone Editor
-        </Typography>
-        <Flyout>
-          <FlyoutButton
+        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+          <IconButton
+            aria-label="About / Contact"
+            color="inherit"
             onClick={() => setAboutOpen(true)}
-            Icon={InfoIcon}
             title="About / Contact"
-          />
-          <FlyoutButton
+          >
+            <InfoIcon />
+          </IconButton>
+          <Typography id="spire-zone-chooser-title" className="ui-dialog-title" align="center">
+            EQ Sage: Zone Editor
+          </Typography>
+          <IconButton
+            aria-label="Unlink EQ Directory"
+            color="inherit"
             disabled={!!selectedZone}
             onClick={unlinkDir}
-            Icon={LinkOffIcon}
             title="Unlink EQ Directory"
-          />
-        </Flyout>
+          >
+            <LinkOffIcon />
+          </IconButton>
+        </Stack>
         <AboutDialog open={aboutOpen} setOpen={setAboutOpen} />
         <Stack alignContent={'center'} alignItems={'center'} direction={'column'}>
           <FormControl
             size="small"
-            sx={{ m: 1, width: 300, margin: '5px auto' }}
+            sx={{ width: '100%', maxWidth: 300, margin: '5px auto' }}
           >
             <InputLabel id="zone-filter-label">Expansion Filter</InputLabel>
             <Select
@@ -364,33 +400,29 @@ export const ZoneChooserDialog = ({ open }) => {
               }}
               id="zone-chooser"
               loading={loadingZones}
-              onInputChange={(_event, _value, reason) => {
+              value={choice}
+              inputValue={query}
+              onBlur={() => setRequestedName('')}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') setRequestedName('');
+              }}
+              onInputChange={(_event, value, reason) => {
+                setQuery(value);
                 if (reason === 'input' || reason === 'clear') {
-                  setZone(null);
+                  setChoice(null);
+                  setRequestedName('');
                 }
               }}
               isOptionEqualToValue={(option, value) => option.key === value.key}
               noOptionsText={'Enter Custom File and Press Return'}
-              onChange={async (e, values) => {
-                if (!values) {
-                  setZone(null);
+              onChange={(event, value) => {
+                if (typeof value === 'string') {
+                  setRequestedName(value.trim().toLowerCase());
                   return;
                 }
-                if (typeof values === 'string') {
-                  const name = values.trim().toLowerCase();
-                  const existing = zoneList.find((row) => row.short_name === name && !row.version);
-                  if (existing) {
-                    await selectAndExit(existing);
-                  } else if (/^[a-z0-9_-]+$/i.test(name)) {
-                    await selectAndExit({ short_name: name, id: -1, long_name: name }, false);
-                  }
-                } else {
-                  if (e.key === 'Enter') {
-                    await selectAndExit(values.zone, true);
-                  }
-                  setZone(values.zone);
-                }
-
+                setRequestedName('');
+                setChoice(value);
+                if (value && event.key === 'Enter') void selectAndExit(value.zone);
               }}
               renderOption={(props, option) => {
                 const { key: _key, ...attributes } = props;
@@ -410,7 +442,6 @@ export const ZoneChooserDialog = ({ open }) => {
                   zone,
                 };
               })}
-              //  sx={{ width: 300 }}
               renderInput={(params) => (
                 <TextField
                   {...params}
@@ -424,7 +455,7 @@ export const ZoneChooserDialog = ({ open }) => {
               )}
             />
           </FormControl>
-          <FormControl sx={{ maxWidth: '400px' }}>
+          <FormControl sx={{ maxWidth: 'min(400px, 100%)' }}>
             <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
               {recentList.map((zone) => (
                 <Chip

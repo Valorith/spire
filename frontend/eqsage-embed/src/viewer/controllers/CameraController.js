@@ -2,12 +2,18 @@ import BABYLON from '@bjs';
 
 import { GameControllerChild } from './GameControllerChild';
 import { eqtoBabylonVector } from '../util/vector';
+import { focusNameplate, nameplateZoom } from '../helpers/spawnNameplate';
+import { spawnRingScale } from '../helpers/spawnPlacement';
 import {
   CAMERA_SPEED_BOOST_MULTIPLIER,
   clampFlySpeed,
 } from '../common/cameraSettings';
 
 const { ArcRotateCamera, UniversalCamera, Tools, Vector3 } = BABYLON;
+
+// Search outwards from the requested heading in five-degree increments.
+// A narrow passage can fit between the usual 15-degree samples.
+const closePlacementAngles = Array.from({ length: 72 }, (_, i) => Math.ceil(i / 2) * (i % 2 ? 5 : -5));
 
 class CameraController extends GameControllerChild {
   /**
@@ -23,42 +29,467 @@ class CameraController extends GameControllerChild {
   mouseLookActive = false;
   canvasInputActive = false;
   previousView = null;
+  selectionView = null;
   pendingWheel = null;
+  safePointClip = null;
+
+  get panelBelowCanvas() {
+    // Use the same breakpoint as the layout, even just before React mounts the panel.
+    return this.canvas && getComputedStyle(this.canvas).getPropertyValue('--spire-panel-below').trim() === '1';
+  }
 
   rememberView() {
+    this.restoreNearPlane();
     this.releaseInput();
+    this.clearSelectionView();
     this.previousView = {
       position: this.camera.position.clone(),
       rotation: this.camera.rotation.clone(),
     };
   }
 
-  goTo(position, target, panelWidth = 0) {
+  captureReloadView() {
+    const overview = this.ZoneController.overviewPose;
+    const capture = (view) => view && ({
+      position: view.position.clone(),
+      rotation: view.rotation.clone(),
+      overview: overview && view.position.equalsWithEpsilon(overview.position) &&
+        view.rotation.equalsWithEpsilon(overview.rotation),
+    });
+    return {
+      current: capture(this.camera),
+      previous: capture(this.previousView),
+      clipForeground: !!this.safePointClip,
+    };
+  }
+
+  restoreReloadView({ current, previous, clipForeground }) {
+    // Newly visible scenery may change the overview bounds. Keep manual
+    // views exact, but use the new overview for either history entry.
+    const overview = this.ZoneController.overviewPose;
+    if (!current.overview || !overview) {
+      this.camera.position.copyFrom(current.position);
+      this.camera.rotation.copyFrom(current.rotation);
+    }
+    this.previousView = previous?.overview && overview ? overview : previous;
+    if (clipForeground) {
+      this.safePointClip = { ...current, minZ: this.camera.minZ };
+      this.camera.minZ = Math.max(this.camera.minZ, 2);
+    }
+  }
+
+  goTo(position, target) {
     if (!this.camera || ![position.x, position.y, position.z].every(Number.isFinite)) {
       return;
     }
     this.rememberView();
+    this.aimAt(position, target);
+  }
+
+  aimAt(position, target, panelWidth = 0) {
     this.camera.position.copyFrom(position);
     if (target) {
       this.camera.setTarget(target);
       // Center the selection between the left tool strip and the open editor.
-      if (panelWidth && this.canvas?.clientHeight) {
+      if (panelWidth && !this.panelBelowCanvas && this.canvas?.clientHeight) {
         const offset = (panelWidth - 84) / this.canvas.clientHeight;
         this.camera.rotation.y += Math.atan(offset * Math.tan(this.camera.fov / 2));
       }
     }
   }
 
-  focusTerrain({ x, y, z }) {
+  focusPlacement(position, { mesh, span = 0, panelWidth = 350, minDistance = 8 } = {}) {
+    if (!this.camera || !position) return;
+    // A door's coordinates often describe its hinge. Use the world bounds
+    // after rotation and scale, with the editable marker as a fallback.
+    let target = new Vector3(position.x, position.y + 1, position.z);
+    let height = 2;
+    if (mesh && !mesh.isDisposed()) {
+      const { min, max } = mesh.getHierarchyBoundingVectors(true);
+      const size = max.subtract(min);
+      if ([size.x, size.y, size.z].every((n) => Number.isFinite(n) && n >= 0)) {
+        target = Vector3.Center(min, max);
+        height = size.y;
+        span = Math.max(size.x, size.y, size.z);
+      }
+    }
+    this.frameSelection({
+      target, heading: Math.PI / 4, height, panelWidth, subject: mesh, minDistance,
+      placementSpan: Number.isFinite(span) ? span : 0,
+    });
+  }
+
+  frameSelection(selection) {
+    this.rememberView();
+    this.fitSelection(selection);
+  }
+
+  clearSelectionView() {
+    focusNameplate(this.selectionView?.selection.label);
+    this.selectionView = null;
+  }
+
+  clearSpawnFocus(nextLabel) {
+    const label = this.selectionView?.selection.label;
+    if (label && label !== nextLabel) this.clearSelectionView();
+  }
+
+  refitSelection(selection = this.selectionView?.selection) {
+    if (!this.selectionView) return;
+    const { position, rotation } = this.selectionView;
+    // Keep the last explicit jump in Previous view. Resizing or replacing
+    // a model must never undo a manual turn or move.
+    if (!selection || !this.camera?.position.equalsWithEpsilon(position) ||
+        !this.camera.rotation.equalsWithEpsilon(rotation) || selection.subject?.isDisposed() || selection.label?.isDisposed() ||
+        (selection.panelWidth && !this.canvas?.classList.contains('spire-zone-panel-open'))) {
+      this.clearSelectionView();
+      return;
+    }
+    this.fitSelection(selection);
+  }
+
+  fitSelection(selection) {
+    const { target, height, panelWidth, subject, placementSpan, label, labelY, span = 0 } = selection;
+    let { distance } = selection;
+    let rise = Math.max(1.6, height * 0.35);
+    const below = this.panelBelowCanvas;
+    const width = this.canvas.clientWidth - (below ? 0 : panelWidth + 84);
+    const aspect = width > 0 ? Math.min(1, width / this.canvas.clientHeight) : 1;
+    const tangent = Math.tan(this.camera.fov / 2);
+    let minReach;
+    if (placementSpan !== undefined) {
+      distance = Math.max(selection.minDistance, placementSpan * 0.78 / (aspect * tangent));
+      rise = Math.max(selection.minDistance / 2, Math.min(distance * 0.45, height * 0.5));
+      // Keep at least half the span on each side of the center. For a
+      // region larger than the room, prioritize the marker itself.
+      minReach = subject ? 0.5 / 0.78 : Math.min(0.72, 6 / distance);
+    } else {
+      distance = Math.max(distance, span * 0.78 / (aspect * tangent));
+      // A low, wide animal can fit in a corridor at a much closer range
+      // than the diagonal of its bounding box suggests.
+      minReach = Math.min(0.72, Math.max(6, height * 1.42, span * 0.63) / distance);
+    }
+    const labelZoom = (range) => nameplateZoom(label, 2 * range * tangent / this.canvas.clientHeight, width);
+    const position = this.findSelectionView(selection, { distance, rise, minReach, labelZoom });
+    if (!position) return;
+    this.aimAt(position, target, panelWidth);
+    const zoom = labelZoom(Vector3.Distance(position, target));
+    focusNameplate(label, zoom);
+    const header = below ? 0 : parseFloat(getComputedStyle(this.canvas).getPropertyValue('--spire-header-height')) || 0;
+    const topLimit = Math.atan(tangent * (1 - 2 * (header + 5) / this.canvas.clientHeight));
+    if (label) {
+      // On short screens the enlarged name can cross the canvas edge or
+      // end up behind the toolbar. Reserve just enough room above it.
+      const top = labelY + (zoom - 0.5) * label.metadata.planeHeight * Math.abs(label.parent.scaling.y);
+      const range = Math.hypot(position.x - target.x, position.z - target.z);
+      const elevation = Math.atan2(top - position.y, range);
+      this.camera.rotation.x = Math.min(this.camera.rotation.x, topLimit - elevation);
+    } else if (header && placementSpan && subject?.getTotalVertices?.()) {
+      // A level view down a corridor can put the upper corners behind the
+      // header. Tilt up only as far as the space below the model allows.
+      this.camera.getViewMatrix(true);
+      const projection = this.camera.getTransformationMatrix();
+      const angles = subject.getBoundingInfo().boundingBox.vectorsWorld.map(point =>
+        Math.atan(Vector3.TransformCoordinates(point, projection).y * tangent)
+      );
+      const overflow = Math.max(...angles) - topLimit;
+      const room = Math.min(...angles) + this.camera.fov / 2;
+      this.camera.rotation.x -= Math.max(0, Math.min(overflow, room));
+    }
+    const ring = this.gc.SpawnController?.targetRing;
+    if (selection.spawnId != null && ring?.metadata?.spawnId === selection.spawnId &&
+        this.canvas.clientWidth && this.canvas.clientHeight) {
+      const { clientWidth: w, clientHeight: h } = this.canvas;
+      const sidePanel = panelWidth && !below;
+      // A resize refits before Babylon renders with the new aspect ratio.
+      this.camera.getViewMatrix(true);
+      this.camera.getProjectionMatrix();
+      const scale = spawnRingScale(ring.getVerticesData('position'), ring.position, this.camera.getTransformationMatrix(), {
+        left: -1 + 2 * ((sidePanel ? 84 : 0) + 8) / w,
+        right: 1 - 2 * ((sidePanel ? panelWidth : 0) + 8) / w,
+        top: 1 - 2 * (header + 8) / h,
+        bottom: -1 + 16 / h,
+      });
+      ring.scaling.setAll(scale);
+      ring.computeWorldMatrix(true);
+    }
+    this.selectionView = {
+      selection, position: this.camera.position.clone(), rotation: this.camera.rotation.clone(),
+    };
+  }
+
+  findSelectionView(selection, { distance, rise, minReach, labelZoom }) {
+    const { target, heading, height, subject, placementSpan, label, labelY, span = 0 } = selection;
+    const labelHalfWidth = label ? label.metadata.textWidth * Math.abs(label.parent.scaling.y) / 2 : 0;
+    // Start at the requested heading, then try nearby angles before
+    // resorting to the opposite side of the selection in tight rooms.
+    const surfaces = this.ZoneController.getSurfaceMeshes(subject);
+    const ray = this.camera.getForwardRay();
+    const clearance = (eye, dy, offset) => {
+      ray.origin.copyFrom(target);
+      ray.origin.y += dy;
+      if (offset) ray.origin.addInPlace(offset);
+      eye.subtractToRef(ray.origin, ray.direction);
+      ray.length = ray.direction.length();
+      ray.direction.normalize();
+      const [hit] = this.ZoneController.surfaceIntersections(ray, surfaces);
+      return hit?.hit ? Math.max(0, (hit.distance - 0.3) / ray.length) : 1;
+    };
+    // Ignore co-located alternatives in a spawn group. Other actors can
+    // stand between the camera and a small target even in open terrain.
+    const nearby = Object.values(this.gc.SpawnController.spawns).filter(({ rootNode }) => {
+      if (!rootNode?.isEnabled()) return false;
+      const range = Math.hypot(rootNode.position.x - target.x, rootNode.position.z - target.z);
+      return range > 0.5 && range < distance + 1;
+    });
+    const boundsByActor = new Map();
+    const crowded = (eye) => nearby.some((actor) => {
+      const { x, z } = actor.rootNode.position;
+      const dx = eye.x - target.x;
+      const dz = eye.z - target.z;
+      const t = ((x - target.x) * dx + (z - target.z) * dz) / (dx * dx + dz * dz);
+      if (t <= 0 || t > 1.1) return false;
+      if (!boundsByActor.has(actor)) boundsByActor.set(actor, actor.getVisualBounds());
+      const bounds = boundsByActor.get(actor);
+      if (!bounds) return false;
+      const y = target.y + t * (eye.y - target.y);
+      const margin = Math.max(bounds.width, bounds.depth) / 2 + 0.5;
+      return bounds.minimum.y <= y && bounds.maximum.y >= y &&
+        Math.hypot(x - target.x - t * dx, z - target.z - t * dz) < margin;
+    });
+    // A ray to a prop's pivot can pass through a narrow doorway while
+    // the wall still hides most of the model. Test its visible surface.
+    const hiddenByWall = (eye, side) => {
+      if (!placementSpan || !subject?.getTotalVertices?.()) return false;
+      ray.origin.copyFrom(eye);
+      return [-0.25, 0.25].some((fraction) => {
+        target.add(side.scale(placementSpan * fraction)).subtractToRef(eye, ray.direction);
+        ray.length = ray.direction.length() + placementSpan;
+        ray.direction.normalize();
+        const face = ray.intersectsMesh(subject);
+        if (!face.hit) return false;
+        ray.length = face.distance;
+        const [wall] = this.ZoneController.surfaceIntersections(ray, surfaces);
+        return wall?.hit && wall.distance + 0.03 < face.distance;
+      });
+    };
+    let best = -1;
+    let position;
+    const angles = [0, 45, -45, 90, -90, 135, -135, 180, 30, -30, 60, -60, 120, -120, 150, -150];
+    if (subject) angles.splice(1, 0, 15, -15);
+    if (placementSpan && subject?.getTotalVertices?.()) {
+      const view = this.findPlacementView(selection, { distance, rise, angles, surfaces, crowded });
+      if (view) return view;
+    }
+    for (const step of angles) {
+      const yaw = heading + step * Math.PI / 180;
+      const eye = target.add(new Vector3(
+        Math.sin(yaw) * distance, rise, Math.cos(yaw) * distance
+      ));
+      const center = clearance(eye, 0);
+      if (center <= best) continue;
+      const upper = clearance(eye, height * 0.3);
+      const lower = clearance(eye, -height * 0.3);
+      // A bone arch may pass through the actor itself. If no angle fits
+      // all three rays, prefer a clear view of the body over a camera
+      // jammed against the same obstacle at its minimum distance.
+      const partial = span > 0 && center === 1 && Math.min(upper, lower) < minReach &&
+        Math.max(upper, lower) === 1;
+      const depth = partial ? center : Math.min(center, upper, lower);
+      if (depth <= best) continue;
+      // A wall beside the near plane can cover half the screen even when
+      // the center ray is clear. Prefer a slightly closer, unobstructed view.
+      const side = new Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      const room = Math.min(
+        depth,
+        clearance(eye.add(side), 0, subject ? null : side),
+        clearance(eye.subtract(side), 0, subject ? null : side.negate())
+      );
+      const reach = Math.max(room, depth * 0.8);
+      if (reach <= best) continue;
+      const candidate = Vector3.Lerp(target, eye, Math.max(minReach, reach));
+      const obstructed = crowded(candidate);
+      const hidden = hiddenByWall(candidate, side);
+      // A name can extend into a wall even when the actor is fully visible.
+      // Check the printed text, excluding the transparent texture padding.
+      const edge = labelHalfWidth && side.scale(labelHalfWidth * labelZoom(Vector3.Distance(candidate, target)));
+      const clipped = edge && (clearance(candidate, labelY - target.y, edge) < 1 ||
+        clearance(candidate, labelY - target.y, edge.negate()) < 1);
+      const score = reach * (obstructed ? 0.7 : 1) * (clipped ? 0.76 : 1) * (hidden || partial ? 0.5 : 1);
+      if (score > best) {
+        best = score;
+        position = candidate;
+        // Preserve the three-quarter view of a prop if it fits. Looking
+        // along a room's longest wall can leave a door nearly edge-on.
+        if (best === 1 || (subject && !step && !obstructed && !hidden && room >= minReach)) break;
+      }
+    }
+    return position;
+  }
+
+  // Many EQ "doors" are scenery. Their pivots can be buried in a wall,
+  // terrain or water. Look for a full-size view of the actual surface
+  // before moving closer to fit inside a room.
+  findPlacementView(selection, { distance, rise, angles, surfaces, crowded }) {
+    const { subject, target, placementSpan: size, heading, height } = selection;
+    // Rotating a round prop can enlarge its axis-aligned box without
+    // changing its silhouette. Limit the side samples and close approach
+    // to the longest scaled edge. Use the horizontal span for tall levers.
+    const { extendSize, extendSizeWorld } = subject.getBoundingInfo().boundingBox;
+    const scaled = extendSize.multiply(subject.absoluteScaling);
+    const edge = 2 * Math.max(Math.abs(scaled.x), Math.abs(scaled.y), Math.abs(scaled.z));
+    const width = Math.min(edge, 2 * Math.max(extendSizeWorld.x, extendSizeWorld.z));
+    const obstacles = surfaces.concat(
+      [...this.ZoneController.effectMeshes].filter(mesh => mesh.isVisible && mesh.isEnabled())
+    );
+    const ray = this.camera.getForwardRay();
+    const sample = (eye, side, dx, dy) => {
+      ray.origin.copyFrom(eye);
+      target.add(side.scale(width * dx)).subtractToRef(eye, ray.direction);
+      ray.direction.y += height * dy;
+      const range = ray.direction.length();
+      ray.length = range + size;
+      ray.direction.normalize();
+      const face = ray.intersectsMesh(subject);
+      ray.length = face.hit ? face.distance : range;
+      const [wall] = this.ZoneController.surfaceIntersections(ray, obstacles);
+      if (wall?.hit && wall.distance + 0.03 < ray.length) return 0;
+      // Allow openings in the model, but prefer a view of its broad side.
+      return face.hit ? 1 : 0.75;
+    };
+
+    let best = 0;
+    let position;
+    // Try the full range first, including a high view over rocks and a
+    // level view underwater. In a tight corridor, spending the extra
+    // framing margin can put both sides of the object past a corner.
+    const elevation = Math.max(rise, size * 0.48);
+    const views = [[distance, elevation], [distance, size * 1.55], [distance, 0]];
+    if (distance > selection.minDistance) {
+      // Low, wide props can fit closer than a tall rock or a door. At
+      // 68% of the normal range each side has 0.53 of the scaled width.
+      const tightSpan = width * 0.68;
+      const low = height < tightSpan;
+      const range = distance * (low ? tightSpan / size : 0.8);
+      const lift = low ? Math.max(rise, width * 0.48) : elevation;
+      views.push([Math.max(selection.minDistance, range), lift, low ? closePlacementAngles : angles]);
+    }
+    for (const [range, lift, steps = angles] of views) {
+      for (const step of steps) {
+        const yaw = heading + step * Math.PI / 180;
+        const eye = target.add(new Vector3(
+          Math.sin(yaw) * range, lift, Math.cos(yaw) * range
+        ));
+        const side = new Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+        const center = sample(eye, side, 0, 0);
+        // The center carries half the score. Skip the remaining raycasts
+        // when even a perfect result cannot improve on the current view.
+        if (!center || (center + 1) / 2 <= best) continue;
+        const partial = 4 * center + sample(eye, side, -0.22, 0) + sample(eye, side, 0.22, 0);
+        if ((partial + 2) / 8 <= best) continue;
+        const score = (partial + sample(eye, side, 0, 0.25) + sample(eye, side, 0, -0.25)) /
+          8 * (crowded(eye) ? 0.7 : 1);
+        if (score === 1) return eye;
+        if (score > best) {
+          position = eye;
+          best = score;
+        }
+      }
+      if (best >= 0.94) return position;
+    }
+    return best >= 0.6 ? position : null;
+  }
+
+  goToSafePoint(position) {
+    if (!this.camera) return;
+    // The overview camera points down. At a dungeon entrance that same
+    // heading can fill the screen with a wall. Keep a clear heading or
+    // look along the most open corridor, without moving the destination.
+    const ray = this.camera.getForwardRay(32);
+    const surfaces = this.ZoneController.getSurfaceMeshes();
+    ray.origin.copyFrom(position);
+    let best = -1;
+    let target;
+    for (let i = -1; i < 8; i++) {
+      const yaw = i < 0 ? this.camera.rotation.y : i * Math.PI / 4;
+      ray.direction.set(Math.sin(yaw), -0.08, Math.cos(yaw)).normalize();
+      const [hit] = this.ZoneController.surfaceIntersections(ray, surfaces);
+      const clearance = hit?.hit ? hit.distance : ray.length;
+      if (clearance > best) {
+        best = clearance;
+        target = position.add(ray.direction);
+      }
+      if (best >= ray.length || (i < 0 && best >= 12)) break;
+    }
+    this.goTo(position, target);
+    // The exact destination can be inside an NPC. Clip the foreground
+    // only for this view, without hiding or moving the editable actor.
+    if (best >= 12 && Object.values(this.gc.SpawnController.spawns).some((spawn) => {
+      const root = spawn.rootNode;
+      if (!root?.isEnabled() || Math.hypot(
+        root.position.x - position.x, root.position.z - position.z
+      ) > 0.5) return false;
+      const bounds = spawn.getVisualBounds();
+      return bounds && bounds.minimum.y <= position.y && position.y <= bounds.maximum.y;
+    })) {
+      this.safePointClip = {
+        minZ: this.camera.minZ,
+        position: position.clone(),
+        rotation: this.camera.rotation.clone(),
+      };
+      this.camera.minZ = Math.max(this.camera.minZ, 2);
+    }
+  }
+
+  restoreNearPlane() {
+    if (this.safePointClip && this.camera) this.camera.minZ = this.safePointClip.minZ;
+    this.safePointClip = null;
+  }
+
+  focusTerrain({ x, y, z }, normal) {
     if (!this.camera) {
       return;
     }
     const target = new Vector3(x, y, z);
     const offset = this.camera.position.subtract(target);
-    const range = Math.min(12, Math.max(3, offset.length() / 2));
+    const distance = offset.length();
+    // From a large outdoor overview show the surrounding terrain first.
+    // A second pick, or a pick in a small room, gives the close editing view.
+    const context = Math.max(0, distance - 1800) / 24;
+    const range = Math.min(512, 12 + context, Math.max(3, distance / 2));
     offset.normalize();
-    offset.y = Math.max(0.4, offset.y);
-    this.goTo(target.add(offset.normalize().scale(range)), target);
+    const raised = offset.clone();
+    raised.y = Math.max(0.4, raised.y);
+    raised.normalize();
+    if (!normal || Vector3.Dot(raised, normal) > 0) offset.copyFrom(raised);
+
+    // A floor picked from above can be visible through the back of a wall.
+    // Keep the approach if it fits, otherwise look along the room.
+    const surfaces = this.ZoneController.getSurfaceMeshes();
+    const ray = this.camera.getForwardRay(range);
+    const heading = Math.atan2(offset.x, offset.z);
+    // A level approach to a wall fits under low ceilings. Approach floors
+    // from above and ceilings from below.
+    const slope = 0.4 * (normal?.y ?? 1);
+    let best = 0;
+    let position;
+    for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+      const yaw = heading + turn * Math.PI / 4;
+      if (turn === 0) ray.direction.copyFrom(offset);
+      else ray.direction.set(Math.sin(yaw), slope, Math.cos(yaw)).normalize();
+      // Keep the selected side of a one-sided wall or ceiling in view.
+      if (turn && normal && Vector3.Dot(ray.direction, normal) <= 0.05) continue;
+      // Start just clear of the triangle we picked.
+      ray.origin.copyFrom(target).addInPlace(ray.direction.scale(0.05));
+      const [hit] = this.ZoneController.surfaceIntersections(ray, surfaces);
+      const reach = hit?.hit ? hit.distance - 0.4 : range;
+      if (reach > best) {
+        best = reach;
+        position = target.add(ray.direction.scale(reach));
+        if (reach >= range * 0.9) break;
+      }
+    }
+    this.goTo(position ?? target.add(offset.scale(range)), target);
   }
 
   restoreView() {
@@ -72,7 +503,9 @@ class CameraController extends GameControllerChild {
   }
 
   dispose() {
+    this.restoreNearPlane();
     this.previousView = null;
+    this.clearSelectionView();
     this.pendingWheel = null;
     if (this.camera) {
       this.stopCameraMotion();
@@ -254,6 +687,14 @@ class CameraController extends GameControllerChild {
           this.applyWheelMovement();
         }
         this.applyKeyboardMovement();
+        if (this.selectionView && (
+          !this.camera.position.equalsWithEpsilon(this.selectionView.position, 0.05) ||
+          !this.camera.rotation.equalsWithEpsilon(this.selectionView.rotation, 0.05)
+        )) this.clearSelectionView();
+        if (this.safePointClip && (
+          !this.camera.position.equalsWithEpsilon(this.safePointClip.position, 0.05) ||
+          !this.camera.rotation.equalsWithEpsilon(this.safePointClip.rotation, 0.05)
+        )) this.restoreNearPlane();
       });
   }
 

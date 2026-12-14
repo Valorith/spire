@@ -1,7 +1,7 @@
-import { WldFragment } from '../wld/wld-fragment';
-import { BoneTransform } from '../common/bone-transform';
+import { WldFragment } from '../wld/wld-fragment.js';
+import { BoneTransform } from '../common/bone-transform.js';
 import * as glMat from 'gl-matrix';
-import { fragmentNameCleaner } from '../../util/util';
+import { fragmentNameCleaner } from '../../util/util.js';
 
 const vec3 = glMat.vec3;
 const quat = glMat.quat;
@@ -135,6 +135,21 @@ export class TrackFragment extends WldFragment {
       this.pieceName = 'root';
       this.isNameParsed = true;
       return;
+    }
+
+    // The shared Froglok archive mixes four-character Luclin prefixes
+    // (O01AFRMHEHEAD) with traditional P04 tracks. Only the former include
+    // the extra A. Treating it as part of the model loses the entire idle.
+    if (/^globalpcfroglok_chr\./i.test(this.wld.name)) {
+      const motion = /^([a-z]\d{2})a(?:\1_(fr[mf])|(fr[mf])(.*))$/.exec(cleanedName);
+      if (motion) {
+        this.animationName = motion[1];
+        this.modelName = motion[2] ?? motion[3];
+        this.pieceName = motion[4] || 'root';
+        this.isNameParsed = true;
+        this.newModel = true;
+        return;
+      }
     }
 
     // Check if this file is a Luclin model file

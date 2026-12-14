@@ -3,18 +3,14 @@ const fs = require('fs');
 const path = require('path');
 const { editPreview, validCopyTables, hasPointNumber, advancePath } = require('./sage-preview-edits');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const execFile = require('util').promisify(require('child_process').execFile);
 
 const defaultDistRoot = path.resolve(__dirname, '..', 'frontend', 'dist');
-const defaultIndexPath = path.join(defaultDistRoot, 'index.html');
 const defaultChangelogPath = path.resolve(__dirname, '..', 'CHANGELOG.md');
 const defaultPackagePath = path.resolve(__dirname, '..', 'package.json');
 const repoRoot = path.resolve(__dirname, '..');
-const builtZoneDataPath = path.join(defaultDistRoot, 'eqsage-embed', 'static', 'zoneData.json');
-// API-only runs can use the same zone catalog before the UI is built.
-const defaultZoneDataPath = fs.existsSync(builtZoneDataPath)
-  ? builtZoneDataPath
-  : path.join(repoRoot, 'frontend', 'eqsage-embed', 'public', 'static', 'zoneData.json');
+const builtZoneDataPath = (root) => path.join(root, 'eqsage-embed', 'static', 'zoneData.json');
+const sourceZoneDataPath = path.join(repoRoot, 'frontend', 'eqsage-embed', 'public', 'static', 'zoneData.json');
 
 const mimeTypes = {
   '.css' : 'text/css; charset=utf-8',
@@ -74,10 +70,18 @@ const getPreviewEnv = () => ({
   ...process.env,
 });
 
-const readZoneData = (zoneDataPath = defaultZoneDataPath) =>
-  fs.existsSync(zoneDataPath)
-    ? JSON.parse(fs.readFileSync(zoneDataPath, 'utf8'))
-    : [];
+// A rebuild can remove dist between two preview sessions in the same process.
+// Fall back to the source catalog only when the file is actually missing.
+const readZoneData = (zoneDataPath = builtZoneDataPath(defaultDistRoot)) => {
+  for (const file of [zoneDataPath, sourceZoneDataPath]) {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return [];
+};
 
 const readPreviewChangelog = (changelogPath = defaultChangelogPath) =>
   fs.existsSync(changelogPath)
@@ -116,201 +120,9 @@ const coercePreviewValue = (value) => {
 const normalizeLookupKey = (value = '') =>
   `${value}`.replace(/[^a-z0-9]/gi, '').toLowerCase();
 
-const fallbackPngBuffer = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00,
-  0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-  0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
-  0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63,
-  0x68, 0x68, 0x68, 0x00, 0x00, 0x03, 0x04, 0x01, 0x81, 0x4b, 0xd3,
-  0xd2, 0x10, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-  0x42, 0x60, 0x82,
-]);
-
 const usePreviewPlaceholderTextures =
   process.env.SAGE_PREVIEW_PLACEHOLDER_TEXTURES === '1' ||
   process.env.SAGE_PREVIEW_FULL_TEXTURES === '0';
-
-const getTextureMimeType = (name = '') =>
-  /\.(jpe?g)$/i.test(name) ? 'image/jpeg' : 'image/png';
-
-const isIgnorableMissingTexture = (name) => /^m000\d+$/i.test(`${name ?? ''}`);
-
-const textureBaseName = (value) =>
-  `${value ?? ''}`
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean)
-    .at(-1) || '';
-
-const getTextureCandidates = (rawName) => {
-  const base = textureBaseName(rawName).toLowerCase().replace(/\.\w+$/, '');
-  if (!base) {
-    return [];
-  }
-
-  return [
-    base,
-    base.replace(/-/g, '_'),
-    base.replace(/_/g, '-'),
-    base.replace(/[^a-z0-9]/g, ''),
-  ].filter((candidate, index, candidates) => candidate && candidates.indexOf(candidate) === index);
-};
-
-const readPreviewTexture = async (root, rawName, cache) => {
-  const textureRoot = path.join(root, 'eqsage', 'textures');
-  for (const candidate of getTextureCandidates(rawName)) {
-    for (const extension of ['png', 'jpg', 'jpeg']) {
-      const fileName = `${candidate}.${extension}`;
-      const filePath = path.join(textureRoot, fileName);
-      const cached = cache?.read(filePath);
-      if (cached !== undefined) {
-        if (Buffer.isBuffer(cached)) return { data: cached, fileName };
-        continue;
-      }
-      const data = await fs.promises.readFile(filePath).catch((error) => {
-        if (error.code === 'ENOENT') {
-          return null;
-        }
-        throw error;
-      });
-      if (data) {
-        return { data, fileName };
-      }
-    }
-  }
-
-  if (isIgnorableMissingTexture(rawName)) {
-    return { data: fallbackPngBuffer, fileName: `${rawName}.png` };
-  }
-
-  return null;
-};
-
-const hydratePreviewGlbImages = async (root, data, cache) => {
-  if (
-    data.length < 20 ||
-    data[0] !== 0x67 ||
-    data[1] !== 0x6c ||
-    data[2] !== 0x54 ||
-    data[3] !== 0x46 ||
-    data.readUInt32LE(4) !== 2
-  ) {
-    return data;
-  }
-
-  const chunks = [];
-  let jsonChunk = null;
-  let offset = 12;
-  while (offset + 8 <= data.length) {
-    const length = data.readUInt32LE(offset);
-    const type = data.readUInt32LE(offset + 4);
-    const start = offset + 8;
-    const end = start + length;
-    if (end > data.length) {
-      return data;
-    }
-    const chunk = { type, data: data.subarray(start, end) };
-    chunks.push(chunk);
-    if (type === 0x4e4f534a) {
-      jsonChunk = chunk;
-    }
-    offset = end;
-  }
-
-  if (!jsonChunk) {
-    return data;
-  }
-
-  const gltf = JSON.parse(jsonChunk.data.toString('utf8').replace(/\0+$/g, '').trimEnd());
-  let binChunk = chunks.find((chunk) => chunk.type === 0x004e4942);
-  if (!binChunk) {
-    binChunk = { type: 0x004e4942, data: Buffer.alloc(0) };
-    chunks.push(binChunk);
-  }
-
-  gltf.buffers = gltf.buffers?.length ? gltf.buffers : [{ byteLength: 0 }];
-  gltf.bufferViews = gltf.bufferViews ?? [];
-  const binParts = [binChunk.data];
-  let binLength = binChunk.data.length;
-  let hydrated = false;
-
-  for (const image of gltf.images ?? []) {
-    if (image.uri || image.bufferView !== undefined) {
-      continue;
-    }
-
-    const textureName = image.name ?? image.extras?.name;
-    const texture = usePreviewPlaceholderTextures
-      ? { data: fallbackPngBuffer, fileName: `${textureName ?? 'texture'}.png` }
-      : await readPreviewTexture(root, textureName, cache);
-    if (!texture) {
-      continue;
-    }
-
-    const mimeType = getTextureMimeType(texture.fileName);
-    const padLength = (4 - (binLength % 4)) % 4;
-    if (padLength) {
-      binParts.push(Buffer.alloc(padLength));
-      binLength += padLength;
-    }
-
-    const byteOffset = binLength;
-    binParts.push(texture.data);
-    binLength += texture.data.length;
-
-    image.bufferView = gltf.bufferViews.length;
-    image.mimeType = mimeType;
-    delete image.uri;
-    gltf.bufferViews.push({
-      buffer    : 0,
-      byteLength: texture.data.length,
-      byteOffset,
-      name      : `${textureName ?? 'texture'}_image`,
-    });
-    hydrated = true;
-  }
-
-  if (!hydrated) {
-    return data;
-  }
-
-  const finalPadLength = (4 - (binLength % 4)) % 4;
-  if (finalPadLength) {
-    binParts.push(Buffer.alloc(finalPadLength));
-    binLength += finalPadLength;
-  }
-  binChunk.data = Buffer.concat(binParts, binLength);
-  gltf.buffers[0].byteLength = binLength;
-
-  const jsonData = Buffer.from(JSON.stringify(gltf), 'utf8');
-  const paddedJsonLength = Math.ceil(jsonData.length / 4) * 4;
-  const totalLength = 12 + chunks.reduce(
-    (sum, chunk) => sum + 8 + (chunk === jsonChunk ? paddedJsonLength : chunk.data.length),
-    0
-  );
-  const output = Buffer.alloc(totalLength);
-  data.copy(output, 0, 0, 12);
-  output.writeUInt32LE(totalLength, 8);
-
-  let writeOffset = 12;
-  for (const chunk of chunks) {
-    if (chunk === jsonChunk) {
-      output.writeUInt32LE(paddedJsonLength, writeOffset);
-      output.writeUInt32LE(chunk.type, writeOffset + 4);
-      output.fill(0x20, writeOffset + 8, writeOffset + 8 + paddedJsonLength);
-      jsonData.copy(output, writeOffset + 8);
-      writeOffset += 8 + paddedJsonLength;
-      continue;
-    }
-
-    output.writeUInt32LE(chunk.data.length, writeOffset);
-    output.writeUInt32LE(chunk.type, writeOffset + 4);
-    chunk.data.copy(output, writeOffset + 8);
-    writeOffset += 8 + chunk.data.length;
-  }
-
-  return output;
-};
 
 const getEntityFieldName = (entity, field) => {
   if (Object.prototype.hasOwnProperty.call(entity, field)) {
@@ -475,6 +287,7 @@ const normalizeZoneShortName = (value) => {
 const sqlString = (value) =>
   `'${`${value ?? ''}`.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`;
 
+const mysqlEscapes = { '0': '\0', n: '\n', t: '\t', '\\': '\\' };
 const coerceMysqlValue = (value) => {
   if (value === undefined || value === null || value === 'NULL' || value === '\\N') {
     return null;
@@ -482,11 +295,11 @@ const coerceMysqlValue = (value) => {
   if (/^-?\d+(\.\d+)?$/.test(value)) {
     return Number(value);
   }
-  return value;
+  return value.replace(/\\([0nt\\])/g, (_, escaped) => mysqlEscapes[escaped]);
 };
 
 const parseMysqlRows = (stdout, columns) => {
-  const output = `${stdout ?? ''}`.trimEnd();
+  const output = stdout.replace(/\r?\n$/, '');
   if (!output) {
     return [];
   }
@@ -500,38 +313,35 @@ const parseMysqlRows = (stdout, columns) => {
   });
 };
 
-const runMysqlRows = (config, columns, sql) =>
-  new Promise((resolve, reject) => {
-    const args = [
-      '--batch',
-      '--raw',
-      '--skip-column-names',
-      '--default-character-set=utf8mb4',
-      `--host=${config.host}`,
-      `--port=${config.port}`,
-      `--user=${config.user}`,
-      config.database,
-      '--execute',
-      sql,
-    ];
-    const childEnv = {
-      ...process.env,
-      MYSQL_PWD: config.password ?? '',
-    };
+class IncompletePreviewResult extends Error {}
 
-    execFile(config.command, args, {
-      env        : childEnv,
-      maxBuffer  : 24 * 1024 * 1024,
-      windowsHide: true,
-    }, (error, stdout, stderr) => {
-      if (error) {
-        error.message = `${error.message}${stderr ? `: ${stderr.trim()}` : ''}`;
-        reject(error);
-        return;
-      }
-      resolve(parseMysqlRows(stdout, columns));
-    });
-  });
+const runMysqlRows = async (config, columns, sql, execute) => {
+  // On Windows mysql can exit successfully with the last block of its pipe
+  // missing, even at a row boundary. Only cache a complete result set.
+  const args = [
+    '--batch',
+    '--unbuffered',
+    '--skip-column-names',
+    '--default-character-set=utf8mb4',
+    `--host=${config.host}`,
+    `--port=${config.port}`,
+    `--user=${config.user}`,
+    config.database,
+    '--execute',
+    `${sql}; SELECT 'spire_result_end'`,
+  ];
+  const options = {
+    env        : { ...process.env, MYSQL_PWD: config.password ?? '' },
+    maxBuffer  : 24 * 1024 * 1024,
+    windowsHide: true,
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { stdout } = await execute(config.command, args, options);
+    const end = /(?:^|\r?\n)spire_result_end\r?\n?$/.exec(stdout);
+    if (end) return parseMysqlRows(stdout.slice(0, end.index), columns);
+  }
+  throw new IncompletePreviewResult('Incomplete MySQL preview data after three attempts');
+};
 
 const buildMysqlPreviewConfig = (env = getPreviewEnv()) => {
   const enabled =
@@ -629,8 +439,13 @@ const DB_SPAWN_COLUMNS = [
   'npc_class',
   'npc_bodytype',
   'npc_gender',
+  'npc_face',
   'npc_texture',
   'npc_helmtexture',
+  'npc_luclin_hairstyle',
+  'npc_luclin_haircolor',
+  'npc_luclin_beard',
+  'npc_luclin_beardcolor',
   'npc_size',
   'npc_runspeed',
   'npc_findable',
@@ -706,7 +521,12 @@ const normalizeDbSpawnRows = (rows) => {
           class      : row.npc_class ?? 0,
           findable   : row.npc_findable ?? 0,
           gender     : row.npc_gender ?? 0,
+          face       : row.npc_face ?? 0,
           helmtexture: row.npc_helmtexture ?? 0,
+          luclin_hairstyle: row.npc_luclin_hairstyle ?? 0,
+          luclin_haircolor: row.npc_luclin_haircolor ?? 255,
+          luclin_beard: row.npc_luclin_beard ?? 255,
+          luclin_beardcolor: row.npc_luclin_beardcolor ?? 255,
           id         : row.npc_type_id,
           lastname   : row.npc_lastname ?? '',
           level      : row.npc_level ?? 0,
@@ -726,7 +546,7 @@ const normalizeDbSpawnRows = (rows) => {
   return [...spawnsById.values()];
 };
 
-const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
+const createPreviewDatabaseBridge = (env = getPreviewEnv(), execute = execFile) => {
   const config = buildMysqlPreviewConfig(env);
   if (!config) {
     return null;
@@ -739,7 +559,10 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
     if (existing && Date.now() - existing.createdAt < ttlMs) {
       return existing.promise;
     }
-    const promise = loader();
+    const promise = loader().catch((error) => {
+      if (cache.get(key)?.promise === promise) cache.delete(key);
+      throw error;
+    });
     cache.set(key, {
       createdAt: Date.now(),
       promise,
@@ -747,7 +570,7 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
     return promise;
   };
 
-  const query = (columns, sql) => runMysqlRows(config, columns, sql);
+  const query = (columns, sql) => runMysqlRows(config, columns, sql, execute);
   // A null zone requests a cross-zone list. Keep scoped reads in SQL so
   // opening a path never loads the rest of the database.
   const pathQuery = (zoneId, key, columns, select, order) => {
@@ -850,8 +673,13 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv()) => {
              nt.class AS npc_class,
              nt.bodytype AS npc_bodytype,
              nt.gender AS npc_gender,
+             nt.face AS npc_face,
              nt.texture AS npc_texture,
              nt.helmtexture AS npc_helmtexture,
+             nt.luclin_hairstyle AS npc_luclin_hairstyle,
+             nt.luclin_haircolor AS npc_luclin_haircolor,
+             nt.luclin_beard AS npc_luclin_beard,
+             nt.luclin_beardcolor AS npc_luclin_beardcolor,
              nt.size AS npc_size,
              nt.runspeed AS npc_runspeed,
              nt.findable AS npc_findable,
@@ -922,27 +750,35 @@ const readRawBody = (req) =>
     req.on('error', reject);
   });
 
+const staticReadError = (res, error) => {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  const missing = error.code === 'ENOENT';
+  res.writeHead(missing ? 503 : 500, {
+    'Cache-Control': 'no-store',
+    'Content-Type': 'text/plain; charset=utf-8',
+  });
+  res.end(missing ? 'Preview build unavailable' : 'Failed to read file');
+};
+
 const serveFile = (res, absolutePath) => {
   const ext = path.extname(absolutePath).toLowerCase();
   const contentType = mimeTypes[ext] || 'application/octet-stream';
   const stream = fs.createReadStream(absolutePath);
 
-  stream.on('error', () => {
-    if (res.destroyed || res.writableEnded || res.headersSent) {
-      return;
-    }
-    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Failed to read file');
-  });
+  stream.on('error', (error) => staticReadError(res, error));
 
   res.on('close', () => {
     stream.destroy();
   });
 
-  res.writeHead(200, {
-    'Cache-Control': 'no-store, no-cache, must-revalidate',
-    'Content-Type' : contentType,
-  });
+  // A rebuild can remove the file before the stream opens. Let the first
+  // chunk commit the status so an open failure can still end the request.
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', contentType);
   stream.pipe(res);
 };
 
@@ -1075,7 +911,6 @@ const createFixtureCache = (root) => {
     }
   };
   return {
-    matches: (candidate) => candidate && path.relative(base, candidate) === '',
     mkdir: (target) => set(target, directory),
     read(target) {
       const name = key(target);
@@ -1105,10 +940,6 @@ const createFixtureCache = (root) => {
       }
       set(target, null);
     },
-    clear() {
-      files.clear();
-      removedDirs.clear();
-    },
   };
 };
 
@@ -1116,7 +947,15 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
   const operation = reqPath.replace('/__sage-preview-fs/', '');
   const root = reqUrl.searchParams.get('root');
   const requestedPath = reqUrl.searchParams.get('path') || root || '';
-  const cache = fixture?.matches(root) ? fixture : null;
+  // An isolated preview can switch clients or reopen a saved directory.
+  // Keep a separate overlay for each root on both filesystem bridges.
+  let cache;
+  if (fixture && root) {
+    const dir = path.resolve(root);
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+    if (!fixture.has(key)) fixture.set(key, createFixtureCache(dir));
+    cache = fixture.get(key);
+  }
 
   try {
     if (operation === 'readdir' && req.method === 'GET') {
@@ -1158,7 +997,6 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
       if (!Buffer.isBuffer(cached) && !stat?.isFile()) {
         res.writeHead(200, {
           'Cache-Control'         : 'no-store, no-cache, must-revalidate',
-          'Connection'            : 'close',
           'Content-Length'        : 0,
           'Content-Type'          : 'application/octet-stream',
           'X-Sage-Preview-Missing': '1',
@@ -1167,17 +1005,10 @@ const handlePreviewFsRequest = async (req, res, reqPath, reqUrl, fixture) => {
         return;
       }
 
-      let data = cached ?? await fs.promises.readFile(target);
-      const relativeTarget = path.relative(path.resolve(root), target);
-      if (
-        /\.glb$/i.test(target) &&
-        /(^|[\\/])eqsage[\\/]zones[\\/]/i.test(relativeTarget)
-      ) {
-        data = await hydratePreviewGlbImages(path.resolve(root), data, cache);
-      }
+      // Match the Go bridge. The viewer resolves the GLB's external images.
+      const data = cached ?? await fs.promises.readFile(target);
       res.writeHead(200, {
         'Cache-Control': 'no-store, no-cache, must-revalidate',
-        'Connection'   : 'close',
         'Content-Length': data.length,
         'Content-Type' : 'application/octet-stream',
       });
@@ -1272,8 +1103,7 @@ const handleSageFsApiRequest = async (req, res, reqPath, reqUrl, fixture) => {
   }
 };
 
-const getPreviewZone = (shortName) => {
-  const zoneData = readZoneData();
+const getPreviewZone = (shortName, zoneData) => {
   return (
     zoneData.find((zone) => zone.short_name === shortName) ??
     zoneData.find((zone) => zone.short_name === 'tutorial') ??
@@ -1289,18 +1119,19 @@ const getPreviewZone = (shortName) => {
   );
 };
 
-const buildPreviewFsBootstrap = (reqUrl) => {
+const buildPreviewFsBootstrap = (reqUrl, zoneData) => {
   const eqDir = reqUrl.searchParams.get('sagePreviewEqDir');
   if (!eqDir) {
     return '';
   }
 
-  const zone = getPreviewZone(reqUrl.searchParams.get('sagePreviewZone') || 'tutorial');
+  const zone = getPreviewZone(reqUrl.searchParams.get('sagePreviewZone') || 'tutorial', zoneData);
+  const literal = value => JSON.stringify(value).replaceAll('<', '\\u003c');
   return `
 <script>
 (() => {
-  const root = ${JSON.stringify(eqDir)};
-  const zone = ${JSON.stringify(zone)};
+  const root = ${literal(eqDir)};
+  const zone = ${literal(zone)};
   const apiUrl = (operation, filePath) =>
     '/__sage-preview-fs/' + operation +
     '?root=' + encodeURIComponent(root) +
@@ -1377,29 +1208,34 @@ const serveIndex = (res, indexPath, bootstrap = '') => {
     return;
   }
 
-  const html = fs.readFileSync(indexPath, 'utf8').replace('</head>', `${bootstrap}</head>`);
-  res.writeHead(200, {
-    'Cache-Control': 'no-store, no-cache, must-revalidate',
-    'Content-Type' : 'text/html; charset=utf-8',
+  fs.readFile(indexPath, 'utf8', (error, html) => {
+    if (error) return staticReadError(res, error);
+    if (res.destroyed) return;
+    res.writeHead(200, {
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'Content-Type' : 'text/html; charset=utf-8',
+    });
+    res.end(html.replace('</head>', () => `${bootstrap}</head>`));
   });
-  res.end(html);
 };
 
-const serveSpa = (res, reqUrl, distRoot, indexPath) => {
+const serveSpa = (res, reqUrl, distRoot, indexPath, zoneData) => {
   const normalized = decodeURIComponent(reqUrl.pathname || '/');
   const requestedPath = normalized === '/' ? '/index.html' : normalized;
   const absolutePath = path.join(distRoot, requestedPath);
 
   if (
     isSafePath(distRoot, absolutePath) &&
-    fs.existsSync(absolutePath) &&
-    fs.statSync(absolutePath).isFile()
+    fs.statSync(absolutePath, { throwIfNoEntry: false })?.isFile()
   ) {
     serveFile(res, absolutePath);
     return;
   }
 
-  serveIndex(res, indexPath, buildPreviewFsBootstrap(reqUrl));
+  const placeholders = usePreviewPlaceholderTextures
+    ? '<script>window.__spireSagePlaceholderZoneTextures = true</script>'
+    : '';
+  serveIndex(res, indexPath, placeholders + buildPreviewFsBootstrap(reqUrl, zoneData));
 };
 
 const appEnvPayload = {
@@ -1541,13 +1377,15 @@ const buildSeedState = (zoneData) => {
     },
   ];
 
-  const validationSeedZoneNames = [
-    'blackburrow',
-    'befallen',
-    'fieldofbone',
-    'kaesora',
-    'iceclad',
-    'greatdivide',
+  // Use doors supplied by the zone or the shared scenery archive. A
+  // fresh client may never have opened Befallen to generate DOOR1.
+  const validationZones = [
+    { zoneName: 'blackburrow', door: 'BBDOOR2' },
+    { zoneName: 'befallen', door: 'DOOR1' },
+    { zoneName: 'fieldofbone', door: 'POKTELE500' },
+    { zoneName: 'kaesora', door: 'KSDOOR101' },
+    { zoneName: 'iceclad', door: 'FRZSHDENT200', size: 30 },
+    { zoneName: 'greatdivide', door: 'CRATEG' },
   ];
   const validationNpcSeeds = [
     { race: 2, gender: 0, label: 'Barbarian' },
@@ -1579,7 +1417,7 @@ const buildSeedState = (zoneData) => {
     return validAnchor ? anchor : fallback;
   };
   const seededZoneKeys = new Set([tutorialZone.short_name]);
-  validationSeedZoneNames.forEach((zoneName, index) => {
+  validationZones.forEach(({ zoneName, door, size = 100 }, index) => {
     const zone = zoneData.find((entry) => entry.short_name === zoneName);
     if (!zone || seededZoneKeys.has(zone.short_name)) {
       return;
@@ -1676,12 +1514,12 @@ const buildSeedState = (zoneData) => {
       id      : doorId,
       doorid  : 1,
       heading : 45 * index,
-      name    : 'DOOR1',
+      name    : door,
       opentype: 31,
       pos_x   : anchor.x + 4,
       pos_y   : anchor.y + 4,
       pos_z   : anchor.z,
-      size    : 100,
+      size,
       version : zoneVersion,
       zone    : zone.short_name,
     });
@@ -1831,6 +1669,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     try {
       return await loader(databaseBridge);
     } catch (error) {
+      if (error instanceof IncompletePreviewResult) throw error;
       if (!databaseWarningShown) {
         databaseWarningShown = true;
         console.warn(
@@ -1880,6 +1719,20 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
 
   if (req.method === 'GET' && reqPath === '/api/v1/app/env') {
     json(res, 200, appEnvPayload);
+    return;
+  }
+
+  // The Spire shell probes these even when entering Sage directly. Preview
+  // has neither an updater nor the achievement tables.
+  if (req.method === 'GET' && reqPath === '/api/v1/app/update-status') {
+    json(res, 200, { data: { available: false, channel: 'stable' } });
+    return;
+  }
+
+  if (req.method === 'GET' && /^\/api\/v1\/(character-)?achievement-editor\/schema$/.test(reqPath)) {
+    json(res, 200, {
+      data: { connection_id: 0, ready: false, content: { ready: false }, character: { ready: false } },
+    });
     return;
   }
 
@@ -2509,11 +2362,13 @@ const createPreviewServer = ({
   databaseBridge = createPreviewDatabaseBridge(),
   distRoot = defaultDistRoot,
   host = '127.0.0.1',
-  indexPath = defaultIndexPath,
-  state = createPreviewState(),
+  indexPath = path.join(distRoot, 'index.html'),
+  state = createPreviewState({ zoneData: readZoneData(builtZoneDataPath(distRoot)) }),
+  isolatedCache = false,
   isolatedCacheRoot = null,
 } = {}) => {
-  const fixture = isolatedCacheRoot ? createFixtureCache(isolatedCacheRoot) : null;
+  // Older programmatic callers enable isolation by passing their initial root.
+  const fixture = isolatedCache || isolatedCacheRoot ? new Map() : null;
   const apiHandler = createApiHandler(state, databaseBridge, fixture);
   const sockets = new Set();
 
@@ -2534,7 +2389,7 @@ const createPreviewServer = ({
       return;
     }
 
-    serveSpa(res, reqUrl, distRoot, indexPath);
+    serveSpa(res, reqUrl, distRoot, indexPath, state.zoneData);
   });
 
   server.on('connection', (socket) => {
@@ -2609,15 +2464,20 @@ if (require.main === module) {
   const requestedPort = process.argv[2] || process.env.PORT || '8104';
   const port = parseInt(requestedPort, 10);
   const host = process.env.HOST || '127.0.0.1';
-  const { server } = createPreviewServer({ host });
+  const isolatedCache = process.env.SAGE_PREVIEW_ISOLATED_CACHE === '1';
+  const { server } = createPreviewServer({ host, isolatedCache });
 
   server.listen(port, host, () => {
     console.log(`[sage-preview] Serving ${defaultDistRoot}`);
+    console.log(isolatedCache
+      ? '[sage-preview] Cache changes stay in memory until this process exits.'
+      : '[sage-preview] Cache changes write to the selected client directory.');
     console.log(`[sage-preview] Preview available at http://${host}:${port}/sage`);
   });
 }
 
 module.exports = {
+  createPreviewDatabaseBridge,
   createPreviewServer,
   createPreviewState,
   readZoneData,

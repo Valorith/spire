@@ -180,8 +180,11 @@ export const MainProvider = ({
       window.gameController = gameController;
     }
     return () => {
-      if (!rootFileSystemHandle) {
+      if (window.__spireSageRootFileSystemHandle === rootFileSystemHandle) {
         window.__spireSageRootFileSystemHandle = null;
+      }
+      if (gameController && gameController.rootFileSystemHandle === rootFileSystemHandle) {
+        gameController.rootFileSystemHandle = null;
       }
     };
   }, [gameController, rootFileSystemHandle]);

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConfirm } from 'material-ui-confirm';
-import BABYLON from '@bjs';
 import { useAlertContext } from '../../../context/alerts';
 import { gameController } from '../../../viewer/controllers/GameController';
 import { useMainContext } from '../../main/context';
@@ -124,12 +123,14 @@ export function usePlacedRecords(kind) {
     }, { action: 'apply', move: false });
     cancel.current = zone.activeMeshEditCleanup;
   };
-  const focus = () => {
-    const { x, y, z } = position;
-    const distance = Math.max(7, (draft.radius || draft.width || 0) * 1.3);
-    gameController.CameraController.goTo(
-      new BABYLON.Vector3(x + distance, y + distance, z + distance), new BABYLON.Vector3(x, y + 1, z), 350
-    );
+  const focus = (mesh) => {
+    const span = kind === 'groundSpawn'
+      ? Math.max(draft.max_x - draft.min_x, draft.max_y - draft.min_y)
+      : (draft.radius * 2 || draft.width || 0);
+    // A bag is about one unit tall. The normal clearance for a doorway
+    // leaves it too small to inspect, even with the item selected.
+    const minDistance = kind === 'groundSpawn' && mesh ? 3 : undefined;
+    gameController.CameraController.focusPlacement(position, { mesh, span, minDistance });
   };
   const write = async (deleting) => {
     if (locked || conflict || (deleting ? !saved : invalid || !dirty)) {

@@ -1,5 +1,23 @@
 const POSE_ANIMATION_NAME = 'pos';
 
+// Shared tracks are often in another character's archive. Classic and
+// Luclin player rigs reuse the same names with different bone layouts.
+const sharedPlayerRigs = new Set(['elm', 'elf', 'dwm', 'dwf', 'ogf', 'ikm']);
+const sharedCreatureRigs = {
+  cpm: 'erudnext', dml: 'charasis', faf: 'airplane', fro: 'cabeast',
+  fsg: 'greatdivide', gar: 'befallen', gnn: 'blackburrow', gob: 'butcher',
+  rat: 'befallen', rhi: 'eastwastes', sca: 'global2', spe: 'global4',
+  srw: 'burningwood', vrm: 'charasis', wer: 'global',
+};
+
+export function sharedAnimationArchive(source, boneCount) {
+  if (sharedPlayerRigs.has(source)) {
+    if (boneCount > 50) return `global${source}_chr`;
+    return source === 'ikm' ? 'global4_chr' : 'global_chr';
+  }
+  return `${sharedCreatureRigs[source] ?? source}_chr`;
+}
+
 // These compact classic character rigs intentionally ship with a native POS
 // clip but no compatible playable animation set. This is an asset property,
 // not a cache-order decision: the exporter must preserve the native pose even
@@ -45,11 +63,10 @@ export const getCharacterAnimationCompatibility = ({
   const exactCoverage = targetBones.length > 0
     ? exactBoneCount / targetBones.length
     : 0;
-  const useNativePoseOnly =
-    hasNativePose &&
-    !hasNativePlayableAnimation &&
-    targetBones.length >= 5 &&
-    exactCoverage < minimumExactCoverage;
+  // A character can also have a few good native tracks and need more
+  // from a donor. Keep those tracks if the donor belongs to another rig.
+  const canShareTracks = targetBones.length < 5 || exactCoverage >= minimumExactCoverage;
+  const useNativePoseOnly = hasNativePose && !hasNativePlayableAnimation && !canShareTracks;
 
   return {
     targetBoneCount: targetBones.length,
@@ -58,6 +75,7 @@ export const getCharacterAnimationCompatibility = ({
     exactCoverage,
     hasNativePose,
     hasNativePlayableAnimation,
+    canShareTracks,
     useNativePoseOnly,
   };
 };

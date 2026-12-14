@@ -1,8 +1,8 @@
 import { spawnPreviewEntry, spawnWeightLabel } from '../../../viewer/helpers/spawnPlacement';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Box, Button, Collapse, IconButton, Paper, Stack, Table, TableBody, TableCell,
-  TableContainer, TableHead, TablePagination, TableRow, TextField,
+  Box, Button, Collapse, IconButton, Paper, Table, TableBody, TableCell,
+  TableContainer, TableHead, TablePagination, TableRow, TextField, useMediaQuery,
 } from '@mui/material';
 import AddCircleIcon from '@mui/icons-material/AddCircle';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
@@ -35,6 +35,7 @@ async function createSpawn(Spire, zone, npc, point) {
 }
 
 export const NpcDialog = ({ onClose }) => {
+  const compact = useMediaQuery('(max-width: 700px)');
   const [filter, setFilter] = useState('');
   const [npc, setNpc] = useState(null);
   const [page, setPage] = useState(0);
@@ -96,31 +97,36 @@ export const NpcDialog = ({ onClose }) => {
   return (
     <CommonDialog fullWidth onClose={onClose} title={`Spawns (${rows.length})`}
       doneDisabled={creating} noEscClose={creating}>
-      <Stack direction="row" spacing={1.5} sx={{ my: 2 }} alignItems="center">
-        <TextField size="small" label="Spawn Filter" value={filter} sx={{ flex: 1 }}
+      <Box sx={{
+        display: 'grid', my: 2, gap: 1.5, alignItems: 'center',
+        gridTemplateColumns: compact ? 'minmax(0, 1fr) auto' : '1fr 1.4fr auto',
+        '@media (max-width: 375px)': { gridTemplateColumns: '1fr' },
+      }}>
+        <TextField size="small" label="Spawn Filter" value={filter} sx={{ gridColumn: compact ? '1 / -1' : 'auto' }}
           onChange={(event) => {
             setFilter(event.target.value); setPage(0);
           }} />
         <EntitySearch selected={npc} onSelect={setNpc} label="NPC for New Spawn"
-          disabled={creating} sx={{ flex: 1.4, minWidth: 0 }} />
+          disabled={creating} sx={{ minWidth: 0 }} />
         <Button startIcon={<AddCircleIcon />} disabled={!npc || creating} onClick={place}>
           Add Spawn
         </Button>
-      </Stack>
+      </Box>
       <TableContainer component={Paper} sx={{ background: 'transparent', maxHeight: '52vh' }}>
-        <Table stickyHeader size="small" aria-label="Zone spawns">
+        <Table stickyHeader size="small" aria-label="Zone spawns"
+          sx={compact ? { '& .MuiTableCell-root': { px: 0.75, overflowWrap: 'anywhere' } } : {}}>
           <TableHead>
             <TableRow>
               <TableCell>Spawn</TableCell>
-              <TableCell>NPC</TableCell>
-              <TableCell>Location</TableCell>
+              {!compact && <TableCell>NPC</TableCell>}
+              {!compact && <TableCell>Location</TableCell>}
               <TableCell>Respawn (s)</TableCell>
               <TableCell />
             </TableRow>
           </TableHead>
           <TableBody>
             {rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((spawn) =>
-              <Row key={spawn.id} spawn={spawn} onClose={onClose} disabled={creating} />)}
+              <Row key={spawn.id} spawn={spawn} onClose={onClose} disabled={creating} compact={compact} />)}
           </TableBody>
         </Table>
       </TableContainer>
@@ -133,11 +139,12 @@ export const NpcDialog = ({ onClose }) => {
   );
 };
 
-function Row({ spawn, onClose, disabled }) {
+function Row({ spawn, onClose, disabled, compact }) {
   const [expanded, setExpanded] = useState(false);
   const entries = spawn.spawnentries?.filter(Boolean) ?? [];
   const previewId = gameController.SpawnController.spawns[spawn.id]?.spawnEntry?.npcTypeId;
   const name = spawnPreviewEntry(entries, previewId)?.npc_type.name ?? 'No associated spawns';
+  const location = `X: ${spawn.x}, Y: ${spawn.y}, Z: ${spawn.z}`;
   const teleport = (editing = false) => {
     gameController.SpawnController.focusSpawn(spawn, editing);
     onClose();
@@ -145,8 +152,9 @@ function Row({ spawn, onClose, disabled }) {
   return (
     <>
       <TableRow>
-        <TableCell>#{spawn.id}</TableCell>
+        {!compact && <TableCell>#{spawn.id}</TableCell>}
         <TableCell>
+          {compact && `#${spawn.id} `}
           {name}
           {entries.length > 1 && (
             <IconButton aria-label="Show spawn entries" aria-expanded={expanded}
@@ -154,10 +162,11 @@ function Row({ spawn, onClose, disabled }) {
               {expanded ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
             </IconButton>
           )}
+          {compact && <div>{location}</div>}
         </TableCell>
-        <TableCell>X: {spawn.x}, Y: {spawn.y}, Z: {spawn.z}</TableCell>
+        {!compact && <TableCell>{location}</TableCell>}
         <TableCell>{spawn.respawntime}</TableCell>
-        <TableCell sx={{ whiteSpace: 'nowrap' }}>
+        <TableCell sx={compact ? { width: 1 / 4, '& button': { display: 'flex', width: '100%' } } : { whiteSpace: 'nowrap' }}>
           <Button size="small" disabled={disabled} onClick={() => teleport()}>Teleport</Button>
           <Button size="small" disabled={disabled} onClick={() => {
             teleport(true);
@@ -167,7 +176,7 @@ function Row({ spawn, onClose, disabled }) {
       </TableRow>
       {entries.length > 1 && (
         <TableRow>
-          <TableCell sx={{ p: 0 }} colSpan={5}>
+          <TableCell sx={{ p: 0 }} colSpan={compact ? 3 : 5}>
             <Collapse in={expanded} unmountOnExit>
               <Box sx={{ p: 1 }}>
                 {entries.map((entry) => (

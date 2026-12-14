@@ -13,7 +13,12 @@ import { usePlacedRecords } from './use-placed-records';
 const limitChoices = createFilterOptions({ limit: 80 });
 const rowStyle = { direction: 'row', spacing: 1 };
 const modelKey = (name) => name?.trim().replace(/_ACTORDEF$/i, '').toLowerCase();
-const zoneLabel = (row) => `${row.short_name } (#${ row.zoneidnumber })`;
+const zoneLabel = (row) => `${row.short_name} (#${row.zoneidnumber})`;
+const filterDestinations = createFilterOptions({
+  limit: 80,
+  trim: true,
+  stringify: (zone) => `${zoneLabel(zone)} ${zone.long_name ?? ''}`,
+});
 
 function ZonePointFields({ editor, zones }) {
   const { selectedZone } = useMainContext();
@@ -36,7 +41,7 @@ function ZonePointFields({ editor, zones }) {
         {integer('width', 'Width', 1)}{integer('height', 'Height', 1)}
       </Stack>}
       <Autocomplete size="small" disabled={locked} options={[...zones.values()]}
-        value={target ?? null} filterOptions={limitChoices} getOptionLabel={zoneLabel}
+        value={target ?? null} filterOptions={filterDestinations} getOptionLabel={zoneLabel}
         onChange={(_, zone) => setTarget(zone)}
         renderInput={(params) => <TextField {...params} label="Destination Zone" />} />
       <Stack {...rowStyle}>
@@ -247,7 +252,7 @@ function LocationPanel({ kind, setKind }) {
             <Button fullWidth disabled={locked} variant="outlined" onClick={move}>
               {position ? 'Move' : 'Place'}
             </Button>
-            <Button fullWidth disabled={locked || !position} onClick={focus}>Teleport</Button>
+            <Button fullWidth disabled={locked || !position} onClick={() => focus(mesh)}>Teleport</Button>
           </Stack>
           <Stack {...rowStyle}>{axis('x')}{axis('y')}{axis('z')}</Stack>
           {kind === 'zonePoint' && <ZonePointFields editor={editor} zones={destinations} />}

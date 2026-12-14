@@ -32,10 +32,15 @@ export function useDiscardGuard(label, dirty, blocked) {
     }
     pending.current = true;
     try {
-      await confirm({
-        title           : `Discard ${label} changes?`,
-        confirmationText: 'Discard',
-        cancellationText: 'Keep editing',
+      // material-ui-confirm 3 hides the dialog on Escape or backdrop click
+      // without settling its promise. Treat either exit as Keep editing.
+      await new Promise((resolve, reject) => {
+        confirm({
+          title           : `Discard ${label} changes?`,
+          confirmationText: 'Discard',
+          cancellationText: 'Keep editing',
+          dialogProps     : { onTransitionExited: reject },
+        }).then(resolve, reject);
       });
       return true;
     } catch {

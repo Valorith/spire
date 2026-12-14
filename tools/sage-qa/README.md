@@ -2,6 +2,10 @@
 
 Sage QA is the repeatable reliability gate for Spire's embedded EverQuest zone editor. It combines the in-app validation harness, race-appearance audit, static texture inspection, Playwright automation, resource-soak analysis, and bounded artifacts behind one command.
 
+The [3D editor usage audit](../../docs/development/sage-usage-audit.md)
+includes reproduction steps, before and after screenshots, and the scope of
+the client and populated-zone checks.
+
 ## Commands
 
 Run these from the repository root while LocalSpire or another compatible Spire development server is available at `http://127.0.0.1:8080`:
@@ -24,7 +28,34 @@ npm run test:sage-qa
 
 Use `npm run qa:sage -- --help` for all overrides. `SAGE_EQ_DIR` and `PLAYWRIGHT_BASE_URL` can replace the corresponding command-line options.
 
-`qa:sage:fs` runs a bounded eight-way bridge stress test by default. It repeatedly reads known EQ assets, round-trips temporary 64 KiB files, verifies their bytes, records server-side retry headers and latency, and removes its temporary folder in a `finally` path. Use `--concurrency` and `--rounds` for controlled expansion without involving WebGL.
+Choose a disposable client copy for checks that regenerate assets.
+`--eq-dir` takes precedence over `SAGE_EQ_DIR`. The runner checks the
+selected directory for `eqsage/models` and `eqsage/textures` and stops if
+either is missing. It searches the default locations only when neither
+option is set. Check `eqDirectory` in `plan.json` before interpreting a
+clean-start result.
+
+To keep generated files and deletions in memory, start the preview in a
+dedicated terminal after building the frontend. This option only applies to
+the preview server. By default, it writes to the selected client.
+
+```powershell
+$env:SAGE_PREVIEW_ISOLATED_CACHE = '1'
+npm run serve:sage-preview -- 8104
+```
+
+Use `--base-url http://127.0.0.1:8104` in the QA commands. Each client
+directory has its own cache for the lifetime of the process. Stop the
+preview to discard all the changes. This mode can use several gigabytes of
+memory during a large conversion.
+
+For a clean-start zone check, copy the original archives without the
+generated cache. Create both empty directories in the copy and use a new
+preview process so it has no in-memory files from previous runs. See the
+[audit instructions](../../docs/development/sage-usage-audit.md#repeatable-checks)
+for a zone-only run. The static texture audit needs a populated cache.
+
+`qa:sage:fs` runs a bounded eight-way bridge stress test by default. It samples existing PNGs so a partially converted cache works too. It repeatedly reads these assets, round-trips temporary 64 KiB files, verifies their bytes, records server-side retry headers and latency, and removes its temporary folder in a `finally` path. Use `--concurrency` and `--rounds` for controlled expansion without involving WebGL.
 
 When a memory guard or outer process interrupts a long race inventory, resume the missing models with `--race-models`, then prove complete coverage with `qa:sage:verify-checkpoints -- --plan-run <original-run> --runs <original-run,continuation-run>`. The verifier requires every planned model exactly within the combined checkpoint set and rejects missing, unexpected, or failed batches.
 
@@ -42,6 +73,13 @@ When a memory guard or outer process interrupts a long race inventory, resume th
 Profiles are versioned JSON files in `profiles/`. Add a profile instead of adding one-off query strings or changing the runner. Command-line overrides are intentionally limited to operational concerns such as paths, cycles, batch size, and focused visual-model selection; quality thresholds live in the profile so runs remain reproducible.
 
 ## Memory and PC stewardship
+
+For profiles with a soak budget, the runner also asks Chromium to collect
+garbage before each zone report. This makes the growth check compare the
+memory still in use at the same point in each zone. The report retains the
+reading before collection in `runtimeMemory.jsHeapBeforeCollectionBytes`
+and the reading used for the budget in `runtimeMemory.jsHeapUsedBytes`.
+This browser hook is only installed by the QA runner.
 
 The runner is serial by default and owns only one automation browser. It creates a fresh browser context for each race batch and visual sample, then closes it before continuing. The browser itself is closed before final reporting. NPM campaign commands expose V8 garbage collection and invoke it at memory checkpoints, releasing Playwright protocol buffers before the configured runner-RSS guard is evaluated. `--race-models` supports a focused continuation from the durable per-batch checkpoints without raising memory limits or repeating already validated models.
 

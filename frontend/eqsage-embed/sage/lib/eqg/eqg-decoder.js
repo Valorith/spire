@@ -4,9 +4,10 @@ import { Zone } from "./zone/zone";
 import { ZoneData } from "./zone/v4-zone";
 import { Model, Animation, Lit } from "./model/model";
 import { MDS } from "./model/mds";
+import { characterMod, readSkinLayout, skinModels } from "./model/skin-layout";
 import { Eco } from "./eco/eco";
 import { PFSArchive } from "../pfs/pfs";
-import {  deleteEqFileOrFolder, getEQRootDir, writeEQFile } from "../util/fileHandler";
+import { createAssetWriter, getEQRootDir } from "../util/fileHandler";
 
 const getImageProcessor = async () => {
   if (typeof window !== 'undefined' && window.imageProcessor) {
@@ -17,6 +18,17 @@ const getImageProcessor = async () => {
 };
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// Read just the referenced bitmaps when an archive depends on another
+// character or zone. Do not export the neighbor's models or terrain.
+const sharedTextures = new Map([
+  ['alg.eqg', ['ala.eqg', 'c_ala_bd_s24_c.dds', 'c_ala_bd_s24_n.dds']],
+  ['g05.eqg', ['globalgdb.eqg', 'c_gdb_flag1_s00_m00_n.dds']],
+  ['lu2.eqg', ['luc.eqg', 'shadow-luclin4.dds']],
+  ['lu3.eqg', ['luc.eqg', 'shadow-luclin4.dds']],
+  ['cryptofshade.eqg', ['hillsofshade.eqg', 'di_hill_grass_muddy.dds']],
+  ['valdeholm.eqg', ['icefall.eqg', 'di_sotg_ground_smooth.dds']],
+]);
 
 export class EQGDecoder {
   #options = {
@@ -63,6 +75,7 @@ export class EQGDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
+    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
     this.#options = options;
   }
 
@@ -74,11 +87,57 @@ export class EQGDecoder {
     return this.#options;
   }
 
+  // Props and creatures often reuse generic names (e.g. rope3_c) for
+  // different bitmaps. Only scope images actually supplied by this archive.
+  modelImages = new Map();
+
   async processBuffer(name, arrayBuffer, skipImages = false) {
+    this.assetWriter.assertCurrent();
     this.pfsArchive = new PFSArchive();
-    this.pfsArchive.openFromFile(arrayBuffer);
+    if (!this.pfsArchive.openFromFile(arrayBuffer)) {
+      throw new Error(`Invalid or incomplete archive ${name}`);
+    }
     const images = [];
     this.files = {};
+    const object = this.#options.eqgObjectModel;
+    const archive = name.toLowerCase().replace(/\.eqg$/, '');
+    const characterPrefix = `c_${archive.replace(/^global/, '')}_`;
+    const imageName = (file) => {
+      if (!object && !this.#options.targetCharacter) return file;
+      const stem = file.slice(0, -4);
+      if (stem.startsWith(characterPrefix) || stem.startsWith(`${archive}_`)) return file;
+      const scoped = `${archive}__${stem}`;
+      this.modelImages.set(stem, scoped);
+      return scoped + file.slice(-4);
+    };
+    if (object) {
+      // The archive may contain an entire zone. Read only the selected MOD
+      // and its referenced bitmaps, without loading terrain or other props.
+      const file = `${object}.mod`;
+      if (!this.pfsArchive.files.has(file)) return;
+      const model = new Model(this.pfsArchive.getFile(file), this.#fileHandle, file);
+      this.models[file] = model;
+      // The five guild banners share an archive, each with its own rig.
+      if (model.bones.length) {
+        for (const name of this.pfsArchive.files.keys()) {
+          if (!name.endsWith(`_${object}.ani`)) continue;
+          const animation = new Animation(this.pfsArchive.getFile(name), this.#fileHandle, name);
+          this.animations[animation.name] = animation;
+        }
+      }
+      const textures = new Set(model.geometry.mats.flatMap((material) =>
+        material.properties.filter((prop) => prop.type === 2 && prop.valueS)
+          .map((prop) => prop.valueS.toLowerCase())));
+      for (const name of textures) {
+        if (!this.pfsArchive.files.has(name)) continue;
+        if (/\.(dds|bmp)$/.test(name)) {
+          images.push({ name: imageName(name), data: this.pfsArchive.getFile(name).buffer });
+        }
+      }
+      const imageProcessor = await getImageProcessor();
+      await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.#options.forceWrite });
+      return;
+    }
     let processedFiles = 0;
     for (const [fileName, data] of this.pfsArchive.files.entries()) {
       processedFiles++;
@@ -96,7 +155,6 @@ export class EQGDecoder {
 
       }
       if (import.meta.env.VITE_LOCAL_DEV === "true") {
-        //await writeEQFile(name, fileName, this.files[fileName]);
       }
       if (fileName.endsWith(".zon")) {
         this.zone = Zone.Factory(
@@ -126,25 +184,24 @@ export class EQGDecoder {
       }
 
       if (fileName.endsWith(".bmp") || fileName.endsWith(".dds")) {
-        // await writeEQFile('output', `${fileName}`, this.files[fileName].buffer )
-        images.push({ name: fileName, data: this.files[fileName].buffer });
-        if (this.#options?.forceWrite) {
-          const pngName = fileName.replace('.bmp', '.png').replace('.dds', '.png');
-          await deleteEqFileOrFolder('textures', pngName);
-        }
+        images.push({ name: imageName(fileName), data: this.files[fileName].buffer });
         if (this.#options.rawImageWrite) {
-          writeEQFile('textures', fileName
+          await this.assetWriter.write('textures', fileName
             .replace('.bmp', '.dds').toLowerCase(), this.files[fileName].buffer);
         }
         continue;
       }
-      if (fileName.endsWith('.png')) {
-        await writeEQFile('textures', fileName, this.files[fileName]);
+      if (fileName.endsWith('.png') && !skipImages) {
+        await this.assetWriter.write('textures', imageName(fileName), this.files[fileName]);
       }
       if (fileName.endsWith(".eco")) {
         this.eco[fileName.replace(".eco", "")] = new Eco(this.files[fileName]);
       }
       if (fileName.endsWith(".mds")) {
+        // LODs reuse the same piece names. Do not replace full-resolution
+        // meshes with a lower detail variant encountered later in the PFS.
+        const fullName = fileName.replace(/_lod\d+\.mds$/i, '.mds');
+        if (fileName !== fullName && this.pfsArchive.files.has(fullName)) continue;
         const mds = new MDS(
           this.files[fileName],
           this.#fileHandle,
@@ -180,35 +237,38 @@ export class EQGDecoder {
       }
     }
 
-    // Post process
-    for (const [key, data] of Object.entries(this.files)) {
-      if (key.endsWith(".dat")) {
-        switch (key) {
-          case "water.dat":
-            break;
-          case "floraexclusion.dat":
-            break;
-          case "invw.dat":
-            break;
-          default:
-            this.zoneData = new ZoneData(
-              data,
-              this.#fileHandle,
-              key,
-              this.zone,
-              this.models
-            );
-            break;
-        }
+    // Tiled terrain has a matching .zon header. Archives can also contain
+    // switch lists and backup water definitions with the .dat extension.
+    // Old Commonlands uses the commonlands.zon / commonlands.dat pair.
+    for (const key of this.pfsArchive.files.keys()) {
+      if (this.zone?.header?.version === 4 && key.endsWith('.dat')) {
+        const header = key.slice(0, -4) + '.zon';
+        if (!this.pfsArchive.files.has(header)) continue;
+        this.zoneData = new ZoneData(this.files[key], this.#fileHandle, key, this.zone);
+        break;
       }
     }
     console.log(`Processed - ${name}`);
+    const [source, ...textures] = sharedTextures.get(name.toLowerCase()) ?? [];
+    const missing = textures.filter(texture => !this.files[texture]);
+    if (source && !skipImages && missing.length) {
+      const file = await getEQRootDir()?.getFileHandle(source).catch(() => null);
+      if (file) {
+        const shared = new PFSArchive();
+        shared.openFromFile(await (await file.getFile()).arrayBuffer());
+        for (const texture of missing) {
+          if (!shared.files.has(texture)) continue;
+          this.files[texture] = shared.getFile(texture);
+          images.push({ name: texture, data: this.files[texture].buffer });
+        }
+      }
+    }
     console.log(`Images queued for conversion: ${images.length}`);
     if (this.#options.rawImageWrite) {
       console.log('Using raw image write');
     } else if (!skipImages) {
       const imageProcessor = await getImageProcessor();
-      await imageProcessor.parseImages(images, this.#fileHandle.rootFileHandle);
+      await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.#options?.forceWrite });
       console.log("Done processing images");
     }
   }
@@ -238,18 +298,41 @@ export class EQGDecoder {
   }
 
   async export() {
+    if (this.#options.eqgObjectModel) {
+      const file = `${this.#options.eqgObjectModel}.mod`;
+      if (!this.models[file]) return false;
+      await this.writeModels(file, this.models[file], 'models');
+      return true;
+    }
     if (!this.zone) {
       const destination = this.#options.modelDestination ?? 'models';
-      const canonicalModName = `${this.name.toLowerCase()}.mod`;
-      if (destination === 'models' && this.models[canonicalModName]) {
-        await this.writeModels(
-          canonicalModName,
-          this.models[canonicalModName],
-          destination
-        );
-        return true;
+      if (destination === 'models') {
+        const archive = this.name.toLowerCase();
+        this.skinLayout = readSkinLayout(this.files, archive);
+        this.skinModels = skinModels(this.skinLayout, this.models, archive);
+        const prefix = `${archive}he`;
+        const helms = Object.keys(this.models)
+          .filter(name => name.startsWith(prefix) && /^\d{2}$/.test(name.slice(prefix.length)))
+          .map(name => Number(name.slice(prefix.length)));
+        this.helmOptions = helms.length ? helms : undefined;
+        // Each MDS body carries a complete copy of the animation set. For
+        // individual character requests, compile other bodies on first use.
+        const skin = this.#options.eqgSkinModel;
+        if (skin) {
+          if (!this.models[skin] || !Object.values(this.skinModels ?? {}).includes(skin)) return false;
+          await this.writeModels(skin, this.models[skin], destination);
+          return true;
+        }
+        const mod = characterMod(this.models, archive);
+        if (mod) {
+          await this.writeModels(archive, mod, destination);
+          return true;
+        }
       }
+      const deferredBodies = new Set(this.#options.targetCharacter === this.name.toLowerCase()
+        ? Object.values(this.skinModels ?? {}) : []);
       for (const [name, mod] of Object.entries(this.models)) {
+        if (name !== this.name.toLowerCase() && deferredBodies.has(name)) continue;
         if (!name.includes('ter_')) {
           await this.writeModels(name, mod, destination);
         }
@@ -272,7 +355,7 @@ export class EQGDecoder {
       const extension = file.name.split(".").pop().toLowerCase();
       switch (extension) {
         case "eqg":
-          await this.processEQG(file);
+          await this.processEQG(file, !!this.#options.eqgSkinModel);
           break;
         case "txt":
           if (file.name.endsWith('_assets.txt') && !this.#options.skipSubload) {

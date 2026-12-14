@@ -1,4 +1,4 @@
-import { convertDDS2Jimp } from 'sage-core/util/image-processing';
+import { additiveAlpha, convertDDS2Jimp, textureAlphaMode } from 'sage-core/util/image-processing';
 import 'jimp/browser/lib/jimp';
 
 export const ShaderType = {
@@ -26,11 +26,23 @@ const alphaShaderMap = {
   [ShaderType.TransparentAdditiveUnlit]: 192,
 };
 
+const shaderAlpha = (shader, r, g, b) =>
+  shader === ShaderType.TransparentAdditive || shader === ShaderType.TransparentAdditiveUnlit
+    ? additiveAlpha(r, g, b, alphaShaderMap[shader])
+    : alphaShaderMap[shader];
+
 export const normalizeTextureName = (name) =>
   name.toLowerCase().replace(/\.\w+$/, '.png');
 
 export async function parseTexture(name, shaderType, data) {
   name = name.toLowerCase().replace(/\.\w+$/, '');
+  // An archive entry named .bmp can be a PNG, including classic skeleton
+  // replacements. Preserve its pixels and transparency without re-encoding.
+  const header = new DataView(data);
+  if (header.byteLength >= 8 && header.getUint32(0) === 0x89504e47 &&
+      header.getUint32(4) === 0x0d0a1a0a) {
+    return new Uint8Array(data);
+  }
   // The browser build registers Jimp on the global object. Resolve it at call
   // time rather than capturing it during module initialization so dynamic
   // chunk ordering cannot permanently cache an undefined decoder.
@@ -39,7 +51,7 @@ export async function parseTexture(name, shaderType, data) {
     throw new Error('Browser texture decoder did not initialize');
   }
 
-  if (new DataView(data).getUint16(0, true) === 0x4d42) {
+  if (header.byteLength >= 2 && header.getUint16(0, true) === 0x4d42) {
     try {
       const img = await Jimp.read(data);
       let maskColor;
@@ -70,7 +82,7 @@ export async function parseTexture(name, shaderType, data) {
             alpha = 0;
           }
         } else if (alphaShaderMap[shaderType]) {
-          alpha = alphaShaderMap[shaderType];
+          alpha = shaderAlpha(shaderType, r, g, b);
         } else if (
           shaderType === undefined ||
           shaderType === ShaderType.Diffuse
@@ -109,6 +121,8 @@ export async function parseTexture(name, shaderType, data) {
   const w = dds.mipmaps[0].width;
   const h = dds.mipmaps[0].height;
   const bmp = new Jimp(w, h);
+  const alphaMode = textureAlphaMode(decompressed);
+  const unusedAlpha = shaderType === ShaderType.Diffuse && alphaMode === 'unused';
 
   let maskColor;
   if (shaderType === ShaderType.TransparentMasked) {
@@ -124,7 +138,7 @@ export async function parseTexture(name, shaderType, data) {
     bmp.bitmap.data[idx] = decompressed[idx];
     bmp.bitmap.data[idx + 1] = decompressed[idx + 1];
     bmp.bitmap.data[idx + 2] = decompressed[idx + 2];
-    let alpha = decompressed[idx + 3];
+    let alpha = unusedAlpha ? 255 : decompressed[idx + 3];
 
     if (shaderType === ShaderType.TransparentMasked) {
       if (
@@ -135,8 +149,8 @@ export async function parseTexture(name, shaderType, data) {
       ) {
         alpha = 0;
       }
-    } else if (alphaShaderMap[shaderType]) {
-      alpha = alphaShaderMap[shaderType];
+    } else if (alphaShaderMap[shaderType] && alphaMode !== 'placeholder') {
+      alpha = shaderAlpha(shaderType, decompressed[idx], decompressed[idx + 1], decompressed[idx + 2]);
     }
 
     bmp.bitmap.data[idx + 3] = alpha;

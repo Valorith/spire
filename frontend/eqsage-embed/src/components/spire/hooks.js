@@ -19,6 +19,12 @@ export const useSettingsHook = () => {
     zone.showRegions(settings.showRegions);
   }, [zone, settings.showRegions]);
   useEffect(() => {
+    zone.showWaterEffects(settings.showWaterEffects);
+  }, [zone, settings.showWaterEffects]);
+  useEffect(() => {
+    zone.showBoundaries(settings.importBoundary);
+  }, [zone, settings.importBoundary]);
+  useEffect(() => {
     zone.setFlySpeed(settings.flySpeed);
   }, [zone, settings.flySpeed]);
   useEffect(() => {

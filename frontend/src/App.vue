@@ -74,7 +74,13 @@ export default {
   },
 
   watch: {
-    $route() {
+    $route(to, from) {
+      // Unmounting Sage dialogs restores the body styles they captured on
+      // entry. Apply Spire's zoom and scrolling after that cleanup.
+      if (from?.path?.startsWith(ROUTE.SAGE) && !to.path.startsWith(ROUTE.SAGE)) {
+        this.$nextTick(this.applyResponsiveZoom)
+        return
+      }
       this.applyResponsiveZoom()
     },
   },

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Box,
   Button,
@@ -8,7 +8,6 @@ import {
 } from '@mui/material';
 import { PermissionStatusTypes } from 'sage-core/hooks/permissions';
 import './status-dialog.scss';
-import { useMainContext } from '../main/context';
 import { debugSageLog } from '../../debug-stage';
 
 export const StatusDialog = ({
@@ -24,10 +23,8 @@ export const StatusDialog = ({
     permissionStatus,
     fsHandleName: fsHandle?.name ?? null,
   });
-  const [_type, setType] = useState('unknown');
   const [selectingDirectory, setSelectingDirectory] = useState(false);
   const [selectionError, setSelectionError] = useState('');
-  const { Spire } = useMainContext();
 
   const selectDirectory = async () => {
     if (selectingDirectory) {
@@ -46,14 +43,6 @@ export const StatusDialog = ({
       setSelectingDirectory(false);
     }
   };
-
-  useEffect(() => {
-    setTimeout(() => {
-      if (Spire) {
-        setType('spire');
-      }
-    }, 150);
-  }, [Spire]);
 
   if (!open) {
     return null;
@@ -76,7 +65,14 @@ export const StatusDialog = ({
         e.preventDefault();
         e.stopPropagation();
       }}
-      onDrop={onDrop}
+      onDrop={event => {
+        if (!window.electronAPI?.getActiveEqDirectory) return onDrop(event);
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer.items?.[0]?.webkitGetAsEntry?.()?.isDirectory) {
+          void selectDirectory();
+        }
+      }}
     >
       <Box
         role="dialog"
@@ -84,7 +80,7 @@ export const StatusDialog = ({
         aria-labelledby="sage-status-title"
         sx={{
           width         : '100%',
-          maxWidth      : 720,
+          maxWidth      : permissionStatus === PermissionStatusTypes.NeedEQDir ? 400 : 640,
           maxHeight     : 'calc(100vh - 48px)',
           overflowY     : 'auto',
           border        : '1px solid rgba(221, 208, 160, 0.7)',
@@ -104,25 +100,9 @@ export const StatusDialog = ({
             marginBottom: 2,
           }}
         >
-          Welcome to the Spire Zone Editor
+          Spire Zone Editor
         </Typography>
         <div>
-          <Stack
-            alignContent="center"
-            justifyContent="space-between"
-            direction="row"
-            spacing={1}
-          />
-
-          <Typography
-            sx={{ fontSize: 17, marginBottom: 2 }}
-            color="text.secondary"
-            gutterBottom
-          >
-            Spire&apos;s embedded zone editor reads your local EverQuest assets
-            in the browser so zones can be decoded and edited natively inside
-            this app.
-          </Typography>
           {permissionStatus === PermissionStatusTypes.ApiUnavailable && (
             <Typography
               sx={{ fontSize: 17, marginBottom: 2 }}
@@ -192,18 +172,8 @@ export const StatusDialog = ({
                 alignContent  : 'center',
               }}
             >
-              <Typography
-                sx={{ fontSize: 17, marginBottom: 2 }}
-                color="text.secondary"
-                gutterBottom
-              >
-                Drag and drop an EQ directory on the page to get started. All
-                Windows versions are compatible, but keep in mind availability
-                and version of zones related to the database linked, e.g. old
-                Freeport vs. new. This should be your base EQ directory
-                including all the s3d/eqg files.
-              </Typography>
               <Button
+                autoFocus
                 onClick={selectDirectory}
                 disabled={selectingDirectory}
                 variant={'outlined'}

@@ -35,7 +35,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   const { openAlert } = useAlertContext();
   const confirm = useConfirm();
   const [path, setPath] = useState(null);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState(null);
   const [choosing, setChoosing] = useState(false);
   const [available, setAvailable] = useState(null);
   const editor = useMemo(() => gridEditor(Spire, Number(selectedZone.zoneidnumber)),
@@ -43,7 +43,8 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   const { id, pathgrid } = spawn;
   const { grid, points = noPoints } = path ?? {};
   const point = points[index];
-  const locked = busy || loadError || Boolean(pathgrid && grid?.id !== pathgrid);
+  const missing = loadError === 'missing';
+  const locked = busy || Boolean(loadError || (pathgrid && grid?.id !== pathgrid));
   const controller = gameController.SpawnController;
   const shared = pathgrid && spawns.filter((row) => row.pathgrid === pathgrid).length > 1;
 
@@ -71,6 +72,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   // Grids may be shared. Keep the list and each pickable model in sync.
   const publish = useCallback((snapshot, gridId = snapshot?.grid.id ?? 0) => {
     setPath(snapshot);
+    setLoadError(null);
     const changes = { grid: snapshot?.points ?? [], pathgrid: gridId };
     const matches = (s) => s.id === id || (gridId && s.pathgrid === gridId);
     setSpawns((list) => list.map((s) => matches(s) ? { ...s, ...changes } : s));
@@ -101,8 +103,10 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
         return;
       }
       setPath(null);
-      setLoadError(true);
-      openAlert(pathError(error, `Cannot load grid #${pathgrid}`), 'warning');
+      // A missing route or a temporary read failure must not unlock Detach.
+      const absent = error?.response?.status === 404 && error.response.data?.code === 'grid_not_found';
+      setLoadError(absent ? 'missing' : 'read');
+      openAlert(absent ? `Grid #${pathgrid} no longer exists` : pathError(error, `Cannot load grid #${pathgrid}`), 'warning');
     });
     return () => {
       current = false;
@@ -114,7 +118,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   const refreshPath = async () => {
     try {
       const latest = await editor.currentPath(spawn);
-      setLoadError(false);
+      setLoadError(null);
       if (latest !== pathgrid) {
         publish(null, latest);
         setIndex(0);
@@ -123,7 +127,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
       }
     } catch {
       setPath(null);
-      setLoadError(true);
+      setLoadError('read');
       openAlert('Could not confirm the path. Retry before editing it.', 'warning');
     }
   };
@@ -231,9 +235,8 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
   };
 
   const focus = () => {
-    gameController.CameraController.goTo(
-      eqtoBabylonVector(point.x + 8, point.y + 8, point.z + 6),
-      eqtoBabylonVector(point.x, point.y, point.z + 1), 340
+    gameController.CameraController.focusPlacement(
+      eqtoBabylonVector(point.x, point.y, point.z), { panelWidth: 340 }
     );
   };
 
@@ -273,7 +276,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
               <ArrowBackIcon />
             </IconButton>
             <TextField
-              select fullWidth size="small" label={`${shared ? 'Shared grid' : 'Grid'} #${pathgrid}`}
+              select fullWidth size="small" label={`${missing ? 'Missing grid' : shared ? 'Shared grid' : 'Grid'} #${pathgrid}`}
               value={point ? index : ''} disabled={locked || !points.length}
               onChange={(e) => setIndex(e.target.value)}
             >
@@ -353,7 +356,7 @@ export function SpawnGrid({ spawn, index, setIndex, busy, setBusy, pickLocation 
           {options.map((name, value) => <MenuItem key={value} value={value}>{name}</MenuItem>)}
         </TextField>
       ))}
-      {Boolean(pathgrid) && <Button disabled={busy || loadError} onClick={unlink}>Detach grid</Button>}
+      {Boolean(pathgrid) && <Button disabled={busy || (locked && !missing)} onClick={unlink}>Detach grid</Button>}
     </Stack>
   );
 }

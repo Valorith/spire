@@ -126,12 +126,28 @@ export const KNOWN_EFFECT_ONLY_CHARACTER_MODELS = new Set([
   'gsm',
   'gsf',
   'gsn',
+  'tpn',
 ]);
 
 export const isKnownEffectOnlyCharacterModel = (modelName) =>
   KNOWN_EFFECT_ONLY_CHARACTER_MODELS.has(
     `${modelName ?? ''}`.trim().slice(0, 3).toLowerCase()
   );
+
+export const isInvisibleBoundaryMaterial = (material) =>
+  !!material && (
+    /^m000\d+$/i.test(material.name ?? '') ||
+    material.metadata?.gltf?.extras?.boundary === true ||
+    material.metadata?.extras?.boundary === true ||
+    material.alpha === 0
+  );
+
+// The original particle emitter has no visible animated body. A custom
+// replacement with real artwork must still pass the usual animation checks.
+export const usesEffectGuide = (modelName, container) =>
+  isKnownEffectOnlyCharacterModel(modelName) &&
+  container?.materials?.length > 0 &&
+  container.materials.every(isInvisibleBoundaryMaterial);
 
 // Character materials encode the appearance version in a four-character
 // suffix (for example HUMCH0001 or HUFUAsk01). Object materials such as
@@ -147,6 +163,20 @@ export function defaultSkinSlot(name) {
 export const isCharacterAppearanceMaterialName = (materialName) =>
   /^[a-z0-9]{3,}(?:\d{4}|sk\d{2})$/i.test(`${materialName ?? ''}`);
 
+// Accept an intentionally untextured EQG material only when the importer
+// identified the shader and every vertex really has a color.
+export const vertexColorMaterials = (meshes) => {
+  const materials = new Set();
+  for (const mesh of meshes) {
+    const material = mesh.material;
+    if (!material?.metadata?.gltf?.extras?.spireVertexColorOnly) continue;
+    const colors = mesh.getVerticesData?.('color');
+    if (colors?.length && colors.length === mesh.getTotalVertices() * 4 &&
+        colors.every(Number.isFinite)) materials.add(material);
+  }
+  return materials;
+};
+
 export const evaluateAppearanceVariant = (
   appearance,
   { requireHeadTexture = false } = {}
@@ -157,7 +187,7 @@ export const evaluateAppearanceVariant = (
   const texturedSlotCount = toCount(appearance?.texturedSlotCount);
   const ordinaryMaterialCount = Math.max(
     0,
-    materialSlotCount - effectOnlyMaterialCount
+    materialSlotCount - effectOnlyMaterialCount - toCount(appearance?.vertexColorMaterialCount)
   );
   const untexturedRenderedMaterialCount = Math.max(
     toCount(appearance?.untexturedRenderedMaterialCount),

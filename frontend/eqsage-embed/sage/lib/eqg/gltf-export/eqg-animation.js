@@ -1,4 +1,4 @@
-import { quat, vec3, mat4 } from 'gl-matrix';
+import { quat, vec3 } from 'gl-matrix';
 
 export class EQGAnimationWriter {
   /** @type {import('@gltf-transform/core').Document} **/
@@ -84,75 +84,37 @@ export class EQGAnimationWriter {
    * @param {import('../model/model').Animation} animation
    * @param {string} name
    */
-  applyAnimation(animation, name, noOffset = false) {
+  applyAnimation(animation, name) {
     if (!animation.boneAnimations.length) {
       return;
     }
     const samplers = new Map();
 
-    const gltfAnimation = this.document.createAnimation(noOffset ? `${name}-nooffset` : name);
-    for (const [_idx, ani] of Object.entries(animation.boneAnimations)) {
+    const gltfAnimation = this.document.createAnimation(`${name}-nooffset`);
+    for (const ani of animation.boneAnimations) {
       const node = this.skeletonNodes.find((n) => n.getName() === ani.boneName);
       const bone = this.bones.find((b) => b.name === ani.boneName);
       if (!bone || !node) {
         console.log(`No skeleton target for animation node ${ani.boneName}`);
         continue;
       }
-      const aniParents = [];
-      const boneAccum = { ...bone };
-      let parent = bone.parent;
-      while (parent) {
-        const parentAnimation = animation.boneAnimations.find(ba => ba.boneName === parent.name); // eslint-disable-line
-        if (parentAnimation) {
-          aniParents.push(parentAnimation);
-        }
-        boneAccum.rotX += parent.rotX;
-        boneAccum.rotY += parent.rotY;
-        boneAccum.rotZ += parent.rotZ;
-        boneAccum.rotW += parent.rotW;
-        boneAccum.x += parent.x;
-        boneAccum.y += parent.y;
-        boneAccum.z += parent.z;
-        parent = parent.parent;
-      }
-
-      for (const [idx, frame] of Object.entries(ani.animationFrames)) {
-        const frameAcc = { ...frame };
-        for (const p of aniParents) {
-          const parentFrame = p.animationFrames[idx];
-          if (!parentFrame) {
-            continue;
-          }
-          frameAcc.rotX += parentFrame.rotX;
-          frameAcc.rotY += parentFrame.rotY;
-          frameAcc.rotZ += parentFrame.rotZ;
-          frameAcc.rotW += parentFrame.rotW;
-          frameAcc.x += parentFrame.x;
-          frameAcc.y += parentFrame.y;
-          frameAcc.z += parentFrame.z;
-        }
+      // ANI transforms are local to each bone. The node hierarchy already
+      // composes them with the parents. Adding parent quaternions produces
+      // invalid rotations and stretches a second copy of every clip.
+      for (const frame of ani.animationFrames) {
         const scaleVector = vec3.fromValues(
           frame.scaleX,
           frame.scaleZ,
           frame.scaleY
         );
-        const rotationQuaternion = noOffset ? quat.fromValues(
+        const rotationQuaternion = quat.fromValues(
           frame.rotX,
           frame.rotZ,
           frame.rotY,
           frame.rotW
-        ) : quat.fromValues(
-          boneAccum.rotX - frameAcc.rotX,
-          boneAccum.rotZ - frameAcc.rotZ,
-          boneAccum.rotY - frameAcc.rotY,
-          boneAccum.rotW - frameAcc.rotW
         );
-
-        const translationVector = noOffset ? [frame.x, frame.z, frame.y] : [
-          boneAccum.x - frameAcc.x,
-          boneAccum.z - frameAcc.z,
-          boneAccum.y - frameAcc.y,
-        ];
+        quat.normalize(rotationQuaternion, rotationQuaternion);
+        const translationVector = [frame.x, frame.z, frame.y];
 
         const timeDelta = frame.ms / 1000;
         if (!samplers.get(node)) {

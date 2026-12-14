@@ -14,6 +14,8 @@ import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 
 import { useSettingsContext } from '../../context/settings';
 import { BabylonSpawn } from '../../viewer/models/BabylonSpawn';
+import { renderFrame } from '../../viewer/helpers/renderFrame';
+import { classicFaceModels } from '../../viewer/common/raceAppearancePolicies.json';
 import { useMainContext } from '../main/context';
 import { buildModelReviewInventory } from './model-review-data';
 import {
@@ -24,6 +26,7 @@ import {
   createModelLoadFailureDiagnostics,
   getAutomatedReviewSuggestion,
   getReviewBounds,
+  getReviewMeshes,
   inspectModelReviewSpawn,
 } from './model-review-validation';
 
@@ -31,6 +34,13 @@ import './model-review-workspace.scss';
 
 const REVIEW_STORAGE_KEY = 'spire-sage-model-review-flags-v1';
 const REVIEW_RESET_STORAGE_KEY = 'spire-sage-model-review-reset-v1';
+const variantOptions = (maximum, current, extra = []) =>
+  Array.from(new Set([
+    ...Array.from({ length: maximum + 1 }, (_, index) => index),
+    ...extra,
+    current,
+  ])).sort((a, b) => a - b);
+
 const REVIEW_RESPONSE_OPTIONS = [
   { value: 'nothing-visible', label: 'Nothing visible', shortcut: '1' },
   { value: 'model-distorted', label: 'Model appears distorted', shortcut: '2' },
@@ -143,6 +153,7 @@ export const ModelReviewWorkspace = () => {
   const invalidateLoad = useCallback(() => ++loadTokenRef.current, []);
   const framingRef = useRef(null);
   const animationFramingRef = useRef(null);
+  const headTrackingRef = useRef(null);
   const viewRef = useRef(initial.view);
   const faceFocusRef = useRef(initial.faceFocus);
 
@@ -158,6 +169,7 @@ export const ModelReviewWorkspace = () => {
   const [texture, setTexture] = useState(initial.texture);
   const [helmTexture, setHelmTexture] = useState(initial.helmTexture);
   const [view, setView] = useState(initial.view);
+  const [openPanel, setOpenPanel] = useState(null);
   const [faceFocus, setFaceFocus] = useState(initial.faceFocus);
   const [diagnostics, setDiagnostics] = useState(null);
   const [loadedSelectionKey, setLoadedSelectionKey] = useState('');
@@ -168,6 +180,7 @@ export const ModelReviewWorkspace = () => {
   const [animationPlaying, setAnimationPlaying] = useState(false);
   const [animationFrame, setAnimationFrame] = useState(0);
   const [animationSafety, setAnimationSafety] = useState(null);
+  const playbackRef = useRef(null);
   const [reviews, setReviews] = useState(readStoredReviews);
   const [reviewResponse, setReviewResponse] = useState(
     readStoredReviews()[inventory[initialIndex]?.model]?.response ?? ''
@@ -196,6 +209,18 @@ export const ModelReviewWorkspace = () => {
     Number(selectedEntry?.appearance?.minHelmTexture ?? 0),
     Number(selectedEntry?.appearance?.maxHelmTexture ?? 0)
   );
+  const classicPlayer = classicFaceModels.includes(selectedModel);
+  const faces = variantOptions(classicPlayer ? 7 : 0, face);
+  // The catalog describes observed NPCs. Their archive can supply more
+  // appearances, including non-contiguous skin numbers.
+  const skins = diagnosticsByModel[selectedModel]?.eqgSkins;
+  const bodies = skins?.length
+    ? variantOptions(0, texture, skins)
+    : variantOptions(maxTexture, texture, classicPlayer ? [10, 11, 12, 13, 14, 15, 16] : []);
+  const helmParts = diagnosticsByModel[selectedModel]?.eqgHelms;
+  const helms = helmParts?.length
+    ? variantOptions(0, helmTexture, helmParts)
+    : variantOptions(maxHelmTexture, helmTexture);
 
   const filteredInventory = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -246,10 +271,11 @@ export const ModelReviewWorkspace = () => {
     if (!preview?.rootNode || !camera || !canvas) {
       return;
     }
-    let wholeBounds = getReviewBounds(preview.rootNode);
-    if (!wholeBounds) {
+    const poseBounds = getReviewBounds(preview.rootNode);
+    if (!poseBounds) {
       return;
     }
+    let wholeBounds = poseBounds;
     const animationFraming = animationFramingRef.current;
     if (animationFraming?.bounds) {
       const currentRootPosition = preview.rootNode.getAbsolutePosition?.() ??
@@ -278,42 +304,41 @@ export const ModelReviewWorkspace = () => {
     const headBounds = focusOnFace
       ? getReviewBounds(preview.rootNode, { headOnly: true })
       : null;
-    const bounds = focusOnFace && !headBounds
-      ? {
-        minimum: {
-          x: wholeBounds.minimum.x + wholeBounds.width * 0.25,
-          y: wholeBounds.minimum.y + wholeBounds.height * 0.68,
-          z: wholeBounds.minimum.z + wholeBounds.depth * 0.25,
-        },
-        maximum: {
-          x: wholeBounds.maximum.x - wholeBounds.width * 0.25,
-          y: wholeBounds.maximum.y,
-          z: wholeBounds.maximum.z - wholeBounds.depth * 0.25,
-        },
-        width : wholeBounds.width * 0.5,
-        height: wholeBounds.height * 0.32,
-        depth : wholeBounds.depth * 0.5,
-      }
-      : headBounds ?? wholeBounds;
+    // Props without a head should stay in frame when stepping through models
+    // with face focus enabled.
+    const bounds = headBounds ?? wholeBounds;
     const target = new Vector3(
       (bounds.minimum.x + bounds.maximum.x) / 2,
       (bounds.minimum.y + bounds.maximum.y) / 2,
       (bounds.minimum.z + bounds.maximum.z) / 2
     );
+    const anchor = headBounds?.anchor;
+    headTrackingRef.current = anchor ? {
+      anchor,
+      local: Vector3.TransformCoordinates(target, anchor.computeWorldMatrix(true).clone().invert()),
+      previous: target.clone(),
+    } : null;
 
     const canvasRect = canvas.getBoundingClientRect();
-    const railRect = document.querySelector('.model-review-rail')?.getBoundingClientRect();
-    const inspectorRect = document.querySelector('.model-review-inspector')?.getBoundingClientRect();
     const toolbarRect = document.querySelector('.model-review-toolbar')?.getBoundingClientRect();
+    const panel = document.querySelector('.model-review-workspace aside.is-open');
+    const panelRect = panel?.getBoundingClientRect();
+    const bottomSheet = panelRect && panelRect.width >= canvasRect.width - 1;
     const clamp = (value, minimum, maximum) =>
       Math.min(maximum, Math.max(minimum, value));
     const stageLeft = clamp(
-      (railRect?.right ?? canvasRect.left) - canvasRect.left,
+      Math.max(
+        toolbarRect?.left ?? canvasRect.left,
+        !bottomSheet && panel?.classList.contains('model-review-rail') ? panelRect.right : canvasRect.left
+      ) - canvasRect.left,
       0,
       canvasRect.width
     );
     const stageRight = clamp(
-      (inspectorRect?.left ?? canvasRect.right) - canvasRect.left,
+      Math.min(
+        toolbarRect?.right ?? canvasRect.right,
+        !bottomSheet && panel?.classList.contains('model-review-inspector') ? panelRect.left : canvasRect.right
+      ) - canvasRect.left,
       stageLeft + 1,
       canvasRect.width
     );
@@ -323,13 +348,12 @@ export const ModelReviewWorkspace = () => {
       canvasRect.height - 1
     );
     const stageWidth = Math.max(1, stageRight - stageLeft);
-    const stageHeight = Math.max(1, canvasRect.height - stageTop);
+    const stageBottom = bottomSheet ? panelRect.top - canvasRect.top : canvasRect.height;
+    const stageHeight = Math.max(1, stageBottom - stageTop);
     const normalizedViewport = {
       x     : stageLeft / canvasRect.width,
-      // Babylon forwards this normalized value to WebGL, whose viewport
-      // origin is at the bottom-left. A zero Y therefore anchors the stage
-      // below the top toolbar in CSS coordinates.
-      y     : 0,
+      // WebGL's viewport origin is at the bottom left.
+      y     : (canvasRect.height - stageBottom) / canvasRect.height,
       width : stageWidth / canvasRect.width,
       height: stageHeight / canvasRect.height,
     };
@@ -346,23 +370,34 @@ export const ModelReviewWorkspace = () => {
       Math.tan(verticalFov / 2) * aspectRatio
     );
     const horizontalSize = nextView === 'side' ? bounds.width : bounds.depth;
-    const viewDepth = nextView === 'side' ? bounds.depth : bounds.width;
+    const depth = nextView === 'side' ? bounds.depth : bounds.width;
+    // Ground decals disappear edge-on. Keep the selected azimuth and fit
+    // the projected extents of the tilted box, including its near edge.
+    const pitch = !headBounds && bounds.height < Math.min(bounds.width, bounds.depth) * 0.05
+      ? Math.PI / 3 : 0;
+    const viewHeight = bounds.height * Math.cos(pitch) + depth * Math.sin(pitch);
+    const viewDepth = depth * Math.cos(pitch) + bounds.height * Math.sin(pitch);
     const padding = focusOnFace ? 1.2 : 1.12;
     const distance = Math.max(
-      1,
+      0.02,
       viewDepth / 2 + Math.max(
-        (bounds.height * padding / 2) / Math.tan(verticalFov / 2),
+        (viewHeight * padding / 2) / Math.tan(verticalFov / 2),
         (horizontalSize * padding / 2) / Math.tan(horizontalFov / 2)
       )
     );
+    const offset = distance * Math.cos(pitch);
+    const eyeY = target.y + distance * Math.sin(pitch);
     const positions = {
-      front: new Vector3(target.x - distance, target.y, target.z),
-      side : new Vector3(target.x, target.y, target.z - distance),
-      back : new Vector3(target.x + distance, target.y, target.z),
+      front: new Vector3(target.x - offset, eyeY, target.z),
+      side : new Vector3(target.x, eyeY, target.z - offset),
+      back : new Vector3(target.x + offset, eyeY, target.z),
     };
     // ArcRotateCamera derives its angles and radius from the current target.
     // Set that target first so switching models cannot inherit the prior model's
     // target and end up offset or clipped.
+    // Small heads can be closer than the zone camera's one-unit near plane.
+    camera.minZ = clamp((distance - viewDepth / 2) * 0.1, 0.0005, 0.1);
+    camera.wheelDeltaPercentage = 0.1;
     camera.setTarget(target);
     camera.setPosition?.(positions[nextView] ?? positions.front);
     if (!camera.setPosition) {
@@ -385,7 +420,7 @@ export const ModelReviewWorkspace = () => {
     if (window.__spireSageModelReview) {
       window.__spireSageModelReview.framing = framingRef.current;
     }
-    runtime.scene.render();
+    renderFrame(runtime.scene);
   }, []);
 
   const reframe = useCallback(() => {
@@ -399,13 +434,15 @@ export const ModelReviewWorkspace = () => {
     ) ?? null,
   [animationName]);
 
-  const startAnimation = useCallback((name, { play = true } = {}) => {
+  const startAnimation = useCallback((name, { play = true, frame } = {}) => {
     const preview = previewRef.current?.preview;
     if (!preview) return;
     const group = preview.animationGroups.find((candidate) => candidate.name === name);
     preview.animationGroups.forEach((candidate) => candidate.stop?.());
+    setAnimationName(group?.name ?? '');
     if (!group) {
       animationFramingRef.current = null;
+      setAnimationFrame(0);
       setAnimationPlaying(false);
       setAnimationSafety(null);
       return;
@@ -421,24 +458,40 @@ export const ModelReviewWorkspace = () => {
     animationFramingRef.current = safety?.framingBounds
       ? { bounds: safety.framingBounds }
       : null;
+    const from = Number(group.from ?? 0);
+    const position = isPose ? from : Math.max(from, Math.min(frame ?? from, Number(group.to ?? from)));
     if (isPose && preview.nativePoseOnly) {
       preview.applyNeutralSkeletonPose?.();
     } else {
+      // The first render can precede Babylon's first animation tick. Flying
+      // rigs such as DRI can start several body lengths from the origin.
+      preview.applyAnimationGroupFrame(group, position);
       group.play?.(!isPose);
-    }
-    if ((!play || isPose) && !(isPose && preview.nativePoseOnly)) {
-      group.pause?.();
-      group.goToFrame?.(Number(group.from ?? 0));
+      if (!play || isPose) group.pause?.();
+      if (!play || isPose || frame !== undefined) group.goToFrame?.(position);
     }
     preview.synchronizeSkeletonPose?.();
     preview.normalizeAnimatedGroundPose?.();
     setAnimationFrame(getAnimationFrame(group));
     setAnimationPlaying(play && !isPose);
-    runtimeRef.current?.scene?.render?.();
+    renderFrame(runtimeRef.current?.scene);
   }, []);
+
+  const togglePlayback = useCallback(() => {
+    const group = getSelectedAnimation();
+    if (!group || animationSafety?.pass === false || group.to <= group.from) return;
+    if (animationPlaying) {
+      group.pause();
+      setAnimationFrame(getAnimationFrame(group));
+    } else {
+      group.play(true);
+    }
+    setAnimationPlaying(!animationPlaying);
+  }, [animationPlaying, animationSafety?.pass, getSelectedAnimation]);
 
   const selectModel = useCallback((model) => {
     const entry = inventory.find((candidate) => candidate.model === model);
+    setOpenPanel(null);
     setSelectedModel(model);
     setFace(0);
     setTexture(Math.max(0, Number(entry?.appearance?.minTexture ?? 0)));
@@ -474,13 +527,15 @@ export const ModelReviewWorkspace = () => {
     return true;
   }, [inventory, selectModel]);
 
+  const selectedIndex = filteredInventory.findIndex((entry) => entry.model === selectedModel);
+  const canNavigate = filteredInventory.length > (selectedIndex < 0 ? 0 : 1);
   const chooseRelativeModel = useCallback((offset) => {
-    if (!filteredInventory.length) return;
-    const index = filteredInventory.findIndex((entry) => entry.model === selectedModel);
-    const nextIndex = (Math.max(0, index) + offset + filteredInventory.length) %
-      filteredInventory.length;
+    if (!canNavigate) return;
+    const nextIndex = selectedIndex < 0
+      ? (offset > 0 ? 0 : filteredInventory.length - 1)
+      : (selectedIndex + offset + filteredInventory.length) % filteredInventory.length;
     selectModel(filteredInventory[nextIndex].model);
-  }, [filteredInventory, selectModel, selectedModel]);
+  }, [canNavigate, filteredInventory, selectModel, selectedIndex]);
 
   const closeWorkspace = useCallback(() => {
     const url = new URL(window.location.href);
@@ -520,6 +575,8 @@ export const ModelReviewWorkspace = () => {
 
     (async () => {
       try {
+        setRuntimeReady(false);
+        setRuntimeError('');
         setRuntimeStage('Loading Sage runtime');
         const controller = gameController ?? await loadGameController();
         const [{ default: bjs }, modelControllerModule] = await Promise.all([
@@ -536,7 +593,15 @@ export const ModelReviewWorkspace = () => {
         setRuntimeStage('Starting neutral model scene');
         owner = controller;
         ownedCanvas = canvasRef.current;
-        await controller.loadEngine(ownedCanvas, settingsSnapshot.webgpu);
+        try {
+          await controller.loadEngine(ownedCanvas, settingsSnapshot.webgpu);
+        } catch (error) {
+          if (!current) return;
+          if (!settingsSnapshot.webgpu) throw error;
+          controller.openAlert?.('WebGPU unavailable. Switching to WebGL.', 'warning');
+          settingsSnapshot.setOption('webgpu', false);
+          return;
+        }
         if (!current) {
           return;
         }
@@ -549,11 +614,21 @@ export const ModelReviewWorkspace = () => {
           modelController.glowLayer.intensity = 0;
         }
         controller.CameraController.rotate(false);
+        // Arrow keys select models even after a drag focuses the canvas.
+        const cameraInputs = controller.CameraController.camera.inputs;
+        if (cameraInputs.attached.keyboard) {
+          cameraInputs.remove(cameraInputs.attached.keyboard);
+        }
         const scene = modelController.scene;
+        // This scene contains one actor. Its skinned parts can move well
+        // beyond their bind-pose boxes, especially when tracking the face.
+        // Let the GPU clip them so eyes and details don't drop out mid-clip.
+        scene.skipFrustumClipping = true;
         scene.environmentTexture?.dispose?.();
         scene.environmentTexture = null;
         scene.environmentIntensity = 0;
-        scene.clearColor = new Color4(0.025, 0.035, 0.045, 1);
+        // Keep the outlines of black cloth and translucent effects visible.
+        scene.clearColor = new Color4(0.135, 0.165, 0.195, 1);
         const fillLight = new HemisphericLight(
           'model-review-fill',
           new Vector3(0, 1, 0),
@@ -598,6 +673,7 @@ export const ModelReviewWorkspace = () => {
       previewRef.current?.preview?.dispose?.();
       previewRef.current?.root?.dispose?.();
       previewRef.current = null;
+      headTrackingRef.current = null;
       if (resizeHandler) window.removeEventListener('resize', resizeHandler);
       const controller = runtimeRef.current?.controller ?? gameController;
       if (controller?.ZoneController) {
@@ -609,9 +685,9 @@ export const ModelReviewWorkspace = () => {
       }
       runtimeRef.current = null;
     };
-  // Runtime ownership intentionally lasts for the workspace lifetime.
+  // Only switching the graphics API requires a new canvas and runtime.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameModel, invalidateLoad]);
+  }, [frameModel, invalidateLoad, settings.webgpu]);
 
   useEffect(() => {
     if (!runtimeReady || !selectedEntry || !runtimeRef.current) return;
@@ -627,11 +703,14 @@ export const ModelReviewWorkspace = () => {
       setLoadedSelectionKey('');
       framingRef.current = null;
       setAnimationName('');
+      setAnimationSafety(null);
+      setAnimationFrame(0);
       animationFramingRef.current = null;
       setAnimationPlaying(false);
       previewRef.current?.preview?.dispose?.();
       previewRef.current?.root?.dispose?.();
       previewRef.current = null;
+      headTrackingRef.current = null;
 
       const { controller, scene } = runtimeRef.current;
       createdRoot = new TransformNode(
@@ -675,6 +754,10 @@ export const ModelReviewWorkspace = () => {
       }
 
       createdPreview.disposeNameplate?.();
+      // Only light reflections supplied by the active actor. Previous
+      // selections can still have material templates in the scene cache.
+      scene.environmentIntensity = createdPreview.getMaterialBindings(createdPreview.rootNode)
+        .some(({ material }) => material.reflectionTexture) ? 1 : 0;
       previewRef.current = { preview: createdPreview, root: createdRoot };
       if (createdPreview.nativePoseOnly) {
         createdPreview.applyNeutralSkeletonPose?.();
@@ -685,7 +768,7 @@ export const ModelReviewWorkspace = () => {
         attempt < 20 && nextDiagnostics.appearance.pendingTextureCount > 0;
         attempt++
       ) {
-        scene.render();
+        renderFrame(scene);
         await new Promise((resolve) => window.setTimeout(resolve, 75));
         if (loadToken !== loadTokenRef.current) {
           createdPreview.dispose();
@@ -703,21 +786,38 @@ export const ModelReviewWorkspace = () => {
       const pose = createdPreview.animationGroups.find((group) =>
         createdPreview.isPoseAnimation?.(group)
       );
-      const nextAnimation = preferred ?? pose ?? createdPreview.animationGroups[0] ?? null;
-      setAnimationName(nextAnimation?.name ?? '');
+      const saved = playbackRef.current;
+      const previousClip = saved?.model === selectedEntry.model &&
+        createdPreview.animationGroups.find(group => group.name === saved.name);
+      const nextAnimation = createdPreview.staticProp ? null :
+        previousClip || preferred || pose || createdPreview.animationGroups[0] || null;
+      // Validate this exact rig before publishing readiness, including when
+      // two consecutive selections have the same clip name.
+      startAnimation(nextAnimation?.name ?? '', previousClip ? saved : undefined);
+      await new Promise(requestAnimationFrame);
+      if (loadToken !== loadTokenRef.current) return;
+      frameModel(viewRef.current, faceFocusRef.current);
+
+      // A decoded texture can precede its compiled shader by several frames.
+      // The scene also contains disabled templates from earlier selections.
+      const meshes = getReviewMeshes(createdPreview.rootNode);
+      const deadline = performance.now() + 15000;
+      while (meshes.some((mesh) => !mesh.isReady(true))) {
+        if (performance.now() >= deadline) {
+          throw new Error('Model materials did not finish loading');
+        }
+        await new Promise(requestAnimationFrame);
+        if (loadToken !== loadTokenRef.current) return;
+      }
+      renderFrame(scene);
       setModelStage(
         `${selectedEntry.model.toUpperCase()} ready · ${createdPreview.resolvedModelAsset ?? createdPreview.loadedModelVariation ?? selectedEntry.model}`
       );
-      requestAnimationFrame(() => {
-        frameModel(
-          viewRef.current,
-          faceFocusRef.current
-        );
-        setLoadedSelectionKey(loadSelectionKey);
-      });
+      setLoadedSelectionKey(loadSelectionKey);
     })().catch((error) => {
       if (loadToken !== loadTokenRef.current) return;
       console.error('[SageModelReview] failed to load model', error);
+      if (previewRef.current?.preview === createdPreview) previewRef.current = null;
       createdPreview?.dispose?.();
       createdRoot?.dispose?.();
       setModelError(error?.message ?? String(error));
@@ -736,12 +836,7 @@ export const ModelReviewWorkspace = () => {
       createdPreview?.dispose?.();
       createdRoot?.dispose?.();
     };
-  }, [face, frameModel, helmTexture, runtimeReady, selectedEntry, selectedVariant, selectionKey, texture]);
-
-  useEffect(() => {
-    if (!animationName || !previewRef.current?.preview) return;
-    startAnimation(animationName);
-  }, [animationName, startAnimation]);
+  }, [face, frameModel, helmTexture, runtimeReady, selectedEntry, selectedVariant, selectionKey, startAnimation, texture]);
 
   useEffect(() => {
     if (!animationName || !previewRef.current?.preview) return undefined;
@@ -754,7 +849,25 @@ export const ModelReviewWorkspace = () => {
 
   useEffect(() => {
     frameModel(view, faceFocus);
-  }, [faceFocus, frameModel, view]);
+  }, [faceFocus, frameModel, openPanel, view]);
+
+  useEffect(() => {
+    if (!runtimeReady || !faceFocus) return undefined;
+    const { camera, scene } = runtimeRef.current;
+    const world = Vector3.Zero();
+    // Follow the face as the animal moves. Moving only the orbit target by
+    // the joint displacement preserves the user's drag, zoom and pan.
+    const observer = scene.onBeforeRenderObservable.add(() => {
+      const tracking = headTrackingRef.current;
+      if (!tracking || tracking.anchor.isDisposed()) return;
+      const { anchor, local, previous } = tracking;
+      Vector3.TransformCoordinatesToRef(local, anchor.computeWorldMatrix(true), world);
+      if (!Number.isFinite(world.x + world.y + world.z)) return;
+      camera.target.addInPlace(world.subtract(previous));
+      previous.copyFrom(world);
+    });
+    return () => scene.onBeforeRenderObservable.remove(observer);
+  }, [faceFocus, runtimeReady]);
 
   useEffect(() => {
     const storedReview = reviews[selectedModel];
@@ -846,10 +959,21 @@ export const ModelReviewWorkspace = () => {
     return () => window.clearInterval(timer);
   }, [animationPlaying, getSelectedAnimation]);
 
-  const canSaveIssueReview = !!reviewResponse &&
+  const selectionReady = loadedSelectionKey === selectionKey && !!qaDiagnostics;
+  // Keep the last displayed pose through intermediate loads when the user
+  // compares several appearances in quick succession.
+  useEffect(() => {
+    if (selectionReady && animationName && animationSafety?.pass !== false) {
+      playbackRef.current = {
+        model: selectedModel, name: animationName, play: animationPlaying, frame: animationFrame,
+      };
+    }
+  }, [selectionReady, selectedModel, animationName, animationPlaying, animationFrame, animationSafety?.pass]);
+  const canSaveIssueReview = selectionReady && !!reviewResponse &&
     (reviewResponse !== 'other' || !!note.trim());
 
   const saveReview = useCallback((status) => {
+    if (!selectionReady || (status === 'pass' && (modelError || runtimeError))) return;
     if (status === 'issue' && !canSaveIssueReview) return;
     const savedResponse = status === 'issue' ? reviewResponse : '';
     const next = {
@@ -875,6 +999,9 @@ export const ModelReviewWorkspace = () => {
     chooseRelativeModel(1);
   }, [
     canSaveIssueReview,
+    selectionReady,
+    modelError,
+    runtimeError,
     chooseRelativeModel,
     face,
     helmTexture,
@@ -890,11 +1017,16 @@ export const ModelReviewWorkspace = () => {
 
   useEffect(() => {
     const onKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'Escape') {
+        setOpenPanel(null);
+        return;
+      }
       const isReviewResponseSelect = event.target instanceof HTMLSelectElement &&
         event.target.getAttribute('aria-label') === 'Review response';
       if (isTypingTarget(event.target) && !(event.key === 'Enter' && isReviewResponseSelect)) return;
       if (
-        event.key === 'Enter' &&
+        (event.key === 'Enter' || event.key === ' ') &&
         (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement)
       ) return;
       const pressedKey = event.key.toUpperCase();
@@ -916,11 +1048,7 @@ export const ModelReviewWorkspace = () => {
         saveReview('issue');
       } else if (event.key === ' ') {
         event.preventDefault();
-        const group = getSelectedAnimation();
-        if (!group || animationSafety?.pass === false) return;
-        if (animationPlaying) group.pause?.();
-        else group.play?.(true);
-        setAnimationPlaying(!animationPlaying);
+        togglePlayback();
       } else if (pressedKey === 'C') {
         setFaceFocus((current) => !current);
       } else {
@@ -933,23 +1061,21 @@ export const ModelReviewWorkspace = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    animationPlaying,
-    animationSafety?.pass,
     canSaveIssueReview,
     chooseRelativeModel,
-    getSelectedAnimation,
     saveReview,
+    togglePlayback,
   ]);
 
   const copyReviewLink = async () => {
     await navigator.clipboard?.writeText?.(window.location.href);
   };
 
-  const animations = previewRef.current?.preview?.animationGroups ?? [];
+  const staticProp = previewRef.current?.preview?.staticProp;
+  const animations = staticProp ? [] : previewRef.current?.preview?.animationGroups ?? [];
   const selectedAnimation = animations.find((group) => group.name === animationName);
   const animationFrom = Number(selectedAnimation?.from ?? 0);
   const animationTo = Math.max(animationFrom, Number(selectedAnimation?.to ?? animationFrom));
-  const selectedIndex = filteredInventory.findIndex((entry) => entry.model === selectedModel);
   const animationEvidencePass = diagnostics?.animationPass === true &&
     animationSafety?.pass !== false;
   const automatedResponseLabel = REVIEW_RESPONSE_OPTIONS.find(
@@ -958,17 +1084,15 @@ export const ModelReviewWorkspace = () => {
 
   return (
     <main className="model-review-workspace" aria-label="Sage Model Review">
-      <canvas id="modelReviewCanvas" ref={canvasRef} aria-label="Model preview canvas" />
+      <canvas key={settings.webgpu ? 'gpu' : 'gl'} id="modelReviewCanvas" ref={canvasRef}
+        aria-label="Model preview canvas" />
 
-      <aside className="model-review-rail" aria-label="Model inventory">
+      <aside className={`model-review-rail${openPanel === 'models' ? ' is-open' : ''}`} aria-label="Model inventory">
         <div className="model-review-brand">
           <button className="model-review-icon-button" onClick={closeWorkspace} aria-label="Back to Sage">
             ←
           </button>
-          <div>
-            <strong>Model Review</strong>
-            <span>Runtime appearance queue</span>
-          </div>
+          <strong>Model Review</strong>
         </div>
         <label className="model-review-search">
           <span className="sr-only">Search models</span>
@@ -995,7 +1119,7 @@ export const ModelReviewWorkspace = () => {
           ))}
         </div>
         <div className="model-review-count">
-          <span>{filteredInventory.length} models</span>
+          <span>{filteredInventory.length} {filteredInventory.length === 1 ? 'model' : 'models'}</span>
           <span>{Object.keys(reviews).length} reviewed</span>
         </div>
         <div className="model-review-list" ref={listRef}>
@@ -1012,7 +1136,7 @@ export const ModelReviewWorkspace = () => {
                 key={entry.model}
                 data-review-model={entry.model}
                 className={entry.model === selectedModel ? 'is-selected' : ''}
-                onClick={() => selectModel(entry.model)}
+                onClick={() => entry.model === selectedModel ? setOpenPanel(null) : selectModel(entry.model)}
                 aria-current={entry.model === selectedModel ? 'true' : undefined}
               >
                 <span className={`model-review-dot is-${state}`} aria-hidden="true" />
@@ -1027,45 +1151,59 @@ export const ModelReviewWorkspace = () => {
       </aside>
 
       <header className="model-review-toolbar">
+        <button
+          className="model-review-panel-toggle"
+          aria-expanded={openPanel === 'models'}
+          onClick={() => setOpenPanel(openPanel === 'models' ? null : 'models')}
+        >Models</button>
         <div className="model-review-navigation">
-          <button onClick={() => chooseRelativeModel(-1)} aria-label="Previous model">‹</button>
+          <button disabled={!canNavigate} onClick={() => chooseRelativeModel(-1)} aria-label="Previous model">‹</button>
           <div>
             <strong>{selectedEntry?.model?.toUpperCase()}</strong>
             <span>
-              {selectedVariant?.raceName ?? 'Unknown race'} · {Math.max(0, selectedIndex) + 1} / {filteredInventory.length}
+              {selectedVariant?.raceName ?? 'Unknown race'}
+              {selectedIndex >= 0 && ` · ${selectedIndex + 1} / ${filteredInventory.length}`}
             </span>
           </div>
-          <button onClick={() => chooseRelativeModel(1)} aria-label="Next model">›</button>
+          <button disabled={!canNavigate} onClick={() => chooseRelativeModel(1)} aria-label="Next model">›</button>
         </div>
+        <button
+          className="model-review-panel-toggle"
+          aria-expanded={openPanel === 'review'}
+          onClick={() => setOpenPanel(openPanel === 'review' ? null : 'review')}
+        >Review</button>
         <div className="model-review-views" role="group" aria-label="Camera view">
           {VIEW_OPTIONS.map((option) => (
             <button
               key={option.id}
               className={view === option.id ? 'is-active' : ''}
+              aria-pressed={view === option.id}
+              aria-keyshortcuts={option.shortcut}
               onClick={() => setView(option.id)}
               title={`${option.label} view (${option.shortcut})`}
             >
               {option.label}
-              <kbd>{option.shortcut}</kbd>
+              <kbd aria-hidden="true">{option.shortcut}</kbd>
             </button>
           ))}
           <button
             className={faceFocus ? 'is-active' : ''}
             onClick={() => setFaceFocus((current) => !current)}
             aria-pressed={faceFocus}
+            aria-keyshortcuts="C"
             title="Toggle face focus (C)"
           >
             Face focus
-            <kbd>C</kbd>
+            <kbd aria-hidden="true">C</kbd>
           </button>
         </div>
-        <div className="model-review-stage" aria-live="polite">
+        <div className={selectionReady && !modelError && !runtimeError ? 'sr-only' : 'model-review-stage'} aria-live="polite">
           <span className={modelError || runtimeError ? 'is-error' : ''} />
           {runtimeError || modelError || (runtimeReady ? modelStage : runtimeStage)}
         </div>
       </header>
 
-      <aside className="model-review-inspector" aria-label="Model evidence inspector">
+      <aside className={`model-review-inspector${openPanel === 'review' ? ' is-open' : ''}`} aria-label="Model evidence inspector">
         <section>
           <div className="model-review-section-heading">
             <span>Evidence</span>
@@ -1074,12 +1212,16 @@ export const ModelReviewWorkspace = () => {
           <div className="model-review-badges">
             <StatusBadge label="Orientation" pass={diagnostics?.orientationPass} neutral={!diagnostics} />
             <StatusBadge label="Appearance" pass={diagnostics?.appearance?.invariantPass} neutral={!diagnostics} />
-            <StatusBadge label="Animation" pass={animationEvidencePass} neutral={!diagnostics} />
+            <StatusBadge label={staticProp ? 'Static' : 'Animation'} pass={animationEvidencePass} neutral={!diagnostics || staticProp} />
           </div>
           <dl className="model-review-facts">
-            <div><dt>Resolved asset</dt><dd>{previewRef.current?.preview?.resolvedModelAsset?.toUpperCase?.() ?? '—'}</dd></div>
-            <div><dt>Geometry</dt><dd>{diagnostics ? `${diagnostics.meshCount} meshes` : '—'}</dd></div>
-            <div><dt>Materials</dt><dd>{diagnostics ? `${diagnostics.materialCount} / ${diagnostics.textureCount} textured` : '—'}</dd></div>
+            <div>
+              <dt>{diagnostics?.resolutionKind === 'editor-guide' ? 'Editor guide'
+                : diagnostics?.resolutionKind === 'fallback' ? 'Substitute' : 'Resolved asset'}</dt>
+              <dd>{diagnostics?.resolvedModel?.toUpperCase() ?? '—'}</dd>
+            </div>
+            <div><dt>Meshes</dt><dd>{diagnostics?.meshCount ?? '—'}</dd></div>
+            <div><dt>Textured materials</dt><dd>{diagnostics ? `${diagnostics.textureCount} / ${diagnostics.materialCount}` : '—'}</dd></div>
             <div><dt>Head risks</dt><dd>{diagnostics ? diagnostics.headOrientation.filter((item) => item.risk).length : '—'}</dd></div>
             {diagnostics?.semanticHeadOrientation?.required && (
               <div>
@@ -1103,49 +1245,43 @@ export const ModelReviewWorkspace = () => {
         </section>
 
         <section>
-          <div className="model-review-section-heading"><span>Appearance variants</span></div>
+          <div className="model-review-section-heading"><span>Appearance</span></div>
           <div className="model-review-variant-grid">
             <label>
               Face
-              <select value={face} onChange={(event) => setFace(Number(event.target.value))}>
-                {Array.from({ length: 8 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+              <select value={face} disabled={faces.length < 2} onChange={(event) => setFace(Number(event.target.value))}>
+                {faces.map((value) => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
             <label>
               Body
-              <select value={Math.min(texture, maxTexture)} onChange={(event) => setTexture(Number(event.target.value))}>
-                {Array.from({ length: maxTexture + 1 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+              <select value={texture} disabled={bodies.length < 2} onChange={(event) => setTexture(Number(event.target.value))}>
+                {bodies.map((value) => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
             <label>
               Helm
-              <select value={Math.min(helmTexture, maxHelmTexture)} onChange={(event) => setHelmTexture(Number(event.target.value))}>
-                {Array.from({ length: maxHelmTexture + 1 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+              <select value={helmTexture} disabled={helms.length < 2} onChange={(event) => setHelmTexture(Number(event.target.value))}>
+                {helms.map((value) => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
           </div>
         </section>
 
-        <section>
+        {!staticProp && <section>
           <div className="model-review-section-heading"><span>Animation</span></div>
-          <label className="model-review-field">
-            Clip
-            <select value={animationName} onChange={(event) => setAnimationName(event.target.value)}>
+          <div className="model-review-field">
+            <select aria-label="Clip" value={animationName} disabled={!animations.length}
+              onChange={(event) => startAnimation(event.target.value)}>
               {animations.map((group) => (
                 <option key={group.name} value={group.name}>{labelAnimation(group.name)}</option>
               ))}
             </select>
-          </label>
+          </div>
           <div className="model-review-playback">
             <button
-              onClick={() => {
-                const group = getSelectedAnimation();
-                if (!group || animationSafety?.pass === false) return;
-                if (animationPlaying) group.pause?.();
-                else group.play?.(true);
-                setAnimationPlaying(!animationPlaying);
-              }}
-              disabled={!selectedAnimation || animationSafety?.pass === false}
+              onClick={togglePlayback}
+              disabled={!selectedAnimation || animationSafety?.pass === false || animationTo <= animationFrom}
               aria-label={animationPlaying ? 'Pause animation' : 'Play animation'}
             >
               {animationPlaying ? 'Ⅱ' : '▶'}
@@ -1157,7 +1293,7 @@ export const ModelReviewWorkspace = () => {
               max={animationTo}
               step="0.1"
               value={Math.min(animationTo, Math.max(animationFrom, animationFrame))}
-              disabled={!selectedAnimation}
+              disabled={!selectedAnimation || animationSafety?.pass === false || animationTo <= animationFrom}
               onChange={(event) => {
                 const frame = Number(event.target.value);
                 selectedAnimation?.pause?.();
@@ -1171,20 +1307,19 @@ export const ModelReviewWorkspace = () => {
             <output>{Math.round(animationFrame)}</output>
           </div>
           {animationSafety?.pass === false && (
-            <div className="model-review-warning">Unsafe animated bounds; playback blocked</div>
+            <div className="model-review-warning">Playback stopped because the model distorted.</div>
           )}
-        </section>
+        </section>}
 
         <section className="model-review-review-section">
           <div className="model-review-section-heading"><span>Review</span></div>
           <label className="model-review-review-response">
-            <span>Standard response</span>
             <select
               aria-label="Review response"
               value={reviewResponse}
               onChange={(event) => setReviewResponse(event.target.value)}
             >
-              <option value="">Select a response…</option>
+              <option value="">Issue type…</option>
               {REVIEW_RESPONSE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.shortcut} — {option.label}
@@ -1193,26 +1328,21 @@ export const ModelReviewWorkspace = () => {
             </select>
           </label>
           <label className="model-review-review-details">
-            <span>
-              {reviewResponse === 'other'
-                ? 'Other issue details'
-                : 'Additional details (optional)'}
-            </span>
+            <span>{reviewResponse === 'other' ? 'Issue details' : 'Notes'}</span>
             <textarea
               aria-label={reviewResponse === 'other' ? 'Other review details' : 'Additional review details'}
-              placeholder={reviewResponse === 'other'
-                ? 'Describe what is visible in the model viewer.'
-                : 'Add the affected view, animation, or texture.'}
+              required={reviewResponse === 'other'}
               value={note}
               onChange={(event) => setNote(event.target.value)}
             />
           </label>
-          <div className={`model-review-qa-suggestion${automatedReviewSuggestion ? ' is-issue' : ''}`}>
-            Automated QA: {automatedResponseLabel ?? 'No issue detected'}
-          </div>
+          {automatedResponseLabel && (
+            <div className="model-review-warning" role="status">{automatedResponseLabel}</div>
+          )}
           <div className="model-review-review-actions">
             <button
               className={`model-review-pass-action${selectedReview?.status === 'pass' ? ' is-pass' : ''}`}
+              disabled={!selectionReady || !!modelError || !!runtimeError}
               onClick={() => saveReview('pass')}
             >
               Looks good
@@ -1225,7 +1355,7 @@ export const ModelReviewWorkspace = () => {
               title={!reviewResponse
                 ? 'Select a standard response first'
                 : reviewResponse === 'other' && !note.trim()
-                  ? 'Describe the issue below'
+                  ? 'Enter issue details'
                   : 'Flag issue (Enter)'}
             >
               Flag issue
@@ -1234,14 +1364,6 @@ export const ModelReviewWorkspace = () => {
         </section>
       </aside>
 
-      <footer className="model-review-hints">
-        <span><kbd>←</kbd><kbd>→</kbd> models</span>
-        <span><kbd>1–8</kbd> response</span>
-        <span><kbd>F</kbd><kbd>S</kbd><kbd>R</kbd> views</span>
-        <span><kbd>C</kbd> face focus</span>
-        <span><kbd>Enter</kbd> flag issue</span>
-        <span><kbd>Space</kbd> animation</span>
-      </footer>
     </main>
   );
 };

@@ -54,14 +54,14 @@ export function ViewDialog({ onClose }) {
         <Button disabled={!validPoint(safe)} onClick={() => {
           const point = eqtoBabylonVector(...safe.map(Number));
           point.y += 2;
-          controller.goTo(point);
+          controller.goToSafePoint(point);
           onClose();
         }}>Safe point</Button>
         <Button onClick={() => {
           onClose();
-          gameController.ZoneController.pickRaycastForLoc((point) => {
+          gameController.ZoneController.pickRaycastForLoc((point, surface) => {
             if (point) {
-              controller.focusTerrain(point);
+              controller.focusTerrain(point, surface?.getNormal(true, false));
             }
           }, 'go to');
         }}>Pick terrain</Button>

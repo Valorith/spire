@@ -112,24 +112,27 @@ export const deepMerge = (base, override) => {
   return result;
 };
 
-const pathExists = (candidate) => fs.access(candidate).then(() => true).catch(() => false);
+const isDirectory = (candidate) => fs.stat(candidate).then((stat) => stat.isDirectory()).catch(() => false);
 
 export const resolveEqDirectory = async ({ requested, env = process.env } = {}) => {
-  const candidates = [
-    requested,
-    env.SAGE_EQ_DIR,
-    'C:/EQEmuCW-Live',
-    'C:/EQEmuCW',
-  ].filter(Boolean);
+  // A run can regenerate files. Only discover a client when none was selected.
+  const selected = requested ?? env.SAGE_EQ_DIR;
+  const candidates = selected == null ? ['C:/EQEmuCW-Live', 'C:/EQEmuCW'] : [selected];
 
   for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate.trim()) {
+      throw new Error('Pass a directory path with --eq-dir or SAGE_EQ_DIR.');
+    }
     const absolute = path.resolve(candidate);
     if (
-      await pathExists(path.join(absolute, 'eqsage', 'models')) &&
-      await pathExists(path.join(absolute, 'eqsage', 'textures'))
+      await isDirectory(path.join(absolute, 'eqsage', 'models')) &&
+      await isDirectory(path.join(absolute, 'eqsage', 'textures'))
     ) {
       return absolute;
     }
+  }
+  if (selected != null) {
+    throw new Error(`Selected client "${selected}" needs eqsage/models and eqsage/textures directories.`);
   }
   throw new Error('No EQ directory with eqsage/models and eqsage/textures was found. Pass --eq-dir <path>.');
 };

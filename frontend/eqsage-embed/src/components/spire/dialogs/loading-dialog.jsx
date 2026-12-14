@@ -24,7 +24,7 @@ const getProgressFromText = (text) => {
   return {
     loaded,
     total,
-    percent: Math.max(0, Math.min(100, (loaded / total) * 100)),
+    percent: loaded >= total ? 100 : Math.min(99, Math.round((loaded / total) * 100)),
   };
 };
 
@@ -52,8 +52,9 @@ export const LoadingDialog = () => {
           backdrop: { sx: { pointerEvents: 'none' } },
           paper   : {
             sx: {
-              minWidth       : 360,
-              maxWidth       : 460,
+              minWidth       : 'min(360px, calc(100vw - 32px))',
+              maxWidth       : 'min(460px, calc(100vw - 32px))',
+              mx             : 2,
               background     : 'linear-gradient(180deg, rgba(14, 20, 28, 0.97), rgba(5, 8, 12, 0.97))',
               border         : '1px solid rgba(220, 209, 156, 0.72)',
               boxShadow      : '0 18px 54px rgba(0, 0, 0, 0.55)',
@@ -95,6 +96,7 @@ export const LoadingDialog = () => {
               }}
             >
               <LinearProgress
+                aria-label={loadingTitle || 'Loading'}
                 variant={progress ? 'determinate' : 'indeterminate'}
                 value={progress?.percent ?? 0}
                 sx={{
@@ -104,6 +106,9 @@ export const LoadingDialog = () => {
                   backgroundColor: 'rgba(220, 209, 156, 0.17)',
                   border         : '1px solid rgba(220, 209, 156, 0.38)',
                   '& .MuiLinearProgress-bar': {
+                    // A long model conversion can block the transition
+                    // between phases and leave a full bar beside "0%".
+                    transition: progress ? 'none' : undefined,
                     background:
                       'linear-gradient(90deg, #8f7d48 0%, #d8c88f 48%, #f0e1ad 100%)',
                   },
@@ -119,7 +124,7 @@ export const LoadingDialog = () => {
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  {Math.round(progress.percent)}%
+                  {progress.percent}%
                 </Typography>
               )}
             </Box>

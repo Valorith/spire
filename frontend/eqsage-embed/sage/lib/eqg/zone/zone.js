@@ -1,8 +1,5 @@
 /* eslint-disable */
-import {
-  TypedArrayReader,
-  TypedArrayWriter,
-} from "../../util/typed-array-reader";
+import { TypedArrayReader } from "../../util/typed-array-reader";
 import { Placeable, PlaceableGroup, Region, Terrain } from "../common/models";
 import { ZoneV4 } from "./v4-zone";
 
@@ -76,13 +73,26 @@ export class Zone {
       lightCount,
     ] = reader.readManyUint32(6);
 
-    const postHeaderIdx = reader.getCursor();
+    // String offsets are relative to the name table, never to the rest of
+    // the file. Check the fixed sections before allocating any lighting data.
+    const length = reader.buffer.byteLength;
+    const objectBytes = version > 1 ? 40 : 36;
+    const fixedEnd = reader.getCursor() + listLength + modelCount * 4 +
+      objectCount * objectBytes + regionCount * 40 + lightCount * 32;
+    if (magic !== 'EQGZ' || fixedEnd > length) throw new RangeError('Invalid zone header');
+    const names = new Uint8Array(reader.buffer, reader.getCursor(), listLength);
+    const decoder = new TextDecoder();
+    const nameAt = (offset) => {
+      const end = names.indexOf(0, offset);
+      if (end < 0) throw new RangeError('Invalid zone name offset');
+      return decoder.decode(names.subarray(offset, end)).trim();
+    };
     reader.addCursor(listLength);
 
     const modelNames = [];
     for (let i = 0; i < modelCount; i++) {
       const modelId = reader.readUint32();
-      const modelName = reader.readCStringFromIdx(postHeaderIdx + modelId);
+      const modelName = nameAt(modelId);
       this.terrain.modelNames[modelId] = modelName;
       modelNames.push(modelName.replace(")", "_"));
     }
@@ -93,12 +103,13 @@ export class Zone {
     const pg = new PlaceableGroup();
     this.terrain.placeableGroups.push(pg);
 
+    let lightingBytes = length - fixedEnd;
     for (let i = 0; i < objectCount; i++) {
       const id = reader.readInt32();
       const loc = reader.readUint32();
       const [x, y, z, rx, ry, rz, scale] = reader.readManyFloat32(7);
       const p = new Placeable();
-      p.modelName = reader.readCStringFromIdx(postHeaderIdx + loc);
+      p.modelName = nameAt(loc);
       if (id >= 0 && id < modelNames.length) {
         p.modelFile = modelNames[id];
       }
@@ -117,8 +128,10 @@ export class Zone {
       }
       if (version > 1) {
         const litCount = reader.readUint32();
-        const lit = reader.readManyUint32(litCount);
-        p.lit = lit;
+        lightingBytes -= litCount * 4;
+        if (lightingBytes < 0) throw new RangeError('Incomplete zone lighting');
+        p.lit = new Uint32Array(litCount);
+        for (let j = 0; j < litCount; j++) p.lit[j] = reader.readUint32();
       }
       pg.placeables.push(p);
     }
@@ -130,7 +143,7 @@ export class Zone {
       const [flag_unk1, flag_unk2] = reader.readManyUint32(2);
       const [extX, extY, extZ] = reader.readManyFloat32(3);
       const region = new Region();
-      region.name = reader.readCStringFromIdx(postHeaderIdx + loc);
+      region.name = nameAt(loc);
       region.x = x;
       region.y = y;
       region.z = z;
@@ -147,7 +160,7 @@ export class Zone {
       const light = new Light();
       const loc = reader.readUint32();
       const [x,y,z,r,g,b,radius] = reader.readManyFloat32(7);
-      light.name = reader.readCStringFromIdx(postHeaderIdx + loc);
+      light.name = nameAt(loc);
       light.x = x;
       light.y = y;
       light.z = z;
@@ -160,13 +173,15 @@ export class Zone {
   }
 
   static Factory(data, fileHandle, name, files) {
-    const reader = new TypedArrayReader(data.buffer);
-    const magic = reader.previewString(5).trim();
-    console.log("Load eqg", magic);
-    if (magic === "EQTZP") {
-      return new ZoneV4(data, fileHandle, name, files);
-    } else {
-      return new Zone(data, fileHandle, name, files);
+    const bytes = data.byteLength === data.buffer.byteLength ? data : data.slice();
+    try {
+      if (String.fromCharCode(...bytes.subarray(0, 5)) === 'EQTZP') {
+        return new ZoneV4(bytes, fileHandle, name, files);
+      }
+      return new Zone(bytes, fileHandle, name, files);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      throw new Error(`Invalid or incomplete zone file ${name}`, { cause: error });
     }
   }
 }

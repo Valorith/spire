@@ -1,6 +1,7 @@
 import { SkeletonHierarchy } from "../s3d/animation/skeleton"; // eslint-disable-line
 import { Animation } from '../s3d/animation/animation';
 import { quat, vec3 } from 'gl-matrix';
+import { needsHipScaleRepair } from './character-geometry.js';
 
 export const animationMap = {
   hum: 'elm',
@@ -29,8 +30,8 @@ export const animationMap = {
   bet: 'spi',
   cpf: 'cpm',
   frg: 'fro',
-  frm: 'elm',
-  frf: 'elf',
+  frf: 'frm',
+  shf: 'shm',
   gam: 'gar',
   ghu: 'gob',
   fpm: 'elm',
@@ -381,13 +382,19 @@ export class S3DAnimationWriter {
       }
 
       let totalTimeForBone = 0;
+      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.[0]?.scale;
+      const frameTransform = (index) => {
+        const transform = trackArray[boneName].trackDefFragment.frames[index];
+        return isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
+          ? { ...transform, scale: poseScale }
+          : transform;
+      };
       for (let frame = 0; frame < animation.frameCount; frame++) {
         if (frame >= trackArray[boneName].trackDefFragment.frames.length) {
           break;
         }
 
-        const boneTransform =
-          trackArray[boneName].trackDefFragment.frames[frame];
+        const boneTransform = frameTransform(frame);
         const add = isCharacterAnimation
           ? animation.animationTimeMs / animation.frameCount
           : skeleton.skeleton[i].track.frameMs;
@@ -406,7 +413,7 @@ export class S3DAnimationWriter {
         ) {
           this.applyBoneTransformation(
             skeletonNodes[i],
-            trackArray[boneName].trackDefFragment.frames[0],
+            frameTransform(0),
             animationKey,
             animation.animationTimeMs,
             staticPose,

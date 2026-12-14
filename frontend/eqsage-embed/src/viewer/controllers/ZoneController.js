@@ -1,16 +1,20 @@
 import BABYLON from '@bjs';
 import { GameControllerChild } from './GameControllerChild';
 import { optimizeBoundingBoxes } from 'sage-core/s3d/bsp/region-utils';
+import { readZoneRegions } from 'sage-core/s3d/s3d-decoder';
 import { getEQFile, writeEQFile } from 'sage-core/util/fileHandler';
 import { GlobalStore } from '../../state';
 import { assetUrl } from '../../embed-config';
-import { createGltfTransformIo, loadGltfTransformModules } from '../../util/gltf-transform';
+import { optimizeGlb } from '../../util/gltf-transform';
 import { createZoneGlow } from '../helpers/zoneGlow';
+import { fitZoneOverview } from '../helpers/zoneOverview';
 import { placementControls } from '../helpers/scenePlacement';
 import { clampFlySpeed } from '../common/cameraSettings';
 import {
   applyTextureAnimationFrame,
   getMaterialBaseColorTexture,
+  isTextureAnimationFrameReady,
+  loadTextureAnimationFrames,
   resolveTextureAnimationFrameUrl,
 } from '../helpers/textureAnimation';
 
@@ -21,7 +25,6 @@ const {
   TransformNode,
   Mesh,
   StandardMaterial,
-  PointLight,
   HemisphericLight,
   PointerEventTypes,
   SceneLoader,
@@ -123,65 +126,36 @@ const isPassThroughMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasPassThroughMaterial) === true;
 };
 
-const reframePreviewCamera = (camera, terrain) => {
+const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
+const isWeatherBarrier = name => /^(?:obj|obp)_(?:rainbarrier|weatherbox_col|invis_wall)$/i.test(name);
+
+function placeObject(mesh, modelName, index, placement, animated = false) {
+  const { x, y, z, rotateX, rotateY, rotateZ, scale } = placement;
+  mesh.name = mesh.id = `${modelName}_${index}`;
+  mesh.position.set(x, y, z);
+  mesh.rotation.set(Tools.ToRadians(rotateX), Tools.ToRadians(rotateY), Tools.ToRadians(rotateZ));
+  mesh.scaling.setAll(scale);
+  mesh.checkCollisions = true;
+  mesh.metadata = { placementIndex: index, animated, zoneObject: true };
+}
+
+const reframePreviewCamera = (camera, terrain, objects) => {
   if (!window.__spireSagePreview || !camera || !terrain?.size) {
     return;
   }
 
   try {
-    const minimum = new Vector3(Infinity, Infinity, Infinity);
-    const maximum = new Vector3(-Infinity, -Infinity, -Infinity);
-    const corners = [];
-    for (const mesh of terrain) {
-      mesh.computeWorldMatrix(true);
-      const bounds = mesh.getBoundingInfo().boundingBox;
-      minimum.minimizeInPlace(bounds.minimumWorld);
-      maximum.maximizeInPlace(bounds.maximumWorld);
-      corners.push(...bounds.vectorsWorld);
-    }
-    const center = minimum.add(maximum).scale(0.5);
-    const span = maximum.subtract(minimum);
-    const maxDimension = Math.max(span.x, span.y, span.z, 1);
-    const diagonal = Math.max(span.length(), maxDimension);
-    const distance = Math.max(diagonal * 0.42, maxDimension * 0.7, 125);
-    const verticalOffset = Math.max(span.y * 1.1, distance * 0.85, 60);
-    const eye = new Vector3(distance, verticalOffset, distance);
-    let range = eye.length();
-    eye.normalize();
-    const right = Vector3.Cross(Vector3.Up(), eye).normalize();
-    const up = Vector3.Cross(eye, right);
-    const engine = camera.getEngine();
-    const canvas = engine.getRenderingCanvas();
-    // Reserve space for the toolbar and header on both wide and narrow screens.
-    const inset = (pixels) => Math.max(0.5, 1 - 192 / Math.max(1, pixels));
-    const slope = Math.tan(camera.fov / 2);
-    const horizontal = slope * engine.getAspectRatio(camera) * inset(canvas.clientWidth);
-    const vertical = slope * inset(canvas.clientHeight);
-    for (const corner of corners) {
-      const offset = corner.subtract(center);
-      // The closest corners need more room than a flat projection of the center.
-      range = Math.max(range, Vector3.Dot(offset, eye) + Math.max(
-        Math.abs(Vector3.Dot(offset, right)) / horizontal,
-        Math.abs(Vector3.Dot(offset, up)) / vertical
-      ));
-    }
-    camera.position.copyFrom(center.add(eye.scale(range)));
-    camera.maxZ = Math.max(camera.maxZ ?? 10000, range * 2.5);
+    const frame = fitZoneOverview(terrain, objects, camera);
+    if (!frame) return;
+    const { center, span, target, position, maxZ } = frame;
+    camera.position.copyFrom(position);
+    camera.maxZ = Math.max(camera.maxZ ?? 10000, maxZ);
     camera.speed = clampFlySpeed(camera.speed);
-
-    camera.setTarget(center);
+    camera.setTarget(target);
     window.__spireSageCameraFraming = {
       mode: 'overview',
-      camera: {
-        x: camera.position.x,
-        y: camera.position.y,
-        z: camera.position.z,
-      },
-      target: {
-        x: center.x,
-        y: center.y,
-        z: center.z,
-      },
+      camera: { x: position.x, y: position.y, z: position.z },
+      target: { x: target.x, y: target.y, z: target.z },
       zoneCenter: {
         x: center.x,
         y: center.y,
@@ -224,6 +198,8 @@ class ZoneController extends GameControllerChild {
   activeRaycastCleanup = null;
   pickingRaycast = false;
   terrainMeshes = new Set();
+  effectMeshes = new Set();
+  boundaryMeshes = new Set();
   exportJob = null;
 
   loadCallbacks = [];
@@ -259,6 +235,8 @@ class ZoneController extends GameControllerChild {
   dispose() {
     this.exportJob = null;
     this.terrainMeshes.clear();
+    this.effectMeshes.clear();
+    this.boundaryMeshes.clear();
     this.activeMeshEditCleanup?.(false);
     this.activeMeshEditCleanup = null;
     this.activeRaycastCleanup?.(null);
@@ -316,7 +294,8 @@ class ZoneController extends GameControllerChild {
     const current = () => this.exportJob === job && this.scene === scene && !isSceneDisposed(scene);
     const objects = this.gc.settings.exportObjects
       ? this.objectContainer?.getChildMeshes() ?? [] : [];
-    const meshes = [...this.terrainMeshes, ...objects].filter((mesh) => !mesh.isDisposed() && mesh.getTotalVertices() > 0);
+    const meshes = [...this.terrainMeshes, ...objects].filter((mesh) =>
+      !mesh.metadata?.zoneOverlay && !mesh.isDisposed() && mesh.getTotalVertices() > 0);
     GlobalStore.actions.setLoading(true);
     GlobalStore.actions.setLoadingTitle(`Exporting ${name}.${format}`);
     GlobalStore.actions.setLoadingText('Preparing geometry');
@@ -352,11 +331,8 @@ class ZoneController extends GameControllerChild {
         blob = Object.values(glb.glTFFiles)[0];
         try {
           GlobalStore.actions.setLoadingText('Optimizing textures');
-          const io = await createGltfTransformIo();
-          const { dedup, prune, textureCompress } = await loadGltfTransformModules();
-          const doc = await io.readBinary(new Uint8Array(await blob.arrayBuffer()));
-          await doc.transform(dedup(), prune(), textureCompress({ targetFormat: 'png' }));
-          blob = new Blob([await io.writeBinary(doc)], { type: 'model/gltf-binary' });
+          const optimized = await optimizeGlb(new Uint8Array(await blob.arrayBuffer()));
+          blob = new Blob([optimized], { type: 'model/gltf-binary' });
         } catch (error) {
           console.warn('Exporting original GLB without optimization', error);
         }
@@ -478,7 +454,88 @@ class ZoneController extends GameControllerChild {
 
   showRegions(value) {
     this.regionsShown = value;
-    this.scene?.getNodeById('regions')?.setEnabled(value);
+    const node = this.regionNode;
+    node?.setEnabled(value);
+    const archive = node?.metadata?.archive;
+    if (!value || !archive) return;
+    // A second toggle while the file is loading should only change visibility.
+    delete node.metadata.archive;
+    readZoneRegions(archive).then((regions) => {
+      if (node !== this.regionNode || node.isDisposed()) return;
+      this.metadata.regions = regions;
+      this.metadata.spireRegionsBuilt = true;
+      this.addRegionBoxes(regions);
+    }).catch(() => {
+      if (node !== this.regionNode || node.isDisposed()) return;
+      node.metadata.archive = archive;
+      this.gc.openAlert?.('Unable to load zone regions', 'warning');
+    });
+  }
+
+  addRegionBoxes(regions) {
+    if (!regions.length) return;
+    // Iceclad has thousands of non-interactive boxes with the same material.
+    // Use one cube and a scale/translation per region where instancing is available.
+    const cube = MeshBuilder.CreateBox('region-boxes', { size: 1 }, this.scene);
+    cube.isPickable = false;
+    cube.material = this.regionMaterial;
+    cube.alphaIndex = 1;
+    cube.parent = this.regionNode;
+    const transforms = this.scene.getEngine().getCaps().instancedArrays
+      ? new Float32Array(regions.length * 16) : null;
+    const matrix = BABYLON.Matrix.Identity();
+    for (const [index, region] of regions.entries()) {
+      // Preserve CreateBox's one-unit thickness for planar water regions.
+      // A zero scale produces a singular normal matrix on an instance.
+      const [width, height, depth] = region.maxVertex.map((max, i) => (max - region.minVertex[i]) || 1);
+      if (transforms) {
+        BABYLON.Matrix.ScalingToRef(width, height, depth, matrix);
+        matrix.setTranslationFromFloats(...region.center);
+        matrix.copyToArray(transforms, index * 16);
+      } else {
+        const box = index ? cube.clone(region.name || `Region-${index}`, this.regionNode) : cube;
+        box.scaling.set(width, height, depth);
+        box.position.set(...region.center);
+      }
+    }
+    if (transforms) cube.thinInstanceSetBuffer('matrix', transforms);
+  }
+
+  addZoneOverlay(mesh, boundary = false) {
+    mesh.isPickable = false;
+    mesh.checkCollisions = false;
+    mesh.metadata = { ...mesh.metadata, zoneOverlay: true };
+    if (boundary) {
+      // The scene owns this material. Never overwrite a shared source
+      // material because a visible model may use it too.
+      let material = this.scene.getMaterialByName('collision-boundary');
+      if (!material) {
+        material = new StandardMaterial('collision-boundary', this.scene);
+        material.emissiveColor = new Color3(1, 0.55, 0.08);
+        material.disableLighting = true;
+        material.wireframe = true;
+        material.backFaceCulling = false;
+        material.alpha = 0.55;
+      }
+      mesh.material = material;
+      mesh.alphaIndex = 2;
+      this.boundaryMeshes.add(mesh);
+      mesh.setEnabled(this.gc.settings.importBoundary === true);
+    } else {
+      // Draw translucent water before the region and collision overlays.
+      mesh.alphaIndex = 0;
+      mesh.visibility = 0.65;
+      this.effectMeshes.add(mesh);
+      mesh.setEnabled(this.gc.settings.showWaterEffects !== false);
+    }
+  }
+
+  showBoundaries(value) {
+    for (const mesh of this.boundaryMeshes) mesh.setEnabled(value);
+  }
+
+  showWaterEffects(value) {
+    for (const mesh of this.effectMeshes) mesh.setEnabled(value);
   }
 
   moveSpawn(spawn) {
@@ -494,7 +551,11 @@ class ZoneController extends GameControllerChild {
     }
   }
 
-  pickZonePoint(event, { objects = false, actors = false } = {}) {
+  pickZonePoint(event, options) {
+    return this.pickZoneSurface(event, options)?.pickedPoint ?? null;
+  }
+
+  pickZoneSurface(event, { objects = false, actors = false } = {}) {
     if (!this.scene || !this.terrainMeshes.size || !this.canvas) {
       return null;
     }
@@ -512,7 +573,7 @@ class ZoneController extends GameControllerChild {
       const normal = Vector3.Cross(p0.subtract(p1), p2.subtract(p1));
       return Vector3.Dot(ray.direction, normal) > 0;
     });
-    return result?.hit ? result.pickedPoint : null;
+    return result?.hit ? result : null;
   }
 
   editMesh(mesh, callback, { action = 'save', move = true } = {}) {
@@ -533,10 +594,6 @@ class ZoneController extends GameControllerChild {
       mouse.buttons = [2];
     }
     mesh.isPickable = false;
-    const light = new PointLight('door-edit-light', mesh.position, this.scene);
-    light.intensity = 500;
-    light.range = 300;
-    light.radius = 50;
 
     const finish = (commit) => {
       if (controls.signal.aborted) {
@@ -552,41 +609,49 @@ class ZoneController extends GameControllerChild {
         mesh.rotation.copyFrom(original.rotation);
         mesh.scaling.copyFrom(original.scaling);
       }
-      light.dispose();
       this.activeMeshEditCleanup = null;
       this.pickingRaycast = false;
       return callback?.(commit);
     };
     const controls = placementControls(this.canvas,
-      `Drag rotate · Shift + drag scale\nEnter / T ${action} · Esc cancel`, finish);
+      `Drag rotate · Shift + drag scale\nEnter / T ${action} · Esc cancel`, finish, { action, move });
     this.activeMeshEditCleanup = finish;
     const { signal } = controls;
     let drag = null;
+    const place = (event) => {
+      const point = this.pickZonePoint(event, { objects: true });
+      if (point) mesh.position.copyFrom(point);
+    };
     this.canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) {
+      if (event.button !== 0 || !event.isPrimary) {
         return;
       }
-      drag = { x: event.clientX, y: event.clientY };
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
       this.canvas.setPointerCapture?.(event.pointerId);
+      if (controls.mode === 'Move') place(event);
     }, { signal });
-    window.addEventListener('pointerup', () => {
-      drag = null;
+    window.addEventListener('pointerup', (event) => {
+      if (drag?.id === event.pointerId) drag = null;
     }, { signal });
-    window.addEventListener('pointercancel', () => finish(false), { signal });
+    window.addEventListener('pointercancel', (event) => {
+      // A scroll or cancelled tap on the toolbar is not a cancelled drag.
+      if (drag?.id === event.pointerId) finish(false);
+    }, { signal });
     this.canvas.addEventListener('pointermove', (event) => {
-      if (drag && event.buttons === 1) {
-        if (event.shiftKey) {
+      if (!event.isPrimary) return;
+      if (drag?.id === event.pointerId && event.buttons === 1) {
+        if (controls.mode === 'Move') {
+          place(event);
+        } else if (controls.mode === 'Scale' || event.shiftKey) {
           mesh.scaling.setAll(Math.max(0.01, mesh.scaling.y + (drag.y - event.clientY) / 50));
         } else {
           mesh.rotation.y += Tools.ToRadians(event.clientX - drag.x);
         }
-        drag = { x: event.clientX, y: event.clientY };
+        drag.x = event.clientX;
+        drag.y = event.clientY;
         event.preventDefault();
-      } else if (move && !event.buttons) {
-        const point = this.pickZonePoint(event, { objects: true });
-        if (point) {
-          mesh.position.copyFrom(point);
-        }
+      } else if (move && !event.buttons && !controls.mode) {
+        place(event);
       }
       controls.show(event, mesh.position);
     }, { signal });
@@ -606,6 +671,7 @@ class ZoneController extends GameControllerChild {
     marker.material = new StandardMaterial('raycast-sphere', this.scene);
     marker.material.emissiveColor = new Color3(1, 0.8, 0);
     let location = null;
+    let surface = null;
     const finish = (point) => {
       if (controls.signal.aborted) {
         return;
@@ -614,7 +680,7 @@ class ZoneController extends GameControllerChild {
       marker.dispose(false, true);
       this.activeRaycastCleanup = null;
       this.pickingRaycast = false;
-      return callback(point);
+      return callback(point, point ? surface : null);
     };
     const controls = placementControls(this.canvas, `Click / T ${action} · Esc cancel`, (commit) => {
       if (!commit || location) {
@@ -624,7 +690,8 @@ class ZoneController extends GameControllerChild {
     this.activeRaycastCleanup = finish;
     const { signal } = controls;
     const preview = (event) => {
-      const point = this.pickZonePoint(event);
+      surface = this.pickZoneSurface(event);
+      const point = surface?.pickedPoint;
       location = point ? { x: point.x, y: point.y, z: point.z } : null;
       marker.isVisible = !!point;
       if (point) {
@@ -652,13 +719,37 @@ class ZoneController extends GameControllerChild {
     }, { capture: true, signal });
   }
 
+  // Camera and floor tests need the same solid surfaces. Avoid traversing
+  // the entire crowd or temporarily changing which meshes a user can pick.
+  getSurfaceMeshes(subject) {
+    return [
+      ...this.terrainMeshes,
+      ...(this.objectContainer?.getChildMeshes(true) ?? []),
+      ...(this.doorNode?.getChildMeshes(true) ?? []),
+    ].filter((mesh) => {
+      if (!mesh.isVisible || !mesh.visibility || !mesh.isEnabled() ||
+          mesh.metadata?.hiddenBoundary || mesh.metadata?.zoneOverlay || !mesh.getTotalVertices() ||
+          (subject && (mesh === subject || mesh.isDescendantOf(subject)))) return false;
+      mesh.computeWorldMatrix();
+      return true;
+    });
+  }
+
+  surfaceIntersections(ray, meshes = this.getSurfaceMeshes()) {
+    const surfaces = meshes.filter((mesh) => {
+      const { minimumWorld, maximumWorld } = mesh.getBoundingInfo().boundingBox;
+      return ray.intersectsBoxMinMax(minimumWorld, maximumWorld);
+    });
+    return ray.intersectsMeshes(surfaces);
+  }
+
   showOverview() {
     const terrain = this.terrainMeshes;
     if (!terrain.size || !this.CameraController.camera) {
       return;
     }
     this.CameraController.rememberView();
-    this.overviewPose = reframePreviewCamera(this.CameraController.camera, terrain);
+    this.overviewPose = reframePreviewCamera(this.CameraController.camera, terrain, this.objectContainer);
   }
 
   resizeOverview() {
@@ -670,7 +761,7 @@ class ZoneController extends GameControllerChild {
     if (!camera.position.equalsWithEpsilon(position) || !camera.rotation.equalsWithEpsilon(rotation)) {
       return;
     }
-    this.overviewPose = reframePreviewCamera(camera, this.terrainMeshes);
+    this.overviewPose = reframePreviewCamera(camera, this.terrainMeshes, this.objectContainer);
   }
 
   setFlySpeed(value) {
@@ -693,22 +784,14 @@ class ZoneController extends GameControllerChild {
     this.glowLayer?.setEnabled(value);
   }
 
-  assignGlow(mesh) {
-    if (!mesh || !this.glowLayer?.addIncludedOnlyMesh) {
-      return;
-    }
-    [mesh, ...(mesh.getChildMeshes?.(false) ?? [])].forEach((candidate) =>
-      this.glowLayer.addIncludedOnlyMesh(candidate)
-    );
-  }
-
-  unassignGlow(mesh) {
-    if (!mesh || !this.glowLayer?.removeIncludedOnlyMesh) {
-      return;
-    }
-    [mesh, ...(mesh.getChildMeshes?.(false) ?? [])].forEach((candidate) =>
-      this.glowLayer.removeIncludedOnlyMesh(candidate)
-    );
+  highlightDoor(mesh) {
+    if (!mesh || mesh.isDisposed()) return;
+    // Editable placements have their own mesh but can share materials.
+    // Tint just its visible surface, independently of the NPC glow layer.
+    mesh.overlayColor.set(1, 0.64, 0.08);
+    mesh.overlayAlpha = 0.18;
+    mesh.renderOverlay = true;
+    return () => { mesh.renderOverlay = false; };
   }
 
   mergeMeshesWithMaterials = (meshes, scene) => {
@@ -788,7 +871,7 @@ class ZoneController extends GameControllerChild {
     return newMergedMesh;
   };
 
-  async loadModel(name, cachedMetadata = null, signal = null, assetName = name) {
+  async loadModel(name, zoneAssets = null, signal = null, assetName = name) {
     const loadGeneration = ++this.loadGeneration;
     const isCurrentLoad = () =>
       loadGeneration === this.loadGeneration && !signal?.aborted;
@@ -859,18 +942,16 @@ class ZoneController extends GameControllerChild {
       previewLight.groundColor = new Color3(0.25, 0.23, 0.2);
     }
 
-    const metadata = cachedMetadata || (await getEQFile('zones', `${assetName}.json`, 'json')) || {};
+    const metadata = zoneAssets?.metadata || (await getEQFile('zones', `${assetName}.json`, 'json')) || {};
     assertCurrentLoad();
     let zoneRootUrl = '/eq/zones/';
     let zoneFileName = `${assetName}.glb`;
     let zoneObjectUrl = null;
     if (window.__spireSagePreview) {
-      const zoneBuffer =
-        (await this.gc.loadEQGltfFile?.('zones', `${assetName}.glb`)) ||
-        (await getEQFile('zones', `${assetName}.glb`));
+      const zoneBuffer = zoneAssets?.geometry || await this.gc.loadEQGltfFile('zones', `${assetName}.glb`);
       assertCurrentLoad();
       if (!zoneBuffer) {
-        throw new Error(`Generated zone geometry is missing for ${name}`);
+        throw new Error(`Missing or incomplete zone geometry ${assetName}.glb`);
       }
       logPreviewZoneLoad('import:buffer', name, {
         bytes: zoneBuffer.byteLength ?? zoneBuffer.length ?? 0,
@@ -910,11 +991,26 @@ class ZoneController extends GameControllerChild {
       meshCount: zone.meshes.length,
       metadata : !!metadata,
     });
-    const shouldImportBoundary = this.gc.settings.importBoundary === true;
-
-    const skipMesh = (mesh) => (!shouldImportBoundary && isBoundaryMesh(mesh)) || isPassThroughMesh(mesh);
+    // Classify before replacing any materials. A mesh such as CRUSHSKY_MDF
+    // carries its collision flag only on its original material.
+    const nonTerrain = new Set(zone.meshes.filter(mesh =>
+      isBoundaryMesh(mesh) || isPassThroughMesh(mesh) || (window.__spireSagePreview && isWaterMaterial(mesh))));
     {
-      const hiddenZoneMeshes = zone.meshes.filter(skipMesh);
+      // The client marks oceans, waterfalls and other moving surfaces as
+      // non-solid too. Keep them separate from terrain so they never catch a
+      // placement ray, obstruct camera framing or become the floor of a zone.
+      const hiddenZoneMeshes = [];
+      for (const mesh of nonTerrain) {
+        const frames = mesh.material?.metadata?.gltf?.extras?.frames;
+        if (isBoundaryMesh(mesh) && !isPassThroughMesh(mesh)) {
+          this.addZoneOverlay(mesh, true);
+        } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) && mesh.getTotalVertices() &&
+            (isWaterMaterial(mesh) || (Array.isArray(frames) && frames.length > 1))) {
+          this.addZoneOverlay(mesh);
+        } else {
+          hiddenZoneMeshes.push(mesh);
+        }
+      }
       logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
         count : hiddenZoneMeshes.length,
         meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
@@ -923,14 +1019,16 @@ class ZoneController extends GameControllerChild {
         m.setEnabled?.(false);
         m.isVisible = false;
         m.visibility = 0;
-        m.dispose(false, true);
+        // A collision-only face can share its material or base texture with
+        // a visible mesh. The scene owns and releases these on teardown.
+        m.dispose();
       });
     }
 
     // Keep the imported terrain separate from markers, models and helpers
     // even when local development disables the mesh merge.
     const renderMeshes = zone.meshes.filter((mesh) =>
-      !skipMesh(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
+      !nonTerrain.has(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
     const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
       : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
     if (merged) {
@@ -940,9 +1038,7 @@ class ZoneController extends GameControllerChild {
     for (const mesh of this.terrainMeshes) {
       mesh.isPickable = false;
     }
-    if (window.__spireSagePreview) {
-      this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
-    }
+    this.overviewPose = reframePreviewCamera(this.CameraController?.camera, this.terrainMeshes);
 
     await yieldToBrowser();
     assertCurrentLoad();
@@ -962,17 +1058,21 @@ class ZoneController extends GameControllerChild {
           for (const mesh of await this.instantiateObjects(key, value, {
             isCancelled: () => !isCurrentLoad(),
             scene      : loadScene,
+            zoneLayers : !!window.__spireSagePreview,
           })) {
             if (!mesh) {
               continue;
             }
             assertCurrentLoad();
             mesh.parent = this.objectContainer;
+            if (window.__spireSagePreview && isWeatherBarrier(key)) this.addZoneOverlay(mesh, true);
           }
           await yieldToBrowser();
           assertCurrentLoad();
         }
       }
+
+      if (shouldLoadStaticObjects && this.overviewPose) this.resizeOverview();
 
       const regionNode = new TransformNode('regions', this.scene);
       this.regionNode = regionNode;
@@ -980,7 +1080,6 @@ class ZoneController extends GameControllerChild {
       const doorNode = new TransformNode('doors', this.scene);
       this.doorNode = doorNode;
 
-      regionNode.setEnabled(!!this.regionsShown);
       if (!metadata.regions?.length && metadata.unoptimizedRegions?.length) {
         metadata.regions = await optimizeBoundingBoxes(
           metadata.unoptimizedRegions
@@ -990,54 +1089,17 @@ class ZoneController extends GameControllerChild {
         await writeEQFile('zones', `${assetName}.json`, JSON.stringify(metadata));
         assertCurrentLoad();
       }
-      let idx = 0;
-
-      // Build out geometry, will have an option to toggle this on or off in the gui
-      for (const region of metadata.regions ?? []) {
-        const minVertex = new Vector3(
-          region.minVertex[0],
-          region.minVertex[1],
-          region.minVertex[2]
-        );
-        const maxVertex = new Vector3(
-          region.maxVertex[0],
-          region.maxVertex[1],
-          region.maxVertex[2]
-        );
-
-        // Calculate the dimensions of the box
-        const width = maxVertex.x - minVertex.x;
-        const height = maxVertex.y - minVertex.y;
-        const depth = maxVertex.z - minVertex.z;
-
-        // Create the box mesh
-        const box = MeshBuilder.CreateBox(
-          'box',
-          {
-            width : width,
-            height: height,
-            depth : depth,
-          },
-          this.scene
-        );
-
-        box.metadata = region.region;
-        box.name = region.name || `Region-${idx++}`;
-        // Set the position of the box to the center
-        box.position = new Vector3(
-          region.center[0],
-          region.center[1],
-          region.center[2]
-        );
-
-        box.isPickable = false;
-        box.material = this.regionMaterial;
-        box.parent = regionNode;
+      this.addRegionBoxes(metadata.regions ?? []);
+      if (!metadata.regions?.length && !metadata.spireRegionsBuilt && window.__spireSagePreview) {
+        regionNode.metadata = { archive: assetName };
       }
+      this.showRegions(!!this.regionsShown);
     }
     await yieldToBrowser();
     assertCurrentLoad();
-    if (!window.__spireSagePreview) {
+    if (this.effectMeshes.size) {
+      await this.animateWaterEffects();
+    } else if (!window.__spireSagePreview) {
       await this.addTextureAnimations();
       assertCurrentLoad();
     }
@@ -1054,9 +1116,10 @@ class ZoneController extends GameControllerChild {
   async instantiateObjects(modelName, model, options = {}) {
     const targetScene = options.scene ?? this.scene;
     const isCancelled = options.isCancelled ?? (() => false);
+    const folder = options.folder ?? 'objects';
     const objectBuffer =
-      (await this.gc.loadEQGltfFile?.('objects', `${modelName}.glb`)) ||
-      (await getEQFile('objects', `${modelName}.glb`));
+      (await this.gc.loadEQGltfFile?.(folder, `${modelName}.glb`)) ||
+      (await getEQFile(folder, `${modelName}.glb`));
     if (!objectBuffer || isCancelled() || !targetScene || isSceneDisposed(targetScene)) {
       return [];
     }
@@ -1090,12 +1153,22 @@ class ZoneController extends GameControllerChild {
       }
     };
 
+    // A forest can contain thousands of copies of one tree. Keep a separate
+    // transform and pick target for each, sharing the first mesh's geometry
+    // and materials. Editable objects and animated models own their data.
+    let source;
     for (const [idx, v] of Object.entries(model)) {
+      if (source) {
+        const instance = source.createInstance(`${modelName}_${idx}`);
+        placeObject(instance, modelName, idx, v);
+        instance.freezeWorldMatrix();
+        mergedMeshes.push(instance);
+        continue;
+      }
       let instanceContainer;
       let mergedMesh;
       let attached = false;
       try {
-        const { x, y, z, rotateX, rotateY, rotateZ, scale } = v;
         instanceContainer = container.instantiateModelsToScene(
           () => `${modelName}_${idx}`,
           undefined,
@@ -1112,8 +1185,13 @@ class ZoneController extends GameControllerChild {
         const hasAnimations = instanceContainer.animationGroups.length > 0;
         const instanceSkeleton = instanceContainer.skeletons[0];
         const skeletonRoot = rootNode.getChildren(undefined, true)[0];
+        // Keep a fountain's stonework solid when its water is hidden. Only
+        // split the static zone layer, never an editable model or a rig.
+        const water = options.zoneLayers && !instanceSkeleton && !hasAnimations
+          ? meshes.filter(isWaterMaterial) : [];
+        const mixed = water.length > 0 && water.length < meshes.length;
         mergedMesh = Mesh.MergeMeshes(
-          meshes,
+          mixed ? meshes.filter(mesh => !isWaterMaterial(mesh)) : meshes,
           true,
           true,
           undefined,
@@ -1121,20 +1199,23 @@ class ZoneController extends GameControllerChild {
           true
         );
         if (mergedMesh) {
+          if (mixed) {
+            const effect = Mesh.MergeMeshes(water, true, true, undefined, true, true);
+            if (effect) {
+              effect.name = effect.id = `${modelName}_${idx}-water`;
+              effect.parent = mergedMesh;
+              const material = effect.material;
+              if (material instanceof MultiMaterial) effect.onDisposeObservable.addOnce(() => material.dispose());
+              this.addZoneOverlay(effect);
+            }
+          }
           if (skeletonRoot && !skeletonRoot.isDisposed()) {
             skeletonRoot.parent = mergedMesh;
             skeletonRoot.skeleton = instanceSkeleton;
           }
           rootNode.dispose();
           rootNode = mergedMesh;
-          rootNode.name = rootNode.id = `${modelName}_${idx}`;
-          rootNode.position = new Vector3(x, y, z);
-
-          rootNode.rotation = new Vector3(
-            Tools.ToRadians(rotateX),
-            Tools.ToRadians(rotateY),
-            Tools.ToRadians(rotateZ)
-          );
+          placeObject(rootNode, modelName, idx, v, hasAnimations);
           const hasMorphTargets = rootNode
             .getChildMeshes()
             .some((mesh) => mesh.morphTargetManager !== null);
@@ -1142,13 +1223,7 @@ class ZoneController extends GameControllerChild {
           if (hasMorphTargets) {
             rootNode.visibility = 0;
           }
-          rootNode.checkCollisions = true;
-          rootNode.scaling.z = rootNode.scaling.y = rootNode.scaling.x = scale;
-          rootNode.metadata = {
-            placementIndex: idx,
-            animated  : hasAnimations,
-            zoneObject: true,
-          };
+          if (water.length && !mixed) this.addZoneOverlay(rootNode);
           // Reassign the skeleton to the merged mesh
           if (instanceSkeleton) {
             rootNode.skeleton = instanceSkeleton;
@@ -1171,6 +1246,10 @@ class ZoneController extends GameControllerChild {
           attached = true;
           if (!hasAnimations) {
             if (!options.editable) rootNode.freezeWorldMatrix();
+            if (options.zoneLayers && !water.length && !instanceSkeleton && !hasMorphTargets &&
+                !isWeatherBarrier(modelName) && !rootNode.getChildMeshes().length) {
+              source = rootNode;
+            }
           } else {
             playTimer = setTimeout(() => {
               if (isCancelled() || isSceneDisposed(targetScene)) {
@@ -1209,6 +1288,41 @@ class ZoneController extends GameControllerChild {
       return [];
     }
     return mergedMeshes;
+  }
+
+  async animateWaterEffects() {
+    const scene = this.scene;
+    // A large water plane can be split across many meshes. Load each set
+    // of frames once and retain the imported texture as its first frame.
+    const materials = new Set([...this.effectMeshes].map((mesh) => mesh.material));
+    await Promise.all([...materials].map(async (material) => {
+      const base = material.albedoTexture;
+      const { frames, animationDelay } = material.metadata?.gltf?.extras ?? {};
+      if (!base || !Array.isArray(frames) || !(animationDelay > 0)) return;
+      const textures = await loadTextureAnimationFrames(frames, base, async (name) => {
+        const buffer = await getEQFile('textures', `${name}.png`).catch(() => null);
+        if (!buffer || isSceneDisposed(scene)) return null;
+        const texture = new Texture(`data:${name}.png`, scene, {
+          buffer, mimeType: 'image/png', noMipmap: base.noMipMap,
+          invertY: base.getInternalTexture()?._spireSageUploadInvertY ?? base.invertY,
+          useSRGBBuffer: base._useSRGBBuffer, samplingMode: base.samplingMode,
+        });
+        texture.hasAlpha = base.hasAlpha;
+        return texture;
+      });
+      if (isSceneDisposed(scene)) return;
+      let last = performance.now();
+      let index = 0;
+      scene.onBeforeRenderObservable.add(() => {
+        if (!scene.animationsEnabled || this.gc.settings.showWaterEffects === false) return;
+        const now = performance.now();
+        if (now - last < animationDelay) return;
+        last = now;
+        index = (index + 1) % textures.length;
+        const frame = textures[index];
+        if (isTextureAnimationFrameReady(frame)) material.albedoTexture = frame;
+      });
+    }));
   }
 
   async addTextureAnimations() {

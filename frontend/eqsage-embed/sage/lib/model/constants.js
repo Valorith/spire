@@ -756,4 +756,6 @@ export const PREVIEW_ZONE_OBJECT_CACHE_VERSION = 4;
 export const PREVIEW_CHARACTER_CACHE_VERSION = 34;
 // Embedded in each classic character GLB so model-policy changes can be
 // invalidated independently of the much larger global/zone cache.
-export const PREVIEW_CHARACTER_MODEL_CACHE_VERSION = 2;
+export const PREVIEW_CHARACTER_MODEL_CACHE_VERSION = 6;
+// Earlier EQG caches could contain black PNGs decoded from packed DDS data.
+export const EQG_TEXTURE_CACHE_VERSION = 2;

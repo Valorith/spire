@@ -232,21 +232,42 @@ export const evaluatePreviewEvidence = (
     if (headVertexCount < config.minimumSemanticHeadVertexCount) {
       violations.push('head-geometry-too-small');
     }
-    if (!headMeshes.some((mesh) =>
+    const boundHeadMeshes = headMeshes.filter((mesh) =>
       (mesh?.influencingBoneNames ?? []).some((name) =>
         `${name}`.toLowerCase() === semanticHeadName
       )
-    )) {
+    );
+    if (!boundHeadMeshes.length) {
       violations.push('head-geometry-misbound');
     }
     const minimumY = Number(evidence?.runtimeBounds?.minimum?.y);
     const height = Number(evidence?.runtimeBounds?.height);
+    const minimumX = Number(evidence?.runtimeBounds?.minimum?.x);
+    const width = Number(evidence?.runtimeBounds?.width);
+    const headJoint = evidence?.headBonePositions?.find((joint) =>
+      joint.name?.toLowerCase() === semanticHeadName
+    )?.position;
+    const jointX = (Number(headJoint?.x) - minimumX) / width;
+    // A swimming rig runs along X. A head at the tail or a head material
+    // on the torso must still fail even if the mesh is high enough on Y.
+    const horizontal = width > 2 * height && height > 0 &&
+      (skeletonNames.has('ta') || skeletonNames.has('tail')) &&
+      Number.isFinite(jointX) && Math.abs(jointX - 0.5) >= 0.25;
     const headCenterRatios = headMeshes
       .map((mesh) =>
         (Number(mesh?.bounds?.center?.y) - minimumY) / height
       )
       .filter(Number.isFinite);
-    if (
+    if (horizontal) {
+      const atHead = boundHeadMeshes.some(({ bounds }) => {
+        const center = bounds?.center;
+        const meshX = (Number(center?.x) - minimumX) / width;
+        return (jointX < 0.5 ? meshX <= 0.25 : meshX >= 0.75) &&
+          Math.abs(meshX - jointX) < 0.2 &&
+          Math.abs(Number(center?.y) - headJoint.y) < height * 0.5;
+      });
+      if (!atHead) violations.push('head-geometry-displaced');
+    } else if (
       Number.isFinite(minimumY) &&
       Number.isFinite(height) &&
       height > 0 &&

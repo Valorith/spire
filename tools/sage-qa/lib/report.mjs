@@ -40,13 +40,14 @@ export const renderHtmlReport = (run) => {
     </tr>`).join('');
   const samples = (run.visualSamples ?? []).map((sample) => {
     const violations = [
+      ...(sample.error ? [sample.error] : []),
       ...(sample.observationAnalyses ?? []).flatMap((analysis) => analysis.violations ?? []),
       ...(sample.approvedBaselineAnalyses ?? []).flatMap((analysis) => analysis.violations ?? []),
       ...(sample.repeatability?.violations ?? []),
     ];
     return `
     <figure>
-      <img src="${escapeHtml(sample.relativeScreenshot)}" alt="${escapeHtml(sample.model)} preview">
+      ${sample.relativeScreenshot ? `<img src="${escapeHtml(sample.relativeScreenshot)}" alt="${escapeHtml(sample.model)} preview">` : ''}
       <figcaption>${escapeHtml(sample.model.toUpperCase())} face ${sample.face ?? 0}, texture ${sample.texture ?? 0}, helm ${sample.helmTexture ?? 0}${Object.hasOwn(sample, 'heading') ? `, heading ${sample.heading}` : ''}${Object.hasOwn(sample, 'view') ? `, view ${escapeHtml(sample.view)}${sample.faceFocus === true ? ' (face focus)' : ''}` : ''} · surface ${escapeHtml(sample.surface ?? 'race-audit')} · ${number(sample.repetitions ?? 1)} independent render(s) · motion ${sample.observations?.[0]?.animationMotion?.expectedMotion === false ? 'native static pose' : sample.observations?.[0]?.animationMotion?.moving === true ? 'verified' : 'missing'} · approved baseline ${(sample.approvedBaselineAnalyses ?? []).some((analysis) => analysis.skipped === false) ? 'checked' : 'not available'} ${passBadge(sample.pass)}${violations.length ? `<br><code>${escapeHtml([...new Set(violations)].join(', '))}</code>` : ''}</figcaption>
     </figure>`;
   }).join('');

@@ -1,6 +1,20 @@
 /* eslint-disable */
 import { vec2, vec3 } from "gl-matrix";
-import { TypedArrayReader } from "../../util/typed-array-reader";
+import { TypedArrayReader } from "../../util/typed-array-reader.js";
+
+// MOD, TER and MDS offsets are relative to the string section. A missing
+// shader can be encoded as -1 (0xffffffff). Never seek into the next record
+// to resolve a missing string or to find a terminator.
+export function readModelStrings(reader, length) {
+  const bytes = new Uint8Array(reader.buffer, reader.getCursor(), length);
+  reader.addCursor(length);
+  const decoder = new TextDecoder();
+  return (offset) => {
+    if (offset < 0 || offset >= length) return "";
+    const end = bytes.indexOf(0, offset);
+    return decoder.decode(bytes.subarray(offset, end < 0 ? length : end)).trim();
+  };
+}
 
 export class Weight {
   bone = 0;
@@ -12,6 +26,19 @@ export class BoneAssignment {
    * @type {[Weight]}
    */
   weights = [];
+
+  static read(reader) {
+    const assignment = new BoneAssignment();
+    assignment.count = reader.readUint32();
+    // Both MOD and MDS reserve four slots even when only one is used.
+    // Padding can contain stale bone indices, negative weights or NaNs.
+    for (let slot = 0; slot < 4; slot++) {
+      const bone = reader.readInt32();
+      const weight = reader.readFloat32();
+      if (slot < assignment.count) assignment.weights.push({ bone, weight });
+    }
+    return assignment;
+  }
 }
 
 export class Vertex {
@@ -213,9 +240,9 @@ export class Lit {
   fileHandle;
 
   /**
-   * @type {[BoneAnimation]}
+   * @type {number[][] | null}
    */
-  lights = [];
+  #lights = null;
 
   /**
    *
@@ -223,32 +250,32 @@ export class Lit {
    * @param {import('../../model/file-handle').EQFileHandle} fileHandle
    */
   constructor(data, fileHandle, name) {
-    this.reader = new TypedArrayReader(data.buffer);
+    const bytes = data.byteOffset || data.byteLength !== data.buffer.byteLength
+      ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+      : data.buffer;
+    this.reader = new TypedArrayReader(bytes);
     this.fileHandle = fileHandle;
     this.name = name;
-    this.init();
   }
 
-  static write() {
-    const preamble = "EQGA";
-  }
-
-  init() {
+  // Zone previews usually need only the terrain. Avoid allocating a JS
+  // array per vertex for every prop in the archive until its colors are used.
+  get lights() {
+    if (this.#lights) return this.#lights;
+    this.#lights = [];
     const reader = this.reader;
-    const magic = reader.readString(4);
-    if (magic.slice(0, 3) !== "EQG") {
-      console.error("Model does not contain EQG header", magic);
-      return;
-
-    }
+    const length = reader.buffer.byteLength;
+    // A .lit file starts with either EQGP and a count, or just the count.
+    // Some client archives stop before all declared vertex colors are present.
+    if (length < 4) return this.#lights;
+    if (reader.readString(4) !== 'EQGP') reader.setCursor(0);
+    if (reader.getCursor() + 4 > length) return this.#lights;
     const count = reader.readUint32();
-    try {
-      for (let i = 0; i < count; i++) {
-        this.lights.push(reader.readManyUint8(4))
-      }
-    } catch(e) {
-      console.warn(`May have exceeded bounds for lights`)
+    const available = Math.floor((length - reader.getCursor()) / 4);
+    for (let i = 0; i < Math.min(available, count); i++) {
+      this.#lights.push(reader.readManyUint8(4));
     }
+    return this.#lights;
   }
 }
 
@@ -305,28 +332,28 @@ export class Model {
 
     const [version, listLength, materialCount, vertCount, triCount] =
       reader.readManyUint32(5);
+    this.header.version = version;
     if (magic[3] === "M") {
       boneCount = reader.readUint32();
     }
 
-    const listIdx = reader.getCursor();
-    reader.addCursor(listLength);
+    const stringAt = readModelStrings(reader, listLength);
 
     // Materials
     for (let i = 0; i < materialCount; i++) {
       const mat = new Material();
       const [_idx, nameOffset, shaderOffset, propertyCount] =
         reader.readManyUint32(4);
-      mat.name = reader.readCStringFromIdx(listIdx + nameOffset);
-      mat.shader = reader.readCStringFromIdx(listIdx + shaderOffset);
+      mat.name = stringAt(nameOffset);
+      mat.shader = stringAt(shaderOffset);
       for (let j = 0; j < propertyCount; j++) {
         const [nameOffset, type] = reader.readManyUint32(2);
         const value = type === 0 ? reader.readFloat32() : reader.readUint32();
         const prop = new MaterialProperty();
-        prop.name = reader.readCStringFromIdx(listIdx + nameOffset);
+        prop.name = stringAt(nameOffset);
         prop.type = type;
         if (prop.type === 2) {
-          prop.valueS = reader.readCStringFromIdx(listIdx + value);
+          prop.valueS = stringAt(value);
           prop.valueF = 0;
           prop.valueI = 0;
         } else if (prop.type === 0) {
@@ -341,7 +368,8 @@ export class Model {
       this.geometry.mats.push(mat);
     }
 
-    // Vertices
+    // Guild banner emblems use a different UV layout from the fabric.
+    const useSecondUv = this.geometry.mats.some((mat) => /_2UV\.fx$/i.test(mat.shader));
     for (let i = 0; i < vertCount; i++) {
       const vert = new Vertex();
       if (version < 3) {
@@ -356,10 +384,8 @@ export class Model {
         const [uv1, uv2, u, v] = reader.readManyFloat32(4);
         vert.pos = vec3.fromValues(-x, -y, z);
         vert.nor = vec3.fromValues(-i, -j, k);
-        // vert.tex = vec2.fromValues(-u, -v);
-        //if (magic === 'EQGT') {
-          vert.tex = vec2.fromValues(uv1, uv2);
-        //}
+        vert.tex = vec2.fromValues(uv1, uv2);
+        if (useSecondUv) vert.tex2 = vec2.fromValues(u, v);
         vert.col = color;
       }
 
@@ -381,7 +407,7 @@ export class Model {
     for (let i = 0; i < boneCount; i++) {
       const bone = new Bone();
       const nameIdx = reader.readInt32();
-      bone.name = reader.readCStringFromIdx(listIdx + nameIdx);
+      bone.name = stringAt(nameIdx);
       bone.next = reader.readInt32();
       bone.childrenCount = reader.readUint32();
       bone.childrenIndex = reader.readInt32();
@@ -401,16 +427,7 @@ export class Model {
 
     if (this.bones.length) {
       for (let i = 0; i < vertCount; i++) {
-        const vert = this.geometry.verts[i];
-        const ba = new BoneAssignment();
-        ba.count = reader.readUint32();
-        for (let j = 0; j < 4; j++) {
-          const weight = new Weight();
-          weight.bone = reader.readInt32();
-          weight.weight = reader.readFloat32();
-          ba.weights.push(weight);
-        }
-        vert.boneAssignment = ba;
+        this.geometry.verts[i].boneAssignment = BoneAssignment.read(reader);
       }
     }
   }

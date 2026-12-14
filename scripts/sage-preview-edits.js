@@ -166,7 +166,7 @@ function editPreview(state, method, resource, id, body, allocation = state) {
     const { zoneid } = body;
     if (!(id > 0) || !Number.isSafeInteger(zoneid) || zoneid <= 0) return invalid();
     const grid = state.grids.find((row) => row.zoneid === zoneid && row.id === id);
-    if (!grid) return [404, { error: 'Grid no longer exists' }];
+    if (!grid) return [404, { code: 'grid_not_found', error: 'Grid no longer exists' }];
     // A successful fixture fallback also initializes the path. A later
     // database recovery must not overwrite edits to that snapshot.
     const revision = rememberPath(state, zoneid, id, currentRevision(state, zoneid, id));

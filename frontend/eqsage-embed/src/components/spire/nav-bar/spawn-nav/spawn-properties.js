@@ -49,6 +49,8 @@ export const properties = {
       choice('gender', 'Gender', { 0: 'Male', 1: 'Female', 2: 'Neutral' }),
       decimal('size', 'Size', 0), number('face', 'Face', 0, 255),
       number('texture', 'Texture', 0, 255), number('helmtexture', 'Helmet texture', 0, 255),
+      number('luclin_hairstyle', 'Hair style', 0, 255), number('luclin_haircolor', 'Hair color', 0, 255),
+      number('luclin_beard', 'Beard', 0, 255), number('luclin_beardcolor', 'Beard color', 0, 255),
       number('hp', 'HP', 0, Number.MAX_SAFE_INTEGER), number('mana', 'Mana', 0, Number.MAX_SAFE_INTEGER),
       number('mindmg', 'Min damage'), number('maxdmg', 'Max damage'),
       decimal('walkspeed', 'Walk speed', 0), decimal('runspeed', 'Run speed', 0),

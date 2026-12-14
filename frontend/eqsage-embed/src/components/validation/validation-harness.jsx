@@ -150,6 +150,7 @@ const parseValidationConfig = () => {
 export const SageValidationHarness = () => {
   const {
     selectedZone,
+    zoneDialogOpen,
     setSelectedZone,
     setZoneDialogOpen,
     zones,
@@ -161,6 +162,7 @@ export const SageValidationHarness = () => {
   const sequenceIndexRef = useRef(0);
   const reportsRef = useRef([]);
   const selectingRef = useRef(false);
+  const pendingSelectionRef = useRef(null);
   const selectedZoneRef = useRef(null);
   const startedRef = useRef(false);
   const modelSequenceIndexRef = useRef(0);
@@ -168,7 +170,14 @@ export const SageValidationHarness = () => {
 
   useEffect(() => {
     selectedZoneRef.current = selectedZone?.short_name ?? null;
-  }, [selectedZone]);
+    // MainProvider opens the chooser after the previous scene unmounts.
+    // Waiting for that render avoids racing it on a busy WebGL thread.
+    if (!selectedZone && zoneDialogOpen && pendingSelectionRef.current) {
+      const commitSelection = pendingSelectionRef.current;
+      pendingSelectionRef.current = null;
+      commitSelection();
+    }
+  }, [selectedZone, zoneDialogOpen]);
 
   const persistReports = useCallback(
     (nextReports, nextStatus) => {
@@ -263,9 +272,8 @@ export const SageValidationHarness = () => {
         // React ignores setting the same zone object again. Explicitly unmount
         // the viewer before a same-zone validation cycle so cleanup, scene
         // disposal, filesystem reads, and texture decoding are all exercised.
-        selectedZoneRef.current = null;
+        pendingSelectionRef.current = commitSelection;
         setSelectedZone(null);
-        window.setTimeout(commitSelection, 50);
       } else {
         commitSelection();
       }
@@ -315,8 +323,15 @@ export const SageValidationHarness = () => {
       if (!report?.zone || !expected || report.zone !== expected.zone) {
         return;
       }
+      // A truncated read can still render every row it returned. Compare
+      // like-for-like visits, including groups with no associated NPC.
+      const first = reportsRef.current.find((row) => row.zone === report.zone);
+      const expectedCount = first?.spawns?.sourceCount ?? report.spawns?.sourceCount;
+      const sameCount = report.spawns?.sourceCount === expectedCount;
       const sequencedReport = {
         ...report,
+        spawns: { ...report.spawns, expectedSourceCount: expectedCount },
+        pass: { ...report.pass, spawnCount: sameCount, all: report.pass?.all && sameCount },
         validationSequence: expected,
       };
       sequenceIndexRef.current += 1;

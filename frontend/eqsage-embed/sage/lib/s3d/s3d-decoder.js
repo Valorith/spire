@@ -1,4 +1,3 @@
-import { Buffer } from 'buffer';
 import { mat4 } from 'gl-matrix';
 import { Accessor, WebIO } from '@gltf-transform/core';
 import {
@@ -9,12 +8,10 @@ import {
 import { Document } from '@gltf-transform/core';
 import { ShaderType } from './materials/material';
 import {
-  appendObjectMetadata,
-  deleteEqFileOrFolder,
+  createAssetWriter,
   getEQFile,
   getEQFileExists,
   getEQRootDir,
-  writeEQFile,
 } from '../util/fileHandler';
 import {
   PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
@@ -22,11 +19,13 @@ import {
   ZONE_VERSION,
 } from '../model/constants';
 import { fragmentNameCleaner } from '../util/util';
+import { characterMaterialGroups, characterMeshes } from '../util/character-geometry';
 import { S3DAnimationWriter, animationMap } from '../util/animation-helper';
 import { EQGDecoder } from '../eqg/eqg-decoder';
 import { PFSArchive } from '../pfs/pfs';
 import { Sound } from './sound/sound';
 import { Wld, WldType } from './wld/wld';
+import { luclinParts } from './luclin-parts';
 import { ActorType } from './animation/actor';
 import { globals } from '../globals';
 import { optimizeBoundingBoxes } from './bsp/region-utils';
@@ -35,6 +34,7 @@ import {
 } from '../util/character-texture-orientation';
 import {
   getCharacterAnimationCompatibility,
+  sharedAnimationArchive,
   STATIC_POSE_ONLY_CHARACTER_MODELS,
 } from '../util/character-animation-policy';
 
@@ -55,7 +55,7 @@ const shouldBuildRegionMetadata = () => {
     return true;
   }
   const settings = getActiveSettings();
-  return settings.showRegions === true || settings.importBoundary === true;
+  return settings.showRegions === true;
 };
 
 const isCharacterArchive = (fileName) =>
@@ -63,36 +63,72 @@ const isCharacterArchive = (fileName) =>
 
 const isZoneObjectArchive = (fileName) => /_obj\d*\.s3d$/i.test(fileName);
 
+const readWorld = async (handle, name) => {
+  const file = await handle.getFile();
+  const archive = new PFSArchive();
+  archive.openFromFile(await file.arrayBuffer());
+  return new Wld(archive.getFile(`${name}.wld`), `${name}.wld`);
+};
+
+const buildZoneRegions = async (wld, reportProgress) => {
+  const tree = wld.bspTree;
+  if (!tree?.nodes.some((node) => node.region?.regionType?.regionTypes?.length)) return [];
+  tree.constructRegions(wld);
+  const toScene = ([x, y, z]) => [x, z, y];
+  return optimizeBoundingBoxes(tree.leafNodes.map((leaf) => ({
+    region   : leaf.region.regionType,
+    minVertex: toScene(leaf.boundingBoxMin),
+    maxVertex: toScene(leaf.boundingBoxMax),
+    center   : toScene(leaf.center),
+  })), reportProgress);
+};
+
+// Zones converted with Show Regions off have no BSP boxes in their cache.
+// Read just the zone WLD on demand, without reconverting textures or models.
+export const readZoneRegions = async (name) => {
+  const root = getEQRootDir();
+  if (!root || !/^[a-z0-9_-]+$/i.test(name)) return [];
+  const handle = await root.getFileHandle(`${name}.s3d`).catch(() => null);
+  return handle ? buildZoneRegions(await readWorld(handle, name), false) : [];
+};
+
+// Resolve tracks directly when the donor has never been opened. Share just
+// the animation lookup across consumers of the same client and archive.
+const sharedTracksByRoot = new WeakMap();
+const loadSharedTracks = async (root, name) => {
+  const wld = await readWorld(await root.getFileHandle(`${name}.s3d`), name);
+  const rigs = new Map(wld.skeletons
+    .filter((rig) => Object.values(animationMap).includes(rig?.modelBase))
+    .map((rig) => [rig.modelBase, rig]));
+  for (const track of wld.tracks) {
+    if (track.isPoseAnimation) continue;
+    if (!track.isNameParsed) track.parseTrackData();
+    rigs.get(track.modelName)?.addTrackData(track);
+  }
+  // Keep the track data without retaining the entire world and meshes.
+  return new Map([...rigs].map(([key, rig]) => [key, rig.serializeAnimations()]));
+};
+
+const getSharedAnimations = async (source, boneCount) => {
+  const root = getEQRootDir();
+  if (!root) return null;
+  if (!sharedTracksByRoot.has(root)) sharedTracksByRoot.set(root, new Map());
+  const cache = sharedTracksByRoot.get(root);
+  const archive = sharedAnimationArchive(source, boneCount);
+  if (!cache.has(archive)) {
+    cache.set(archive, loadSharedTracks(root, archive).catch(() => {
+      cache.delete(archive);
+      return null;
+    }));
+  }
+  return (await cache.get(archive))?.get(source);
+};
+
 const shouldSkipPreviewImages = (fileName, zoneName) =>
   isSpirePreview() &&
   fileName !== `${zoneName}.s3d` &&
   !isCharacterArchive(fileName) &&
   !isZoneObjectArchive(fileName);
-
-const CLASSIC_MALE_LEG_SPIKE_MODELS = new Set(['bam', 'erm', 'hum']);
-// DDS decoding flips image pixels vertically before they are cached as PNG.
-// Every discrete head needs one effective V correction. A single shared policy
-// drives geometry conversion, legacy-cache compensation, and validation.
-const shouldFlipSkinnedMeshV = (materialName) => {
-  const policy = getCharacterHeadOrientationPolicy(materialName);
-  return policy.isCharacterHead ? policy.geometryUvFlipped : true;
-};
-
-const getClassicMaleLegSpikeModel = (materialName) => {
-  const match = `${materialName ?? ''}`.match(/^([a-z0-9]{3})lg000[12]$/i);
-  return match?.[1]?.toLowerCase() ?? null;
-};
-
-const isClassicMaleLegSpikeTriangle = (materialName, positions) => {
-  const modelName = getClassicMaleLegSpikeModel(materialName);
-  if (!CLASSIC_MALE_LEG_SPIKE_MODELS.has(modelName)) {
-    return false;
-  }
-
-  return positions.some(
-    ([, y, z]) => Math.abs(y) > 5 || Math.abs(z) > 5
-  );
-};
 
 const getImageProcessor = async () => {
   if (typeof window !== 'undefined' && window.imageProcessor) {
@@ -127,7 +163,42 @@ export class S3DDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
+    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
     this.options = options;
+    this.targetExported = false;
+  }
+
+  // Dedicated player archives reuse the classic bitmap names with different
+  // UV layouts. Keep the material names intact for face and equipment logic.
+  archiveTexturePrefix(archive, name) {
+    if (/^global4?_chr\.(?:s3d|wld)$/i.test(archive) &&
+      this.options.classicFaceModels?.includes(name.slice(0, 3).toLowerCase())) {
+      return 'classic_';
+    }
+    // These bitmaps have different content under identical filenames in
+    // neighboring archives. Preserve the archive's texture and UV pairing.
+    const source = archive?.toLowerCase().replace(/\.(s3d|wld)$/, '');
+    if (this.options.targetItem && source) return `${source}__`;
+    // Acrylia's two Grimling sets also share names. The gargoyle eye
+    // bitmap is identical but uses different alpha in Kael and Befallen.
+    const sharedSkin = /^(?:(?:wol|ske|sea|sif|dml|gm[fmn]|gol)[a-z]{2,3}\d{4}|garhe0004|chr_eye\d+)$/i;
+    const sharedProp = /^(?:gnom(?:deck|sh)\d*|binside|boatbot|barrel(?:top|side)g|wagon(?:top|frnt|side|bak)|cartwheel)$/i;
+    const spiritRobe = source === 'sif_chr' && /^slk04\d\d$/i.test(name);
+    if (source && /_(chr|obj)\d*$/.test(source) &&
+        (spiritRobe || sharedSkin.test(name) || sharedProp.test(name))) {
+      return `${source}__`;
+    }
+    return '';
+  }
+
+  requestedMesh(name) {
+    // Item numbers share prefixes. IT6 must never import IT60 through IT69.
+    if (this.options.targetItem) return name.toLowerCase() === `${this.options.targetItem}_actordef`;
+    if (this.options.classicVariantsOnly) {
+      return this.options.classicFaceModels.includes(name.slice(0, 3).toLowerCase()) &&
+        /^[a-z0-9]{3}(?:01|he\d\d)(?:_|$)/i.test(name);
+    }
+    return !this.options.targetCharacter || name.toLowerCase().startsWith(this.options.targetCharacter);
   }
 
   /**
@@ -137,22 +208,65 @@ export class S3DDecoder {
   async processS3D(file, skipImages = false) {
     console.log('Processing S3D: ', file.name, 'Skip Images: ', skipImages);
     const arrayBuffer = await file.arrayBuffer();
-    const buf = Buffer.from(arrayBuffer);
-    if (buf.length === 0) {
-      return;
-    }
+    this.assetWriter.assertCurrent();
     this.pfsArchive = new PFSArchive();
-    this.pfsArchive.openFromFile(arrayBuffer);
+    if (!this.pfsArchive.openFromFile(arrayBuffer)) {
+      throw new Error(`Invalid or incomplete archive ${file.name}`);
+    }
     this.files = {};
     const images = [];
+    const requestedImages = new Map();
+    const selective = this.options.classicVariantsOnly || this.options.targetCharacter || this.options.targetItem;
     // Preprocess images
     this.shaderMap = {};
-    for (const [fileName, _data] of this.pfsArchive.files.entries()) {
+    // Read the material lists before inflating any bitmaps. A single model
+    // refresh only needs that rig's textures and its appearance alternatives.
+    const names = Array.from(this.pfsArchive.files.keys());
+    if (selective) names.sort((a, b) => Number(b.endsWith('.wld')) - Number(a.endsWith('.wld')));
+    for (const fileName of names) {
+      if (selective && !fileName.endsWith('.wld') && !requestedImages.has(fileName.split('.')[0])) {
+        if (this.options.targetItem) continue;
+        const variant = this.options.classicVariantsOnly
+          ? /^(?:clk|[a-z0-9]{3}he)/i.test(fileName)
+          : fileName.startsWith(this.options.targetCharacter) ||
+            (this.options.targetCharacter === 'wolmesh' && fileName.startsWith('wol')) ||
+            (this.options.targetCharacter === 'gom' && fileName.startsWith('gol'));
+        if (!variant) continue;
+      }
       this.files[fileName] = this.pfsArchive.getFile(fileName);
 
       if (fileName.endsWith('.wld')) {
         console.log(`Processing WLD file - ${fileName}`);
         const wld = new Wld(this.files[fileName], fileName);
+        if (selective) {
+          const needed = new Set(wld.meshes.filter((mesh) => this.requestedMesh(mesh.name)));
+          // A static actor may point to a differently named mesh, e.g.
+          // LAUNCH_ACTORDEF references OGLAUNCH101 in Iceclad.
+          for (const actor of wld.objects) {
+            if (actor.actorType === ActorType.STATIC && this.requestedMesh(actor.name)) {
+              const mesh = actor.fragments[0]?.reference;
+              if (mesh) needed.add(mesh);
+            }
+          }
+          for (const rig of wld.skeletons) {
+            if (rig.modelBase !== this.options.targetCharacter) continue;
+            for (const mesh of rig.meshes.concat(rig.secondaryMeshes)) needed.add(mesh);
+          }
+          for (const mesh of needed) {
+            for (const group of mesh.materialGroups) {
+              const mat = mesh.materialList.materialList[group.materialIndex];
+              for (const bitmap of mat.bitmapInfo?.reference?.bitmapNames ?? []) {
+                // The WLD name is referenced by the material. The file name
+                // identifies the bytes in the archive. LSK uses SKE files
+                // which would overwrite the separate classic skeleton's art.
+                const source = bitmap.fileName.split('.')[0].toLowerCase();
+                const names = requestedImages.get(source) ?? new Set();
+                names.add(bitmap.name.toLowerCase());
+                requestedImages.set(source, names);
+              }
+            }
+          }
+        }
         for (const mat of wld.materialList.flatMap((ml) => ml.materialList)) {
           for (const bitmapName of mat.bitmapInfo?.reference?.bitmapNames ??
             []) {
@@ -166,32 +280,46 @@ export class S3DDecoder {
       }
 
       if (fileName.endsWith('.bmp') || fileName.endsWith('.dds')) {
-        //   await writeEQFile('img', `${fileName}`, this.files[fileName].buffer);
-        images.push({ name: fileName, data: this.files[fileName].buffer });
-        if (this.options.forceWrite) {
-          const pngName = fileName
-            .replace('.bmp', '.png')
-            .replace('.dds', '.png');
-          await deleteEqFileOrFolder('textures', pngName);
+        const stem = fileName.slice(0, -4);
+        const aliases = requestedImages.get(stem) ?? [stem];
+        for (const alias of aliases) {
+          const imageName = this.archiveTexturePrefix(file.name, alias) + alias + fileName.slice(-4);
+          const data = this.files[fileName].buffer;
+          // The image worker takes ownership of each transferred buffer.
+          images.push({ name: imageName, sourceName: fileName, data: aliases.size > 1 ? data.slice(0) : data });
         }
-
         if (this.options.rawImageWrite) {
-          writeEQFile('textures', fileName
+          await this.assetWriter.write('textures', fileName
             .replace('.bmp', '.dds').toLowerCase(), this.files[fileName].buffer);
         }
         continue;
       }
     }
 
+    // Read just the additional appearances. Importing a second skeleton here
+    // would replace the selected rig and its animation tracks.
+    for (const { file: supplement, pattern } of this.options.supplementalTextures ?? []) {
+      const archive = new PFSArchive();
+      archive.openFromFile(await supplement.arrayBuffer());
+      for (const name of archive.files.keys()) {
+        if (!pattern.test(name)) continue;
+        // Both .bmp and .dds become the same .png. Preserve the rig's own
+        // artwork and put missing skins beside it, including split heads.
+        const stem = name.slice(0, -4);
+        const imageName = this.archiveTexturePrefix(file.name, stem) + name;
+        if (this.pfsArchive.files.has(stem + '.bmp') || this.pfsArchive.files.has(stem + '.dds')) continue;
+        images.push({ name: imageName, sourceName: name, data: archive.getFile(name).buffer });
+      }
+    }
     for (const image of images) {
-      image.shaderType = this.shaderMap[image.name];
+      image.shaderType = this.shaderMap[image.sourceName];
     }
     console.log(`Processed - ${file.name}`);
     if (this.options.rawImageWrite) {
       console.log('Using raw image write');
     } else if (!skipImages && images.length) {
       const imageProcessor = await getImageProcessor();
-      await imageProcessor.parseImages(images);
+      await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.options.forceWrite, archive: file.name });
       console.log(`Done processing images ${file.name} - ${images.length}`);
     }
   }
@@ -211,13 +339,25 @@ export class S3DDecoder {
       const primarySkeletonAlias =
         path === 'models' &&
         mesh === skeleton?.meshes?.[0] &&
+        !/^[a-z0-9]{3}he\d\d$/.test(rawBaseName) &&
         /^[a-z0-9]{3}$/i.test(`${skeleton?.modelBase ?? ''}`)
           ? skeleton.modelBase.toLowerCase()
           : null;
       const characterAlias = path === 'models'
         ? rawBaseName.match(/^([a-z0-9]{3})(?:mesh|(?:[a-z0-9]{3})?bod)$/)?.[1]
         : null;
-      const baseName = primarySkeletonAlias ?? characterAlias ?? rawBaseName;
+      // FISHE00 through FISHE03 are complete fish. Export them as animated
+      // bodies, distinct from the old pose-only head files in existing caches.
+      const fish = path === 'models' && /^fishe0[0-3]$/.test(rawBaseName);
+      // The Luclin skeleton and wolf are requested by mesh name, distinct
+      // from the classic three-letter rigs in other archives.
+      const byMeshName = this.options.targetCharacter === rawBaseName;
+      const baseName = fish
+        ? (rawBaseName === 'fishe00' ? 'fis' : `fis${rawBaseName.slice(-2)}`)
+        : byMeshName ? rawBaseName : primarySkeletonAlias ?? characterAlias ?? rawBaseName;
+      if (!this.requestedMesh(baseName)) {
+        continue;
+      }
       const scrubbedName = material.name.split('_')[0].toLowerCase();
       const document = new Document(scrubbedName);
       const buffer = document.createBuffer();
@@ -231,39 +371,39 @@ export class S3DDecoder {
         !secondary && STATIC_POSE_ONLY_CHARACTER_MODELS.has(baseName);
       let animationCompatibility = null;
 
-      // Write skeleton data to json if we're a supplier of animations for other models
+      // Spire reads shared tracks directly from the matching client archive.
+      // Serializing that rig again can upload over 70 MB for one character.
+      // Preserve the sidecar for standalone exports and nonstandard donors.
       if (!secondary && Object.values(animationMap).includes(baseName)) {
+        const source = sharedAnimationArchive(baseName, skeleton.skeleton.length);
+        const direct = isSpirePreview() && wld.name.toLowerCase() === `${source}.wld`;
         if (
-          this.options.forceWrite ||
-          !(await getEQFileExists('data', `${baseName}-animations.json`))
+          !direct && (this.options.forceWrite ||
+            !(await getEQFileExists('data', `${baseName}-animations.json`)))
         ) {
           globals.GlobalStore.actions.setLoadingText(
             `Writing shared animations for ${baseName}`
           );
-          await writeEQFile(
+          await this.assetWriter.write(
             'data',
             `${baseName}-animations.json`,
             JSON.stringify(skeleton.serializeAnimations())
           );
         }
       }
-      if (await getEQFileExists(path, `${baseName}.glb`)) {
-        // continue;
-      }
-
       // We need to map this to another skeleton supplied from those other models
       // e.g. ELM maps to a lot of different
-      if (animationMap[baseName]) {
-        const existingSkeleton =
-          wld.skeletons.find((s) => s.modelBase === animationMap[baseName]) ||
-          this.globalWld?.skeletons.find(
-            (s) => s.modelBase === animationMap[baseName]
-          );
+      const rigName = baseName === `${skeleton.modelBase}01` ? skeleton.modelBase : baseName;
+      const animationSource = animationMap[rigName];
+      if (animationSource && !secondary && !nativePoseOnly) {
+        // Classic and newer rigs can share a model code. A cached donor
+        // alone can give the 25-bone BGM tracks from a 104-bone ELM.
         const existingAnimations =
-          existingSkeleton?.animations ??
+          wld.skeletons.find((s) => s.modelBase === animationSource)?.animations ??
+          (await getSharedAnimations(animationSource, skeleton.skeleton.length)) ??
           (await getEQFile(
             'data',
-            `${animationMap[baseName]}-animations.json`,
+            `${animationSource}-animations.json`,
             'json'
           ));
         if (existingAnimations) {
@@ -274,26 +414,20 @@ export class S3DDecoder {
               existingAnimations.pos?.tracksCleanedStripped,
             nativeAnimationKeys: Object.keys(skeleton.animations),
           });
-          nativePoseOnly =
-            !secondary &&
-            (STATIC_POSE_ONLY_CHARACTER_MODELS.has(baseName) ||
-              animationCompatibility.useNativePoseOnly);
-          if (!nativePoseOnly) {
+          nativePoseOnly = animationCompatibility.useNativePoseOnly;
+          if (animationCompatibility.canShareTracks) {
             for (const [key, value] of Object.entries(existingAnimations)) {
-              if (secondary) {
-                continue;
-              }
               if (!skeleton.animations[key]) {
                 skeleton.animations[key] = {
                   ...value,
-                  animModelBase: baseName,
+                  animModelBase: rigName,
                 };
               }
             }
           }
         } else {
           console.log(
-            `Unmet dependency for animations for ${baseName}. Wanted {{ ${animationMap[baseName]} }}`
+            `Unmet dependency for animations for ${baseName}. Wanted ${animationSource}`
           );
         }
       }
@@ -302,6 +436,15 @@ export class S3DDecoder {
 
       node.setExtras({
         secondaryMeshes: skeleton.secondaryMeshes.length,
+        // In WLD, HE00 may contain a robe, wings or most of the body.
+        // Head materials on the main mesh do not make this part optional.
+        spireFixedAttachments: mesh.fixed === true,
+        spireCharacterSource: wld.name.toLowerCase().replace(/\.wld$/, '.s3d'),
+        spireTargetedCharacter: !!this.options.targetCharacter,
+        spireHasSplitMesh: path === 'models' && !fish && !mesh.fixed && !secondary && skeleton.meshes.some((part) =>
+          part.name.split('_')[0].toLowerCase() === `${baseName.slice(0, 3)}he00`
+        ),
+        spireMeshPartCount: mesh.parts?.length ?? 1,
         spireCharacterModelCacheVersion:
           PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
         spireNativePoseOnly: nativePoseOnly,
@@ -309,19 +452,39 @@ export class S3DDecoder {
           animationCompatibility?.exactCoverage ?? null,
       });
 
-      scene.addChild(node);
+      if (baseName === 'eye' && mesh.rigidJoints && mesh.parts[0].maxDistance > 0) {
+        // This rigid sphere is authored facing sideways at a radius of
+        // about 22.6. Fit its diameter to the default spawn size of six.
+        const scale = 3 / mesh.parts[0].maxDistance;
+        scene.addChild(document.createNode('eye-origin')
+          .setRotation([0, Math.SQRT1_2, 0, Math.SQRT1_2])
+          .setScale([scale, scale, scale]).addChild(node));
+      } else {
+        scene.addChild(node);
+      }
 
+      const equipment = isSpirePreview() && path === 'models'
+        ? await luclinParts(getEQRootDir(), baseName, skeleton, async (images) => {
+          const processor = await getImageProcessor();
+          await processor.parseImages(images, { writer: this.assetWriter, forceWrite: this.options.forceWrite });
+        }).catch((error) => {
+          console.warn('Could not load optional Luclin equipment', baseName, error);
+          return { parts: [], tips: [] };
+        })
+        : { parts: [], tips: [] };
+      const parts = [...(mesh.parts ?? [mesh]), ...equipment.parts];
       const materials = await this.getMaterials(
-        material.materialList,
-        document
+        material.materialList.concat(equipment.parts.flatMap((part) =>
+          part.materialGroups.map((group) => part.materialList.materialList[group.materialIndex]))),
+        document,
+        { archive: wld.name }
       );
       const primitiveMap = {};
 
-      let polygonIndex = 0;
       const gltfMesh = document.createMesh(baseName);
 
-      for (const mat of mesh.materialGroups) {
-        const name = mesh.materialList.materialList[mat.materialIndex].name;
+      for (const { part, group: mat, start, joints: boneIndices } of characterMaterialGroups({ ...mesh, parts })) {
+        const name = part.materialList.materialList[mat.materialIndex].name;
         const gltfMat = materials[name];
         if (!gltfMat) {
           console.warn(`S3D model had no material link ${name}`);
@@ -330,8 +493,9 @@ export class S3DDecoder {
         const headOrientation = getCharacterHeadOrientationPolicy(name);
         gltfMat.setExtras({
           ...(gltfMat.getExtras?.() ?? {}),
+          ...(part.appearance && { spireAppearance: part.appearance }),
           spireCharacterHead   : headOrientation.isCharacterHead,
-          spireSkinnedVFlipped : shouldFlipSkinnedMeshV(name),
+          spireSkinnedVFlipped : true,
           spireRuntimeHeadVFlipped:
             headOrientation.runtimeTextureVFlipped,
         });
@@ -354,43 +518,24 @@ export class S3DDecoder {
           gltfMesh.addPrimitive(sharedPrimitive.gltfPrim);
         }
 
-        const getBoneIndexForVertex = (vertIndex) => {
-          for (const [key, val] of Object.entries(mesh.mobPieces)) {
-            if (val === undefined) {
-              continue;
-            }
-            if (vertIndex >= val.start && vertIndex < val.start + val.count) {
-              return +key;
-            }
-          }
-          return 0;
-        };
         for (let i = 0; i < mat.polygonCount; i++) {
-          const idc = mesh.indices[polygonIndex];
-          const flipV = shouldFlipSkinnedMeshV(name);
+          const idc = part.indices[start + i];
 
           const idxArr = [idc.v1, idc.v2, idc.v3];
 
           const [b1, b2, b3] = idxArr.map((idx) =>
-            boneIdx !== -1 ? boneIdx : getBoneIndexForVertex(idx)
+            boneIdx !== -1 ? boneIdx : boneIndices[idx]
           );
-          const [v1, v2, v3] = idxArr.map((idx) => mesh.vertices[idx]);
-          const [n1, n2, n3] = idxArr.map((idx) => mesh.normals[idx]);
+          const [v1, v2, v3] = idxArr.map((idx) => part.vertices[idx]);
+          const [n1, n2, n3] = idxArr.map((idx) => part.normals[idx]);
           const [u1, u2, u3] = idxArr.map(
-            (idx) => mesh.textureUvCoordinates[idx]
+            (idx) => part.textureUvCoordinates[idx]
           );
           const transformedPositions = [v1, v2, v3].map((v) => [
-            -1 * (v[0] + mesh.center[0]),
-            v[2] + mesh.center[2],
-            v[1] + mesh.center[1],
+            -1 * (v[0] + part.center[0]),
+            v[2] + part.center[2],
+            v[1] + part.center[1],
           ]);
-          if (
-            isClassicMaleLegSpikeTriangle(name, transformedPositions)
-          ) {
-            polygonIndex++;
-            continue;
-          }
-
           const { vecs, normals, uv } = sharedPrimitive;
           const ln = sharedPrimitive.indices.length;
           const newIndices = [ln + 0, ln + 1, ln + 2];
@@ -401,11 +546,7 @@ export class S3DDecoder {
 
           vecs.push(...transformedPositions.flat());
           normals.push(...[n1, n2, n3].flatMap((v) => [v[0] * -1, v[2], v[1]]));
-          uv.push(...[u1, u2, u3].flatMap((v) => [
-            v[0],
-            flipV ? -1 * v[1] : v[1],
-          ]));
-          polygonIndex++;
+          uv.push(...[u1, u2, u3].flatMap((v) => [v[0], -v[1]]));
         }
       }
 
@@ -500,6 +641,15 @@ export class S3DDecoder {
         }
       }
 
+      for (const { name, parent, pose } of equipment.tips) {
+        const joint = document.createNode(name);
+        const [x, y, z] = pose.translation;
+        const [qx, qy, qz, qw] = pose.rotation;
+        joint.setTranslation([-x, z, -y]).setRotation([-qx, qz, qy, qw])
+          .setScale([pose.scale, pose.scale, pose.scale]);
+        skeletonNodes[parent].addChild(joint);
+        skeletonNodes.push(joint);
+      }
       const skin = document.createSkin('mesh-skeleton');
       for (const n of skeletonNodes) {
         skin.addJoint(n);
@@ -511,7 +661,10 @@ export class S3DDecoder {
       // );
       const bytes = await io.writeBinary(document);
 
-      await writeEQFile(path, `${baseName}.glb`, bytes);
+      await this.assetWriter.write(path, `${baseName}.glb`, bytes);
+      if (path === 'models' && baseName === this.options.targetCharacter) {
+        this.targetExported = true;
+      }
       if (isSpirePreview() && /\d{2}$/.test(baseName)) {
         console.log(
           `[SageCharacterExport] wrote ${baseName}.glb from ${wld.name}:${mesh.name}`
@@ -653,7 +806,7 @@ export class S3DDecoder {
         }
 
         const bytes = await io.writeBinary(document);
-        await writeEQFile(path, `sky${layerIndex}.glb`, bytes);
+        await this.assetWriter.write(path, `sky${layerIndex}.glb`, bytes);
       }
 
       layerIndex++;
@@ -788,7 +941,7 @@ export class S3DDecoder {
       // overwrites hum.glb and makes the requested hum01.glb impossible to
       // resolve at runtime. `baseName` preserves the primary skeleton alias
       // while keeping distinct appearance meshes addressable.
-      await writeEQFile(path, `${baseName}.glb`, bytes);
+      await this.assetWriter.write(path, `${baseName}.glb`, bytes);
     }
   }
   /**
@@ -903,7 +1056,7 @@ export class S3DDecoder {
       }
       await this.exportSkinnedMeshes(
         wld,
-        skeleton.meshes.concat(skeleton.secondaryMeshes),
+        path === 'models' ? characterMeshes(skeleton) : skeleton.meshes.concat(skeleton.secondaryMeshes),
         '',
         skeleton,
         path,
@@ -962,14 +1115,23 @@ export class S3DDecoder {
     const scrubbedName = name.split('_')[0].toLowerCase();
     const diskFileName = `${name.split('_')[0].toLowerCase()}.glb`;
 
-    await appendObjectMetadata(scrubbedName, wld.name.replace('.wld', ''));
+    if (!this.options.targetItem) {
+      await this.assetWriter.appendObjectMetadata(scrubbedName, wld.name.replace('.wld', ''));
+    }
 
     const document = new Document(scrubbedName);
     const scene = document.createScene(scrubbedName);
     const buffer = document.createBuffer();
     const node = document.createNode(scrubbedName).setTranslation([0, 0, 0]);
+    if (path === 'models') {
+      node.setExtras({
+        spireCharacterSource: wld.name.toLowerCase().replace(/\.wld$/, '.s3d'),
+        spireTargetedCharacter: !!this.options.targetCharacter,
+        spireCharacterModelCacheVersion: PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
+      });
+    }
     scene.addChild(node);
-    const materials = await this.getMaterials(material.materialList, document);
+    const materials = await this.getMaterials(material.materialList, document, { archive: wld.name });
 
     // Build a primitiveMap for each material group.
     const primitiveMap = {};
@@ -1205,7 +1367,23 @@ export class S3DDecoder {
     }
 
     const bytes = await io.writeBinary(document);
-    await writeEQFile(path, diskFileName, bytes);
+    await this.assetWriter.write(path, diskFileName, bytes);
+    if (path === 'models' && diskFileName === `${this.options.targetCharacter}.glb`) {
+      this.targetExported = true;
+    }
+  }
+
+  async exportGroundItem(file, isCancelled) {
+    await this.processS3D(file);
+    for (const wld of this.wldFiles) {
+      if (isCancelled()) return false;
+      const actor = wld.objects.find(obj => obj.actorType === ActorType.STATIC && this.requestedMesh(obj.name));
+      const mesh = actor?.fragments[0]?.reference;
+      if (!mesh) continue;
+      await this.exportStaticActor(wld, mesh, actor.name, 'items');
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1214,6 +1392,7 @@ export class S3DDecoder {
    */
   async exportObjects(wld, path = 'objects') {
     for (const obj of wld.objects) {
+      if (path === 'models' && !this.requestedMesh(obj.name)) continue;
       switch (obj.actorType) {
         case ActorType.STATIC:
           await this.exportStaticActor(
@@ -1265,12 +1444,12 @@ export class S3DDecoder {
       regions: [],
     };
 
-    const buildRegionMetadata = shouldBuildRegionMetadata();
-    if (buildRegionMetadata) {
+    if (shouldBuildRegionMetadata()) {
       globals.GlobalStore.actions.setLoadingTitle('Preparing zone regions');
       globals.GlobalStore.actions.setLoadingText('Building BSP region metadata...');
       await yieldToBrowser();
-      wld.bspTree?.constructRegions(wld);
+      zoneMetadata.regions = await buildZoneRegions(wld, true);
+      zoneMetadata.spireRegionsBuilt = true;
       await yieldToBrowser();
     }
 
@@ -1289,31 +1468,6 @@ export class S3DDecoder {
     }
     if (this.sound) {
       zoneMetadata.sounds = this.sound.sounds;
-    }
-
-    if (buildRegionMetadata) {
-      // BSP regions.
-      const regions = [];
-      for (const leafNode of wld.bspTree?.leafNodes ?? []) {
-        regions.push({
-          region   : leafNode.region.regionType,
-          minVertex: [
-            leafNode.boundingBoxMin[0],
-            leafNode.boundingBoxMin[2],
-            leafNode.boundingBoxMin[1],
-          ],
-          maxVertex: [
-            leafNode.boundingBoxMax[0],
-            leafNode.boundingBoxMax[2],
-            leafNode.boundingBoxMax[1],
-          ],
-          center: [leafNode.center[0], leafNode.center[2], leafNode.center[1]],
-        });
-      }
-      zoneMetadata.regions = await optimizeBoundingBoxes(
-        regions
-      );
-      await yieldToBrowser();
     }
 
     // Process object instances.
@@ -1338,7 +1492,7 @@ export class S3DDecoder {
       }
     }
     // Write out the zone metadata.
-    await writeEQFile(
+    await this.assetWriter.write(
       'zones',
       `${wld.name.replace('.wld', '.json')}`,
       JSON.stringify(zoneMetadata)
@@ -1524,7 +1678,7 @@ export class S3DDecoder {
 
     const bytes = await io.writeBinary(document);
     const zoneName = `${wld.name.replace('wld', 'glb')}`;
-    await writeEQFile('zones', zoneName, bytes.buffer);
+    await this.assetWriter.write('zones', zoneName, bytes.buffer);
   }
 
   /**
@@ -1563,7 +1717,9 @@ export class S3DDecoder {
         gltfMaterial.setExtension('KHR_materials_unlit', unlit);
       }
 
+      const texturePrefix = this.archiveTexturePrefix(options.archive, name);
       let extras = {
+        ...(texturePrefix && { spireTexturePrefix: texturePrefix }),
         eqShader: eqMaterial.shaderType,
       };
       if (eqMaterial.bitmapInfo?.reference?.flags?.isAnimated) {
@@ -1593,12 +1749,13 @@ export class S3DDecoder {
       //   ]);
       // }
       if (bitmapNames.length > 0) {
+        const textureName = texturePrefix + name;
         const texture = document
-          .createTexture(name.toLowerCase())
+          .createTexture(textureName.toLowerCase())
           // .setImage(image)
-          .setURI(`/eq/textures/${name}`)
+          .setURI(`/eq/textures/${textureName}`)
           .setExtras({
-            name,
+            name: textureName,
             eqShader: eqMaterial.shaderType
           })
           .setMimeType('image/png');
@@ -1662,12 +1819,14 @@ export class S3DDecoder {
           break;
         case WldType.Objects:
           globals.GlobalStore.actions.setLoadingText('Exporting zone objects');
-          await this.exportObjects(wld);
+          await this.exportObjects(wld, this.options.targetCharacter ? 'models' : 'objects');
           break;
         case WldType.Characters:
           globals.GlobalStore.actions.setLoadingText('Exporting zone models');
           await this.exportModels(wld);
-          await this.exportObjects(wld, 'models');
+          if (!this.options.classicVariantsOnly) {
+            await this.exportObjects(wld, 'models');
+          }
           break;
         case WldType.Equipment:
           await this.exportObjects(wld, 'items', true);
@@ -1683,6 +1842,9 @@ export class S3DDecoder {
           break;
       }
     }
+    // A zone family can distribute characters across several archives.
+    // Parsing the first one successfully does not mean the actor was there.
+    return !this.options.targetCharacter || this.targetExported;
   }
 
   async process() {
@@ -1691,10 +1853,15 @@ export class S3DDecoder {
     if (this.#fileHandle.name.startsWith('gequip')) {
       this.gequip = true;
     }
-    // guarantee the main zone s3d will be parsed last
-    this.#fileHandle.fileHandles.sort((a, _b) =>
-      a.name === `${this.#fileHandle.name}.s3d` ? 1 : -1
-    );
+    // A main zone goes last, but the shared player archives must precede
+    // dedicated player archives so their base bodies win on a fresh import.
+    const priority = (file) => {
+      if (this.#fileHandle.name === 'global_chr') {
+        return /^global4?_chr\.s3d$/i.test(file.name) ? 0 : 1;
+      }
+      return file.name === `${this.#fileHandle.name}.s3d` ? 1 : 0;
+    };
+    this.#fileHandle.fileHandles.sort((a, b) => priority(a) - priority(b));
     for (const file of this.#fileHandle.fileHandles) {
       const extension = file.name.split('.').pop().toLowerCase();
       switch (extension) {
@@ -1716,6 +1883,7 @@ export class S3DDecoder {
                   const fh = await dir
                     .getFileHandle(line)
                     .then((f) => f.getFile());
+                  this.assetWriter.assertCurrent();
                   const decoder = new EQGDecoder(fh, this.options);
                   await decoder.processEQG(fh);
                   for (const [name, mod] of Object.entries(decoder.models)) {
@@ -1736,10 +1904,8 @@ export class S3DDecoder {
               f.name.endsWith('sndbnk.eff')
             );
             if (bank) {
-              const root = await getEQRootDir();
-              const mp3List = await root
-                .getFileHandle('mp3index.txt')
-                .then((f) => f.getFile().then((f) => f.text()));
+              // Only negative sound IDs need the optional MP3 track list.
+              const mp3List = await getEQFile('root', 'mp3index.txt', 'text') || '';
               this.sound = new Sound(
                 await file.arrayBuffer(),
                 await bank.text(),

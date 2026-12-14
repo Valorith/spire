@@ -1,5 +1,19 @@
 import BABYLON from '@bjs';
 
+// Full-strength additive glow makes close-up faces and armor solid white or
+// cyan. Fade it over the first few body lengths, using the same value for
+// every part of a character. Waypoints and selection rings keep their color.
+function actorGlow(actor, camera) {
+  if (!actor?.rootNode || !camera) return 1;
+  const bounds = actor.animationBoundsSafety?.framingBounds;
+  const size = bounds
+    ? Math.max(bounds.width, bounds.height, bounds.depth)
+    : 6 * Math.abs(actor.rootNode.scaling.y);
+  if (!(size > 0)) return 1;
+  const distance = BABYLON.Vector3.Distance(camera.globalPosition, actor.rootNode.absolutePosition);
+  return Math.min(1, Math.max(0.08, (distance / size - 3) / 9));
+}
+
 // Preserve selections while glow is off without allocating post-processing
 // textures for scenes that never enable it.
 export function createZoneGlow(scene) {
@@ -42,7 +56,8 @@ export function createZoneGlow(scene) {
         }
         const metadata = mesh.metadata ?? {};
         const color = (mesh.isOccluded && metadata.occludedColor) || metadata.emissiveColor;
-        result.set(color?.r ?? 1, color?.g ?? 0.8, color?.b ?? 0.4, 0.5);
+        const strength = actorGlow(mesh.babylonSpawn, scene.activeCamera) * mesh.visibility;
+        result.set((color?.r ?? 1) * strength, (color?.g ?? 0.8) * strength, (color?.b ?? 0.4) * strength, 0.5);
       };
       for (const mesh of included) {
         layer.addIncludedOnlyMesh(mesh);

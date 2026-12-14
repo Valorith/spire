@@ -23,16 +23,18 @@ async function parseTextures(entries, eqFileHandle, workerNum) {
   const cleanupFuncs = [];
   await Promise.all(entries.map(async ({ name, data, shaderType }) => {
     name = normalizeTextureName(name);
+    const imgData = await parseTexture(name, shaderType, data);
+    if (!imgData) {
+      mainThreadFuncs.incrementParsedImage();
+      return;
+    }
     const textureHandle = await dirHandle.getFileHandle(name, { create: true });
     const writable = await textureHandle.createWritable();
     if (writable.locked) {
       mainThreadFuncs.incrementParsedImage();
       return;
     }
-    const imgData = await parseTexture(name, shaderType, data);
-    if (imgData) {
-      await writable.write(imgData);
-    }
+    await writable.write(imgData);
     cleanupFuncs.push(async () => {
       await writable.close();
     });

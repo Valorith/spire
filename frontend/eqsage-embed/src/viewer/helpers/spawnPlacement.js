@@ -2,6 +2,39 @@
 export const spawnYaw = (heading) =>
   Number.isFinite(Number(heading)) ? -Number(heading) * Math.PI / 256 : 0;
 
+// A body that is less than two pixels high in the zone overview can still
+// be a very long dragon. Include its horizontal span and the entire idle.
+export function belowSpawnDetail(bounds, scale, depth, focalPixels) {
+  if (!bounds?.pass || !bounds.localHeight || !bounds.localSpan || !focalPixels || depth <= 0) {
+    return false;
+  }
+  const pixels = Math.abs(scale) * focalPixels / depth;
+  return bounds.localHeight * pixels < 2 && bounds.localSpan * pixels < 4;
+}
+
+// Fit a ground ring without pulling the camera away from a small NPC.
+// Each screen edge is a plane in world space. The distance from the ring
+// center to that plane limits how far the local tube vertices can extend.
+export function spawnRingScale(vertices, center, matrix, { left, right, top, bottom }) {
+  const m = matrix.m;
+  let scale = 1;
+  for (const [axis, edge, sign] of [[0, left, 1], [0, right, -1], [1, bottom, 1], [1, top, -1]]) {
+    // In clip space, the left edge requires x >= left * w. The other
+    // edges use the corresponding coordinate and inward direction.
+    const x = sign * (m[axis] - edge * m[3]);
+    const y = sign * (m[axis + 4] - edge * m[7]);
+    const z = sign * (m[axis + 8] - edge * m[11]);
+    const room = x * center.x + y * center.y + z * center.z + sign * (m[axis + 12] - edge * m[15]);
+    if (room <= 0) return 1; // No radius can bring an offscreen center into view.
+    let reach = 0;
+    for (let i = 0; i < vertices.length; i += 3) {
+      reach = Math.max(reach, -x * vertices[i] - y * vertices[i + 1] - z * vertices[i + 2]);
+    }
+    if (reach > room) scale = Math.min(scale, room / reach);
+  }
+  return scale;
+}
+
 // A deleted NPC can leave its group entry behind. Keep those rows editable,
 // but use the active preview or the first resolved NPC to represent the group.
 export function spawnPreviewEntry(entries, npcId = null) {

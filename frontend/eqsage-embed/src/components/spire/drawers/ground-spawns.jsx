@@ -5,7 +5,7 @@ import { useMainContext } from '../../main/context';
 import { EntitySearch } from '../entity-search';
 import { NumericField } from '../numeric-field';
 import { newGroundSpawn } from './ground-spawn';
-import { useLocationMarkers } from './location-markers';
+import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { usePlacedRecords } from './use-placed-records';
 import { PlacementActions } from './placement-fields';
 
@@ -18,7 +18,10 @@ export function GroundSpawnsDrawer() {
   const { rows, draft, saved, select, change, locked, position, status, move, focus } = editor;
   const [items, setItems] = useState({});
   const [area, setArea] = useState(false);
-  useLocationMarkers('groundSpawn', rows, draft, select);
+  // An area represents possible drops, with no single model position.
+  const item = !area && !coversArea(draft) && draft?.name?.trim().match(/^(it\d+)(?:_ACTORDEF)?$/i)?.[1];
+  const mesh = useObjectPreview(item ? item.toLowerCase() : null, draft, 'items');
+  useLocationMarkers('groundSpawn', rows, draft, select, mesh);
   const editing = Boolean(draft);
   useEffect(() => setArea(coversArea(saved)), [saved, editing]);
 
@@ -86,7 +89,7 @@ export function GroundSpawnsDrawer() {
             <Button fullWidth disabled={locked} variant="outlined" onClick={move}>
               {position ? 'Move Item' : 'Place Item'}
             </Button>
-            <Button fullWidth disabled={locked || !position} onClick={focus}>Teleport</Button>
+            <Button fullWidth disabled={locked || !position} onClick={() => focus(mesh)}>Teleport</Button>
           </Stack>
           <Stack direction="row" spacing={1}>
             <FormControlLabel label="Area" control={<Checkbox size="small" checked={area} disabled={locked}

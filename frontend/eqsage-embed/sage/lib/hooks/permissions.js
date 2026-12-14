@@ -30,8 +30,14 @@ const logPermissionStep = (message, extra) => {
   console.log(`[SagePermissions] ${message}`);
 };
 
-const getStoredDirectory = async (name) =>
-  hasElectronFileBridge() ? localStorage.getItem(name) : keyval.get(name);
+const getStoredDirectory = async (name) => {
+  if (!hasElectronFileBridge()) return keyval.get(name);
+  // A saved preference can differ from the path validated for this session.
+  if (name === 'eqdir' && window.electronAPI.getActiveEqDirectory) {
+    return window.electronAPI.getActiveEqDirectory();
+  }
+  return localStorage.getItem(name);
+};
 
 const setStoredDirectory = async (name, value) => {
   if (hasElectronFileBridge()) {
@@ -148,7 +154,13 @@ export const usePermissions = (name = 'eqdir') => {
       if (e.dataTransfer.items?.length) {
         const first = e.dataTransfer.items[0];
         if (hasElectronFileBridge()) {
+          // Web drops don't provide the absolute client path the Spire
+          // server needs. Never turn a drop into a handle for the old root.
+          if (window.electronAPI.getActiveEqDirectory || !e.dataTransfer.files?.length) return;
+          const entry = first.webkitGetAsEntry?.();
+          if (entry && !entry.isDirectory) return;
           const path = window.electronAPI.getPath(e.dataTransfer.files[0]);
+          if (!path) return;
           setFsHandle(createDirectoryHandle(path));
           setPermissionStatus(PermissionStatusTypes.Ready);
           await setStoredDirectory(name, path);

@@ -1,5 +1,6 @@
 import { canUseSceneShortcut } from '../common/shortcuts';
 import BABYLON from '@bjs';
+import { AbstractEngine } from '@babylonjs/core/Engines/abstractEngine';
 import { setGlobals } from 'sage-core';
 import { cameraController } from './CameraController';
 import { spawnController } from './SpawnController';
@@ -206,9 +207,6 @@ const fallbackPngData = new Uint8Array([
   0x42, 0x60, 0x82,
 ]);
 
-const fallbackPngDataUri =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaGgAAAMEAYFL09IQAAAAAElFTkSuQmCC';
-
 const toUint8Array = (data) =>
   data instanceof Uint8Array ? data : new Uint8Array(data);
 
@@ -268,19 +266,9 @@ const getCharacterSkinTextureCandidates = (rawName) => {
   );
 };
 
-const concatUint8Arrays = (arrays, totalLength) => {
-  const output = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const array of arrays) {
-    output.set(array, offset);
-    offset += array.byteLength;
-  }
-  return output;
-};
-
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const syncViewportCanvas = (canvas) => {
+const syncViewportCanvas = (canvas, engine) => {
   if (!canvas) {
     return;
   }
@@ -303,9 +291,6 @@ const syncViewportCanvas = (canvas) => {
     }
   }
 
-  const width = Math.max(1, Math.floor(window.innerWidth || 1));
-  const height = Math.max(1, Math.floor(window.innerHeight || 1));
-
   Object.assign(canvas.style, {
     bottom   : '0',
     display  : 'block',
@@ -320,11 +305,21 @@ const syncViewportCanvas = (canvas) => {
     top      : '0',
     width    : '100vw',
   });
-  canvas.width = width;
-  canvas.height = height;
+  const bounds = canvas.getBoundingClientRect();
+  if (engine && bounds.width && bounds.height) {
+    // Setting canvas.width first makes Babylon skip its resize, leaving
+    // WebGPU's depth and multisample textures at the previous size.
+    const ratio = window.devicePixelRatio || 1;
+    const scale = 1 / ratio;
+    if (engine.getHardwareScalingLevel() !== scale) {
+      engine.setHardwareScalingLevel(scale);
+    }
+    // The docked panel can leave a fractional CSS height. Babylon's
+    // resize() rounds clientHeight before scaling and truncates again.
+    engine.setSize(Math.round(bounds.width * ratio), Math.round(bounds.height * ratio));
+  }
 
   if (window.__spireSagePreview) {
-    const bounds = canvas.getBoundingClientRect();
     const stats = {
       attributeHeight: canvas.height,
       attributeWidth : canvas.width,
@@ -345,11 +340,16 @@ const syncViewportCanvas = (canvas) => {
   }
 };
 
-const hydrateMissingGlbImages = async (url, fileBuffer) => {
-  if (!url.endsWith('.glb')) {
+const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
+  if (!/\.glb$/i.test(url)) {
     return fileBuffer;
   }
   const missingPreviewTextures = [];
+  const isZone = /\/eq\/zones\//i.test(url);
+  // The embedded editor can regenerate an interrupted zone conversion.
+  // Keep the original pass-through behavior for other loaders and models.
+  const canRebuild = isZone && window.__spireSagePreview;
+  const invalid = canRebuild ? null : fileBuffer;
 
   const source = toUint8Array(fileBuffer);
   if (
@@ -359,13 +359,13 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
     source[2] !== 0x54 ||
     source[3] !== 0x46
   ) {
-    return fileBuffer;
+    return invalid;
   }
 
   const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
   const version = view.getUint32(4, true);
-  if (version !== 2) {
-    return fileBuffer;
+  if (version !== 2 || (canRebuild && view.getUint32(8, true) !== source.byteLength)) {
+    return invalid;
   }
 
   const chunks = [];
@@ -377,7 +377,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
     const dataStart = offset + 8;
     const dataEnd = dataStart + length;
     if (dataEnd > source.byteLength) {
-      return fileBuffer;
+      return invalid;
     }
     const data = source.subarray(dataStart, dataEnd);
     const chunk = { length, type, data };
@@ -388,15 +388,30 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
     offset = dataEnd;
   }
 
-  if (!jsonChunk) {
-    return fileBuffer;
+  if (!jsonChunk || (canRebuild && offset !== source.byteLength)) {
+    return invalid;
   }
 
   const jsonText = new TextDecoder()
     .decode(jsonChunk.data)
     .replace(/\0+$/g, '')
     .trimEnd();
-  const gltf = JSON.parse(jsonText);
+  let gltf;
+  try {
+    gltf = JSON.parse(jsonText);
+  } catch (error) {
+    if (canRebuild) return null;
+    throw error;
+  }
+  // Older conversions of unversioned EQTZP zones wrote a complete GLB
+  // containing a scene root but no terrain. Rebuild it on the next visit.
+  if (canRebuild && gltf.scenes?.length && !gltf.meshes?.length) return null;
+  // Inspect the JSON we already decoded before fetching external textures
+  // and allocating a second copy of a model that needs to be replaced.
+  if (refreshModel) {
+    const replacement = await refreshModel(gltf);
+    if (replacement) return replacement;
+  }
   const images = gltf.images ?? [];
   let binChunk = chunks.find((chunk) => chunk.type === 0x004e4942);
   if (!binChunk) {
@@ -440,67 +455,63 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
       .map((textureIndex) => gltf.textures?.[textureIndex]?.source)
       .filter(Number.isInteger)
   );
+  // A zone is loaded from a blob URL, so a relative "rock.png" cannot be
+  // resolved by the browser. Embed external cache images in the GLB once,
+  // even when hundreds of prop materials refer to the same texture.
+  const placeholders = isZone && window.__spireSagePlaceholderZoneTextures;
+  const groups = new Map();
+  for (const [index, image] of images.entries()) {
+    if (image.bufferView !== undefined) continue;
+    const variant = image.extras?.spireEqgTextures?.[skin];
+    if (variant) {
+      image.name = variant;
+      image.extras.name = variant;
+      delete image.uri;
+    }
+    if (image.uri && (!isZone || /^(?:[a-z]+:|\/\/)/i.test(image.uri))) continue;
+    const name = image.uri || image.name || image.extras?.name;
+    const key = textureBaseName(name).toLowerCase().replace(/\.\w+$/, '');
+    // Older EQG exports retained unnamed records for numeric properties.
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, { name, images: [], used: false });
+    const group = groups.get(key);
+    group.images.push(image);
+    group.used ||= usedImageIndices.has(index);
+  }
   const binParts = [binChunk.data];
   let binLength = binChunk.data.byteLength;
-  let hydrated = false;
-
-  for (const [imageIndex, image] of images.entries()) {
-    if (image.uri || image.bufferView !== undefined) {
-      continue;
-    }
-
-    const textureName = image.name ?? image.extras?.name;
-    if (!textureName) {
-      // Older EQG exports retained unreferenced image records for numeric
-      // material properties. They are not renderable texture slots.
-      continue;
-    }
-    const resolvedTexture = await getTextureFileData(textureName, {
+  for (const { name, images, used } of groups.values()) {
+    const texture = placeholders ? null : await getTextureFileData(name, {
       allowCharacterFallbacks: /\/eq\/models\//i.test(url),
     });
-    let textureData = resolvedTexture?.data;
-    let fileName = resolvedTexture?.fileName;
-    let usedPreviewFallback = false;
-    if (!textureData && isIgnorableMissingTexture(textureName)) {
-      textureData = fallbackPngData;
-      fileName = `${textureName}.png`;
-    }
-    if (!textureData && window.__spireSagePreview) {
-      textureData = fallbackPngData;
-      fileName = `${textureName ?? 'missing-texture'}.png`;
-      usedPreviewFallback = true;
-    }
-    if (!textureData) {
-      continue;
-    }
-    if (usedPreviewFallback && usedImageIndices.has(imageIndex)) {
-      missingPreviewTextures.push(textureName ?? 'missing-texture');
+    if (!texture && !isIgnorableMissingTexture(name)) {
+      if (!isZone && !window.__spireSagePreview) continue;
+      if (used && !placeholders) missingPreviewTextures.push(name);
     }
 
-    const mimeType = getTextureMimeType(fileName ?? `${textureName}.png`);
-    const textureBytes = toUint8Array(textureData);
+    const mimeType = texture ? getTextureMimeType(texture.fileName) : 'image/png';
+    const textureBytes = texture ? toUint8Array(texture.data) : fallbackPngData;
     const padLength = (4 - (binLength % 4)) % 4;
     if (padLength) {
       binParts.push(new Uint8Array(padLength));
       binLength += padLength;
     }
-
-    const byteOffset = binLength;
-    binParts.push(textureBytes);
-    binLength += textureBytes.byteLength;
-    image.bufferView = gltf.bufferViews.length;
-    image.mimeType = mimeType;
-    delete image.uri;
+    for (const image of images) {
+      image.bufferView = gltf.bufferViews.length;
+      image.mimeType = mimeType;
+      delete image.uri;
+    }
     gltf.bufferViews.push({
       buffer    : 0,
       byteLength: textureBytes.byteLength,
-      byteOffset,
-      name      : `${textureName ?? 'texture'}_image`,
+      byteOffset: binLength,
+      name      : `${name}_image`,
     });
-    hydrated = true;
+    binParts.push(textureBytes);
+    binLength += textureBytes.byteLength;
   }
 
-  if (!hydrated) {
+  if (binParts.length === 1) {
     return fileBuffer;
   }
 
@@ -518,7 +529,6 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
     binParts.push(new Uint8Array(finalPadLength));
     binLength += finalPadLength;
   }
-  binChunk.data = concatUint8Arrays(binParts, binLength);
   binChunk.length = binLength;
   gltf.buffers[0].byteLength = binLength;
 
@@ -546,164 +556,13 @@ const hydrateMissingGlbImages = async (url, fileBuffer) => {
 
     outputView.setUint32(writeOffset, chunk.length, true);
     outputView.setUint32(writeOffset + 4, chunk.type, true);
-    output.set(chunk.data, writeOffset + 8);
+    // Write straight to the final GLB to avoid copying the entire zone twice.
+    let start = writeOffset + 8;
+    for (const part of chunk === binChunk ? binParts : [chunk.data]) {
+      output.set(part, start);
+      start += part.byteLength;
+    }
     writeOffset += 8 + chunk.length;
-  }
-
-  return output.buffer;
-};
-
-const normalizeMissingGlbImageUris = async (url, fileBuffer) => {
-  if (!url.endsWith('.glb')) {
-    return fileBuffer;
-  }
-
-  const source = toUint8Array(fileBuffer);
-  if (
-    source.byteLength < 20 ||
-    source[0] !== 0x67 ||
-    source[1] !== 0x6c ||
-    source[2] !== 0x54 ||
-    source[3] !== 0x46
-  ) {
-    return fileBuffer;
-  }
-
-  const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
-  const version = view.getUint32(4, true);
-  if (version !== 2) {
-    return fileBuffer;
-  }
-
-  const chunks = [];
-  let jsonChunk = null;
-  let offset = 12;
-  while (offset + 8 <= source.byteLength) {
-    const length = view.getUint32(offset, true);
-    const type = view.getUint32(offset + 4, true);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    if (dataEnd > source.byteLength) {
-      return fileBuffer;
-    }
-    const data = source.subarray(dataStart, dataEnd);
-    const chunk = { length, type, data };
-    chunks.push(chunk);
-    if (type === 0x4e4f534a) {
-      jsonChunk = chunk;
-    }
-    offset = dataEnd;
-  }
-
-  if (!jsonChunk) {
-    return fileBuffer;
-  }
-
-  const jsonText = new TextDecoder()
-    .decode(jsonChunk.data)
-    .replace(/\0+$/g, '')
-    .trimEnd();
-  const gltf = JSON.parse(jsonText);
-  const images = gltf.images ?? [];
-  let normalized = false;
-
-  const materials = gltf.materials ?? [];
-  const hiddenMeshIndices = new Set();
-  (gltf.meshes ?? []).forEach((mesh, index) => {
-    const meshName = `${mesh.name ?? ''}`;
-    const hasHiddenName =
-      /^m000\d+/i.test(meshName) || /-passthrough(?:$|[._-])/i.test(meshName);
-    const hasHiddenMaterial = mesh.primitives?.some?.((primitive) => {
-      const material = materials[primitive.material];
-      const materialName = `${material?.name ?? ''}`;
-      return (
-        /^m000\d+/i.test(materialName) ||
-        material?.extras?.boundary === true ||
-        material?.extras?.passThrough === true
-      );
-    }) === true;
-
-    if (hasHiddenName || hasHiddenMaterial) {
-      hiddenMeshIndices.add(index);
-    }
-  });
-
-  let strippedHiddenMeshes = 0;
-  (gltf.nodes ?? []).forEach((node) => {
-    if (node.mesh === undefined || !hiddenMeshIndices.has(node.mesh)) {
-      return;
-    }
-    delete node.mesh;
-    strippedHiddenMeshes += 1;
-    normalized = true;
-  });
-
-  for (const image of images) {
-    if (image.uri || image.bufferView !== undefined) {
-      continue;
-    }
-
-    const textureName = textureBaseName(image.name ?? image.extras?.name)
-      .replace(/\.\w+$/, '')
-      .toLowerCase();
-    if (!textureName) {
-      continue;
-    }
-
-    const resolvedTexture = await getTextureFileData(textureName, {
-      allowCharacterFallbacks: false,
-    });
-    if (!resolvedTexture?.fileName) {
-      image.uri = fallbackPngDataUri;
-      image.mimeType = 'image/png';
-      normalized = true;
-      continue;
-    }
-
-    image.uri = resolvedTexture.fileName;
-    image.mimeType = getTextureMimeType(resolvedTexture.fileName);
-    normalized = true;
-  }
-
-  if (!normalized) {
-    return fileBuffer;
-  }
-
-  const encoder = new TextEncoder();
-  const jsonBytes = encoder.encode(JSON.stringify(gltf));
-  const paddedJsonLength = Math.ceil(jsonBytes.byteLength / 4) * 4;
-  const totalLength = 12 + chunks.reduce((sum, chunk) => {
-    return sum + 8 + (chunk === jsonChunk ? paddedJsonLength : chunk.length);
-  }, 0);
-  const output = new Uint8Array(totalLength);
-  const outputView = new DataView(output.buffer);
-  output.set(source.subarray(0, 12), 0);
-  outputView.setUint32(8, totalLength, true);
-
-  let writeOffset = 12;
-  for (const chunk of chunks) {
-    if (chunk === jsonChunk) {
-      outputView.setUint32(writeOffset, paddedJsonLength, true);
-      outputView.setUint32(writeOffset + 4, chunk.type, true);
-      output.fill(0x20, writeOffset + 8, writeOffset + 8 + paddedJsonLength);
-      output.set(jsonBytes, writeOffset + 8);
-      writeOffset += 8 + paddedJsonLength;
-      continue;
-    }
-
-    outputView.setUint32(writeOffset, chunk.length, true);
-    outputView.setUint32(writeOffset + 4, chunk.type, true);
-    output.set(chunk.data, writeOffset + 8);
-    writeOffset += 8 + chunk.length;
-  }
-
-  if (window.__spireSagePreview) {
-    window.__spireSageZoneTextureUriNormalization =
-      window.__spireSageZoneTextureUriNormalization || {};
-    window.__spireSageZoneTextureUriNormalization[url] = {
-      normalized,
-      strippedHiddenMeshes,
-    };
   }
 
   return output.buffer;
@@ -875,21 +734,6 @@ const patchGltfImageLoader = (controller, loaderCandidate) => {
   return true;
 };
 
-const prepareGlbForLoad = async (url, folder, file, fileBuffer) => {
-  if (!/\.glb$/i.test(file)) {
-    return fileBuffer;
-  }
-
-  if (folder === 'zones') {
-    return await normalizeMissingGlbImageUris(url, fileBuffer);
-  }
-
-  return await hydrateMissingGlbImages(url, fileBuffer);
-};
-
-const shouldPrepareGlbFile = (_folder, file) =>
-  /\.glb$/i.test(file);
-
 class EQDatabase extends Database {
   async loadImage(url, image, ..._rest) {
     if (url.startsWith('http') || url.startsWith(assetUrl('static'))) {
@@ -946,9 +790,7 @@ class EQDatabase extends Database {
         return;
       }
       try {
-        if (shouldPrepareGlbFile(folder, file)) {
-          fileBuffer = await prepareGlbForLoad(url, folder, file, fileBuffer);
-        }
+        fileBuffer = await hydrateMissingGlbImages(url, fileBuffer);
         await yieldToBrowser();
         await sceneLoaded(fileBuffer);
       } catch (e) {
@@ -973,8 +815,10 @@ class EQDatabase extends Database {
 export class GameController {
   /** @type {Engine & WebGPUEngine} */
   engine = null;
+  engineGeneration = 0;
   /** @type {Scene} */
   #scene = null;
+  #lastRenderEnd = 0;
   /** @type {HTMLCanvasElement} */
   canvas = null;
 
@@ -1004,7 +848,6 @@ export class GameController {
 
   videoElement = null;
   gltfPluginObserver = null;
-  previewRenderTimer = null;
 
   constructor() {
     const controller = this;
@@ -1021,25 +864,6 @@ export class GameController {
     this.sceneMouseUp = this.sceneMouseUp.bind(this);
     this.renderLoop = this.renderLoop.bind(this);
 
-    const orig = ThinEngine._FileToolsLoadImage;
-    ThinEngine._FileToolsLoadImage = function (
-      buffer,
-      onload,
-      onInternalError,
-      offlineProvider,
-      mimeType,
-      options
-    ) {
-      return orig.call(
-        undefined,
-        buffer,
-        onload,
-        onInternalError,
-        offlineProvider,
-        mimeType,
-        options
-      );
-    };
     const origCreate = ThinEngine.prototype.createTexture;
     ThinEngine.prototype.createTexture = function (
       url,
@@ -1097,8 +921,8 @@ export class GameController {
       return internalTexture;
     };
 
-    // Override DB factory
-    Engine.OfflineProviderFactory = (
+    // Both WebGL and WebGPU load local assets through the base engine.
+    AbstractEngine.OfflineProviderFactory = (
       urlToScene,
       callbackManifestChecked,
       disableManifestCheck = false
@@ -1128,38 +952,62 @@ export class GameController {
 
   async loadEngine(canvas, webgpu = false) {
     this.dispose();
+    const generation = this.engineGeneration;
     this.canvas = canvas;
     syncViewportCanvas(this.canvas);
-    if (navigator.gpu && webgpu) {
-      const engine = new WebGPUEngine(canvas);
-      this.engine = engine;
+    if (webgpu) {
+      // Browsers may expose navigator.gpu even without a usable adapter.
+      // Check before creating an engine or fetching the shader compilers.
+      const supported = await WebGPUEngine.IsSupportedAsync;
+      if (generation !== this.engineGeneration) return;
+      if (!supported) throw new Error('No WebGPU adapter available');
+      // Babylon's modular WebGPU entry point omits the implementations
+      // for render targets and dynamic textures such as actor labels.
+      await import('@babylonjs/core/Engines/WebGPU/Extensions/index.js');
+      if (generation !== this.engineGeneration) return;
+      // The scene fills the window. Blend water and glass inside the scene,
+      // then present an opaque canvas so the menu artwork can't show through.
+      const engine = new WebGPUEngine(canvas, { premultipliedAlpha: false });
       const amd = window.define?.amd;
       try {
         if (window.define) {
           window.define.amd = undefined;
         }
         await engine.initAsync();
-        if (this.engine !== engine) {
-          return;
+      } catch (error) {
+        // Babylon 7's WebGPU dispose assumes that initAsync created the
+        // device and timestamp queries. Early failures still own the base
+        // engine's listeners and registry entry.
+        try {
+          engine.dispose();
+        } catch {
+          AbstractEngine.prototype.dispose.call(engine);
         }
+        throw error;
       } finally {
         if (window.define && amd !== undefined) {
           window.define.amd = amd;
         }
       }
+      if (generation !== this.engineGeneration) {
+        engine.dispose();
+        return;
+      }
+      this.engine = engine;
     } else {
-      this.engine = new Engine(canvas);
+      this.engine = new Engine(canvas, undefined, { alpha: false });
     }
     this.engineInitialized = true;
-    this.engine.setHardwareScalingLevel(1 / window.devicePixelRatio);
     this.engine.disableManifestCheck = true;
     this.engine.enableOfflineSupport = true;
     this.loading = false;
     this.resize();
-    this.startRenderLoop();
+    // Babylon schedules WebGL frames with the display and submits WebGPU
+    // commands at the end of each engine frame.
+    this.engine.runRenderLoop(this.renderLoop);
   }
 
-  async loadEQGltfFile(folder, file) {
+  async loadEQGltfFile(folder, file, skin, refreshModel) {
     const url = `/eq/${folder}/${file}`;
     let fileBuffer =
       (await getEQFile(folder, file)) ||
@@ -1169,20 +1017,13 @@ export class GameController {
       return null;
     }
 
-    if (window.__spireSagePreview) {
-      if (shouldPrepareGlbFile(folder, file)) {
-        return await prepareGlbForLoad(url, folder, file, fileBuffer);
-      }
-      return fileBuffer;
-    }
-
-    return await prepareGlbForLoad(url, folder, file, fileBuffer);
+    return await hydrateMissingGlbImages(url, fileBuffer, skin, refreshModel);
   }
 
   resize() {
-    syncViewportCanvas(this.canvas);
-    this.engine?.resize();
+    syncViewportCanvas(this.canvas, this.engine);
     this.ZoneController.resizeOverview();
+    this.CameraController.refitSelection();
   }
 
   setLoading(val) {
@@ -1204,39 +1045,19 @@ export class GameController {
 
   renderLoop() {
     if (this.currentScene && this.currentScene?.activeCamera && !this.loading) {
+      // Drawing the old scene on every frame can starve texture decoding
+      // and uploads, especially in software WebGL. Keep the scene moving
+      // during a spawn load and show the replacement on the next frame.
+      if (this.SpawnController.spawnUpdates.size && performance.now() - this.#lastRenderEnd < 100) {
+        return;
+      }
       try {
         this.currentScene.render();
+        this.#lastRenderEnd = performance.now();
       } catch (e) {
         console.warn(e);
       }
     }
-  }
-
-  startRenderLoop() {
-    this.stopRenderLoop();
-
-    if (window.__spireSagePreview) {
-      const tick = () => {
-        this.previewRenderTimer = null;
-        if (!this.engine) {
-          return;
-        }
-        this.renderLoop();
-        this.previewRenderTimer = window.setTimeout(tick, 16);
-      };
-      this.previewRenderTimer = window.setTimeout(tick, 0);
-      return;
-    }
-
-    this.engine.runRenderLoop(this.renderLoop);
-  }
-
-  stopRenderLoop() {
-    if (this.previewRenderTimer) {
-      window.clearTimeout(this.previewRenderTimer);
-      this.previewRenderTimer = null;
-    }
-    this.engine?.stopRenderLoop?.(this.renderLoop);
   }
 
   async togglePip() {
@@ -1300,7 +1121,8 @@ export class GameController {
   }
 
   dispose() {
-    this.stopRenderLoop();
+    this.engineGeneration++;
+    this.engine?.stopRenderLoop(this.renderLoop);
     this.ZoneController.cancelPendingLoad();
     if (this.ZoneController.scene) {
       this.ZoneController.dispose();

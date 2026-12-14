@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parseArgs } from '../lib/args.mjs';
+import { stressReadTargets } from '../lib/fs-stress.mjs';
 import { aggregateRaceAudits, aggregateZoneValidation, analyzeSoak } from '../lib/aggregate.mjs';
 import { createRunDirectory, pruneRuns, writeText } from '../lib/artifacts.mjs';
 import { buildCoverageManifest, resolveModelSelection } from '../lib/coverage.mjs';
 import { evaluateMemoryBudget } from '../lib/memory.mjs';
-import { getBrowserLaunchOptions, summarizeTelemetry } from '../lib/playwright-runner.mjs';
+import { createTelemetry, getBrowserLaunchOptions, runVisualSamples, summarizeTelemetry } from '../lib/playwright-runner.mjs';
 import {
   deepMerge,
   filterVisualSamples,
   loadProfile,
+  resolveEqDirectory,
   validateProfile,
 } from '../lib/profile.mjs';
 import { renderHtmlReport } from '../lib/report.mjs';
@@ -54,11 +57,13 @@ import {
   isKnownEffectOnlyCharacterModel,
 } from '../../../frontend/eqsage-embed/src/viewer/helpers/appearanceValidation.js';
 import {
+  contactFrames,
   evaluateAnimatedBoundsSafety,
   evaluateHeadRotationSafety,
   evaluateCharacterAnimationReadiness,
   isStaticPoseOnlyCharacterModel,
   inspectAnimationGroupVitality,
+  isStaticProp,
   retargetDetachedAnimationTargets,
   selectPreferredVisualAnimationGroup,
 } from '../../../frontend/eqsage-embed/src/viewer/helpers/animationValidation.js';
@@ -74,7 +79,7 @@ import {
   getCharacterBodyModelVariation,
   getCharacterSourceFamilyStem,
   orderCharacterModelSourceFiles,
-  PREVIEW_ALIAS_FIRST_MODELS,
+  PREVIEW_MODEL_ALIASES,
   PREVIEW_CLIENT_FALLBACKS,
 } from '../../../frontend/eqsage-embed/src/viewer/common/raceModelResolution.js';
 import {
@@ -315,7 +320,7 @@ test('rear visual samples have distinct deterministic URLs and baseline keys', (
     cacheBust: 'rear-test',
     preview: sample,
   }));
-  assert.equal(url.searchParams.get('sageRaceFacePreviewHeading'), '180');
+  assert.equal(url.searchParams.get('sageRaceFacePreviewHeading'), '256');
   assert.equal(url.searchParams.get('sageRaceAuditForceRefresh'), '0');
   assert.equal(
     visualBaselineKey(sample),
@@ -388,6 +393,7 @@ test('classic body texture variants resolve to deterministic archive assets', ()
   assert.equal(getCharacterBodyModelVariation('hum', 16), 'hum01');
   assert.equal(getCharacterBodyModelVariation('huf', 23), 'huf02');
   assert.equal(getCharacterBodyModelVariation('qcf', 4), 'qcf');
+  assert.equal(getCharacterBodyModelVariation('sif', 0), 'sif01');
   assert.equal(getCharacterArchiveBaseModelName('hum01'), 'hum');
   assert.equal(getCharacterArchiveBaseModelName('qcfhe06'), 'qcf');
   assert.equal(getCharacterSourceFamilyStem('globalhum_chr.s3d'), 'globalhum_chr');
@@ -457,6 +463,16 @@ test('skeleton animation readiness rejects missing and bind-pose-only clips', ()
     }).pass,
     true
   );
+});
+
+test('contact samples include unique key poses on every limb and bound dense clips', () => {
+  const track = (...frames) => ({ animation: { getKeys: () => frames.map(frame => ({ frame })) } });
+  const group = { from: 3, to: 171, targetedAnimations: [track(0, 3, 57, 171), track(45, 57, 145, 185)] };
+  assert.deepEqual(contactFrames(group), [45, 57, 145, 171]);
+  assert.deepEqual(contactFrames({ ...group, from: 171 }), []);
+  const dense = contactFrames({ ...group, targetedAnimations: [track(...Array.from({ length: 172 }, (_, i) => i))] });
+  assert.equal(dense.length, 96);
+  assert.equal(dense.at(-1), 171);
 });
 
 test('animated bounds safety rejects exploding geometry without penalizing large models', () => {
@@ -558,10 +574,10 @@ test('S3D character exporter preserves alternate body mesh filenames', async () 
     path.resolve('frontend/eqsage-embed/sage/lib/s3d/s3d-decoder.js'),
     'utf8'
   );
-  assert.match(source, /writeEQFile\(path, `\$\{baseName\}\.glb`, bytes\)/);
+  assert.match(source, /this\.assetWriter\.write\(path, `\$\{baseName\}\.glb`, bytes\)/);
   assert.doesNotMatch(
     source,
-    /writeEQFile\(path, `\$\{skeleton\.modelBase\}\.glb`, bytes\)/
+    /(?:writeEQFile|this\.assetWriter\.write)\(path, `\$\{skeleton\.modelBase\}\.glb`, bytes\)/
   );
 });
 
@@ -652,6 +668,24 @@ test('classic face invariant requires eight distinct texture signatures', () => 
   const result = evaluateFaceVariantDeterminism(duplicate);
   assert.equal(result.pass, false);
   assert.ok(result.violations.includes('face-variant-texture-duplicate'));
+});
+
+test('a fish head must be bound at the same end as the joint, even above mid-height', () => {
+  const violations = (x, y, width = 5, bone = 'he') => evaluatePreviewEvidence({
+    runtimeBounds: { minimum: { x: 0, y: 0 }, width, height: 1, depth: 0.7 },
+    skeletonSignature: 'he|ne|ch1|ta',
+    headBonePositions: [{ name: 'he', position: { x: 0.6, y: 0.48 } }],
+    headMeshes: [{
+      vertexCount: 96,
+      influencingBoneNames: [bone],
+      bounds: { center: { x, y } },
+    }],
+  }).violations;
+  assert.ok(!violations(0.3, 0.43).includes('head-geometry-displaced'));
+  assert.ok(violations(4.6, 0.7).includes('head-geometry-displaced'));
+  assert.ok(violations(2.5, 0.7).includes('head-geometry-displaced'));
+  assert.ok(violations(0.3, 0.43, 5, 'ta').includes('head-geometry-misbound'));
+  assert.ok(violations(0.3, 0.43, 1).includes('head-geometry-displaced'));
 });
 
 test('visual mutation canaries reject white, exploded, and inconsistent evidence', () => {
@@ -898,12 +932,32 @@ test('known compact rigs are generation-order-independent native-pose models', (
   assert.equal(isStaticPoseOnlyCharacterModel('hum', 'elf'), false);
 });
 
+test('rigid props cannot hide missing NPC animation, a full skeleton or working motion', () => {
+  const prop = { skeletons: [{ bones: [{}, {}, {}] }] };
+  assert.equal(isStaticProp('b07', prop), true);
+  assert.equal(isStaticProp('hum', prop), false);
+  assert.equal(isStaticProp('b07', { skeletons: [{ bones: Array(12) }] }), false);
+  assert.equal(isStaticProp('b07', {
+    ...prop,
+    animationGroups: [{
+      name: 'move',
+      targetedAnimations: [{
+        target: { id: 'bone' },
+        animation: {
+          targetProperty: 'position',
+          getKeys: () => [{ value: [0, 0, 0] }, { value: [1, 2, 3] }],
+        },
+      }],
+    }],
+  }), false);
+});
+
 test('effect-only models require a narrow explicit allowlist', () => {
   assert.equal(isKnownEffectOnlyCharacterModel('GSF'), true);
   assert.equal(isKnownEffectOnlyCharacterModel('gsm01'), true);
   assert.equal(isKnownEffectOnlyCharacterModel('nwm'), false);
   assert.equal(PREVIEW_CLIENT_FALLBACKS.gsf, undefined);
-  assert.equal(PREVIEW_ALIAS_FIRST_MODELS.has('gsf'), false);
+  assert.equal(PREVIEW_MODEL_ALIASES.gsf, undefined);
 });
 
 test('character animation policy preserves a model with native motion', () => {
@@ -1096,7 +1150,8 @@ test('runtime animation QA deduplicates expensive frame seeks without rendering 
   assert.match(probeSource, /observedModelAssets\.has\(modelAssetKey\)/);
   assert.match(probeSource, /spawn\.resolvedModelAsset/);
   assert.doesNotMatch(probeSource, /playingGroups\[0\]\?\.name/);
-  assert.equal((probeSource.match(/scene\?\.render\?\.\(\)/g) ?? []).length, 1);
+  assert.equal((probeSource.match(/renderFrame\(scene\)/g) ?? []).length, 1);
+  assert.doesNotMatch(probeSource, /scene\??\.render/);
 });
 
 test('zone QA isolates normal zones, fails fast on tab crashes, and guards memory between them', async () => {
@@ -1126,8 +1181,10 @@ test('validation harness explicitly remounts repeated single-zone cycles', async
   );
 
   assert.match(source, /selectedZoneRef\.current === zoneName/);
-  assert.match(source, /setSelectedZone\(null\)/);
-  assert.match(source, /window\.setTimeout\(commitSelection, 50\)/);
+  assert.match(source, /pendingSelectionRef\.current = commitSelection;\s*setSelectedZone\(null\)/);
+  assert.match(source, /!selectedZone && zoneDialogOpen && pendingSelectionRef\.current/);
+  assert.match(source, /pendingSelectionRef\.current = null;\s*commitSelection\(\)/);
+  assert.doesNotMatch(source, /setTimeout\(commitSelection/);
   assert.match(source, /const commitSelection = \(\) => \{[\s\S]*setZoneDialogOpen\(false\);[\s\S]*setSelectedZone\(nextZone\)/);
 });
 
@@ -1193,6 +1250,19 @@ test('character head orientation preserves QCF integrated UVs without changing s
   assert.equal(gff.geometryUvFlipped, false);
   assert.equal(shf.usesNativeHeadUv, true);
   assert.equal(shf.geometryUvFlipped, false);
+});
+
+test('WLD faces keep their exported UVs after conversion, reload and a face swap', () => {
+  for (const model of ['qcf', 'brm', 'brf', 'fef', 'gff', 'shf']) {
+    const name = `${model}he0001`;
+    const swapped = (extras) => getCharacterHeadOrientationPolicy({
+      name: `${model}hesk02`,
+      metadata: { spireHeadSourceName: name, gltf: { extras } },
+    });
+    assert.equal(swapped({ spireSkinnedVFlipped: true }).geometryUvFlipped, true);
+    assert.equal(swapped({ spireSkinnedVFlipped: false }).geometryUvFlipped, true);
+    assert.equal(swapped({}).geometryUvFlipped, false);
+  }
 });
 
 test('module readiness discovers static and dynamic Vite chunk dependencies', () => {
@@ -1555,6 +1625,36 @@ test('validation URLs carry cycles and disable EQ-directory report clutter', () 
   assert.equal(race.searchParams.get('sageRaceAuditPersist'), '0');
 });
 
+test('the file stress test samples existing assets from a partial zone cache', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-partial-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const textures = path.join(root, 'eqsage', 'textures');
+  await fs.mkdir(path.join(textures, 'folder.png'), { recursive: true });
+  await assert.rejects(stressReadTargets(root), /populate eqsage\/textures/);
+  await fs.writeFile(path.join(textures, 'ice.PNG'), 'ice');
+  const names = async () => (await stressReadTargets(root)).map(file => path.basename(file));
+  assert.deepEqual(await names(), ['ice.PNG']);
+  await fs.mkdir(path.join(root, 'eqsage', 'data'));
+  await fs.writeFile(path.join(root, 'eqsage', 'data', 'global-objects.json'), '{}');
+  assert.deepEqual(await names(), ['ice.PNG', 'global-objects.json']);
+});
+
+test('a selected EQ directory never silently switches to another client', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-directory-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const selected = path.join(root, 'selected');
+  const env = { SAGE_EQ_DIR: path.join(root, 'other') };
+  for (const directory of ['models', 'textures']) {
+    await fs.mkdir(path.join(env.SAGE_EQ_DIR, 'eqsage', directory), { recursive: true });
+  }
+  await fs.mkdir(path.join(selected, 'eqsage', 'models'), { recursive: true });
+  assert.equal(await resolveEqDirectory({ env }), env.SAGE_EQ_DIR);
+  await assert.rejects(resolveEqDirectory({ requested: selected, env }), /selected.*eqsage/i);
+  await assert.rejects(resolveEqDirectory({ env: { SAGE_EQ_DIR: selected } }), /selected.*eqsage/i);
+  await fs.mkdir(path.join(selected, 'eqsage', 'textures'));
+  assert.equal(await resolveEqDirectory({ requested: selected, env }), selected);
+});
+
 test('coverage manifest intersects mapped models with available EQ assets', async (context) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-coverage-'));
   context.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -1643,6 +1743,48 @@ test('diagnostic summary separates recovered transfer retries from unresolved fa
     httpErrorCount: 1,
     recoveredHttpErrorCount: 1,
   });
+});
+
+test('a second view of the same model cannot hide a failed script request or its screenshot', async (t) => {
+  const runDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-qa-views-'));
+  t.after(() => fs.rm(runDirectory, { recursive: true, force: true }));
+  const telemetry = createTelemetry();
+  const request = {
+    method: () => 'GET',
+    url: () => 'http://localhost/js/vendor.js?version=1',
+    failure: () => ({ errorText: 'net::ERR_CONNECTION_FAILED' }),
+  };
+  let views = 0;
+  const browser = {
+    async newContext() {
+      const front = ++views === 1;
+      const page = new EventEmitter();
+      page.goto = async () => {
+        if (front) page.emit('requestfailed', request);
+        else page.emit('response', { request: () => request, url: request.url, status: () => 200 });
+      };
+      page.waitForFunction = async () => { throw new Error('Timed out <waiting>'); };
+      page.screenshot = async ({ path }) => {
+        if (!front) throw new Error('Page closed');
+        await fs.writeFile(path, 'front');
+      };
+      return { newPage: () => page, addInitScript() {}, route() {}, close() {} };
+    },
+  };
+  const visualSamples = await runVisualSamples({
+    browser, telemetry, runDirectory, baseUrl: 'http://localhost', eqDirectory: '/fixture',
+    profile: { raceAudit: {}, visualSamples: [{ model: 'qcf' }, { model: 'qcf', heading: 180 }] },
+    onEvent() {},
+  });
+  assert.equal(summarizeTelemetry(telemetry).requestFailureCount, 1);
+  assert.equal(await fs.readFile(path.join(runDirectory, visualSamples[0].relativeScreenshot), 'utf8'), 'front');
+  assert.match(visualSamples[0].error, /vendor\.js/);
+  assert.doesNotMatch(visualSamples[1].error, /vendor\.js/);
+  assert.ok(!visualSamples[1].relativeScreenshot);
+  const html = renderHtmlReport({ visualSamples });
+  assert.match(html, /net::ERR_CONNECTION_FAILED/);
+  assert.match(html, /Timed out &lt;waiting&gt;/);
+  assert.equal((html.match(/<img /g) ?? []).length, 1);
 });
 
 test('browser launch enables precise heap measurements without changing headed behavior', () => {

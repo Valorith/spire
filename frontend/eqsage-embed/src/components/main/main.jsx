@@ -8,12 +8,6 @@ import { assetUrl } from '../../embed-config';
 import './main.scss';
 import { debugSageLog, markStage } from '../../debug-stage';
 
-const CONSTANTS = {
-  BONE         : '#ccc',
-  CONTRAST_TEXT: '#777',
-  LIGHT_GRAY   : 'rgba(0,0,0,0.1)',
-};
-
 const bgMax = 6;
 const StatusDialog = React.lazy(() =>
   import('../dialogs/status-dialog').then((module) => ({ default: module.StatusDialog }))
@@ -286,32 +280,15 @@ export const Main = ({ onBootStateChange } = {}) => {
             palette: {
               mode   : 'dark',
               primary: {
-                main        : CONSTANTS.BONE,
-                contrastText: CONSTANTS.CONTRAST_TEXT,
+                main        : '#e0d3b1',
+                contrastText: '#151c27',
               },
             },
             typography: {
               fontFamily: 'Montaga',
               button    : {
                 textTransform: 'none',
-                color        : '#eee !important',
-                borderColor  : '#eee',
                 fontSize     : '16px',
-              },
-            },
-            overrides: {
-              MuiButton: {
-                contained: {
-                  color          : CONSTANTS.BONE,
-                  backgroundColor: CONSTANTS.CONTRAST_TEXT,
-                  '&:hover'      : {
-                    backgroundColor       : CONSTANTS.LIGHT_GRAY,
-                    // Reset on touch devices, it doesn't add specificity
-                    '@media (hover: none)': {
-                      backgroundColor: CONSTANTS.CONTRAST_TEXT,
-                    },
-                  },
-                },
               },
             },
           })}

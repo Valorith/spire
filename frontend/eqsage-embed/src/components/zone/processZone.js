@@ -4,11 +4,14 @@ import {
   ZONE_VERSION,
 } from 'sage-core/model/constants';
 import {
+  getCharacterArchiveBaseModelName,
   getCharacterSourceFamilyStem,
   orderCharacterModelSourceFiles,
   PREVIEW_MODEL_SOURCE_FILES,
+  PREVIEW_ZONE_OBJECT_SOURCES,
 } from '../../viewer/common/raceModelResolution';
 import raceModelMetadata from '../../viewer/common/raceModelMetadata.json';
+import { classicFaceModels } from '../../viewer/common/raceAppearancePolicies.json';
 
 export const GLOBAL_VERSION = 2.0;
 // Global/zone cache compatibility remains at the last successfully published
@@ -54,7 +57,7 @@ const getProcessingDeps = async () => {
       getEQFile          : fileHandlerModule.getEQFile,
       getEQFileExists    : fileHandlerModule.getEQFileExists,
       getFilesRecursively: fileHandlerModule.getFilesRecursively,
-      writeEQFile        : fileHandlerModule.writeEQFile,
+      createAssetWriter  : fileHandlerModule.createAssetWriter,
     }));
   }
   return processingDepsPromise;
@@ -65,7 +68,7 @@ const getFileHandlerDeps = async () => {
     fileHandlerDepsPromise = import('sage-core/util/fileHandler').then((fileHandlerModule) => ({
       getEQFile      : fileHandlerModule.getEQFile,
       getEQFileExists: fileHandlerModule.getEQFileExists,
-      writeEQFile    : fileHandlerModule.writeEQFile,
+      createAssetWriter: fileHandlerModule.createAssetWriter,
     }));
   }
   return fileHandlerDepsPromise;
@@ -87,7 +90,20 @@ const logZoneStep = () => {};
 const isPreviewBridge = () =>
   typeof window !== 'undefined' && !!window.__spireSagePreview;
 
-const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
+// A single lookup can scan thousands of cached names in less than a frame.
+// Yield only when the work needs it. Inactive tabs can take a second per timer.
+const scanTimeSlice = () => {
+  let start = performance.now();
+  return async () => {
+    if (performance.now() - start < 8) return;
+    if (globalThis.scheduler?.yield) {
+      await globalThis.scheduler.yield();
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    start = performance.now();
+  };
+};
 
 const collectMatchingRootFiles = async (
   rootFileSystemHandle,
@@ -100,10 +116,11 @@ const collectMatchingRootFiles = async (
   if (!manifestPromise) {
     const pendingManifest = (async () => {
       const manifest = [];
+      const yieldIfBusy = scanTimeSlice();
       for await (const fileHandle of rootFileSystemHandle.values()) {
         manifest.push(fileHandle);
         if (manifest.length % 250 === 0) {
-          await yieldToBrowser();
+          await yieldIfBusy();
         }
       }
       return manifest;
@@ -119,11 +136,12 @@ const collectMatchingRootFiles = async (
   const manifest = await manifestPromise;
 
   let scanned = 0;
+  const yieldIfBusy = scanTimeSlice();
   for (const fileHandle of manifest) {
     scanned++;
     if (scanned % 250 === 0) {
       onProgress?.(scanned, handles.length, fileHandle.name);
-      await yieldToBrowser();
+      await yieldIfBusy();
     }
     if (fileHandle.kind !== 'file' || !nameCheck.test(fileHandle.name)) {
       continue;
@@ -136,19 +154,6 @@ const collectMatchingRootFiles = async (
   }
 
   return handles;
-};
-
-const primeCachedZoneAssets = async (zoneName, metadata, getEQFile, reportStage) => {
-  if (!isPreviewBridge()) {
-    return;
-  }
-
-  emitStage(reportStage, `Loading cached ${zoneName} geometry`);
-  await getEQFile('zones', `${zoneName}.glb`);
-
-  // Static object models are loaded by the viewer after the zone is ready.
-  // The preview bridge only needs the primary zone geometry primed before
-  // Babylon starts its render loop.
 };
 
 const summarizeHandles = (handles) => ({
@@ -168,16 +173,30 @@ const withStageContext = async (stage, work, reportStage, detail = '') => {
   }
 };
 
-export async function processGlobal(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {
-  const [{ EQFileHandle, writeEQFile }, GlobalStore] = await Promise.all([
+// A late import from a previous visit must not restore a disconnected root.
+const bindControllerRoot = (controller, root) => {
+  if (isPreviewBridge() && window.__spireSageRootFileSystemHandle !== undefined &&
+      window.__spireSageRootFileSystemHandle !== root) {
+    throw new DOMException('The EverQuest directory changed', 'AbortError');
+  }
+  if (controller) controller.rootFileSystemHandle = root;
+};
+
+export async function processGlobal(
+  settings,
+  rootFileSystemHandle,
+  standalone = false,
+  controller = null,
+  reportStage = null,
+  { objectsOnly = false } = {}
+) {
+  const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
   ]);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);
-  if (activeGameController) {
-    activeGameController.rootFileSystemHandle = rootFileSystemHandle;
-  }
+  bindControllerRoot(activeGameController, rootFileSystemHandle);
   logZoneStep('global', 'Starting dependency processing', {
     standalone,
     rootHandle : rootFileSystemHandle?.name ?? null,
@@ -199,6 +218,7 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
         new RegExp('^global.*\\.(?:s3d|eqg)$', 'i'),
         (name) => {
           const lowerName = name.toLowerCase();
+          if (objectsOnly) return lowerName.includes('global_obj');
           return (
             /^global.*_chr\d*\.s3d$/.test(lowerName) ||
             lowerName.includes('global_obj') ||
@@ -220,14 +240,16 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
       emitStage(reportStage, 'Scanning global dependency archives failed', e?.message || String(e));
       throw e;
     }
+    if (objectsOnly && !handles.length) return;
     emitStage(reportStage, 'Preparing global dependency archive', `${handles.length} matching files`);
     logZoneStep('global', 'Dependency archive scan complete', summarizeHandles(handles));
 
     const obj = new EQFileHandle(
-      'global_chr',
+      objectsOnly ? 'global_obj' : 'global_chr',
       handles,
       rootFileSystemHandle,
-      settings
+      settings,
+      { classicFaceModels }
     );
     emitStage(reportStage, 'Initializing global dependency archive');
     logZoneStep('global', 'Initializing dependency archive');
@@ -247,10 +269,10 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
     logZoneStep('global', 'Writing dependency cache marker');
     await withStageContext(
       'Saving global dependency cache',
-      () => writeEQFile(
+      () => createAssetWriter(rootFileSystemHandle).write(
         'data',
-        'global.json',
-        JSON.stringify({
+        objectsOnly ? 'global-objects.json' : 'global.json',
+        JSON.stringify(objectsOnly ? { version: GLOBAL_VERSION } : {
           spireCharacterModels  : true,
           spireCharacterTextures: true,
           spireCharacterCacheVersion: PREVIEW_CHARACTER_CACHE_VERSION,
@@ -273,20 +295,32 @@ export async function processGlobal(settings, rootFileSystemHandle, standalone =
   }
 }
 
+export const characterModelSources = (name, sources = []) =>
+  orderCharacterModelSourceFiles(name, [
+    ...sources,
+    ...(raceModelMetadata[name]?.sourceFiles ?? []),
+    ...(PREVIEW_MODEL_SOURCE_FILES[name] ?? []),
+  ]);
+
 export async function processCharacterModelArchive(
   modelName,
   settings,
   rootFileSystemHandle,
   reportStage = null,
   sourceFiles = [],
-  { stopAfterFirstSuccessfulSource = false } = {}
+  { stopAfterFirstSuccessfulSource = false, eqgSkinModel = null } = {}
 ) {
-  const normalizedModelName = `${modelName ?? ''}`.trim().toLowerCase();
-  const requestedSourceFiles = orderCharacterModelSourceFiles(normalizedModelName, [
-    ...sourceFiles,
-    ...(raceModelMetadata[normalizedModelName]?.sourceFiles ?? []),
-    ...(PREVIEW_MODEL_SOURCE_FILES[normalizedModelName] ?? []),
-  ]);
+  const requestedModel = `${modelName ?? ''}`.trim().toLowerCase();
+  const baseModel = getCharacterArchiveBaseModelName(requestedModel);
+  // Robed player bodies and their matching heads live in the shared classic
+  // archive. The dedicated player archive only supplies the newer base mesh.
+  const classicArchive = requestedModel === `${baseModel}01` && classicFaceModels.includes(baseModel)
+    ? raceModelMetadata[baseModel]?.sourceFiles?.find((file) => /^global4?_chr\.s3d$/i.test(file))
+    : null;
+  const normalizedModelName = eqgSkinModel ?? (classicArchive ? requestedModel : baseModel);
+  const zoneObjectSources = PREVIEW_ZONE_OBJECT_SOURCES[normalizedModelName];
+  const requestedSourceFiles = zoneObjectSources ?? (eqgSkinModel ? [`${baseModel}.eqg`] :
+    classicArchive ? [classicArchive] : characterModelSources(normalizedModelName, sourceFiles));
   emitStage(
     reportStage,
     'Character model archive request',
@@ -304,7 +338,8 @@ export async function processCharacterModelArchive(
     characterSourceArchivePromisesByRoot,
     rootFileSystemHandle
   );
-  const existingPromise = settings?.forceReload
+  const forceReload = settings?.forceReload && !classicArchive;
+  const existingPromise = forceReload
     ? null
     : characterArchivePromises.get(normalizedModelName);
   if (existingPromise) {
@@ -317,9 +352,15 @@ export async function processCharacterModelArchive(
     if (!sourceFile || !/\.(?:eqg|s3d)$/i.test(sourceFile)) {
       return false;
     }
-    const existingSourcePromise = settings?.forceReload
+    // A shared WLD can include an older version of another character (e.g.
+    // hohonora_chr includes both BKN and AAM). Refresh only the requested rig.
+    const targetCharacter = !classicArchive && (/^[a-z0-9]{3}$/.test(baseModel) || sourceFile.endsWith('.s3d') || zoneObjectSources)
+      ? baseModel : null;
+    const sourceKey = classicArchive ? `variants/${sourceFile}` :
+      targetCharacter ? `${normalizedModelName}/${sourceFile}` : sourceFile;
+    const existingSourcePromise = forceReload
       ? null
-      : characterSourceArchivePromises.get(sourceFile);
+      : characterSourceArchivePromises.get(sourceKey);
     if (existingSourcePromise) {
       emitStage(reportStage, 'Reusing character source archive', sourceFile);
       return existingSourcePromise;
@@ -345,14 +386,32 @@ export async function processCharacterModelArchive(
         return false;
       }
 
+      // The two golem rigs share GOL skins. The ice rig omits the stone
+      // bitmaps, and Plane of Fire supplies the metal and lava variants.
+      const golem = targetCharacter === 'gol' || targetCharacter === 'gom';
+      const supplementalTextures = golem
+        ? (await collectMatchingRootFiles(rootFileSystemHandle, /^(?:pofire|befallen)_chr\.s3d$/i))
+          .filter((file) => file.name.toLowerCase() !== sourceFile)
+          .map((file) => ({
+            file,
+            pattern: /^befallen/i.test(file.name)
+              ? /^gol[a-z]+00\d\d\.(?:bmp|dds)$/i
+              : /^gol[a-z]+0[2-5]\d\d\.(?:bmp|dds)$/i,
+          }))
+        : [];
       emitStage(reportStage, 'Loading character source archive', sourceFile);
       const archive = new EQFileHandle(
         archiveName,
-        handles,
+        zoneObjectSources ? handles.filter((h) => h.name.toLowerCase() === sourceFile) : handles,
         rootFileSystemHandle,
         {
           ...settings,
           forceReload: true,
+        },
+        {
+          classicFaceModels, classicVariantsOnly: !!classicArchive, targetCharacter, eqgSkinModel,
+          supplementalTextures,
+          eqgObjectModel: zoneObjectSources && sourceFile.endsWith('.eqg') ? baseModel : null,
         }
       );
       await archive.initialize();
@@ -369,21 +428,21 @@ export async function processCharacterModelArchive(
       (processed) => {
         if (
           !processed &&
-          characterSourceArchivePromises.get(sourceFile) === sourcePromise
+          characterSourceArchivePromises.get(sourceKey) === sourcePromise
         ) {
-          characterSourceArchivePromises.delete(sourceFile);
+          characterSourceArchivePromises.delete(sourceKey);
         }
         return processed;
       },
       (error) => {
-        if (characterSourceArchivePromises.get(sourceFile) === sourcePromise) {
-          characterSourceArchivePromises.delete(sourceFile);
+        if (characterSourceArchivePromises.get(sourceKey) === sourcePromise) {
+          characterSourceArchivePromises.delete(sourceKey);
         }
         throw error;
       }
     );
 
-    characterSourceArchivePromises.set(sourceFile, sourcePromise);
+    characterSourceArchivePromises.set(sourceKey, sourcePromise);
     characterArchiveQueue = sourcePromise.catch(() => false);
     return sourcePromise;
   };
@@ -396,7 +455,7 @@ export async function processCharacterModelArchive(
         expandedSourceFiles.push(sourceFile);
       }
       const familyStem = getCharacterSourceFamilyStem(sourceFile);
-      if (!familyStem) {
+      if (!familyStem || classicArchive) {
         continue;
       }
       const escapedFamilyStem = familyStem.replace(
@@ -441,8 +500,8 @@ export async function processCharacterModelArchive(
         );
       }
     }
-    if (processedAnySource) {
-      return true;
+    if (processedAnySource || classicArchive || eqgSkinModel) {
+      return processedAnySource;
     }
 
     const escapedName = normalizedModelName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -483,16 +542,30 @@ export async function processCharacterModelArchive(
   return processingPromise;
 }
 
+// A ground placement needs just one actor. Leave the bulk equipment
+// importer's completion marker and the zone object catalog alone.
+export async function prepareGroundItem(model, root, isCancelled) {
+  if (!root || !/^it\d+$/.test(model)) return false;
+  const { getEQFileExists } = await getFileHandlerDeps();
+  if (await getEQFileExists('items', `${model}.glb`)) return true;
+  const { S3DDecoder } = await import('sage-core/s3d/s3d-decoder');
+  const files = await collectMatchingRootFiles(root, /^gequip\d*\.s3d$/i);
+  for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (isCancelled()) return false;
+    const decoder = new S3DDecoder({ rootFileHandle: root }, { targetItem: model });
+    if (await decoder.exportGroundItem(file, isCancelled)) return true;
+  }
+  return false;
+}
+
 export async function processEquip(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {
-  const [{ EQFileHandle, writeEQFile }, GlobalStore] = await Promise.all([
+  const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
   ]);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);
-  if (activeGameController) {
-    activeGameController.rootFileSystemHandle = rootFileSystemHandle;
-  }
+  bindControllerRoot(activeGameController, rootFileSystemHandle);
   logZoneStep('equip', 'Starting equipment processing', {
     standalone,
     rootHandle : rootFileSystemHandle?.name ?? null,
@@ -561,7 +634,7 @@ export async function processEquip(settings, rootFileSystemHandle, standalone = 
     logZoneStep('equip', 'Writing equipment cache marker');
     await withStageContext(
       'Saving global equipment cache',
-      () => writeEQFile('data', 'gequip.json', JSON.stringify({ version: GLOBAL_VERSION })),
+      () => createAssetWriter(rootFileSystemHandle).write('data', 'gequip.json', JSON.stringify({ version: GLOBAL_VERSION })),
       reportStage
     );
     if (standalone && activeGameController) {
@@ -578,6 +651,13 @@ export async function processEquip(settings, rootFileSystemHandle, standalone = 
   }
 }
 
+// Both the converter and Spire's filesystem bridge remember the directory
+// listing. An explicit Reload or Retry must see newly restored client files.
+export function invalidateArchiveListing(root) {
+  rootFileManifestPromises.delete(root);
+  root?.invalidateListing?.();
+}
+
 export async function processZone(
   zoneName,
   settings,
@@ -585,24 +665,25 @@ export async function processZone(
   _onlyChr = false,
   controller = null,
   reportStage = null,
-  signal = null
+  signal = null,
+  { deferGlobalCharacters = false, refreshDirectory = false } = {}
 ) {
   throwIfZoneLoadAborted(signal);
-  const [{ getEQFile, getEQFileExists, writeEQFile }, GlobalStore] = await Promise.all([
+  if (refreshDirectory) invalidateArchiveListing(rootFileSystemHandle);
+  const [{ getEQFile, getEQFileExists, createAssetWriter }, GlobalStore] = await Promise.all([
     getFileHandlerDeps(),
     getGlobalStore(),
   ]);
   throwIfZoneLoadAborted(signal);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);
-  if (activeGameController) {
-    activeGameController.rootFileSystemHandle = rootFileSystemHandle;
-  }
+  bindControllerRoot(activeGameController, rootFileSystemHandle);
   logZoneStep(zoneName, 'Starting zone processing', {
     rootHandle : rootFileSystemHandle?.name ?? null,
     forceReload: !!settings?.forceReload,
     webgpu     : !!settings?.webgpu,
   });
+  GlobalStore.actions.setLoadingTitle(`Loading ${zoneName}`);
   GlobalStore.actions.setLoading(true);
   let watchdog = null;
   let match = false;
@@ -624,7 +705,16 @@ export async function processZone(
         v?.spireCharacterTextures === true &&
         v?.spireCharacterCacheVersion === PREVIEW_CHARACTER_CACHE_VERSION
       );
-    if (v?.version !== GLOBAL_VERSION || !fallbackModelExists || !globalCharacterCacheReady) {
+    const fullCacheReady = v?.version === GLOBAL_VERSION && fallbackModelExists && globalCharacterCacheReady;
+    // Spire can import each spawn from its own source archive. Keep the
+    // scenery cache independent so an explicit bulk import still processes
+    // every global character, even after the first zone has been visited.
+    const interactiveZone = deferGlobalCharacters && !_onlyChr;
+    const sharedObjects = !fullCacheReady && interactiveZone
+      ? await getEQFile('data', 'global-objects.json', 'json')
+      : null;
+    throwIfZoneLoadAborted(signal);
+    if (!fullCacheReady && sharedObjects?.version !== GLOBAL_VERSION) {
       emitStage(reportStage, 'Refreshing global dependencies');
       logZoneStep(zoneName, 'Global cache missing or stale, refreshing dependencies', {
         expectedVersion    : GLOBAL_VERSION,
@@ -635,9 +725,10 @@ export async function processZone(
       await processGlobal(
         activeGameController?.settings ?? settings,
         activeGameController?.rootFileSystemHandle ?? rootFileSystemHandle,
-        true,
+        false,
         activeGameController,
-        reportStage
+        reportStage,
+        { objectsOnly: interactiveZone }
       );
       throwIfZoneLoadAborted(signal);
     }
@@ -663,6 +754,7 @@ export async function processZone(
     const previewZoneObjectCacheReady =
       !isPreviewBridge() ||
       existingMetadata?.spireZoneObjectCacheVersion === PREVIEW_ZONE_OBJECT_CACHE_VERSION;
+    let rebuildGeometry = false;
     if (
       exists &&
       existingMetadata?.version === ZONE_VERSION &&
@@ -671,11 +763,19 @@ export async function processZone(
       !settings?.forceReload &&
       !_onlyChr
     ) {
-      emitStage(reportStage, `Using cached ${zoneName} zone assets`);
-      logZoneStep(zoneName, 'Zone cache hit, skipping archive scan');
-      await primeCachedZoneAssets(zoneName, existingMetadata, getEQFile, reportStage);
+      // GLBs are excluded from the read cache. Pass the checked bytes to
+      // Babylon instead of fetching the whole file a second time.
+      emitStage(reportStage, `Loading cached ${zoneName} geometry`);
+      const geometry = interactiveZone
+        ? await activeGameController.loadEQGltfFile('zones', `${zoneName}.glb`)
+        : null;
       throwIfZoneLoadAborted(signal);
-      return existingMetadata;
+      if (!interactiveZone || geometry) {
+        logZoneStep(zoneName, 'Zone cache hit, skipping archive scan');
+        return { metadata: existingMetadata, geometry };
+      }
+      logZoneStep(zoneName, 'Incomplete zone geometry, rebuilding from the client');
+      rebuildGeometry = true;
     }
 
     const { EQFileHandle } = await getProcessingDeps();
@@ -715,20 +815,24 @@ export async function processZone(
       throw e;
     }
 
+    const maps = [`${zoneName}.s3d`, `${zoneName}.eqg`].map(name => name.toLowerCase());
+    if (interactiveZone && (!exists || rebuildGeometry) &&
+        !handles.some(({ name }) => maps.includes(name.toLowerCase()))) {
+      throw new Error(`Missing zone map (${zoneName}.s3d or ${zoneName}.eqg)`);
+    }
     emitStage(reportStage, `Preparing ${zoneName} asset archive`, `${handles.length} matching files`);
     logZoneStep(zoneName, 'Zone archive scan complete', summarizeHandles(handles));
-    // A character-only pass is an explicit cache refresh. The outer zone-cache
-    // guard already bypasses cached data for this mode, so the nested archive
-    // handle must do the same or it will report success without translating
-    // any character models.
-    const processingSettings = _onlyChr
+    // The nested archive handle also checks the cache markers. Bypass them
+    // on a character refresh or a repair, even when the version is current.
+    const processingSettings = _onlyChr || rebuildGeometry
       ? { ...settings, forceReload: true }
       : settings;
     const obj = new EQFileHandle(
       zoneName,
       handles,
       rootFileSystemHandle,
-      processingSettings
+      processingSettings,
+      { requireZone: interactiveZone }
     );
     emitStage(reportStage, `Initializing ${zoneName} asset archive`);
     logZoneStep(zoneName, 'Initializing zone archive');
@@ -748,7 +852,7 @@ export async function processZone(
     throwIfZoneLoadAborted(signal);
     if (isPreviewBridge()) {
       const metadata = (await getEQFile('zones', `${zoneName}.json`, 'json')) || {};
-      await writeEQFile(
+      await createAssetWriter(rootFileSystemHandle).write(
         'zones',
         `${zoneName}.json`,
         JSON.stringify({
@@ -776,5 +880,5 @@ export async function processZone(
   throwIfZoneLoadAborted(signal);
   const result = (await getEQFile('zones', `${zoneName}.json`, 'json')) || match;
   throwIfZoneLoadAborted(signal);
-  return result;
+  return result && { metadata: typeof result === 'object' ? result : null, geometry: null };
 }

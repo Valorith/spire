@@ -24,6 +24,35 @@ const skinBuffers = [
   ['matricesIndicesExtra', 'matricesWeightsExtra'],
 ];
 
+// Some rigs (including Shissar) have only numbered joints. Follow the
+// joint carrying the greatest weight across the visible face pieces.
+export const dominantSkinBone = (meshes) => {
+  const totals = new Map();
+  let dominant;
+  let highest = 0;
+  for (const mesh of meshes) {
+    if (!mesh.skeleton) continue;
+    const bones = new Map(mesh.skeleton.bones.map((bone) => [bone.getIndex(), bone]));
+    for (const [kind, weightKind] of skinBuffers) {
+      const indices = mesh.getVerticesData?.(kind);
+      const weights = mesh.getVerticesData?.(weightKind);
+      if (!indices || !weights) continue;
+      for (let i = 0; i < indices.length; i++) {
+        if (!(weights[i] > 0)) continue;
+        const bone = bones.get(indices[i]);
+        if (!bone) continue;
+        const total = (totals.get(bone) ?? 0) + weights[i];
+        totals.set(bone, total);
+        if (total > highest) {
+          dominant = bone;
+          highest = total;
+        }
+      }
+    }
+  }
+  return dominant;
+};
+
 export const influencingBoneNames = (mesh, skeleton) => {
   const bones = palette(skeleton);
   const names = new Set();

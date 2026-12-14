@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useZoneEdits } from './use-zone-edits';
+import { renderFrame } from '../../viewer/helpers/renderFrame';
 import { useMainContext } from '../main/context';
 import {
   getRenderableDoors,
@@ -145,7 +146,7 @@ const collectSpawnVisualStats = async (gameController, isCurrent) => {
     try {
       // Validation runs while the normal render loop is paused by loading.
       // Render explicitly so late textures can upload and animations advance.
-      gameController.currentScene?.render?.();
+      renderFrame(gameController.currentScene);
     } catch (_error) {}
     await wait(250);
     if (!isCurrent()) {
@@ -384,12 +385,21 @@ const collectRuntimeAnimationProbe = async (gameController) => {
       group?._animatables?.[0]?.currentFrame ??
       from
     );
-    const wasPlaying = gameController.SpawnController.isAnimationGroupPlaying(group);
     const poses = [];
-    group.pause?.();
-    for (const fraction of frameFractions) {
-      group.goToFrame?.(from + ((to - from) * fraction));
-      poses.push(captureSpawnAnimationPose(spawn, group));
+    // Seeking is synchronous and works on paused groups too. A group can
+    // be started but suspended because its actor is outside the viewport.
+    // Leave playback alone and restore the measured pose even on failure.
+    const seek = (frame) => {
+      group.goToFrame?.(frame);
+      spawn.synchronizeSkeletonPose?.({ refreshBounds: false });
+    };
+    try {
+      for (const fraction of frameFractions) {
+        seek(from + ((to - from) * fraction));
+        poses.push(captureSpawnAnimationPose(spawn, group));
+      }
+    } finally {
+      seek(previousFrame);
     }
     const baseline = poses[0]?.values ?? [];
     let maxMatrixDelta = 0;
@@ -405,10 +415,6 @@ const collectRuntimeAnimationProbe = async (gameController) => {
         maxMatrixDelta = Math.max(maxMatrixDelta, delta);
         changedValueCount += delta > 0.00001 ? 1 : 0;
       }
-    }
-    if (wasPlaying) {
-      group.play?.(true);
-      group.goToFrame?.(previousFrame);
     }
     const moving = maxMatrixDelta > 0.00001 && changedValueCount > 0;
     movingSpawnCount += moving ? 1 : 0;
@@ -432,7 +438,7 @@ const collectRuntimeAnimationProbe = async (gameController) => {
     }
   }
   try {
-    scene?.render?.();
+    renderFrame(scene);
   } catch (_error) {}
   return {
     mode: 'deterministic-frame-seek',
@@ -804,8 +810,8 @@ const collectGeometryArtifactStats = (gameController) => {
 
 const validViewport = (canvasStats) =>
   !!canvasStats &&
-  canvasStats.attributeWidth === canvasStats.innerWidth &&
-  canvasStats.attributeHeight === canvasStats.innerHeight &&
+  Math.abs(canvasStats.attributeWidth - canvasStats.innerWidth * canvasStats.devicePixelRatio) <= 1 &&
+  Math.abs(canvasStats.attributeHeight - canvasStats.innerHeight * canvasStats.devicePixelRatio) <= 1 &&
   Math.abs((canvasStats.boundsWidth ?? 0) - canvasStats.innerWidth) <= 1 &&
   Math.abs((canvasStats.boundsHeight ?? 0) - canvasStats.innerHeight) <= 1 &&
   canvasStats.cssWidth === '100vw' &&
@@ -964,9 +970,15 @@ const emitZoneValidation = async ({
     )
   );
   const scene = gameController?.currentScene;
+  const beforeCollection = window.performance?.memory?.usedJSHeapSize;
+  if (window.__spireSageCollectGarbage) {
+    await window.__spireSageCollectGarbage();
+    if (!isCurrent()) return;
+  }
   const performanceMemory = window.performance?.memory;
   const runtimeMemory = performanceMemory
     ? {
+      jsHeapBeforeCollectionBytes: window.__spireSageCollectGarbage ? beforeCollection : undefined,
       jsHeapLimitBytes: Number(performanceMemory.jsHeapSizeLimit ?? 0),
       jsHeapTotalBytes: Number(performanceMemory.totalJSHeapSize ?? 0),
       jsHeapUsedBytes: Number(performanceMemory.usedJSHeapSize ?? 0),

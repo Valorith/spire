@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  dominantSkinBone,
   influencingBoneNames,
   remapHeadSkin,
 } from '../../../frontend/eqsage-embed/src/viewer/helpers/headSkinning.js';
@@ -24,6 +25,18 @@ const clone = (buffers) => ({
   getVerticesData(kind) { return this.buffers[kind]; },
   makeGeometryUnique() { this.buffers = { ...this.buffers }; },
   setVerticesData(kind, values) { this.buffers[kind] = values; },
+});
+
+test('head tracking follows the strongest joint across numbered face pieces', () => {
+  const skeleton = rig(['helper', -1], ['bone030', 2], ['bone010', 1], ['root', 0]);
+  const first = clone({ matricesIndices: [1, 2, 0, 0], matricesWeights: [0.8, 0.2, 0, 0] });
+  const second = clone({
+    matricesIndices: [2, 0, 0, 0], matricesWeights: [0.5, 0, 0, 0],
+    matricesIndicesExtra: [2, 0, 0, 0], matricesWeightsExtra: [0.5, 0, 0, 0],
+  });
+  first.skeleton = second.skeleton = skeleton;
+  assert.equal(dominantSkinBone([first, second]).name, 'bone030');
+  assert.equal(dominantSkinBone([clone({})]), undefined);
 });
 
 test('head remaps use skin indices, ignore padding and isolate sibling clones', () => {
