@@ -24,6 +24,8 @@ import { LayoutEditor } from './workspace/layout-editor';
 import { DoorBehavior } from './workspace/door-behavior';
 import { ToolsMenu, SelectInScene } from './workspace/tools';
 import { EditHistory } from './workspace/history';
+import { Bookmarks, LayersPanel } from './workspace/views';
+import { useView, useVisibility } from './workspace/visibility';
 import { TransformButton } from './workspace/launch';
 import './scene.scss';
 
@@ -42,7 +44,9 @@ export function SceneTools({ session, onPlay }) {
   const [switching, setSwitching] = useState(null);
   const pendingPreview = useRef(null);
   const recent = useRef([]);
-  const locations = useSceneLocations();
+  const view = useView();
+  const locations = useSceneLocations(view);
+  useVisibility(view);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
   const row = tool?.id && spawns.find(s => s.id === tool.id);
   const entry = activeNpc(row);
@@ -346,6 +350,8 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'tools') return <ToolsMenu anchor={tool} open={kind => setTool({ kind })} close={close} />;
   if (tool?.kind === 'select') return <SelectInScene locations={locations} select={transform} close={close} />;
   if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
+  if (tool?.kind === 'layers') return <LayersPanel locations={locations} session={session} close={close} />;
+  if (tool?.kind === 'bookmarks') return <Bookmarks session={session} close={close} />;
   if (tool?.kind === 'doorBehavior') return <DoorBehavior id={tool.id} locations={locations} session={session} close={close} />;
   if (tool?.kind === 'layout') return <LayoutEditor locations={locations} session={session} close={close}
     refs={tool.refs ?? [{ kind: 'npc', id: tool.id }]} select={transform} />;

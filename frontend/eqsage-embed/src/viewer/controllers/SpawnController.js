@@ -1,4 +1,5 @@
 import BABYLON from '@bjs';
+import { editorHidden } from '../helpers/sceneVisibility';
 import { AnimationGroup } from '@babylonjs/core/Animations/animationGroup';
 import { Constants } from '@babylonjs/core/Engines/constants';
 import { repairCachedHipScale } from 'sage-core/util/character-geometry';
@@ -3597,7 +3598,7 @@ class SpawnController extends GameControllerChild {
       if (!root || root.isDisposed()) {
         continue;
       }
-      const visible = this.draftSource?.id !== spawn.spawnEntry.id && (spawn.isDraft || value >= 50000 ||
+      const visible = !editorHidden.has(root) && this.draftSource?.id !== spawn.spawnEntry.id && (spawn.isDraft || value >= 50000 ||
         spawn.spawnEntry.id === this.selectedSpawnId ||
         Vector3.DistanceSquared(camera.position, root.position) <= value * value);
       if (root.isEnabled(false) !== visible) {

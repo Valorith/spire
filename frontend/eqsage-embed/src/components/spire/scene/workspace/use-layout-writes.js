@@ -53,6 +53,8 @@ export function useLayoutWrites(locations) {
     }
     if (rows.some(r => r.resource === 'ground_spawn')) locations.retryGround();
     if (rows.some(r => r.resource === 'object')) locations.retryObjects();
+    if (rows.some(r => r.resource === 'trap')) locations.retryTraps();
+    if (rows.some(r => r.resource === 'zone_point')) locations.retryPoints();
     if (reloadDoors) {
       const data = await loadDoorsForZone({ Spire, selectedZone, gameController, forceReload: true });
       if (!data.cancelled) setDoors([...data.doors]);

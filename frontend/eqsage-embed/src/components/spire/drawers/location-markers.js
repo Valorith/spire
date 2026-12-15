@@ -14,7 +14,7 @@ const colors = {
 const active = new Color3(0.2, 1, 0.85);
 const meshName = (kind) => kind === 'groundSpawn' ? 'ground-item' : `location-${ kind}`;
 
-function makeMarker(scene, kind, selected) {
+export function makeMarker(scene, kind, selected) {
   const name = meshName(kind);
   const marker = MeshBuilder.CreatePlane(name, { size: 1 }, scene);
   marker.billboardMode = Mesh.BILLBOARDMODE_ALL;

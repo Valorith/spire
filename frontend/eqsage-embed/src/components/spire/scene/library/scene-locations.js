@@ -2,7 +2,8 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { useMainContext } from '../../../main/context';
 import { useZoneContext } from '../../../zone/zone-context';
-import { locationApi } from '../../drawers/location-data';
+import { locationApi, positionOf } from '../../drawers/location-data';
+import { makeMarker } from '../../drawers/location-markers';
 import { useOverlayContext } from '../../provider';
 import { createLocationLayer } from './location-layer';
 
@@ -37,12 +38,59 @@ function useLayer(kind, hidden) {
   return { rows, reload, add: saved => append.current?.(saved) };
 }
 
-export function useSceneLocations() {
+function useRecords(kind, active) {
+  const { Spire, selectedZone } = useMainContext();
+  const { reconcilePlacements } = useZoneContext();
+  const { scene, loadGeneration } = gameController.ZoneController;
+  const [records, set] = useState({});
+  const [attempt, reload] = useReducer(n => n + 1, 0);
+  useEffect(() => {
+    if (!active || !selectedZone?.zoneidnumber || !scene || scene.isDisposed) return;
+    let current = true;
+    set({});
+    locationApi(Spire, kind, selectedZone).load().then(rows => {
+      if (!current || scene.isDisposed) return;
+      set({ rows });
+      reconcilePlacements(kind, loadGeneration);
+    }).catch(() => { if (current) set({ failed: true }); });
+    return () => { current = false; };
+  }, [kind, active, scene, loadGeneration, Spire, selectedZone, attempt, reconcilePlacements]);
+  return { ...(active && records), reload };
+}
+
+function useMarkers(kind, rows, visible) {
+  const { scene } = gameController.ZoneController;
+  useEffect(() => {
+    if (!visible || !rows || !scene || scene.isDisposed) return;
+    let source;
+    for (const row of rows) {
+      if (kind === 'groundSpawn' && row.min_x === row.max_x && row.min_y === row.max_y) continue;
+      const p = positionOf(kind, row);
+      if (!p) continue;
+      const marker = source ? source.createInstance(source.name) : (source = makeMarker(scene, kind, false));
+      marker.isPickable = false;
+      marker.metadata = { workspaceMarker: true, sceneLocation: { kind, id: row.id } };
+      marker.position.set(p.x, p.y + 1, p.z);
+    }
+    return () => source?.dispose(false, true);
+  }, [kind, rows, visible, scene]);
+}
+
+export function useSceneLocations(view, inspect = false, testTraps = false) {
   const { dialogState } = useOverlayContext();
   const objects = useLayer('object', !!dialogState.locations);
   const items = useLayer('groundSpawn', !!dialogState.items);
+  const show = kind => (view.layers[kind] || [...(view.isolated || [])].some(key => key.startsWith(kind + '/'))) &&
+    !dialogState.locations;
+  const traps = useRecords('trap', (inspect || testTraps || show('trap')) && !dialogState.locations);
+  const points = useRecords('zonePoint', (inspect || show('zonePoint')) && !dialogState.locations);
+  useMarkers('trap', traps.rows, show('trap'));
+  useMarkers('zonePoint', points.rows, show('zonePoint'));
+  useMarkers('groundSpawn', items.rows, (view.areas || !!view.isolated) && !dialogState.items);
   return {
     object: objects.rows, groundSpawn: items.rows, retryGround: items.reload, retryObjects: objects.reload,
+    trap: traps.rows, zonePoint: points.rows, retryTraps: traps.reload, retryPoints: points.reload,
+    failed: { trap: traps.failed, zonePoint: points.failed },
     add(kind, row) {
       return (kind === 'object' ? objects : items).add(row);
     },

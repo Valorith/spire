@@ -119,6 +119,23 @@ export class PlaySession {
     this.update(0);
   }
 
+  visit(position, rotation, distance = 0) {
+    const { world } = this.player;
+    const floor = PlayMovement.findStart(world, [position]);
+    if (!floor) {
+      world.prepare(this.player.feet);
+      return false;
+    }
+    // Leave Reset and Exit pointing to the player's original starting place.
+    this.controller.releaseInput();
+    this.player.reset();
+    this.player.feet.copyFrom(floor);
+    this.controller.camera.rotation.copyFrom(rotation);
+    this.editView?.current.rotation.copyFrom(rotation);
+    this.zoom(distance - this.distance);
+    return true;
+  }
+
   zoom(delta, preview = null) {
     this.distance = Math.max(0, Math.min(20, this.distance + delta));
     if (this.distance > 0 && !this.avatar) {

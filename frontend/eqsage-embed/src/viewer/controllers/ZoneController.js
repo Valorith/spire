@@ -1,4 +1,5 @@
 import BABYLON from '@bjs';
+import { editorHidden } from '../helpers/sceneVisibility';
 import { GameControllerChild } from './GameControllerChild';
 import { optimizeBoundingBoxes } from 'sage-core/s3d/bsp/region-utils';
 import { readZoneRegions } from 'sage-core/s3d/s3d-decoder';
@@ -759,13 +760,13 @@ class ZoneController extends GameControllerChild {
 
   // Camera and floor tests need the same solid surfaces. Avoid traversing
   // the entire crowd or temporarily changing which meshes a user can pick.
-  getSurfaceMeshes(subject) {
+  getSurfaceMeshes(subject, forPlay = false) {
     return [
       ...this.terrainMeshes,
       ...(this.objectContainer?.getChildMeshes(true) ?? []),
       ...(this.doorNode?.getChildMeshes(true) ?? []),
     ].filter((mesh) => {
-      if (!mesh.isVisible || !mesh.visibility || !mesh.isEnabled() ||
+      if (!mesh.isVisible || !mesh.visibility || (!mesh.isEnabled() && !(forPlay && editorHidden.has(mesh))) ||
           mesh.metadata?.hiddenBoundary || mesh.metadata?.zoneOverlay || !mesh.getTotalVertices() ||
           (subject && (mesh === subject || mesh.isDescendantOf(subject)))) return false;
       mesh.computeWorldMatrix();

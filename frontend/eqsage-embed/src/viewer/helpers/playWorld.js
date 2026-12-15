@@ -7,7 +7,7 @@ import { PlayDoors } from './playDoors.js';
 export class PlayWorld {
   constructor(zone) {
     this.zone = zone;
-    const meshes = zone.getSurfaceMeshes();
+    const meshes = zone.getSurfaceMeshes(null, true);
     this.doors = new PlayDoors(meshes.filter(mesh => zone.doorNode && mesh.parent === zone.doorNode));
     this.meshes = meshes.filter(mesh => !this.doors.leaves.has(mesh));
     this.moving = [...this.doors.leaves.keys()];

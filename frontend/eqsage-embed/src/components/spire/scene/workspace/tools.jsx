@@ -3,6 +3,8 @@ import { Menu, MenuItem } from '@mui/material';
 import HighlightAlt from '@mui/icons-material/HighlightAlt';
 import History from '@mui/icons-material/History';
 import Colorize from '@mui/icons-material/Colorize';
+import Layers from '@mui/icons-material/Layers';
+import BookmarkBorder from '@mui/icons-material/BookmarkBorder';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { useZoneContext } from '../../../zone/zone-context';
 import { collectTargets, listenForSelection } from './selection';
@@ -11,6 +13,8 @@ export function ToolsMenu({ anchor, open, close }) {
   const options = [
     ['select', HighlightAlt, 'Select in scene', 'Shift + drag'],
     ['sample', Colorize, 'Sample from scene'],
+    ['layers', Layers, 'Scene layers'],
+    ['bookmarks', BookmarkBorder, 'Bookmarks'],
     ['history', History, 'Edit history', 'Ctrl Z'],
   ];
   return <Menu open anchorReference="anchorPosition" anchorPosition={{ left: anchor.left, top: anchor.top }}

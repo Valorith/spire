@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { Ray } from '@babylonjs/core/Culling/ray.core.js';
 import South from '@mui/icons-material/South';
+import FilterCenterFocus from '@mui/icons-material/FilterCenterFocus';
+import { sceneView } from '../../../../viewer/helpers/sceneVisibility';
+import { useView } from './visibility';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useAlertContext } from '../../../../context/alerts';
 import { gameController } from '../../../../viewer/controllers/GameController';
@@ -28,6 +31,9 @@ function floor(point) {
 }
 
 function Options({ items, pose, origin, change, set, busy }) {
+  const { isolated } = useView();
+  const isolate = () => sceneView(gameController.ZoneController.scene)
+    .set({ isolated: isolated ? null : new Set(items.map(recordKey)) });
   const [item] = items;
   const common = items.every(i => i.kind === item.kind);
   const data = { ...item.row, ...pose.values };
@@ -41,6 +47,8 @@ function Options({ items, pose, origin, change, set, busy }) {
   const group = items.length > 1;
   const form = (action, axis) => set(arrange(items, pose, origin, action, axis, floor));
   return <div className="layout-options">
+    <button type="button" disabled={busy} aria-pressed={!!isolated} title="Isolate selection"
+      aria-label="Isolate selection" onClick={isolate}><FilterCenterFocus /></button>
     <button disabled={busy} type="button" title="Set on ground" aria-label="Set on ground"
       onClick={() => form('floor')}><South /></button>
     {group && <>

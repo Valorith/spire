@@ -9,6 +9,9 @@ import Stop from '@mui/icons-material/Stop';
 import SwitchCamera from '@mui/icons-material/SwitchCamera';
 import Search from '@mui/icons-material/Search';
 import Construction from '@mui/icons-material/Construction';
+import Layers from '@mui/icons-material/Layers';
+import { useView } from './scene/workspace/visibility';
+import { filtered } from '../../viewer/helpers/sceneVisibility';
 import ArrowDropDown from '@mui/icons-material/ArrowDropDown';
 import Add from '@mui/icons-material/Add';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
@@ -89,6 +92,7 @@ export function usePlayStart(onChange, generation) {
 }
 
 function SceneButtons() {
+  const view = useView();
   const open = (action, event) => {
     const rect = event.currentTarget.getBoundingClientRect();
     window.gameController.canvas.dispatchEvent(new CustomEvent('sage-quick-tool', {
@@ -101,6 +105,8 @@ function SceneButtons() {
     <button type="button" title="Scene tools" aria-label="Scene tools" onClick={event => open('tools', event)}>
       <Construction />
     </button>
+    {filtered(view) && <button type="button" aria-label="Active layers" title="Active layers"
+      onClick={event => open('layers', event)}><Layers style={{ color: '#64e3fa' }} /></button>}
     <button type="button" title="Add to scene (Insert)" aria-label="Add to scene" className="sage-add-entity"
       onClick={event => open('library', event)}><Add />Add</button>
     <button type="button" title="Pick a location first" aria-label="Place content" className="sage-place-menu"

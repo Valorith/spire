@@ -4882,6 +4882,41 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene layers survive distance culling and bookmarks restore the camera', async ({ page }) => {
+    const { errors, source, btn } = await openSceneTools(page)
+    const menu = async (name: string) => {
+      await btn('Scene tools').click()
+      await page.getByRole('menuitem', { name }).click()
+      return page.getByRole('complementary', { name })
+    }
+    const visible = () => page.evaluate(id => {
+      const actors = (window as any).gameController.SpawnController
+      actors.setSpawnLOD(50000)
+      return actors.spawns[id].rootNode.isEnabled()
+    }, source.id)
+    const panel = await menu('Scene layers')
+    await panel.getByRole('button', { name: 'NPCs' }).click()
+    await panel.getByRole('button', { name: 'Current floor' }).click()
+    await expect(panel.getByRole('slider', { name: 'Floor range' })).toBeVisible()
+    await panel.getByRole('button', { name: 'Close' }).click()
+    await expect.poll(visible).toBe(false)
+    await btn('Active layers').click()
+    await panel.getByRole('button', { name: 'Reset', exact: true }).click()
+    await panel.getByRole('button', { name: 'Close' }).click()
+    await expect.poll(visible).toBe(true)
+    const x = () => page.evaluate(() => (window as any).gameController.CameraController.camera.position.x)
+    const start = await x()
+    const bookmarks = await menu('Bookmarks')
+    await bookmarks.getByLabel('Bookmark name').fill('Upper landing')
+    await btn('Save viewpoint').click()
+    await bookmarks.getByRole('button', { name: 'Close' }).click()
+    await page.evaluate(() => { (window as any).gameController.CameraController.camera.position.x += 30 })
+    await menu('Bookmarks')
+    await btn('Upper landing').click()
+    await expect.poll(x).toBeCloseTo(start)
+    expect(errors).toEqual([])
+  })
+
   test('Shift selection frames a group and cancels layout changes without writing', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
     preview.state.spawns.push({ ...row, id: 99506, x: -132, y: -845, z: -68, pathgrid: 0 })

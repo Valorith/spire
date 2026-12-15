@@ -26,7 +26,7 @@ export function collectTargets(spawns, doors, locations) {
     const ref = mesh.metadata?.sceneLocation;
     if (ref) props.set(ref.kind + '/' + ref.id, mesh);
   }
-  for (const kind of ['object', 'groundSpawn']) {
+  for (const kind of ['object', 'groundSpawn', 'trap', 'zonePoint']) {
     for (const row of locations[kind] || []) add(kind, row, props.get(kind + '/' + row.id));
   }
   return targets;
@@ -139,6 +139,7 @@ export function previewSelection(items) {
         if (pose.incline !== (row.incline ?? 0)) mesh.rotation.z = -spawnYaw(pose.incline);
         else mesh.rotation.z = start.rotation.z;
         mesh.position.copyFrom(pose.point);
+        if (mesh.metadata?.workspaceMarker) mesh.position.y += 1;
         if (actor) {
           if (pose.point.equalsWithEpsilon(point, 0.000001)) mesh.position.y = start.floor;
           mesh.position.y += start.lift * ratio;

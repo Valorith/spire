@@ -1,3 +1,44 @@
+.sage-tool {
+  .scene-layers {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 5px;
+    button:not(.MuiButtonBase-root) {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 8px;
+      color: #bec5cf;
+      background: #0c131d;
+      border: 1px solid #323f50;
+      border-radius: 3px;
+      cursor: pointer;
+      svg { font-size: 17px; }
+      &[aria-pressed=true] {
+        background: linear-gradient(140deg, #25364a, #172233);
+        border-color: #56637a;
+        color: #fff1cc;
+        svg { color: #ffd780; }
+      }
+      &:hover { border-color: #e0bd72; }
+      &:disabled { opacity: .5; }
+      span { color: #ffad99; font-size: 12px; }
+    }
+  }
+  .scene-view {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #ffffff1c;
+    .MuiButton-root { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
+  }
+  .door-motion input {
+    width: 85px;
+    color: #ffdf98;
+    background: #0c131d;
+    border: 1px solid #56637a;
+    padding: 5px 6px;
+  }
+}
 .sage-marquee {
   position: fixed;
   z-index: 100050;
