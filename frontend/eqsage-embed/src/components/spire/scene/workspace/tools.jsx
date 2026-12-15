@@ -6,17 +6,19 @@ import Colorize from '@mui/icons-material/Colorize';
 import Layers from '@mui/icons-material/Layers';
 import BookmarkBorder from '@mui/icons-material/BookmarkBorder';
 import WidgetsOutlined from '@mui/icons-material/WidgetsOutlined';
+import ScienceOutlined from '@mui/icons-material/ScienceOutlined';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { useZoneContext } from '../../../zone/zone-context';
 import { collectTargets, listenForSelection } from './selection';
 
-export function ToolsMenu({ anchor, open, close }) {
+export function ToolsMenu({ anchor, open, close, session }) {
   const options = [
     ['select', HighlightAlt, 'Select in scene', 'Shift + drag'],
     ['sample', Colorize, 'Sample from scene'],
     ['templates', WidgetsOutlined, 'Templates'],
     ['layers', Layers, 'Scene layers'],
     ['bookmarks', BookmarkBorder, 'Bookmarks'],
+    ['simulation', ScienceOutlined, session ? 'Play tests' : 'Spawn preview'],
     ['history', History, 'Edit history', 'Ctrl Z'],
   ];
   return <Menu open anchorReference="anchorPosition" anchorPosition={{ left: anchor.left, top: anchor.top }}

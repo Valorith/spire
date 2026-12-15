@@ -9,11 +9,11 @@ export function useView() {
 
 // Hidden meshes still belong to the zone. In particular the collision world
 // must keep doors, and spawn LOD must not resurrect a hidden NPC each frame.
-export function useVisibility(view) {
+export function useVisibility(view, excluded) {
   const { ZoneController: zone, SpawnController: actors } = gameController;
   const { scene } = zone;
   useLayoutEffect(() => {
-    if (!scene || scene.isDisposed || !filtered(view)) return;
+    if (!scene || scene.isDisposed || (!filtered(view) && !excluded?.size)) return;
     const hidden = new Map();
     const restore = mesh => {
       editorHidden.delete(mesh);
@@ -22,7 +22,7 @@ export function useVisibility(view) {
     };
     const filter = (kind, id, mesh, height) => {
       if (!mesh || mesh.isDisposed()) return;
-      if (visibleInView(view, kind, id, height)) {
+      if (!excluded?.has(kind + '/' + id) && visibleInView(view, kind, id, height)) {
         if (hidden.has(mesh)) restore(mesh);
         return;
       }
@@ -59,5 +59,5 @@ export function useVisibility(view) {
       for (const mesh of hidden.keys()) restore(mesh);
       if (!scene.isDisposed && zone.scene === scene) actors.setSpawnLOD(gameController.settings.spawnLOD);
     };
-  }, [view, scene, actors, zone]);
+  }, [view, excluded, scene, actors, zone]);
 }

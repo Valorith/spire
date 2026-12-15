@@ -25,9 +25,11 @@ import { DoorBehavior } from './workspace/door-behavior';
 import { ToolsMenu, SelectInScene } from './workspace/tools';
 import { EditHistory } from './workspace/history';
 import { Bookmarks, LayersPanel } from './workspace/views';
-import { useView, useVisibility } from './workspace/visibility';
+import { useView } from './workspace/visibility';
+import { useSimulation } from './workspace/use-simulation';
+import { SimulationPanel, SimulationStatus } from './workspace/simulation';
 import { Templates } from './workspace/templates';
-import { TransformButton } from './workspace/launch';
+import { openWorkspace, TransformButton } from './workspace/launch';
 import './scene.scss';
 
 const activeNpc = row => spawnPreviewEntry(row?.spawnentries, gameController.SpawnController.spawns[row?.id]?.spawnEntry.npcTypeId);
@@ -46,8 +48,10 @@ export function SceneTools({ session, onPlay }) {
   const pendingPreview = useRef(null);
   const recent = useRef([]);
   const view = useView();
-  const locations = useSceneLocations(view, tool?.kind === 'templates' || !!tool?.template);
-  useVisibility(view);
+  const [settings, setSettings] = useState(null);
+  const locations = useSceneLocations(view, tool?.kind === 'templates' || !!tool?.template,
+    !!session && (tool?.kind === 'simulation' || settings?.traps));
+  const simulation = useSimulation(session, view, locations, settings);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
   const row = tool?.id && spawns.find(s => s.id === tool.id);
   const entry = activeNpc(row);
@@ -350,7 +354,9 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'pick') {
     return null;
   }
-  if (tool?.kind === 'tools') return <ToolsMenu anchor={tool} open={kind => setTool({ kind })} close={close} />;
+  if (tool?.kind === 'tools') return <ToolsMenu session={session} anchor={tool} open={kind => setTool({ kind })} close={close} />;
+  if (tool?.kind === 'simulation') return <SimulationPanel {...{ session, settings, locations, close }}
+    run={simulation.run} apply={value => { setSettings(value); close(); }} />;
   if (tool?.kind === 'select') return <SelectInScene locations={locations} select={transform} close={close} />;
   if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
   if (tool?.kind === 'layers') return <LayersPanel locations={locations} session={session} close={close} />;
@@ -426,10 +432,11 @@ export function SceneTools({ session, onPlay }) {
         close();
       }} />;
   }
-  if (!selected || !session || switching || Object.values(dialogState).some(Boolean)) {
-    return null;
-  }
-  return <div className="sage-target" role="group" aria-label="Target">
+  if (switching || Object.values(dialogState).some(Boolean)) return null;
+  const tests = settings && !adjusting && <SimulationStatus {...{ simulation, session }}
+    open={() => openWorkspace('simulation')} stop={() => setSettings(null)} />;
+  if (!selected || !session) return tests;
+  return <>{tests}<div className="sage-target" role="group" aria-label="Target">
     <div className="sage-target-row">
       <button type="button" aria-label="Target actions" disabled={adjusting} onClick={event => {
         const rect = event.currentTarget.getBoundingClientRect();
@@ -444,5 +451,5 @@ export function SceneTools({ session, onPlay }) {
     </div>
     {selectedNpc && <NpcAdjustments key={target + '/' + selectedNpc.id} spawn={selected} npc={selectedNpc}
       onEditing={setAdjusting} session={session} />}
-  </div>;
+  </div></>;
 }

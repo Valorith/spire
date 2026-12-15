@@ -25,6 +25,7 @@ export class PlaySession {
     const token = Symbol();
     if (!this.paused) {
       this.editView = this.controller.captureReloadView();
+      this.simulation?.pause();
     }
     this.pauses.add(token);
     if (this.pauses.size === 1) {
@@ -110,6 +111,7 @@ export class PlaySession {
 
   reset() {
     const { controller } = this;
+    this.simulation?.restart();
     controller.releaseInput();
     this.player.world.doors.reset();
     this.player.world.refreshDoors();
@@ -156,7 +158,7 @@ export class PlaySession {
     const ray = event && controller.currentScene.createPickingRay(
       event.clientX - rect.left, event.clientY - rect.top, null, controller.camera
     );
-    player.world.doors.use(player.world, player.feet, controller.camera.rotation.y, ray);
+    player.world.doors.use(player.world, player.feet, controller.camera.rotation.y, ray, this.simulation?.doorTest);
   }
 
   update(seconds) {
@@ -173,6 +175,7 @@ export class PlaySession {
       player.world.refreshDoors();
     }
     player.advance(seconds, movementKeys, yaw, pitch);
+    this.simulation?.update(Math.min(seconds, 0.15), player.feet);
     camera.position.copyFrom(player.feet);
     camera.position.y += 5.1;
     // The chase camera and avatar root have no dependency on the human
@@ -221,6 +224,7 @@ export class PlaySession {
   exit() {
     const { controller, saved } = this;
     if (controller.play !== this) return;
+    this.simulation?.pause();
     controller.play = null;
     controller.SpawnController.clearSpawnSelection();
     showGroupIcons(controller.currentScene, true);

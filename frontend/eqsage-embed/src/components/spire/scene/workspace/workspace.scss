@@ -1,4 +1,55 @@
+.sage-simulation {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  z-index: 9010;
+  pointer-events: auto;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  background: linear-gradient(145deg, #1c2b3cf5, #0a121ef5);
+  border: 1px solid #a89462;
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px #04070cce, 0 5px 18px #05070980;
+  > div:last-child { display: flex; align-items: center; }
+  button { white-space: nowrap; color: #ffe7af; }
+  button > span:not(.MuiTouchRipple-root, .MuiButton-startIcon) {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 10px;
+    font: 600 13px Arial, sans-serif;
+    svg { font-size: 16px; }
+  }
+  .contact-aggro { color: #ff9b74; }
+  .contact-assist { color: #73e1ff; }
+  .MuiIconButton-root { border-left: 1px solid #b7a16988; border-radius: 0; }
+  output { display: block; padding: 7px; text-align: center; color: #fff6d5; border-bottom: 1px solid #ffffff25; }
+  @media (max-width: 490px) {
+    bottom: 8px;
+    button.MuiButton-root { white-space: normal; flex-wrap: wrap; }
+  }
+}
 .sage-tool {
+  .test-keys {
+    max-height: 150px;
+    overflow-y: auto;
+    button:not(.MuiButtonBase-root) {
+      display: flex;
+      width: 100%;
+      min-height: 34px;
+      align-items: center;
+      gap: 7px;
+      padding: 3px 5px;
+      border: 0;
+      border-bottom: 1px solid #ffffff24;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      &:hover { background: #ffffff12; }
+      &[aria-pressed=true] { color: #ffdc81; background: #283448; }
+      span { flex: none; }
+      svg { margin-left: auto; color: #66eed2; }
+    }
+  }
   .scene-layers {
     display: grid;
     grid-template-columns: repeat(2, 1fr);

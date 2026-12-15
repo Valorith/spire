@@ -4920,6 +4920,46 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('local spawn preview filters an overnight spawn and Play tests reset without writes', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    for (const e of preview.state.spawnentries.filter((e: any) => e.spawngroup_id === row.spawngroup_id)) {
+      Object.assign(e, { min_time: 19, max_time: 4, condition_value_filter: 1, chance: 100 })
+    }
+    Object.assign(row, { _condition: 0 })
+    preview.state.traps.push({ id: 99812, zone: 'befallen', version: 0, effect: 4, effectvalue: 7, chance: 0,
+      x: -97, y: -842, z: -70, radius: 8, maxzdiff: 5 })
+    const { errors, source, btn } = await openSceneTools(page)
+    const writes: string[] = []
+    page.on('request', req => {
+      if (req.method() !== 'GET' && req.url().includes('/sage-edit/')) writes.push(req.url())
+    })
+    const actor = () => page.evaluate(id => {
+      const a = (window as any).gameController.SpawnController.spawns[id].rootNode
+      return { visible: a.isEnabled(), point: a.position.asArray() }
+    }, source.id)
+    const before = await actor()
+    await btn('Scene tools').click()
+    await page.getByRole('menuitem', { name: 'Spawn preview' }).click()
+    await btn('Start preview').click()
+    await expect.poll(async () => (await actor()).visible).toBe(false)
+    await btn('Preview settings').click()
+    await page.getByRole('slider', { name: 'Game hour' }).press('End')
+    await btn('Reroll').click()
+    await btn('Apply').click()
+    await expect.poll(actor).toEqual(before)
+    await btn('Stop simulation').click()
+    await btn('Play').click()
+    await expect(btn('Exit Play')).toBeVisible()
+    await btn('Scene tools').click()
+    await page.getByRole('menuitem', { name: 'Play tests' }).click()
+    await btn('Start preview').click()
+    await expect(page.getByRole('group', { name: 'Simulation' })).toContainText('Trap #99812')
+    await btn('Stop simulation').click()
+    await expect.poll(actor).toEqual(before)
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+
   test('scene layers survive distance culling and bookmarks restore the camera', async ({ page }) => {
     const { errors, source, btn } = await openSceneTools(page)
     const menu = async (name: string) => {
@@ -7126,6 +7166,19 @@ test.describe('Sage preview UI', () => {
     expect(read()).toMatchObject({ keyitem: 8002, lockpick: 75, nokeyring: 1, heading: 127.54 })
     await page.getByRole('button', { name: 'Play', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await page.getByRole('button', { name: 'Scene tools' }).click()
+    await page.getByRole('menuitem', { name: 'Play tests' }).click()
+    await page.getByRole('button', { name: 'Start preview' }).click()
+    const simulation = page.getByRole('group', { name: 'Simulation' })
+    await clickDoor('left')
+    await expect(simulation).toContainText('Locked')
+    await page.getByRole('button', { name: 'Preview settings' }).click()
+    await page.getByRole('button', { name: 'Take all' }).click()
+    await page.getByRole('button', { name: 'Apply', exact: true }).click()
+    await clickDoor('left')
+    await expect(simulation).toContainText('Key #8002')
+    await page.getByRole('button', { name: 'Stop simulation' }).click()
+    expect(writes).toBe(1)
     await clickDoor('right')
     await expect(dialog).toContainText('Splintered Wooden Key')
     await expectKeyboardPreview(page, 'Splintered Wooden Key', dialog.getByRole('button', { name: 'Remove key' }))

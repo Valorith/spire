@@ -1,4 +1,5 @@
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+import { teleport } from './doorLinks.js';
 
 const REACH = 15;
 const TURN = Math.PI / 2;
@@ -8,8 +9,12 @@ const TURN = Math.PI / 2;
 export class PlayDoors {
   constructor(meshes) {
     this.leaves = new Map();
+    this.interactions = [];
     for (const mesh of meshes) {
       const row = mesh.dataReference;
+      if (row && teleport(row)) {
+        this.interactions.push({ mesh, center: mesh.getBoundingInfo().boundingBox.centerWorld.clone() });
+      }
       if (!row || ![0, 6].includes(Number(row.opentype))) {
         continue;
       }
@@ -19,16 +24,17 @@ export class PlayDoors {
         center: mesh.getBoundingInfo().boundingBox.centerWorld.clone(),
       });
     }
+    this.interactions.push(...this.leaves.values());
   }
 
-  use(world, feet, yaw, ray) {
+  use(world, feet, yaw, ray, test) {
     const eye = feet.add(new Vector3(0, 4, 0));
     const hit = ray && world.cast(ray.origin, ray.direction, REACH + 24);
-    if (ray && !this.leaves.has(hit?.mesh)) {
+    if (ray && !this.leaves.has(hit?.mesh) && !(test && hit?.mesh?.dataReference && teleport(hit.mesh.dataReference))) {
       return false;
     }
     let best, score = Infinity;
-    for (const door of this.leaves.values()) {
+    for (const door of test ? this.interactions : this.leaves.values()) {
       const { mesh } = door;
       if (mesh.isDisposed() || (ray && mesh !== hit.mesh)) {
         continue;
@@ -57,13 +63,25 @@ export class PlayDoors {
     if (!best) {
       return false;
     }
+    const opening = !best.target;
+    if (test) {
+      const result = test(best.mesh.dataReference, opening);
+      if (!result.allowed) return false;
+      for (const leaf of this.leaves.values()) {
+        if (result.linked?.has(leaf.mesh.dataReference.id)) this.swing(leaf, feet, opening);
+      }
+    }
+    if (this.leaves.has(best.mesh)) this.swing(best, feet, opening);
+    return true;
+  }
+
+  swing(best, feet, opening) {
     const { mesh, center } = best;
     const hinge = mesh.position;
     // Swing away from the approaching player on either side of the doorway.
     const side = (center.z - hinge.z) * (feet.x - hinge.x) - (center.x - hinge.x) * (feet.z - hinge.z);
-    best.target = best.target ? 0 : (side > 0 ? -TURN : TURN);
+    best.target = opening ? (side > 0 ? -TURN : TURN) : 0;
     best.timer = 0;
-    return true;
   }
 
   update(seconds, feet) {
