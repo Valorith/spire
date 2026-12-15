@@ -10,6 +10,8 @@ export const unique = (rows, key = row => row.id) => {
   });
 };
 
+export const zoneNpcs = spawns => unique(spawns.flatMap(s => (s.spawnentries ?? []).map(e => e?.npc_type)));
+
 export function imageKey({ kind, row }) {
   if (kind === 'npc') return [
     kind, row.race, row.gender, row.texture, row.helmtexture, row.face,

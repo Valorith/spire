@@ -1,0 +1,31 @@
+.spawn-entry-search {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0;
+
+  .MuiAutocomplete-root { flex: 8 1 175px; min-width: 0; }
+  .scene-switch {
+    flex: 1 0 auto;
+    gap: 2px;
+    background: #080f18a8;
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border: 0;
+      color: #c4ceda;
+      background: transparent;
+      font: 15px Georgia, serif;
+      cursor: pointer;
+      transition: color 120ms, background-color 120ms;
+      svg { font-size: 17px; }
+      &:hover { color: #fff1cd; background-color: #283747; }
+      &:focus-visible { outline: 2px solid #ffda88; }
+      &:disabled { opacity: .55; cursor: default; }
+    }
+  }
+}

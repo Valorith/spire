@@ -1,10 +1,13 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Box, IconButton, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import TuneIcon from '@mui/icons-material/Tune';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import MapOutlined from '@mui/icons-material/MapOutlined';
+import Public from '@mui/icons-material/Public';
 import { CommonDialog } from '../../dialogs/common';
 import { useDiscardGuard } from '../../provider';
+import { matches, zoneNpcs } from '../../scene/library/placement';
 import { EntitySearch } from '../../entity-search';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
@@ -13,6 +16,49 @@ import { committedSpawn } from './spawn-edits';
 import { dropSpawnEntry, makeSpawnEntry, saveSpawnEntries, validChances, validEntry } from './spawn-entries';
 import { SpawnChances } from './spawn-chances';
 import { AssignNPC } from '../../scene/spawn-placement';
+import './spawn-search.scss';
+
+function SpawnEntrySearch({ spawns, disabled, exclude, onSelect }) {
+  const [zoneOnly, setZoneOnly] = useState(false);
+  const [open, setOpen] = useState(false);
+  const input = useRef(null);
+  const searchZone = useMemo(() => {
+    const rows = zoneNpcs(spawns).sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || a.id - b.id);
+    return query => {
+      if (!query) return rows;
+      if (/^\d+$/.test(query)) return rows.filter(npc => npc.id === Number(query));
+      return rows.filter(npc => matches(npc, query));
+    };
+  }, [spawns]);
+
+  return <div className="spawn-entry-search">
+    <EntitySearch id="add-new-spawn" label="Add New Spawn" selected={null} disabled={disabled}
+      inputRef={input} open={open} openOnFocus clearOnBlur={false} selectOnFocus={false}
+      onOpen={() => setOpen(true)} onClose={() => setOpen(false)}
+      localSearch={zoneOnly ? searchZone : undefined} browse
+      noOptionsText={zoneOnly ? 'No matching NPCs in this zone' : 'No matching NPCs'}
+      disablePortal={false} componentsProps={{
+        popper: { placement: 'bottom-start', sx: { zIndex: 200160, minWidth: 'min(390px, 92vw)' } },
+        paper: { className: 'sage-key-options' },
+      }}
+      renderOption={({ key, ...props }, npc) => <li {...props} key={npc.id}>
+        <span>{npc.name?.replaceAll('_', ' ')}</span><small>Lv. {npc.level ?? '?'} · #{npc.id}</small>
+      </li>}
+      exclude={exclude} onSelect={onSelect} />
+    <div className="scene-switch" role="group" aria-label="NPC search scope">
+      {[[true, MapOutlined, 'This zone'], [false, Public, 'Global']].map(([local, Icon, label]) =>
+        <button type="button" key={label} aria-pressed={zoneOnly === local} disabled={disabled}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => {
+            setZoneOnly(local);
+            input.current?.focus();
+            setOpen(true);
+          }}>
+          <Icon />{label}
+        </button>)}
+    </div>
+  </div>;
+}
 
 function EntryRules({ entry, setField, saving }) {
   const number = (key, label, min, max, fallback) => {
@@ -173,9 +219,7 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, ad
           })}
         </TableBody>
       </Table>
-      <EntitySearch
-        id="add-new-spawn" label="Add New Spawn" selected={null} disabled={saving}
-        sx={{ my: 2 }} exclude={draft.map((entry) => entry.npc_id)}
+      <SpawnEntrySearch spawns={spawns} disabled={saving} exclude={draft.map((entry) => entry.npc_id)}
         onSelect={(npc) => {
           if (!npc) {
             return;

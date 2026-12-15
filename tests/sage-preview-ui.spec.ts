@@ -3544,9 +3544,7 @@ test.describe('Sage preview UI', () => {
     )
     await addEntryInput.fill('Sage Validation Dark Elf befallen')
     await entryNpcSearchResponse
-    await page.locator('li[role="option"]', {
-      hasText: 'Sage Validation Dark Elf befallen - Level',
-    }).click()
+    await page.getByRole('option', { name: /Sage Validation Dark Elf befallen.*Lv\./ }).click()
     await entryDialog.locator('input[type="number"]').last().fill('50')
     const addAssociationResponse = page.waitForResponse(response =>
       response.url().endsWith('/api/v1/sage-edit/spawnentry') &&
@@ -11443,6 +11441,62 @@ test.describe('Sage preview UI', () => {
     }
     expect(names).toEqual(['befallen.glb'])
     expect(await page.evaluate(() => (window as any).gameController.ZoneController.exportJob)).toBeNull()
+    expect(errors).toEqual([])
+  })
+
+  test('spawn entry search switches between zone alternates and global NPCs without losing the draft', async ({ page }) => {
+    const { spawns, spawnentries, npcTypes } = preview.state
+    const [first, second, third] = spawns.filter((row: any) => row.zone === 'befallen')
+    const entry = spawnentries.find((e: any) => e.spawngroup_id === first.spawngroup_id)
+    const member = npcTypes.find((n: any) => n.id === entry.npc_id)
+    member.name = 'a_skeletal_sentry'
+    npcTypes.push({ ...member, id: 99201, name: 'a_skeletal_guard' }, { ...member, id: 99202, name: 'a_skeletal_mage' })
+    for (const spawn of [second, third]) {
+      spawnentries.push({ ...entry, spawngroup_id: spawn.spawngroup_id, npc_id: 99201, chance: 10 })
+    }
+    const errors = await openBefallen(page)
+    await selectSpawnFromScene(page, first.id)
+    await page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add/Edit Spawn Entries' })
+    const zone = dialog.getByRole('button', { name: 'This zone' })
+    const global = dialog.getByRole('button', { name: 'Global' })
+    const input = dialog.locator('#add-new-spawn')
+    const weight = dialog.getByLabel('a_skeletal_sentry chance')
+    const options = page.getByRole('option')
+    await expect(global).toHaveAttribute('aria-pressed', 'true')
+    await weight.fill('65')
+    await zone.click()
+    await expect(input).toBeFocused()
+    await expect(options.filter({ hasText: 'a skeletal guard' })).toHaveCount(1)
+    await input.fill('a skeletal')
+    await expect(options).toHaveCount(1)
+    await expect(options.first()).toContainText('a skeletal guard')
+    await global.click()
+    await expect(input).toHaveValue('a skeletal')
+    await expect(options).toHaveCount(2)
+    await expect(options.last()).toContainText('a skeletal mage')
+    // Hold a global response until the local results have replaced it.
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const lookup = /\/api\/v1\/npc_types\?.*99202/
+    await page.route(lookup, async route => {
+      const response = await route.fetch()
+      await held
+      await route.fulfill({ response })
+    })
+    const started = page.waitForRequest(lookup)
+    await input.fill('#99202')
+    await started
+    await zone.click()
+    release()
+    await expect(page.getByText('No matching NPCs in this zone')).toBeVisible()
+    await input.fill('#99201')
+    await expect(options).toHaveCount(1)
+    await input.press('ArrowDown')
+    await input.press('Enter')
+    await expect(dialog.getByLabel('a_skeletal_guard chance')).toHaveValue('35')
+    await expect(weight).toHaveValue('65')
+    await expect(zone).toHaveAttribute('aria-pressed', 'true')
     expect(errors).toEqual([])
   })
 

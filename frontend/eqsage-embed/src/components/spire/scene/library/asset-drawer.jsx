@@ -23,7 +23,7 @@ import { itemModel } from '../../drawers/location-data';
 import { queryEntities } from '../../entity-query';
 import { useItemTooltip } from '../../item-tooltip';
 import { sceneName } from '../scene-menu';
-import { modelChoices, unique, matches } from './placement';
+import { modelChoices, unique, matches, zoneNpcs } from './placement';
 import { makeThumbnails } from './thumbnails';
 
 export const categories = {
@@ -108,7 +108,7 @@ function useLibraryRows(kind, filter, query, recent, locations, pins) {
     if (pinned && fromDB) return pinnedRows || empty;
     if (kind === 'npc') {
       if (db && search) return empty;
-      return unique(spawns.flatMap(s => (s.spawnentries ?? []).map(e => e?.npc_type)));
+      return zoneNpcs(spawns);
     }
     if (kind === 'groundSpawn') return db ? empty : items || empty;
     if (!catalog) return empty;

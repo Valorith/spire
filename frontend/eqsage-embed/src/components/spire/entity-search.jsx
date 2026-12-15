@@ -9,7 +9,7 @@ const npcLabel = (npc) => `${npc.name} - Level ${npc.level ?? '?'} (#${npc.id})`
 
 const itemLabel = (item) => `${item.name} (#${item.id})`;
 
-export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], label,
+export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], label, inputRef, localSearch, browse = false,
   getOptionLabel: getLabel = kind === 'NPC' ? npcLabel : itemLabel, ...props }) {
   const { Spire } = useMainContext();
   const tooltip = useItemTooltip();
@@ -19,37 +19,38 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
   const limit = 50 + excluded.size;
   const [options, setOptions] = useState([]);
   const [loading, setLoading] = useState(false);
+  const query = (input ?? '').trim().replace(/^#(?=\d+$)/, '');
+  const searchRemote = !localSearch && props.open !== false && (browse || !!query);
 
   useEffect(() => {
     setOptions([]);
-    const query = input?.trim();
-    if (!query) {
+    if (!searchRemote) {
       setLoading(false);
       return;
     }
-    let current = true;
+    const request = new AbortController();
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const data = await queryEntities(Spire, kind, query, limit);
-        if (current) {
+        const data = await queryEntities(Spire, kind, query, limit, 1, request.signal);
+        if (!request.signal.aborted) {
           setOptions(data ?? []);
         }
       } catch {
-        if (current) {
+        if (!request.signal.aborted) {
           openAlert(`${kind} search failed`, 'warning');
         }
       } finally {
-        if (current) {
+        if (!request.signal.aborted) {
           setLoading(false);
         }
       }
-    }, 300);
+    }, query ? 300 : 0);
     return () => {
-      current = false;
+      request.abort();
       clearTimeout(timer);
     };
-  }, [Spire, openAlert, input, limit, kind]);
+  }, [Spire, openAlert, query, limit, kind, searchRemote]);
 
   return (
     <Autocomplete
@@ -66,25 +67,26 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
         : props.onHighlightChange}
       value={selected}
       inputValue={input ?? (selected ? getLabel(selected) : '')}
-      options={options.filter((row) => !excluded.has(row.id)).slice(0, 50)}
+      options={(localSearch ? localSearch(query) : options).filter((row) => !excluded.has(row.id)).slice(0, 50)}
       getOptionLabel={getLabel}
       isOptionEqualToValue={(a, b) => a.id === b.id}
       filterOptions={(list) => list}
-      loading={loading}
+      loading={!localSearch && loading}
       onInputChange={(_, value, reason) => {
         if (reason === 'input') {
           setInput(value);
         }
       }}
-      onClose={(_, reason) => {
+      onClose={(event, reason) => {
+        props.onClose?.(event, reason);
         if (kind === 'Item') {
           Spire.dismissItemPreview?.();
         }
-        if (reason === 'escape' || reason === 'blur') {
+        if (reason === 'escape') {
           setInput(null);
         }
       }}
-      onBlur={() => setInput(null)}
+      onBlur={() => { if (props.clearOnBlur !== false) setInput(null); }}
       onChange={(event, value, reason) => {
         // MUI also emits "clear" when typing erases the last character.
         // Only the explicit Clear control should remove a saved association.
@@ -94,7 +96,7 @@ export function EntitySearch({ kind = 'NPC', selected, onSelect, exclude = [], l
         setInput(null);
         onSelect(value);
       }}
-      renderInput={(params) => <TextField {...params} label={label}
+      renderInput={(params) => <TextField {...params} label={label} inputRef={inputRef}
         {...tooltip(kind === 'Item' && input === null && !params.inputProps['aria-expanded'] ? selected : null)} />}
     />
   );
