@@ -42,7 +42,7 @@ const silenceSomeSassDeprecationWarnings = {
   },
 };
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     esbuildCommonjs(['spire-api']),
@@ -78,7 +78,7 @@ export default defineConfig({
     },
     target   : 'esnext',
     minify   : 'esbuild',
-    sourcemap: true, // process.env.NODE_ENV !== 'production',
+    sourcemap: mode !== 'production',
   },
   worker: {
     format: 'es',
@@ -103,6 +103,7 @@ export default defineConfig({
     },
   },
   define: {
-    'process.env': {},
+    'process.env.NODE_ENV': JSON.stringify(mode === 'development' ? 'development' : 'production'),
+    'process.env'         : {},
   },
-});
+}));

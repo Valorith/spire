@@ -17,6 +17,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/user"
 	"github.com/labstack/echo/v4"
 	gocache "github.com/patrickmn/go-cache"
+	"hash/fnv"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -336,7 +338,56 @@ type sageFsEntry struct {
 }
 
 var sageFsRootValidationCache sync.Map
-var sageFsFileMu sync.RWMutex
+var sageFsFolderMu sync.RWMutex
+var sageFsFileStripes [256]sync.RWMutex
+var sageFsKnownDirs sync.Map
+
+const sageFsRootValidationTTL = 5 * time.Second
+
+func isCachedSageFsRootValid(root string) bool {
+	if cached, ok := sageFsRootValidationCache.Load(root); ok {
+		if expiresAt, ok := cached.(time.Time); ok && time.Now().Before(expiresAt) {
+			return true
+		}
+		sageFsRootValidationCache.Delete(root)
+	}
+	return false
+}
+
+func sageFsPathStripe(target string) *sync.RWMutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(target)))
+	return &sageFsFileStripes[h.Sum32()&255]
+}
+
+func invalidateSageFsKnownDirsUnder(prefix string) {
+	cleanPrefix := strings.ToLower(filepath.Clean(prefix))
+	prefixWithSep := cleanPrefix + string(os.PathSeparator)
+	sageFsKnownDirs.Range(func(key, _ any) bool {
+		dirKey, ok := key.(string)
+		if !ok {
+			return true
+		}
+		if dirKey == cleanPrefix || strings.HasPrefix(dirKey, prefixWithSep) {
+			sageFsKnownDirs.Delete(key)
+		}
+		return true
+	})
+}
+
+func ensureSageFsParentDir(dir string) (int, error) {
+	dirKey := strings.ToLower(filepath.Clean(dir))
+	if _, ok := sageFsKnownDirs.Load(dirKey); ok {
+		return 0, nil
+	}
+	retries, err := retrySageFsIO(func() error {
+		return os.MkdirAll(dir, 0755)
+	})
+	if err == nil {
+		sageFsKnownDirs.Store(dirKey, struct{}{})
+	}
+	return retries, err
+}
 
 const sageFsIOAttempts = 3
 
@@ -453,15 +504,25 @@ func (d *Controller) sageFsReadDir(c echo.Context) error {
 	response := make([]sageFsEntry, 0, len(entries))
 	for _, entry := range entries {
 		entryPath := filepath.Join(target, entry.Name())
-		entryInfo, err := entry.Info()
-		if err != nil {
-			continue
+		entryType := entry.Type()
+		isDir := entry.IsDir()
+		isFile := entryType.IsRegular()
+		// DirEntry.Type() is populated directly from the directory enumeration
+		// on Windows and most Unix filesystems. Only fall back to entry.Info()
+		// for symlinks so we resolve their target type accurately.
+		if entryType&os.ModeSymlink != 0 {
+			entryInfo, infoErr := entry.Info()
+			if infoErr != nil {
+				continue
+			}
+			isDir = entryInfo.IsDir()
+			isFile = entryInfo.Mode().IsRegular()
 		}
 		response = append(response, sageFsEntry{
 			Name:        entry.Name(),
 			Path:        filepath.ToSlash(entryPath),
-			IsDirectory: entryInfo.IsDir(),
-			IsFile:      entryInfo.Mode().IsRegular(),
+			IsDirectory: isDir,
+			IsFile:      isFile,
 		})
 	}
 
@@ -477,8 +538,11 @@ func (d *Controller) sageFsReadFile(c echo.Context) error {
 	if err != nil {
 		return c.JSON(statusCodeForSageFsError(err), echo.Map{"error": err.Error()})
 	}
-	sageFsFileMu.RLock()
-	defer sageFsFileMu.RUnlock()
+	sageFsFolderMu.RLock()
+	defer sageFsFolderMu.RUnlock()
+	stripe := sageFsPathStripe(target)
+	stripe.RLock()
+	defer stripe.RUnlock()
 
 	file, retries, err := openSageFsFile(target)
 	setSageFsRetryHeader(c, retries)
@@ -503,6 +567,7 @@ func (d *Controller) sageFsReadFile(c echo.Context) error {
 	}
 
 	c.Response().Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	c.Response().Header().Set("Content-Length", strconv.FormatInt(fileInfo.Size(), 10))
 	return c.Stream(http.StatusOK, "application/octet-stream", file)
 }
 
@@ -515,12 +580,16 @@ func (d *Controller) sageFsMkdir(c echo.Context) error {
 	if err != nil {
 		return c.JSON(statusCodeForSageFsError(err), echo.Map{"error": err.Error()})
 	}
-	sageFsFileMu.Lock()
-	defer sageFsFileMu.Unlock()
+	sageFsFolderMu.RLock()
+	defer sageFsFolderMu.RUnlock()
+	stripe := sageFsPathStripe(target)
+	stripe.Lock()
+	defer stripe.Unlock()
 
 	if err := os.MkdirAll(target, 0755); err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
 	}
+	sageFsKnownDirs.Store(strings.ToLower(filepath.Clean(target)), struct{}{})
 
 	return c.JSON(http.StatusOK, echo.Map{"ok": true})
 }
@@ -539,16 +608,25 @@ func (d *Controller) sageFsWriteFile(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, echo.Map{"error": err.Error()})
 	}
-	sageFsFileMu.Lock()
-	defer sageFsFileMu.Unlock()
-	mkdirRetries, err := retrySageFsIO(func() error {
-		return os.MkdirAll(filepath.Dir(target), 0755)
-	})
+	sageFsFolderMu.RLock()
+	defer sageFsFolderMu.RUnlock()
+	stripe := sageFsPathStripe(target)
+	stripe.Lock()
+	defer stripe.Unlock()
+	mkdirRetries, err := ensureSageFsParentDir(filepath.Dir(target))
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
 	}
 	writeRetries, err := retrySageFsIO(func() error {
-		return os.WriteFile(target, body, 0644)
+		writeErr := os.WriteFile(target, body, 0644)
+		if os.IsNotExist(writeErr) {
+			// Parent directory was removed externally; recreate and retry.
+			if mkErr := os.MkdirAll(filepath.Dir(target), 0755); mkErr == nil {
+				sageFsKnownDirs.Store(strings.ToLower(filepath.Clean(filepath.Dir(target))), struct{}{})
+				writeErr = os.WriteFile(target, body, 0644)
+			}
+		}
+		return writeErr
 	})
 	setSageFsRetryHeader(c, mkdirRetries+writeRetries)
 	if err != nil {
@@ -567,8 +645,11 @@ func (d *Controller) sageFsDeleteFile(c echo.Context) error {
 	if err != nil {
 		return c.JSON(statusCodeForSageFsError(err), echo.Map{"error": err.Error()})
 	}
-	sageFsFileMu.Lock()
-	defer sageFsFileMu.Unlock()
+	sageFsFolderMu.RLock()
+	defer sageFsFolderMu.RUnlock()
+	stripe := sageFsPathStripe(target)
+	stripe.Lock()
+	defer stripe.Unlock()
 
 	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
@@ -586,8 +667,9 @@ func (d *Controller) sageFsDeleteFolder(c echo.Context) error {
 	if err != nil {
 		return c.JSON(statusCodeForSageFsError(err), echo.Map{"error": err.Error()})
 	}
-	sageFsFileMu.Lock()
-	defer sageFsFileMu.Unlock()
+	sageFsFolderMu.Lock()
+	defer sageFsFolderMu.Unlock()
+	defer invalidateSageFsKnownDirsUnder(target)
 
 	if err := os.RemoveAll(target); err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err.Error()})
@@ -619,12 +701,22 @@ func (d *Controller) requireLocalSageFsRequest(c echo.Context) error {
 }
 
 func resolveSageFsPath(c echo.Context, cacheOnly bool) (string, string, error) {
-	root, err := normalizeSageFsRoot(c.QueryParam("root"))
-	if err != nil {
-		return "", "", err
+	rootParam := strings.TrimSpace(c.QueryParam("root"))
+	if rootParam == "" {
+		return "", "", fmt.Errorf("missing EverQuest directory")
 	}
-	if !isEverQuestClientDirectory(root) {
-		return "", "", fmt.Errorf("selected directory does not look like an EverQuest client directory")
+	root, err := filepath.Abs(filepath.Clean(rootParam))
+	if err != nil {
+		return "", "", fmt.Errorf("invalid EverQuest directory")
+	}
+	if !isCachedSageFsRootValid(root) {
+		root, err = normalizeSageFsRoot(rootParam)
+		if err != nil {
+			return "", "", err
+		}
+		if !isEverQuestClientDirectory(root) {
+			return "", "", fmt.Errorf("selected directory does not look like an EverQuest client directory")
+		}
 	}
 
 	requestedPath := c.QueryParam("path")
@@ -677,13 +769,12 @@ func normalizeSageFsRoot(root string) (string, error) {
 }
 
 func isEverQuestClientDirectory(root string) bool {
-	if cached, ok := sageFsRootValidationCache.Load(root); ok {
-		return cached.(bool)
+	if isCachedSageFsRootValid(root) {
+		return true
 	}
 
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		sageFsRootValidationCache.Store(root, false)
 		return false
 	}
 
@@ -702,12 +793,11 @@ func isEverQuestClientDirectory(root string) bool {
 			hasAssetFile = true
 		}
 		if hasClientMarker && hasAssetFile {
-			sageFsRootValidationCache.Store(root, true)
+			sageFsRootValidationCache.Store(root, time.Now().Add(sageFsRootValidationTTL))
 			return true
 		}
 	}
 
-	sageFsRootValidationCache.Store(root, false)
 	return false
 }
 

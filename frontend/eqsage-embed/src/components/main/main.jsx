@@ -9,6 +9,43 @@ import './main.scss';
 import { debugSageLog, markStage } from '../../debug-stage';
 
 const bgMax = 6;
+const sageTheme = createTheme({
+  zIndex : { modal: 200050, tooltip: 200150 },
+  palette: {
+    mode   : 'dark',
+    primary: {
+      main        : '#e0d3b1',
+      contrastText: '#151c27',
+    },
+  },
+  typography: {
+    fontFamily: 'Montaga',
+    button    : {
+      textTransform: 'none',
+      fontSize     : '16px',
+    },
+  },
+});
+const confirmDefaultOptions = {
+  dialogProps: {
+    sx: { zIndex: 200100 },
+  },
+};
+const getRequestedAuditHarnesses = () => {
+  if (typeof window === 'undefined') {
+    return { validation: false, raceArchive: false, raceFace: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    validation : params.has('sageValidation') ||
+      params.has('sageValidateZones') ||
+      params.has('sageValidateModels') ||
+      params.has('sageValidationZones') ||
+      params.has('sageValidationModels'),
+    raceArchive: params.has('sageRaceArchiveZones'),
+    raceFace   : params.has('sageRaceAudit'),
+  };
+};
 const StatusDialog = React.lazy(() =>
   import('../dialogs/status-dialog').then((module) => ({ default: module.StatusDialog }))
 );
@@ -99,6 +136,7 @@ export const Main = ({ onBootStateChange } = {}) => {
   const [BabylonZoneComponent, setBabylonZoneComponent] = useState(null);
   const [zoneShellStage, setZoneShellStage] = useState('Waiting for zone launch');
   const [zoneShellError, setZoneShellError] = useState(null);
+  const [auditHarnesses] = useState(getRequestedAuditHarnesses);
   const [sessionBg] = useState(
     () =>
       `center no-repeat url('${assetUrl(
@@ -156,17 +194,14 @@ export const Main = ({ onBootStateChange } = {}) => {
 
     (async () => {
       try {
-        const zoneContextModule = await import('../zone/zone-context');
+        const [zoneContextModule, zoneModule] = await Promise.all([
+          import('../zone/zone-context'),
+          import('../zone/zone'),
+        ]);
         if (!current) {
           return;
         }
         setZoneProviderComponent(() => zoneContextModule.ZoneProvider);
-        setZoneShellStage('Loading zone viewer shell');
-
-        const zoneModule = await import('../zone/zone');
-        if (!current) {
-          return;
-        }
         setBabylonZoneComponent(() => zoneModule.BabylonZone);
         setZoneShellStage('Zone viewer shell ready');
       } catch (error) {
@@ -274,37 +309,15 @@ export const Main = ({ onBootStateChange } = {}) => {
         <LoadingDialog />
       </Suspense>
       {!unsupported ? (
-        <ThemeProvider
-          theme={createTheme({
-            zIndex : { modal: 200050, tooltip: 200150 },
-            palette: {
-              mode   : 'dark',
-              primary: {
-                main        : '#e0d3b1',
-                contrastText: '#151c27',
-              },
-            },
-            typography: {
-              fontFamily: 'Montaga',
-              button    : {
-                textTransform: 'none',
-                fontSize     : '16px',
-              },
-            },
-          })}
-        >
-          <ConfirmProvider
-            defaultOptions={{
-              dialogProps: {
-                sx: { zIndex: 200100 },
-              },
-            }}
-          >
-            <Suspense fallback={null}>
-              <SageValidationHarness />
-              <RaceArchiveAudit />
-              <RaceFaceAudit />
-            </Suspense>
+        <ThemeProvider theme={sageTheme}>
+          <ConfirmProvider defaultOptions={confirmDefaultOptions}>
+            {(auditHarnesses.validation || auditHarnesses.raceArchive || auditHarnesses.raceFace) && (
+              <Suspense fallback={null}>
+                {auditHarnesses.validation && <SageValidationHarness />}
+                {auditHarnesses.raceArchive && <RaceArchiveAudit />}
+                {auditHarnesses.raceFace && <RaceFaceAudit />}
+              </Suspense>
+            )}
             <Stack
               onDragOver={(e) => {
                 e.stopPropagation();

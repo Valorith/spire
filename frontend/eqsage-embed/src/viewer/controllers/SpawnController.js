@@ -2,7 +2,6 @@ import BABYLON from '@bjs';
 import { AnimationGroup } from '@babylonjs/core/Animations/animationGroup';
 import { Constants } from '@babylonjs/core/Engines/constants';
 import { repairCachedHipScale } from 'sage-core/util/character-geometry';
-import assimpjs from '../../modules/assimp';
 import raceData from '../common/raceData.json';
 import {
   PREVIEW_CLIENT_FALLBACKS,
@@ -60,6 +59,26 @@ const {
 } = BABYLON;
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const raceById = new Map();
+const racesByLowerName = new Map();
+for (const entry of raceData) {
+  const id = Number(entry.id);
+  if (!raceById.has(id)) {
+    raceById.set(id, entry);
+  }
+  const lowerName = `${entry.name ?? ''}`.trim().toLowerCase();
+  if (lowerName) {
+    let group = racesByLowerName.get(lowerName);
+    if (!group) {
+      group = [];
+      racesByLowerName.set(lowerName, group);
+    }
+    group.push(entry);
+  }
+}
+const containerPoseValuesCache = new WeakMap();
+const containerHeadBonesCache = new WeakMap();
 
 // Keep the native mesh, pick target and hierarchy. Only skip submitting
 // distant bodies to the GPU, preserving other mesh and label LOD rules.
@@ -173,6 +192,9 @@ const hasSemanticPreviewHeadTarget = (names) =>
   ['he', 'head', 'hehead', 'head_head'].some((name) => names.has(name));
 
 const getPreviewHeadInfluencingBoneNames = (container) => {
+  if (container && containerHeadBonesCache.has(container)) {
+    return containerHeadBonesCache.get(container);
+  }
   const names = new Set();
   for (const mesh of container?.meshes ?? []) {
     const material = mesh?.material;
@@ -189,6 +211,9 @@ const getPreviewHeadInfluencingBoneNames = (container) => {
     }
     const skeleton = mesh?.skeleton ?? container?.skeletons?.[0];
     for (const name of influencingBoneNames(mesh, skeleton)) names.add(name);
+  }
+  if (container) {
+    containerHeadBonesCache.set(container, names);
   }
   return names;
 };
@@ -239,6 +264,27 @@ class SpawnController extends GameControllerChild {
   targetRing = null;
   targetRingMaterial = null;
   draftSource = null;
+  _spawnList = [];
+  _spawnListDirty = true;
+  _labelScratch = [];
+  _renderLayoutVersion = 0;
+  _lastRenderState = null;
+  _lastAddedSpawn = null;
+
+  getSpawnList() {
+    if (this._spawnListDirty) {
+      this._spawnList = Object.values(this.spawns);
+      this._spawnListDirty = false;
+    }
+    return this._spawnList;
+  }
+
+  markRenderLayoutDirty(listChanged = false) {
+    this._renderLayoutVersion++;
+    if (listChanged) {
+      this._spawnListDirty = true;
+    }
+  }
 
   addClickCallback = (cb) => {
     this.clickCallbacks.push(cb);
@@ -269,6 +315,7 @@ class SpawnController extends GameControllerChild {
     }
     for (const spawn of spawns) spawn.dispose();
     this.spawns = {};
+    this.markRenderLayoutDirty(true);
     this.draftSource = null;
     this.nameplateStacks = [];
     for (const marker of this.missingSpawnMarkers.values()) marker.dispose();
@@ -331,6 +378,7 @@ class SpawnController extends GameControllerChild {
       labels.sort((a, b) => a.bottom - b.bottom);
     }
     this.spaceNameplateStacks();
+    this.markRenderLayoutDirty();
   }
 
   spaceNameplateStacks() {
@@ -342,10 +390,9 @@ class SpawnController extends GameControllerChild {
           continue;
         }
         const offset = Math.max(0, top - bottom);
-        plane.metadata.stack = null;
-        plane.isPickable = false;
-        if (plane.metadata.stackOffset !== offset / scale) {
-          plane.metadata.stackOffset = offset / scale;
+        const targetStackOffset = offset / scale;
+        if (Math.abs((plane.metadata.stackOffset ?? 0) - targetStackOffset) > 1e-4) {
+          plane.metadata.stackOffset = targetStackOffset;
           zoomNameplate(plane, plane.scaling.y);
         }
         top = bottom + offset + height * plane.scaling.y;
@@ -356,6 +403,9 @@ class SpawnController extends GameControllerChild {
           stack.top = top;
           previous.metadata.stack = stack;
           plane.metadata.stack = stack;
+        } else {
+          plane.metadata.stack = null;
+          plane.isPickable = false;
         }
         previous = plane;
       }
@@ -366,6 +416,7 @@ class SpawnController extends GameControllerChild {
     this.CameraController?.clearSpawnFocus();
     this.spawns[this.selectedSpawnId]?.demoteSelectedLiveAnimation?.();
     this.selectedSpawnId = null;
+    this.markRenderLayoutDirty();
     if (this.targetRing) {
       this.ZoneController?.glowLayer?.removeIncludedOnlyMesh?.(this.targetRing);
       this.targetRing.dispose();
@@ -532,6 +583,7 @@ class SpawnController extends GameControllerChild {
       }
     }
     this.selectedSpawnId = nextSelectedSpawnId;
+    this.markRenderLayoutDirty();
     const selectedVisual = this.getSpawnVisual(spawn);
     selectedVisual?.setBodyCulled(false);
     this.CameraController.clearSpawnFocus(selectedVisual?.nameplateMesh);
@@ -667,30 +719,121 @@ class SpawnController extends GameControllerChild {
     const scene = this.currentScene;
     const camera = scene.activeCamera;
     if (scene.customLODSelector === selectZoneDetail && camera && this.zoneSpawnsNode) {
-      const focalPixels = scene.getEngine().getRenderHeight() * camera.viewport.height *
-        Math.abs(camera.getProjectionMatrix().m[5]) / 2;
+      const engine = scene.getEngine();
+      const renderHeight = engine.getRenderHeight();
+      const hwScale = engine.getHardwareScalingLevel() || 1;
+      const projY = Math.abs(camera.getProjectionMatrix().m[5]);
+      const focalPixels = renderHeight * camera.viewport.height * projY / 2;
       const view = camera.getViewMatrix().m;
-      const { clientWidth: width, clientHeight: height } = this.canvas;
-      const focal = height * Math.abs(camera.getProjectionMatrix().m[5]) / 2;
-      const labels = [];
+      // Derive CSS canvas size without forcing a per-frame DOM layout flush.
+      const width = renderHeight ? engine.getRenderWidth() * hwScale : this.canvas.clientWidth;
+      const height = renderHeight ? renderHeight * hwScale : this.canvas.clientHeight;
+      const focal = height * projY / 2;
       const selected = this.spawns[this.selectedSpawnId];
       const allow = !this.gc.settings.glow && camera.mode === 0;
-      for (const spawn of Object.values(this.spawns)) {
-        const root = spawn.rootNode;
-        if (!root || root.isDisposed()) continue;
-        const p = root.position;
-        const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
-        const label = spawn.nameplateMesh;
-        if (label) {
-          sizeWorldNameplate(label, view, focal, width, labels);
+      const selRoot = selected?.rootNode;
+      const selX = selRoot ? selRoot.position.x : 0;
+      const selY = selRoot ? selRoot.position.y : 0;
+      const selZ = selRoot ? selRoot.position.z : 0;
+      const selScaleY = selRoot ? selRoot.scaling.y : 0;
+      const selLabelGroup = selected?.nameplateMesh?.renderingGroupId ?? -1;
+      const selLabelBaseY = selected?.nameplateMesh?.metadata?.baseY ?? 0;
+      const focusedLabel = this.CameraController?.selectionView?.selection?.label ?? null;
+      const focusedLabelGroup = focusedLabel?.renderingGroupId ?? -1;
+      const lastAddedDraft = Boolean(this._lastAddedSpawn?.isDraft);
+
+      const prev = this._lastRenderState;
+      let unchanged = prev !== null &&
+        prev.version === this._renderLayoutVersion &&
+        prev.selectedSpawnId === this.selectedSpawnId &&
+        prev.allow === allow &&
+        prev.cameraMode === camera.mode &&
+        prev.width === width &&
+        prev.height === height &&
+        prev.focal === focal &&
+        prev.focalPixels === focalPixels &&
+        prev.selX === selX &&
+        prev.selY === selY &&
+        prev.selZ === selZ &&
+        prev.selScaleY === selScaleY &&
+        prev.selLabelGroup === selLabelGroup &&
+        prev.selLabelBaseY === selLabelBaseY &&
+        prev.focusedLabel === focusedLabel &&
+        prev.focusedLabelGroup === focusedLabelGroup &&
+        prev.lastAddedDraft === lastAddedDraft;
+      if (unchanged) {
+        const pv = prev.view;
+        for (let i = 0; i < 16; i++) {
+          if (pv[i] !== view[i]) {
+            unchanged = false;
+            break;
+          }
         }
-        spawn.setBodyCulled(spawn !== selected && !spawn.isDraft && spawn.animationBoundsSafety?.pass === true &&
-          (!camera.isInFrustum(spawn) ||
-            (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
       }
-      this.spaceNameplateStacks();
-      separateNameplates(labels, view, focal, width, height);
-    } else {
+
+      if (!unchanged) {
+        if (!prev) {
+          this._lastRenderState = {
+            view: new Float32Array(view),
+            version: this._renderLayoutVersion,
+            selectedSpawnId: this.selectedSpawnId,
+            allow,
+            cameraMode: camera.mode,
+            width,
+            height,
+            focal,
+            focalPixels,
+            selX,
+            selY,
+            selZ,
+            selScaleY,
+            selLabelGroup,
+            selLabelBaseY,
+            focusedLabel,
+            focusedLabelGroup,
+            lastAddedDraft,
+          };
+        } else {
+          prev.view.set(view);
+          prev.version = this._renderLayoutVersion;
+          prev.selectedSpawnId = this.selectedSpawnId;
+          prev.allow = allow;
+          prev.cameraMode = camera.mode;
+          prev.width = width;
+          prev.height = height;
+          prev.focal = focal;
+          prev.focalPixels = focalPixels;
+          prev.selX = selX;
+          prev.selY = selY;
+          prev.selZ = selZ;
+          prev.selScaleY = selScaleY;
+          prev.selLabelGroup = selLabelGroup;
+          prev.selLabelBaseY = selLabelBaseY;
+          prev.focusedLabel = focusedLabel;
+          prev.focusedLabelGroup = focusedLabelGroup;
+          prev.lastAddedDraft = lastAddedDraft;
+        }
+        const labels = this._labelScratch;
+        labels.length = 0;
+        const spawnList = this.getSpawnList();
+        for (let i = 0; i < spawnList.length; i++) {
+          const spawn = spawnList[i];
+          const root = spawn.rootNode;
+          if (!root || root.isDisposed()) continue;
+          const p = root.position;
+          const depth = Math.abs(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
+          const label = spawn.nameplateMesh;
+          if (label) {
+            sizeWorldNameplate(label, view, focal, width, labels);
+          }
+          spawn.setBodyCulled(spawn !== selected && !spawn.isDraft && spawn.animationBoundsSafety?.pass === true &&
+            (!camera.isInFrustum(spawn) ||
+              (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
+        }
+        this.spaceNameplateStacks();
+        separateNameplates(labels, view, focal, width, height);
+      }
+    } else if (this.nameplateStacks.length) {
       this.spaceNameplateStacks();
     }
     if (window.__spireSagePreview && distance < 50000 && this.gc.settings.showSpawns &&
@@ -1421,6 +1564,9 @@ class SpawnController extends GameControllerChild {
 
     const unmatchedTargetNames = new Set();
     const getPoseValues = (container) => {
+      if (containerPoseValuesCache.has(container)) {
+        return containerPoseValuesCache.get(container);
+      }
       const values = new Map();
       const poseGroup = (container.animationGroups ?? []).find((group) =>
         POSE_ANIMATION_PATTERN.test(`${group?.name ?? ''}`)
@@ -1449,6 +1595,7 @@ class SpawnController extends GameControllerChild {
           values.set(`${targetName}|${property}`, value?.clone?.() ?? value);
         }
       }
+      containerPoseValuesCache.set(container, values);
       return values;
     };
     const targetPoseValues = getPoseValues(modelContainer);
@@ -1462,29 +1609,34 @@ class SpawnController extends GameControllerChild {
       if (!targetBase || !donorBase) {
         return null;
       }
+      const isRotation = /rotationquaternion/i.test(property);
+      const isPosition = !isRotation && /position|translation/i.test(property);
+      const isScale = !isRotation && !isPosition && /scal/i.test(property);
+      const isBindLocked = isRotation && bindLockedRotationTargets.has(targetName);
+      if (isBindLocked) {
+        bindLockedRotationTargetNames.add(targetName);
+      }
+      // Compute targetBase * Inverse(donorBase) once per bone instead of per keyframe.
+      const rotationDeltaPrefix = isRotation && !isBindLocked
+        ? targetBase.multiply(BABYLON.Quaternion.Inverse(donorBase))
+        : null;
       const retargetValue = (value) => {
         if (!value) {
           return value;
         }
-        if (/rotationquaternion/i.test(property)) {
-          if (bindLockedRotationTargets.has(targetName)) {
-            bindLockedRotationTargetNames.add(targetName);
+        if (isRotation) {
+          if (isBindLocked) {
             return targetBase?.clone?.() ?? targetBase;
           }
-          const donorInverse = BABYLON.Quaternion.Inverse(donorBase);
-          return targetBase
-            .multiply(donorInverse)
+          return rotationDeltaPrefix
             .multiply(value)
             .normalize();
         }
-        if (/position|translation/i.test(property)) {
+        if (isPosition || isScale) {
           // Bone translations encode the donor's limb lengths. Applying even
           // their animated deltas to a different mesh stretches the hierarchy
           // and can move the head outside the body. Preserve the target model's
           // own local placement; rotation carries the visible motion safely.
-          return targetBase?.clone?.() ?? targetBase;
-        }
-        if (/scal/i.test(property)) {
           return targetBase?.clone?.() ?? targetBase;
         }
         return value?.clone?.() ?? value;
@@ -1737,7 +1889,10 @@ class SpawnController extends GameControllerChild {
   }
 
   async exportFBX(imgCompression) {
-    const glb = await this.exportModel(false, false, imgCompression);
+    const [{ default: assimpjs }, glb] = await Promise.all([
+      import('../../modules/assimp'),
+      this.exportModel(false, false, imgCompression),
+    ]);
     assimpjs({
       locateFile: locateStaticAsset,
       print   : console.log,
@@ -2265,6 +2420,7 @@ class SpawnController extends GameControllerChild {
   async addSpawn(modelName, models, loadToken = this.spawnLoadToken, isCurrent = null, options = {}) {
     let loaded = 0;
     const spawnEntries = Object.values(models);
+    let lastYield = performance.now();
     const initializeEntry = async (spawnEntry) => {
       const id = spawnEntry.__spireSpawnId ?? spawnEntry.id;
       if (loadToken !== this.spawnLoadToken || (isCurrent && !isCurrent(id))) {
@@ -2299,6 +2455,8 @@ class SpawnController extends GameControllerChild {
         this.spawns[id]?.dispose();
         this.removeMissingSpawnMarker(id);
         this.spawns[id] = babylonSpawn;
+        this._lastAddedSpawn = babylonSpawn;
+        this.markRenderLayoutDirty(true);
         if (this.draftSource?.id === id) {
           babylonSpawn.rootNode.setEnabled(false);
         }
@@ -2314,7 +2472,10 @@ class SpawnController extends GameControllerChild {
           }\n${error?.stack ?? ''}`
         );
       }
-      await yieldToBrowser();
+      if (performance.now() - lastYield >= 16) {
+        lastYield = performance.now();
+        await yieldToBrowser();
+      }
     };
 
     if (!window.__spireSagePreview || spawnEntries.length <= 1) {
@@ -2360,6 +2521,7 @@ class SpawnController extends GameControllerChild {
     const existingSpawn = this.spawns[spawnId];
     existingSpawn?.dispose();
     delete this.spawns[spawnId];
+    this.markRenderLayoutDirty(true);
     this.layoutSpawnNameplates();
     if (this.selectedSpawnId === spawnId) {
       this.clearSpawnSelection();
@@ -2387,24 +2549,22 @@ class SpawnController extends GameControllerChild {
     if (!npcType) {
       return [];
     }
-    const model = raceData.find((r) => Number(r.id) === Number(npcType.race));
+    const model = raceById.get(Number(npcType.race));
     const gender =
       npcType.gender !== undefined &&
       npcType.gender !== null &&
       npcType.gender !== ''
         ? `${Number(npcType.gender)}`
         : null;
-    const matchingRaces = model
-      ? [
+    let matchingRaces = [];
+    if (model) {
+      const lowerName = `${model.name ?? ''}`.trim().toLowerCase();
+      const sameName = lowerName ? (racesByLowerName.get(lowerName) ?? []) : [];
+      matchingRaces = [
         model,
-        ...raceData.filter(
-          (candidate) =>
-            Number(candidate.id) !== Number(model.id) &&
-            `${candidate.name ?? ''}`.trim().toLowerCase() ===
-              `${model.name ?? ''}`.trim().toLowerCase()
-        ),
-      ]
-      : [];
+        ...sameName.filter((candidate) => Number(candidate.id) !== Number(model.id)),
+      ];
+    }
     return [...new Set(matchingRaces.flatMap((candidate) => [
       gender ? candidate?.[gender] : null,
       candidate?.['2'],
@@ -2476,6 +2636,7 @@ class SpawnController extends GameControllerChild {
       if (!this.gc.settings.showSpawns) {
         this.spawns[id]?.dispose();
         delete this.spawns[id];
+        this.markRenderLayoutDirty(true);
         return;
       }
       // addSpawn replaces the old model only after its replacement is ready.
@@ -3319,6 +3480,7 @@ class SpawnController extends GameControllerChild {
   async groupSpawnsByModel(spawns, loadToken) {
     const spawnList = Object.create(null);
     const unresolvedModelSpawns = [];
+    const resolvedByRaceGender = new Map();
     let skippedNoNpcType = 0;
     let count = 0;
     for (const spawn of spawns) {
@@ -3330,7 +3492,14 @@ class SpawnController extends GameControllerChild {
         skippedNoNpcType++;
         continue;
       }
-      const realModel = await this.resolveAvailableSpawnModel(firstSpawn);
+      const cacheKey = `${firstSpawn.race ?? ''}|${firstSpawn.gender ?? ''}`;
+      let realModel;
+      if (resolvedByRaceGender.has(cacheKey)) {
+        realModel = resolvedByRaceGender.get(cacheKey);
+      } else {
+        realModel = await this.resolveAvailableSpawnModel(firstSpawn);
+        resolvedByRaceGender.set(cacheKey, realModel);
+      }
       if (!realModel) {
         unresolvedModelSpawns.push({
           gender : firstSpawn.gender,
@@ -3485,9 +3654,16 @@ class SpawnController extends GameControllerChild {
       deferNameplate: preview,
     };
     try {
-      for (const [modelName, models] of Object.entries(spawnList)) {
+      const modelGroups = Object.entries(spawnList);
+      for (let groupIndex = 0; groupIndex < modelGroups.length; groupIndex++) {
+        const [modelName, models] = modelGroups[groupIndex];
         if (loadToken !== this.spawnLoadToken) {
           return;
+        }
+        // Start prefetching the next model container while this group instantiates.
+        if (groupIndex + 1 < modelGroups.length) {
+          const [nextModelName] = modelGroups[groupIndex + 1];
+          void this.getAssetContainer(nextModelName)?.catch?.(() => null);
         }
         const loadedForModel = await this.addSpawn(modelName, models, loadToken, current, options);
         if (loadToken !== this.spawnLoadToken) {
@@ -3587,7 +3763,8 @@ class SpawnController extends GameControllerChild {
       return;
     }
     this.lastDistanceCheck = performance.now();
-    for (const spawn of Object.values(this.spawns)) {
+    let changed = false;
+    for (const spawn of this.getSpawnList()) {
       if (!window.__spireSagePreview) {
         spawn.setLods(value);
         continue;
@@ -3602,7 +3779,11 @@ class SpawnController extends GameControllerChild {
         Vector3.DistanceSquared(camera.position, root.position) <= value * value);
       if (root.isEnabled(false) !== visible) {
         root.setEnabled(visible);
+        changed = true;
       }
+    }
+    if (changed) {
+      this.markRenderLayoutDirty();
     }
   }
 

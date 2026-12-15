@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -218,7 +218,10 @@ export const SpireOverlay = ({ inZone }) => {
     window.location.assign('/');
   };
 
-  const current = zones.find((zone) => zone.id === selectedZone?.id) ?? selectedZone;
+  const current = useMemo(
+    () => zones.find((zone) => zone.id === selectedZone?.id) ?? selectedZone,
+    [zones, selectedZone]
+  );
   const reload = async () => {
     if (await leaveEditor()) {
       invalidateArchiveListing(rootFileSystemHandle);
@@ -271,7 +274,11 @@ export const SpireOverlay = ({ inZone }) => {
           pointerEvents: 'none',
         }}>
         {/** Compass */}
-        {inZone && !panelOpen && <Compass />}
+        {inZone && !panelOpen && (
+          <Suspense fallback={null}>
+            <Compass />
+          </Suspense>
+        )}
         <NavHeader
           width={45}
           offset={panelOpen}

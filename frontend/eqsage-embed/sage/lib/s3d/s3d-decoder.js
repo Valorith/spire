@@ -968,12 +968,13 @@ export class S3DDecoder {
       track.parseTrackData();
     }
     globals.GlobalStore.actions.setLoadingTitle('Exporting models');
+    const animationSupplierNames = new Set(Object.values(animationMap));
     // Sort these to export animation suppliers first
     wld.skeletons = wld.skeletons.sort((a, _b) => {
       let isAnimationSupplier = false;
       for (const mesh of a.meshes.concat(a.secondaryMeshes)) {
         const baseName = mesh.name.split('_')[0].toLowerCase();
-        if (Object.values(animationMap).includes(baseName)) {
+        if (animationSupplierNames.has(baseName)) {
           isAnimationSupplier = true;
           break;
         }
@@ -996,7 +997,50 @@ export class S3DDecoder {
       })}`);
     }
 
+    const skeletonModelBases = new Set(
+      wld.skeletons.map((skeleton) => skeleton?.modelBase).filter(Boolean)
+    );
+    const tracksByModelName = new Map();
+    const directTrackModels = new Set();
+    for (const track of wld.tracks) {
+      const name = track.modelName;
+      let list = tracksByModelName.get(name);
+      if (!list) {
+        list = [];
+        tracksByModelName.set(name, list);
+      }
+      list.push(track);
+      if (!track.isPoseAnimation) {
+        directTrackModels.add(name);
+      }
+    }
+    const unhandledMeshesByBase = new Map();
+    for (const mesh of wld.meshes) {
+      if (mesh.isHandled) {
+        continue;
+      }
+      let cleanedName = fragmentNameCleaner(mesh);
+      let basename = cleanedName;
+      const endsWithNumber = !isNaN(
+        parseInt(cleanedName[cleanedName.length - 1])
+      );
+      if (endsWithNumber) {
+        cleanedName = cleanedName.slice(0, cleanedName.length - 2);
+        if (cleanedName.length !== 3) {
+          cleanedName = cleanedName.slice(0, cleanedName.length - 2);
+        }
+        basename = cleanedName;
+      }
+      let bucket = unhandledMeshesByBase.get(basename);
+      if (!bucket) {
+        bucket = [];
+        unhandledMeshesByBase.set(basename, bucket);
+      }
+      bucket.push(mesh);
+    }
+
     const AnimationSources = {};
+    let lastSkeletonYield = performance.now();
     for (const skeleton of wld.skeletons) {
       if (skeleton === null) {
         continue;
@@ -1004,45 +1048,40 @@ export class S3DDecoder {
       const modelBase = skeleton.modelBase;
       const mappedAnimationSource = animationMap[modelBase];
       const hasMappedSkeleton = mappedAnimationSource
-        ? wld.skeletons.some((source) => source?.modelBase === mappedAnimationSource)
+        ? skeletonModelBases.has(mappedAnimationSource)
         : false;
-      const hasDirectTracks = wld.tracks.some(
-        (track) => !track.isPoseAnimation && track.modelName === modelBase
-      );
+      const hasDirectTracks = directTrackModels.has(modelBase);
       const alternateModel = AnimationSources.hasOwnProperty(modelBase)
         ? AnimationSources[modelBase]
         : !hasDirectTracks && mappedAnimationSource && !hasMappedSkeleton
           ? mappedAnimationSource
           : modelBase;
-      globals.GlobalStore.actions.setLoadingText(`Exporting model ${modelBase}`);
-      await new Promise((res) => setTimeout(res, 0));
+      if (performance.now() - lastSkeletonYield >= 16) {
+        globals.GlobalStore.actions.setLoadingText(`Exporting model ${modelBase}`);
+        await new Promise((res) => setTimeout(res, 0));
+        lastSkeletonYield = performance.now();
+      }
       // TODO: Alternate model bases
-      wld.tracks
-        .filter(
-          (t) => t.modelName === modelBase || t.modelName === alternateModel
-        )
-        .forEach((t) => {
+      const baseTracks = tracksByModelName.get(modelBase);
+      if (baseTracks) {
+        for (const t of baseTracks) {
           skeleton.addTrackData(t);
-        });
-      for (const mesh of wld.meshes) {
-        if (mesh.isHandled) {
-          continue;
         }
-
-        let cleanedName = fragmentNameCleaner(mesh);
-        let basename = cleanedName;
-        const endsWithNumber = !isNaN(
-          parseInt(cleanedName[cleanedName.length - 1])
-        );
-        if (endsWithNumber) {
-          cleanedName = cleanedName.slice(0, cleanedName.length - 2);
-          if (cleanedName.length !== 3) {
-            cleanedName = cleanedName.slice(0, cleanedName.length - 2);
+      }
+      if (alternateModel !== modelBase) {
+        const altTracks = tracksByModelName.get(alternateModel);
+        if (altTracks) {
+          for (const t of altTracks) {
+            skeleton.addTrackData(t);
           }
-          basename = cleanedName;
         }
-        if (basename === modelBase) {
-          skeleton.addAdditionalMesh(mesh);
+      }
+      const matchingMeshes = unhandledMeshesByBase.get(modelBase);
+      if (matchingMeshes) {
+        for (const mesh of matchingMeshes) {
+          if (!mesh.isHandled) {
+            skeleton.addAdditionalMesh(mesh);
+          }
         }
       }
     }
@@ -1202,57 +1241,39 @@ export class S3DDecoder {
       }
 
       // Process each polygon (triangle) in the material group.
+      const cx = mesh.center[0], cy = mesh.center[1], cz = mesh.center[2];
+      const meshVertices = mesh.vertices;
+      const meshNormals = mesh.normals;
+      const meshUvs = mesh.textureUvCoordinates;
+      const dedupMap = sharedPrimitive.vertexDedupMap;
+      const vertexMapping = sharedPrimitive.vertexMapping;
+      const outVecs = sharedPrimitive.vecs;
+      const outNormals = sharedPrimitive.normals;
+      const outUv = sharedPrimitive.uv;
+      const outIndices = sharedPrimitive.indices;
       for (let j = 0; j < mat.polygonCount; j++) {
         const idc = mesh.indices[polygonIndex];
-        // idxArr holds the indices into mesh.vertices.
-        const idxArr = [idc.v1, idc.v2, idc.v3];
-        const vertices = idxArr.map((idx) => mesh.vertices[idx]);
-        const normalsArr = idxArr.map((idx) => mesh.normals[idx]);
-        const uvs = idxArr.map((idx) => mesh.textureUvCoordinates[idx]);
-
-        const transformedPositions = vertices.map((v) => [
-          v[0] + mesh.center[0],
-          v[2] + mesh.center[2],
-          v[1] + mesh.center[1],
-        ]);
-        // Transform normals (negate X and swap Y/Z) as in C#.
-        const transformedNormals = normalsArr.map((n) => [
-          n[0] * -1,
-          n[2],
-          n[1],
-        ]);
-
-        // For each vertex of the triangle...
-        const triangleIndices = [];
         for (let k = 0; k < 3; k++) {
-          // Build a key from the transformed position and normal.
-          const key = JSON.stringify({
-            pos : transformedPositions[k],
-            norm: transformedNormals[k],
-          });
-          let dedupIndex;
-          if (sharedPrimitive.vertexDedupMap.has(key)) {
-            // Reuse the existing vertex.
-            dedupIndex = sharedPrimitive.vertexDedupMap.get(key);
-          } else {
-            // Create a new vertex.
-            dedupIndex = sharedPrimitive.vertexMapping.length;
-            sharedPrimitive.vertexDedupMap.set(key, dedupIndex);
-            // Save the original WLD vertex index.
-            sharedPrimitive.vertexMapping.push({
-              idx : idxArr[k],
-              pos : transformedPositions[k],
-              norm: transformedNormals[k],
-            });
-            // Push the vertex data.
-            sharedPrimitive.vecs.push(...transformedPositions[k]);
-            sharedPrimitive.normals.push(...transformedNormals[k]);
-            sharedPrimitive.uv.push(...uvs[k]);
+          const vIdx = k === 0 ? idc.v1 : k === 1 ? idc.v2 : idc.v3;
+          const v = meshVertices[vIdx];
+          const n = meshNormals[vIdx];
+          const px = v[0] + cx, py = v[2] + cz, pz = v[1] + cy;
+          const nx = -n[0], ny = n[2], nz = n[1];
+          const key = `${px},${py},${pz}|${nx},${ny},${nz}`;
+          let dedupIndex = dedupMap.get(key);
+          if (dedupIndex === undefined) {
+            dedupIndex = vertexMapping.length;
+            dedupMap.set(key, dedupIndex);
+            const pos = [px, py, pz];
+            const norm = [nx, ny, nz];
+            vertexMapping.push({ idx: vIdx, pos, norm });
+            outVecs.push(px, py, pz);
+            outNormals.push(nx, ny, nz);
+            const uv = meshUvs[vIdx];
+            outUv.push(uv[0], uv[1]);
           }
-          triangleIndices.push(dedupIndex);
+          outIndices.push(dedupIndex);
         }
-        // Add the triangle's indices.
-        sharedPrimitive.indices.push(...triangleIndices);
         polygonIndex++;
       }
     }
@@ -1622,52 +1643,38 @@ export class S3DDecoder {
         }
 
         // Process each triangle (polygon) in the material group.
+        const cx = mesh.center[0], cy = mesh.center[1], cz = mesh.center[2];
+        const meshVertices = mesh.vertices;
+        const meshNormals = mesh.normals;
+        const meshUvs = mesh.textureUvCoordinates;
+        const dedupMap = sharedPrimitive.vertexDedupMap;
+        const vertexMapping = sharedPrimitive.vertexMapping;
+        const outVecs = sharedPrimitive.vecs;
+        const outNormals = sharedPrimitive.normals;
+        const outUv = sharedPrimitive.uv;
+        const outIndices = sharedPrimitive.indices;
         for (let i = 0; i < mat.polygonCount; i++) {
           const idc = mesh.indices[polygonIndex];
-          // Get indices into the mesh's arrays.
-          const idxArr = [idc.v1, idc.v2, idc.v3];
-          // Fetch vertex, normal, and UV data.
-          const vertices = idxArr.map((idx) => mesh.vertices[idx]);
-          const normalsArr = idxArr.map((idx) => mesh.normals[idx]);
-          const uvs = idxArr.map((idx) => mesh.textureUvCoordinates[idx]);
-          // Transform positions: add the mesh center and swap Y/Z.
-          const transformedPositions = vertices.map((v) => [
-            v[0] + mesh.center[0],
-            v[2] + mesh.center[2],
-            v[1] + mesh.center[1],
-          ]);
-          // Transform normals: negate X and swap Y/Z.
-          const transformedNormals = normalsArr.map((n) => [
-            n[0] * -1,
-            n[2],
-            n[1],
-          ]);
-
-          const triangleIndices = [];
-          // Deduplicate each vertex.
           for (let k = 0; k < 3; k++) {
-            const transformedUv = [uvs[k][0], -uvs[k][1]];
-            // Build the deduplication key including the exported UV.
-            const key = JSON.stringify({
-              pos : transformedPositions[k],
-              norm: transformedNormals[k],
-              uv  : transformedUv,
-            });
-            let dedupIndex;
-            if (sharedPrimitive.vertexDedupMap.has(key)) {
-              dedupIndex = sharedPrimitive.vertexDedupMap.get(key);
-            } else {
-              dedupIndex = sharedPrimitive.vertexMapping.length;
-              sharedPrimitive.vertexDedupMap.set(key, dedupIndex);
-              sharedPrimitive.vertexMapping.push(idxArr[k]);
-              // Add the transformed position and normal.
-              sharedPrimitive.vecs.push(...transformedPositions[k]);
-              sharedPrimitive.normals.push(...transformedNormals[k]);
-              sharedPrimitive.uv.push(...transformedUv);
+            const vIdx = k === 0 ? idc.v1 : k === 1 ? idc.v2 : idc.v3;
+            const v = meshVertices[vIdx];
+            const n = meshNormals[vIdx];
+            const uv = meshUvs[vIdx];
+            const px = v[0] + cx, py = v[2] + cz, pz = v[1] + cy;
+            const nx = -n[0], ny = n[2], nz = n[1];
+            const u = uv[0], tv = -uv[1];
+            const key = `${px},${py},${pz}|${nx},${ny},${nz}|${u},${tv}`;
+            let dedupIndex = dedupMap.get(key);
+            if (dedupIndex === undefined) {
+              dedupIndex = vertexMapping.length;
+              dedupMap.set(key, dedupIndex);
+              vertexMapping.push(vIdx);
+              outVecs.push(px, py, pz);
+              outNormals.push(nx, ny, nz);
+              outUv.push(u, tv);
             }
-            triangleIndices.push(dedupIndex);
+            outIndices.push(dedupIndex);
           }
-          sharedPrimitive.indices.push(...triangleIndices);
           polygonIndex++;
         }
       }
@@ -1675,13 +1682,16 @@ export class S3DDecoder {
 
     // Create accessors for each primitive.
     let processedPrimitives = 0;
+    let lastPrimYield = performance.now();
     for (const [
       name,
       { gltfPrim, indices, vecs, normals, uv },
     ] of Object.entries(primitiveMap)) {
-      if (processedPrimitives++ % 10 === 0) {
+      processedPrimitives++;
+      if (performance.now() - lastPrimYield >= 16) {
         globals.GlobalStore.actions.setLoadingText(`Preparing zone geometry ${processedPrimitives}`);
         await yieldToBrowser();
+        lastPrimYield = performance.now();
       }
       const primIndices = document
         .createAccessor()

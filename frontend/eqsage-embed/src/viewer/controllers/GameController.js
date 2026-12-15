@@ -19,7 +19,7 @@ import { defaultSkinSlot } from '../helpers/appearanceValidation';
 import { textureAnimationMap } from '../helpers/textureAnimationMap';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 
-const { Engine, ThinEngine, WebGPUEngine, Database, SceneLoader, GLTFLoader } =
+const { Engine, ThinEngine, Database, SceneLoader, GLTFLoader } =
   BABYLON;
 
 const createNoopController = () => ({
@@ -89,6 +89,27 @@ const params = new Proxy(new URLSearchParams(window.location.search), {
 });
 
 const textureAliasCache = new Map();
+const textureAnimationSuffixIndex = (() => {
+  const map = new Map();
+  for (const key of Object.keys(textureAnimationMap)) {
+    const add = (suffix) => {
+      if (!suffix) return;
+      let list = map.get(suffix);
+      if (!list) {
+        list = [];
+        map.set(suffix, list);
+      }
+      list.push(key);
+    };
+    add(key);
+    let idx = key.indexOf('_');
+    while (idx !== -1) {
+      add(key.slice(idx + 1));
+      idx = key.indexOf('_', idx + 1);
+    }
+  }
+  return map;
+})();
 const missingTextureWarnings = new Set();
 let textureFileIndexPromise = null;
 let textureFileIndex = null;
@@ -181,9 +202,7 @@ const buildTextureCandidates = (rawName, { allowCharacterFallbacks = true } = {}
   if (suffixMatches) {
     suffixMatches.forEach((match) => candidates.add(match));
   } else {
-    const matches = Object.keys(textureAnimationMap).filter(
-      (key) => key === base || key.endsWith(`_${base}`)
-    );
+    const matches = textureAnimationSuffixIndex.get(base) ?? [];
     textureAliasCache.set(base, matches);
     matches.forEach((match) => candidates.add(match));
   }
@@ -478,12 +497,30 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     group.images.push(image);
     group.used ||= usedImageIndices.has(index);
   }
+  const groupEntries = Array.from(groups.values());
+  const allowCharacterFallbacks = /\/eq\/models\//i.test(url);
+  const resolvedTextures = new Array(groupEntries.length);
+  if (!placeholders && groupEntries.length > 0) {
+    // Hydrate unique external textures with bounded concurrency instead of
+    // fetching hundreds of zone textures strictly one-by-one.
+    let nextIndex = 0;
+    const workerCount = Math.min(6, groupEntries.length);
+    const worker = async () => {
+      while (nextIndex < groupEntries.length) {
+        const idx = nextIndex++;
+        resolvedTextures[idx] = await getTextureFileData(groupEntries[idx].name, {
+          allowCharacterFallbacks,
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+
   const binParts = [binChunk.data];
   let binLength = binChunk.data.byteLength;
-  for (const { name, images, used } of groups.values()) {
-    const texture = placeholders ? null : await getTextureFileData(name, {
-      allowCharacterFallbacks: /\/eq\/models\//i.test(url),
-    });
+  for (let i = 0; i < groupEntries.length; i++) {
+    const { name, images, used } = groupEntries[i];
+    const texture = placeholders ? null : resolvedTextures[i];
     if (!texture && !isIgnorableMissingTexture(name)) {
       if (!isZone && !window.__spireSagePreview) continue;
       if (used && !placeholders) missingPreviewTextures.push(name);
@@ -585,17 +622,30 @@ const getTextureFileIndex = async () => {
         return index;
       }
 
-      const fileNames = await getFiles(textureDir, undefined, true);
+      const fileNames = await getFiles(
+        textureDir,
+        (name) => /\.(?:png|jpe?g)$/i.test(name),
+        true
+      );
+      const priorityOf = (name) => {
+        const lower = name.toLowerCase();
+        if (lower.endsWith('.png')) return 3;
+        if (lower.endsWith('.jpg')) return 2;
+        return 1;
+      };
+      const priorities = new Map();
+      const register = (key, fileName, priority) => {
+        if (!key) return;
+        if ((priorities.get(key) ?? 0) < priority) {
+          index.set(key, fileName);
+          priorities.set(key, priority);
+        }
+      };
       fileNames.forEach((fileName) => {
+        const priority = priorityOf(`${fileName}`);
         const baseName = `${fileName}`.toLowerCase().replace(/\.\w+$/, '');
-        if (!index.has(baseName)) {
-          index.set(baseName, fileName);
-        }
-
-        const normalized = normalizeTextureLookupKey(baseName);
-        if (normalized && !index.has(normalized)) {
-          index.set(normalized, fileName);
-        }
+        register(baseName, fileName, priority);
+        register(normalizeTextureLookupKey(baseName), fileName, priority);
       });
 
       return index;
@@ -618,11 +668,24 @@ const getTextureFileIndex = async () => {
   return textureFileIndexPromise;
 };
 
-const resolveTinyCharacterTexture = async (rawName, texture, options = {}) => {
+const resolveTinyCharacterTexture = async (rawName, texture, options = {}, textureIndex = null) => {
   if (
     !options.allowCharacterFallbacks ||
     !isTinyPngTexture(texture?.data, texture?.fileName)
   ) {
+    return null;
+  }
+
+  const index = textureIndex ?? await getTextureFileIndex();
+  if (index.size > 0) {
+    for (const candidate of getCharacterSkinTextureCandidates(rawName)) {
+      const indexedFileName = index.get(candidate) ?? index.get(normalizeTextureLookupKey(candidate));
+      if (!indexedFileName) continue;
+      const data = await getEQFile('textures', indexedFileName);
+      if (data && !isTinyPngTexture(data, indexedFileName)) {
+        return { data, fileName: indexedFileName };
+      }
+    }
     return null;
   }
 
@@ -640,36 +703,57 @@ const resolveTinyCharacterTexture = async (rawName, texture, options = {}) => {
 };
 
 const getTextureFileData = async (rawName, options = {}) => {
-  for (const candidate of buildTextureCandidates(rawName, options)) {
-    for (const extension of ['png', 'jpg', 'jpeg']) {
-      const fileName = `${candidate}.${extension}`;
-      const data = await getEQFile('textures', fileName);
-      if (data) {
-        const texture = { data, fileName };
-        const replacement = await resolveTinyCharacterTexture(rawName, texture, options);
-        return replacement ?? texture;
-      }
-    }
+  const candidates = buildTextureCandidates(rawName, options);
+  if (!candidates.length) {
+    return null;
+  }
+
+  // Fast path: check the primary .png name directly first (avoids building the
+  // full directory index when every texture matches its exact PNG filename).
+  const exactPng = `${candidates[0]}.png`;
+  const exactData = await getEQFile('textures', exactPng);
+  if (exactData) {
+    const texture = { data: exactData, fileName: exactPng };
+    const replacement = await resolveTinyCharacterTexture(rawName, texture, options);
+    return replacement ?? texture;
   }
 
   if (isIgnorableMissingTexture(rawName)) {
     return null;
   }
 
+  // Consult the cached directory index in O(1) instead of probing dozens of
+  // candidate × extension combinations sequentially through the FS bridge.
   const textureIndex = await getTextureFileIndex();
-  for (const candidate of buildTextureCandidates(rawName, options)) {
-    const indexedFileName =
-      textureIndex.get(candidate) ??
-      textureIndex.get(normalizeTextureLookupKey(candidate));
-    if (!indexedFileName) {
-      continue;
-    }
+  if (textureIndex.size > 0) {
+    for (const candidate of candidates) {
+      const indexedFileName =
+        textureIndex.get(candidate) ??
+        textureIndex.get(normalizeTextureLookupKey(candidate));
+      if (!indexedFileName || indexedFileName.toLowerCase() === exactPng) {
+        continue;
+      }
 
-    const data = await getEQFile('textures', indexedFileName);
-    if (data) {
-      const texture = { data, fileName: indexedFileName };
-      const replacement = await resolveTinyCharacterTexture(rawName, texture, options);
-      return replacement ?? texture;
+      const data = await getEQFile('textures', indexedFileName);
+      if (data) {
+        const texture = { data, fileName: indexedFileName };
+        const replacement = await resolveTinyCharacterTexture(rawName, texture, options, textureIndex);
+        return replacement ?? texture;
+      }
+    }
+    return null;
+  }
+
+  for (const candidate of candidates) {
+    for (const extension of ['png', 'jpg', 'jpeg']) {
+      const fileName = `${candidate}.${extension}`;
+      if (fileName === exactPng) continue;
+      const data = await getEQFile('textures', fileName);
+      if (data) {
+        const texture = { data, fileName };
+        const replacement = await resolveTinyCharacterTexture(rawName, texture, options);
+        return replacement ?? texture;
+      }
     }
   }
 
@@ -736,21 +820,26 @@ const patchGltfImageLoader = (controller, loaderCandidate) => {
 
 class EQDatabase extends Database {
   async loadImage(url, image, ..._rest) {
+    const assignBlobUrl = (blob) => {
+      const objectUrl = URL.createObjectURL(blob);
+      const cleanup = () => URL.revokeObjectURL(objectUrl);
+      image.addEventListener('load', cleanup, { once: true });
+      image.addEventListener('error', cleanup, { once: true });
+      image.src = objectUrl;
+    };
     if (url.startsWith('http') || url.startsWith(assetUrl('static'))) {
       const res = await fetch(url).then((a) => a.arrayBuffer());
-      image.src = URL.createObjectURL(
-        new Blob([res], { type: 'image/png' } /* (1) */)
-      );
+      assignBlobUrl(new Blob([res], { type: 'image/png' }));
       return;
     }
     const resolvedTexture = await getTextureFileData(url);
     if (!resolvedTexture) {
       return;
     }
-    image.src = URL.createObjectURL(
+    assignBlobUrl(
       new Blob([resolvedTexture.data], {
         type: getTextureMimeType(resolvedTexture.fileName),
-      } /* (1) */)
+      })
     );
   }
 
@@ -956,6 +1045,9 @@ export class GameController {
     this.canvas = canvas;
     syncViewportCanvas(this.canvas);
     if (webgpu) {
+      // Load WebGPUEngine lazily so default WebGL sessions avoid pulling it.
+      const { WebGPUEngine } = await import('@babylonjs/core/Engines/webgpuEngine');
+      if (generation !== this.engineGeneration) return;
       // Browsers may expose navigator.gpu even without a usable adapter.
       // Check before creating an engine or fetching the shader compilers.
       const supported = await WebGPUEngine.IsSupportedAsync;

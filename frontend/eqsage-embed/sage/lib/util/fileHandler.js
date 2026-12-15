@@ -1,6 +1,9 @@
 
 import { globals } from '../globals.js';
 
+const textDecoder = new TextDecoder('utf-8');
+const textEncoder = new TextEncoder();
+
 const getActiveRootHandle = () =>
   globals.gameController?.rootFileSystemHandle ??
   window.gameController?.rootFileSystemHandle ??
@@ -66,6 +69,9 @@ export const getRootFiles = async (filter, forName = false) => {
 };
 
 export async function getFiles(entry, filter = undefined, forName = false) {
+  if (forName && typeof entry?.collectFileNames === 'function') {
+    return entry.collectFileNames(typeof filter === 'function' ? filter : undefined);
+  }
   const files = [];
   for await (const file of getDirFiles(entry)) {
     const push = () => files.push(forName ? file.name : file);
@@ -187,17 +193,26 @@ const cloneArrayBuffer = (buffer) => {
     );
   }
   if (typeof buffer === 'string') {
-    return new TextEncoder().encode(buffer).buffer;
+    return textEncoder.encode(buffer).buffer;
   }
   return buffer;
 };
 
-const cacheRead = (client, directory, name, contents) => {
+const shouldCacheBuffer = (name, buffer) => {
+  if (!shouldCacheReads() || /\.glb$/i.test(name)) {
+    return false;
+  }
+  const byteLength = typeof buffer === 'string' ? buffer.length : getByteLength(buffer);
+  return byteLength > 0 && byteLength <= MAX_PREVIEW_READ_CACHE_ENTRY_BYTES;
+};
+
+const cacheRead = (client, directory, name, contents, cloneForCache = false) => {
   const key = getCacheKey(directory, name);
   deleteCachedRead(client, key);
   if (shouldCacheRead(name, contents)) {
-    client.reads.set(key, contents);
-    client.bytes += contents.byteLength;
+    const stored = cloneForCache ? cloneArrayBuffer(contents) : contents;
+    client.reads.set(key, stored);
+    client.bytes += stored.byteLength;
     while (client.bytes > MAX_PREVIEW_READ_CACHE_BYTES && client.reads.size) {
       deleteCachedRead(client, client.reads.keys().next().value);
     }
@@ -305,7 +320,11 @@ export const writeEQFile = async (directory, name, buffer, subdir = undefined) =
     await writable.getWriter().releaseLock();
     await writable.close();
     if (!subdir) {
-      cacheRead(client, directory, name, cloneArrayBuffer(buffer));
+      if (shouldCacheBuffer(name, buffer)) {
+        cacheRead(client, directory, name, cloneArrayBuffer(buffer));
+      } else {
+        deleteCachedRead(client, getCacheKey(directory, name));
+      }
       advanceEQFileDirectoryRevision(client, directory);
     }
     return true;
@@ -346,7 +365,7 @@ export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
     const fh = await dir.getFileHandle(name).catch(() => undefined);
     contents = await fh?.getFile().then((f) => f.arrayBuffer());
     if (revision === client.revisions.get(directory)) {
-      cacheRead(client, directory, name, contents);
+      cacheRead(client, directory, name, contents, true);
     }
   }
   if (!contents) {
@@ -355,14 +374,14 @@ export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
   switch (type) {
     default:
     case 'text':
-      return new TextDecoder('utf-8').decode(new Uint8Array(contents));
+      return textDecoder.decode(new Uint8Array(contents));
     case 'arrayBuffer':
       return fromCache ? cloneArrayBuffer(contents) : contents;
     case 'json': {
       try {
         return contents
           ? JSON.parse(
-            new TextDecoder('utf-8').decode(new Uint8Array(contents))
+            textDecoder.decode(new Uint8Array(contents))
           )
           : {};
       } catch {
@@ -402,6 +421,6 @@ export const appendObjectMetadata = async (key, path) => {
   const upperKey = key.toUpperCase();
   if (client === getClient() && !paths[upperKey]) {
     paths[upperKey] = path;
-    await writeEQFile('data', 'objectPaths.json', JSON.stringify(paths, null, 4));
+    await writeEQFile('data', 'objectPaths.json', JSON.stringify(paths));
   }
 };

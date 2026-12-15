@@ -44,9 +44,10 @@ const exportObject = {
       },
     };
 
-      // BJS exports needed to construct the controller graph. Keep this as
-      // lean as possible so zone selection remains responsive.
-      await loadBatch('Loading Babylon math and tools', [
+      // BJS exports needed to construct the controller graph. Load all
+      // independent ES module groups concurrently so startup avoids a 4-stage
+      // chunk waterfall. WebGPUEngine is loaded lazily only when WebGPU is on.
+      await loadBatch('Loading Babylon core modules', [
         import('@babylonjs/core/Maths/math.vector'),
         import('@babylonjs/core/Maths/math.color'),
         import('@babylonjs/core/Maths/math'),
@@ -54,22 +55,15 @@ const exportObject = {
         import('@babylonjs/core/Misc/tools'),
         import('@babylonjs/core/Misc/gradients'),
         import('@babylonjs/core/Events/pointerEvents'),
-      ]);
-      await loadBatch('Loading Babylon cameras and engines', [
         import('@babylonjs/core/Cameras/arcRotateCamera'),
         import('@babylonjs/core/Cameras/universalCamera'),
         import('@babylonjs/core/Behaviors/Cameras/autoRotationBehavior'),
         import('@babylonjs/core/Engines/engine'),
         import('@babylonjs/core/Engines/thinEngine'),
-        import('@babylonjs/core/Engines/webgpuEngine'),
         import('@babylonjs/core/Offline/database'),
-      ]);
-      await loadBatch('Loading Babylon scene and glTF support', [
         import('@babylonjs/core/Loading/sceneLoader'),
         import('@babylonjs/loaders/glTF'),
         import('@babylonjs/core/scene'),
-      ]);
-      await loadBatch('Loading Babylon materials and meshes', [
         import('@babylonjs/core/Materials/Textures/texture'),
         import('@babylonjs/core/Materials/Textures/dynamicTexture'),
         import('@babylonjs/core/Materials/Textures/cubeTexture'),

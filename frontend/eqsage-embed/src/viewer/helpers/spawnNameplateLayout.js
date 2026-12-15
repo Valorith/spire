@@ -55,20 +55,25 @@ export function projectNameplate(plane, view, focal) {
   return { plane, depth, left, top, half, halfHeight, units: pixels * scale };
 }
 
+const scratchLabels = [];
+const scratchGrid = new Map();
+
 export function separateNameplates(planes, view, focal, width, height) {
   const vertical = view[5];
   if (vertical < 0.45) {
     return;
   }
-  const labels = [];
-  for (const plane of planes) {
-    const label = projectNameplate(plane, view, focal);
+  const labels = scratchLabels;
+  labels.length = 0;
+  for (let i = 0; i < planes.length; i++) {
+    const label = projectNameplate(planes[i], view, focal);
     if (label && Math.abs(label.left) <= width / 2 + label.half &&
         Math.abs(label.top) <= height / 2 + 32) {
       labels.push(label);
     }
   }
   if (labels.length < 2) {
+    labels.length = 0;
     return;
   }
   labels.sort((a, b) => b.plane.renderingGroupId - a.plane.renderingGroupId || a.depth - b.depth);
@@ -76,7 +81,11 @@ export function separateNameplates(planes, view, focal, width, height) {
   // Store only labels already placed, at their final height. A name can span
   // several columns. Pad each side by half the eight-pixel horizontal gap.
   // In a sparse view a short scan costs less than allocating cells.
-  const grid = labels.length > 64 ? new Map() : null;
+  let grid = null;
+  if (labels.length > 64) {
+    scratchGrid.clear();
+    grid = scratchGrid;
+  }
   const intersects = (item, other) => Math.abs(other.left - item.left) < other.half + item.half + 8 &&
     Math.abs(other.top - item.top) < Math.max(21, item.halfHeight + other.halfHeight);
   const columns = Math.max(1, Math.ceil(width / 128));
@@ -98,8 +107,8 @@ export function separateNameplates(planes, view, focal, width, height) {
         if (!cell) {
           continue;
         }
-        for (const other of cell) {
-          if (intersects(item, other)) {
+        for (let k = 0; k < cell.length; k++) {
+          if (intersects(item, cell[k])) {
             return true;
           }
         }
@@ -113,10 +122,14 @@ export function separateNameplates(planes, view, focal, width, height) {
     const last = grid && column(item.left + item.half + 4);
     if (!item.plane.renderingGroupId && !item.plane.metadata.stack) {
       // Keep a name close to its actor even if both free rows are occupied.
+      let totalShift = 0;
       for (let step = 0; step < 2 && overlaps(item, index, first, last); step++) {
         const shift = Math.max(24, item.halfHeight * 2 + 2);
         item.top += shift;
-        item.plane.position.y += shift / (vertical * item.units);
+        totalShift += shift;
+      }
+      if (totalShift > 0) {
+        item.plane.position.y += totalShift / (vertical * item.units);
       }
     }
     if (!grid) {
@@ -133,6 +146,10 @@ export function separateNameplates(planes, view, focal, width, height) {
       }
     }
   }
+  labels.length = 0;
+  if (grid) {
+    grid.clear();
+  }
 }
 
 export const zoomNameplate = (plane, zoom = 1) => {
@@ -140,8 +157,13 @@ export const zoomNameplate = (plane, zoom = 1) => {
     return;
   }
   const { baseY, stackOffset = 0 } = plane.metadata;
-  plane.scaling.setAll(zoom);
-  plane.position.y = baseY + stackOffset + PLANE_HEIGHT * (zoom - 1) / 2;
+  if (!(Math.abs(plane.scaling.y - zoom) <= 1e-4)) {
+    plane.scaling.setAll(zoom);
+  }
+  const targetY = baseY + stackOffset + PLANE_HEIGHT * (zoom - 1) / 2;
+  if (!(Math.abs(plane.position.y - targetY) <= 1e-4)) {
+    plane.position.y = targetY;
+  }
 };
 
 // A ship's framing distance can exceed the regular label cutoff. A spawn

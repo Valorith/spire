@@ -97,14 +97,19 @@ export class PFSCRC {
   }
 
   get(s) {
-    if (s.length === 0) {
+    const len = s.length;
+    if (len === 0) {
       return 0;
     }
 
-    const buf = Buffer.alloc(s.length + 1);
-    buf.write(s, 0, s.length, 'ascii');
-    
-    return this.update(0, buf);
+    let crc = 0;
+    const table = this.crcTable;
+    for (let i = 0; i < len; ++i) {
+      crc = (crc << 8) ^ table[((crc >> 24) ^ (s.charCodeAt(i) & 0xFF)) & 0xFF];
+    }
+    // Match the NUL terminator included by Buffer.alloc(s.length + 1).
+    crc = (crc << 8) ^ table[(crc >> 24) & 0xFF];
+    return crc;
   }
 }
 
@@ -398,7 +403,8 @@ export class PFSArchive {
   }
 
   writeDeflatedFileBlock(fileBuffer) {
-    let outBuffer = new Uint8Array(0);
+    const chunks = [];
+    let totalBytes = 0;
     let pos = 0;
     let remain = fileBuffer.length;
 
@@ -406,16 +412,23 @@ export class PFSArchive {
       const sz = remain >= MAX_BLOCK_SIZE ? MAX_BLOCK_SIZE : remain;
       remain -= sz;
 
-      const block = deflate(fileBuffer.slice(pos, pos + sz));
+      const block = deflate(fileBuffer.subarray(pos, pos + sz));
       pos += sz;
 
       const entryBuffer = new Uint8Array(8 + block.length);
       writeUInt32LE(entryBuffer, block.length, 0);
       writeUInt32LE(entryBuffer, sz, 4);
       entryBuffer.set(block, 8);
-      outBuffer = concatTypedArrays(outBuffer, entryBuffer);
+      chunks.push(entryBuffer);
+      totalBytes += entryBuffer.length;
     }
 
+    const outBuffer = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      outBuffer.set(chunk, offset);
+      offset += chunk.length;
+    }
     return outBuffer;
   }
 }

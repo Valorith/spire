@@ -39,12 +39,15 @@ export const loadDoorModelCatalog = async () => {
         };
       }
 
-      const objectMap = (await getEQFile('data', 'objectPaths.json', 'json')) || {};
-      const modelNames = await getFiles(
-        objectDir,
-        (name) => name.toLowerCase().endsWith('.glb'),
-        true
-      );
+      const [rawObjectMap, modelNames] = await Promise.all([
+        getEQFile('data', 'objectPaths.json', 'json'),
+        getFiles(
+          objectDir,
+          (name) => name.toLowerCase().endsWith('.glb'),
+          true
+        ),
+      ]);
+      const objectMap = rawObjectMap || {};
       const availableModels = modelNames
         .map((name) => name.replace(/\.glb$/i, ''))
         .sort((a, b) => a.localeCompare(b));
@@ -269,6 +272,7 @@ export const loadDoorsForZone = async ({
       doorNode.getChildren().forEach((node) => node.dispose());
     }
 
+    const catalogWasCached = doorModelCatalogPromise !== null;
     let modelSet =
       availableModelSet ?? (await loadDoorModelCatalog()).availableModelSet;
     if (!isCurrentLoad()) {
@@ -291,7 +295,9 @@ export const loadDoorsForZone = async ({
     if (availableModelSet === null && uncached().length) {
       // Finish any repair before instantiating meshes. A recovered door
       // can supply textures shared by models already present in the cache.
-      modelSet = (await refreshDoorModelCatalog()).availableModelSet;
+      if (catalogWasCached) {
+        modelSet = (await refreshDoorModelCatalog()).availableModelSet;
+      }
       const missing = uncached();
       if (missing.length && isCurrentLoad() && gameController?.rootFileSystemHandle) {
         try {
@@ -310,20 +316,43 @@ export const loadDoorsForZone = async ({
     }
 
     const missingModels = [];
-    for (const [modelName, placements] of Object.entries(doorMap)) {
+    const doorEntries = Object.entries(doorMap);
+    const prefetchLookahead = 4;
+    const prefetchedDoors = new Map();
+    const startDoorPrefetch = (idx) => {
+      if (idx >= doorEntries.length || prefetchedDoors.has(idx) || !gameController?.loadEQGltfFile) return;
+      const resolvedModelName = resolveModel(doorEntries[idx][0]);
+      if (!modelSet.has(resolvedModelName)) return;
+      prefetchedDoors.set(
+        idx,
+        gameController.loadEQGltfFile('objects', `${resolvedModelName}.glb`).catch(() => null)
+      );
+    };
+    for (let i = 0; i < Math.min(prefetchLookahead, doorEntries.length); i++) {
+      startDoorPrefetch(i);
+    }
+
+    for (let i = 0; i < doorEntries.length; i++) {
+      const [modelName, placements] = doorEntries[i];
       if (!isCurrentLoad()) {
         ownedMeshes.forEach((mesh) => mesh.dispose?.());
         return cancelledResult(doors);
       }
+      startDoorPrefetch(i + prefetchLookahead);
       const resolvedModelName = resolveModel(modelName);
       if (!modelSet.has(resolvedModelName)) {
         missingModels.push(modelName);
         continue;
       }
+      const preloadedBuffer = prefetchedDoors.has(i)
+        ? await prefetchedDoors.get(i)
+        : undefined;
+      prefetchedDoors.delete(i);
 
       const meshes = await controller.instantiateObjects(resolvedModelName, placements, {
-        editable: true,
-        isCancelled: () => !isCurrentLoad(),
+        editable       : true,
+        isCancelled    : () => !isCurrentLoad(),
+        preloadedBuffer,
       });
       if (!isCurrentLoad()) {
         meshes.forEach((mesh) => mesh?.dispose?.());

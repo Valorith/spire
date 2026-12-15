@@ -40,7 +40,17 @@ class CameraController extends GameControllerChild {
   previousView = null;
   selectionView = null;
   pendingWheel = null;
+  wheelPickCache = null;
   safePointClip = null;
+  _localForward = new Vector3(0, 0, 1);
+  _worldUp = new Vector3(0, 1, 0);
+  _tmpForward = new Vector3();
+  _tmpRight = new Vector3();
+  _tmpMove = new Vector3();
+  _tmpPan = new Vector3();
+  _tmpPanOffset = new Vector3();
+  _tmpWheelRay = new Vector3();
+  _listenersAttached = false;
 
   get panelBelowCanvas() {
     // Use the same breakpoint as the layout, even just before React mounts the panel.
@@ -138,6 +148,7 @@ class CameraController extends GameControllerChild {
   }
 
   aimAt(position, target, panelWidth = 0) {
+    this.wheelPickCache = null;
     this.camera.position.copyFrom(position);
     if (target) {
       this.camera.setTarget(target);
@@ -176,7 +187,10 @@ class CameraController extends GameControllerChild {
   }
 
   clearSelectionView() {
-    focusNameplate(this.selectionView?.selection.label);
+    if (this.selectionView?.selection.label) {
+      focusNameplate(this.selectionView.selection.label);
+      this.gc.SpawnController?.markRenderLayoutDirty?.();
+    }
     this.selectionView = null;
   }
 
@@ -226,6 +240,7 @@ class CameraController extends GameControllerChild {
     this.aimAt(position, target, panelWidth);
     const zoom = labelZoom(Vector3.Distance(position, target));
     focusNameplate(label, zoom);
+    this.gc.SpawnController?.markRenderLayoutDirty?.();
     const header = below ? 0 : parseFloat(getComputedStyle(this.canvas).getPropertyValue('--spire-header-height')) || 0;
     const topLimit = Math.atan(tangent * (1 - 2 * (header + 5) / this.canvas.clientHeight));
     if (label) {
@@ -567,6 +582,7 @@ class CameraController extends GameControllerChild {
       return;
     }
     this.rememberView();
+    this.wheelPickCache = null;
     this.camera.position.copyFrom(view.position);
     this.camera.rotation.copyFrom(view.rotation);
   }
@@ -577,6 +593,7 @@ class CameraController extends GameControllerChild {
     this.previousView = null;
     this.clearSelectionView();
     this.pendingWheel = null;
+    this.wheelPickCache = null;
     if (this.camera) {
       this.stopCameraMotion();
       this.camera?.removeBehavior(this.#autoRotationBehavior);
@@ -585,6 +602,19 @@ class CameraController extends GameControllerChild {
     }
     this.detachKeyboardMoveObserver();
     this.endDrag();
+    this.detachListeners();
+    this.isLocked = false;
+    this.speedModified = false;
+    this.unmodifiedSpeed = null;
+    this.movementKeys.clear();
+    this.canvasInputActive = false;
+  }
+
+  detachListeners() {
+    if (!this._listenersAttached) {
+      return;
+    }
+    this._listenersAttached = false;
     document.removeEventListener('pointerlockchange', this.onChangePointerLock);
     document.removeEventListener('keydown', this.keyDownHandler);
     document.removeEventListener('keyup', this.keyUpHandler);
@@ -599,11 +629,6 @@ class CameraController extends GameControllerChild {
     document.removeEventListener('pointercancel', this.releaseInput);
     document.removeEventListener('pointerup', this.pointerUpHandler);
     document.removeEventListener('pointerdown', this.globalPointerDownHandler, true);
-    this.isLocked = false;
-    this.speedModified = false;
-    this.unmodifiedSpeed = null;
-    this.movementKeys.clear();
-    this.canvasInputActive = false;
   }
 
   constructor() {
@@ -695,6 +720,7 @@ class CameraController extends GameControllerChild {
 
   releaseInput = () => {
     this.pendingWheel = null;
+    this.wheelPickCache = null;
     this.canvasInputActive = false;
     this.endDrag();
     this.movementKeys.clear();
@@ -739,8 +765,14 @@ class CameraController extends GameControllerChild {
     drag.moved = true;
     event.preventDefault();
     if (drag.button === 1) {
-      const offset = this.camera.getDirection(new Vector3(-dx, dy, 0));
-      this.camera.position.addInPlace(offset.scale(drag.units));
+      this.wheelPickCache = null;
+      this._tmpPan.set(-dx, dy, 0);
+      this.camera.getDirectionToRef(this._tmpPan, this._tmpPanOffset);
+      this.camera.position.addInPlaceFromFloats(
+        this._tmpPanOffset.x * drag.units,
+        this._tmpPanOffset.y * drag.units,
+        this._tmpPanOffset.z * drag.units
+      );
       return;
     }
 
@@ -900,9 +932,13 @@ class CameraController extends GameControllerChild {
       return;
     }
 
-    const forward = this.camera.getForwardRay().direction.clone().normalize();
-    const right = Vector3.Cross(Vector3.Up(), forward).normalize();
-    const move = Vector3.Zero();
+    const forward = this._tmpForward;
+    const right = this._tmpRight;
+    const move = this._tmpMove.set(0, 0, 0);
+    this.camera.getDirectionToRef(this._localForward, forward);
+    forward.normalize();
+    Vector3.CrossToRef(this._worldUp, forward, right);
+    right.normalize();
 
     if (this.movementKeys.has('forward')) {
       move.addInPlace(forward);
@@ -929,6 +965,7 @@ class CameraController extends GameControllerChild {
     this.camera.position.addInPlace(
       move.normalize().scaleInPlace(moveSpeed * frameScale)
     );
+    this.wheelPickCache = null;
 
     if (window.__spireSagePreview) {
       const stats = {
@@ -985,20 +1022,60 @@ class CameraController extends GameControllerChild {
       return;
     }
     const steps = Math.min(3, Math.max(-3, event.delta / 100));
-    const point = this.ZoneController.pickZonePoint(event, { objects: true, actors: true });
+    // Zooming straight along the ray to the picked world point keeps that point
+    // under the same cursor pixel while camera rotation is unchanged. Reuse the
+    // pick across consecutive wheel-inertia frames to avoid 60fps full-zone picks.
+    const now = performance.now();
+    const cache = this.wheelPickCache;
+    const rot = this.camera.rotation;
+    let point;
+    if (
+      cache &&
+      cache.point !== null &&
+      now - cache.time < 250 &&
+      now - cache.createdAt < 400 &&
+      Math.abs(cache.clientX - event.clientX) <= 2 &&
+      Math.abs(cache.clientY - event.clientY) <= 2 &&
+      Math.abs(cache.rotX - rot.x) < 1e-4 &&
+      Math.abs(cache.rotY - rot.y) < 1e-4
+    ) {
+      point = cache.point;
+      cache.time = now;
+    } else {
+      point = this.ZoneController.pickZonePoint(event, { objects: true, actors: true });
+      this.wheelPickCache = point ? {
+        clientX  : event.clientX,
+        clientY  : event.clientY,
+        rotX     : rot.x,
+        rotY     : rot.y,
+        point    : point.clone(),
+        time     : now,
+        createdAt: now,
+      } : null;
+    }
     if (!point) {
       const amount = -steps * clampFlySpeed(this.camera.speed) * 5;
-      this.camera.position.addInPlace(this.camera.getForwardRay().direction.scale(amount));
+      this.camera.getDirectionToRef(this._localForward, this._tmpForward);
+      this.camera.position.addInPlaceFromFloats(
+        this._tmpForward.x * amount,
+        this._tmpForward.y * amount,
+        this._tmpForward.z * amount
+      );
       return;
     }
     // Zoom toward the pointer, taking smaller steps as we approach its surface.
-    const ray = point.subtract(this.camera.position);
-    const distance = ray.length();
+    point.subtractToRef(this.camera.position, this._tmpWheelRay);
+    const distance = this._tmpWheelRay.length();
     if (distance < 0.001) {
       return;
     }
     const next = Math.max(Math.min(2, distance), distance * Math.exp(steps * 0.2));
-    this.camera.position.addInPlace(ray.scale(1 - next / distance));
+    const scale = 1 - next / distance;
+    this.camera.position.addInPlaceFromFloats(
+      this._tmpWheelRay.x * scale,
+      this._tmpWheelRay.y * scale,
+      this._tmpWheelRay.z * scale
+    );
   }
 
   #autoRotationBehavior = null;
@@ -1103,6 +1180,7 @@ class CameraController extends GameControllerChild {
       if (!e.repeat || this.movementKeys.has('surface')) {
         this.movementKeys.add('surface');
         this.camera.position.y += 5;
+        this.wheelPickCache = null;
       }
     }
     if (e.key === 'Shift' && !e.repeat && !this.speedModified && !this.ZoneController?.activeMeshEditCleanup &&
@@ -1230,6 +1308,8 @@ class CameraController extends GameControllerChild {
     this.camera.speed = clampFlySpeed();
     this.canvas.tabIndex = this.canvas.tabIndex >= 0 ? this.canvas.tabIndex : 0;
     this.canvas.style.touchAction = 'none';
+    this.detachListeners();
+    this._listenersAttached = true;
     document.addEventListener('keydown', this.keyDownHandler);
     document.addEventListener('keyup', this.keyUpHandler);
     document.addEventListener('keypress', this.keyPressHandler);

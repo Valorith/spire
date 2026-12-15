@@ -13,7 +13,7 @@ import { reducer, getActions } from './reducers';
 
 /** @type {import('@reduxjs/toolkit').EnhancedStore<import('./defaultState.d.ts')> & AdditionalGlobalStoreProperties} */
 export const GlobalStore = configureStore({
-  devTools      : true,
+  devTools      : Boolean(import.meta.env?.DEV),
   preloadedState: defaultState,
   reducer,
 });
