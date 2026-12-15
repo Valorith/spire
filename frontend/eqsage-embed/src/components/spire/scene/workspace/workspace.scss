@@ -29,6 +29,31 @@
   }
 }
 .sage-tool {
+  .scene-issue {
+    display: flex;
+    border-radius: 4px;
+    background: #101a29;
+    border: 1px solid #354157;
+    &[data-active=true], &:focus-within { border-color: #f2c779; }
+    > button:not(.MuiButtonBase-root) {
+      flex: 1;
+      min-width: 0;
+      display: grid;
+      grid-template-columns: 1fr 18px;
+      align-items: center;
+      padding: 8px 10px;
+      gap: 3px 8px;
+      background: transparent;
+      border: 0;
+      border-right: 1px solid #ffffff17;
+      text-align: left;
+      overflow-wrap: anywhere;
+      color: #f8d797;
+      &:enabled { cursor: pointer; }
+      span:last-of-type { grid-column: 1; font: 13px/1.3 Arial, sans-serif; color: #d4e1f2; }
+      svg { grid-column: 2; grid-row: 1 / 3; font-size: 18px; color: #b4c7da; }
+    }
+  }
   .test-keys {
     max-height: 150px;
     overflow-y: auto;

@@ -7,6 +7,7 @@ import Layers from '@mui/icons-material/Layers';
 import BookmarkBorder from '@mui/icons-material/BookmarkBorder';
 import WidgetsOutlined from '@mui/icons-material/WidgetsOutlined';
 import ScienceOutlined from '@mui/icons-material/ScienceOutlined';
+import FactCheckOutlined from '@mui/icons-material/FactCheckOutlined';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import { useZoneContext } from '../../../zone/zone-context';
 import { collectTargets, listenForSelection } from './selection';
@@ -19,6 +20,7 @@ export function ToolsMenu({ anchor, open, close, session }) {
     ['layers', Layers, 'Scene layers'],
     ['bookmarks', BookmarkBorder, 'Bookmarks'],
     ['simulation', ScienceOutlined, session ? 'Play tests' : 'Spawn preview'],
+    ['checks', FactCheckOutlined, 'Scene checks'],
     ['history', History, 'Edit history', 'Ctrl Z'],
   ];
   return <Menu open anchorReference="anchorPosition" anchorPosition={{ left: anchor.left, top: anchor.top }}

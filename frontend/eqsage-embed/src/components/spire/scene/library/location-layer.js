@@ -20,12 +20,13 @@ function groupByModel(kind, rows) {
 
 // A saved ID can also arrive in the initial zone list. Both paths must
 // wait for the same render and check the result for that exact placement.
-export function createLocationLayer(kind, zone, setRows) {
+export function createLocationLayer(kind, zone, setRows, onReady) {
   const { scene } = zone;
   const records = new Map();
   const renders = new Map();
   const meshes = new Map();
   let cancelled = false;
+  let rendering = 0;
   const stale = () => cancelled || scene.isDisposed || zone.scene !== scene;
 
   const render = async (name, poses) => {
@@ -56,6 +57,8 @@ export function createLocationLayer(kind, zone, setRows) {
       fresh.push(row);
     }
     if (fresh.length || !records.size) setRows([...records.values()]);
+    rendering++;
+    onReady?.(false);
     // Register every pending ID before yielding, even in later model
     // groups. A missing asset shouldn't stop the rest of the zone.
     let previous = Promise.resolve();
@@ -63,8 +66,10 @@ export function createLocationLayer(kind, zone, setRows) {
       previous = previous.then(() => render(name, poses)).catch(() => {});
       for (const { id } of poses) renders.set(id, previous);
     }
-    if (fresh.length) previous.then(() => {
-      if (!stale() && meshes.size) setRows([...records.values()]);
+    previous.then(() => {
+      if (stale()) return;
+      if (fresh.length && meshes.size) setRows([...records.values()]);
+      if (--rendering === 0) onReady?.(true);
     });
   };
 

@@ -35,7 +35,7 @@ const categories = {
 
 // Only while the finder is open. A small set of projected, keyboard-free
 // duplicates of the nearest rows also exposes invisible triggers and exits.
-function Pins({ rows, active, select, highlight }) {
+export function Pins({ rows, active, select, highlight }) {
   const layer = useRef(null);
   useEffect(() => {
     const { currentScene: scene, canvas } = gameController;

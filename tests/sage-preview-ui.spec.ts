@@ -4960,6 +4960,24 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('scene checks focus overlapping spawns and open the in-scene repair tool', async ({ page }) => {
+    const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
+    preview.state.spawns.push({ ...row, id: 99124, x: -127, y: -837, z: -68, pathgrid: 0 })
+    const { btn, errors } = await openSceneTools(page)
+    await btn('Scene tools').click()
+    await page.getByRole('menuitem', { name: 'Scene checks' }).click()
+    const checks = page.getByRole('complementary', { name: 'Scene checks' })
+    await checks.getByRole('button', { name: 'Check terrain' }).click()
+    await expect(checks.getByRole('button', { name: 'Scan again' })).toBeVisible()
+    await checks.getByLabel('Search issues').fill('Same position')
+    const warning = checks.locator('.scene-issue').filter({ hasText: 'Same position' }).first()
+    await warning.locator('button').first().click()
+    await warning.getByRole('button', { name: /^Edit / }).click()
+    await expect(page.getByRole('group', { name: 'Placement tools' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    expect(errors).toEqual([])
+  })
+
   test('scene layers survive distance culling and bookmarks restore the camera', async ({ page }) => {
     const { errors, source, btn } = await openSceneTools(page)
     const menu = async (name: string) => {

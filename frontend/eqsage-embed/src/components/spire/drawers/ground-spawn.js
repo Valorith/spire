@@ -33,7 +33,7 @@ export function groundSpawnError(row) {
     .every((value) => value === null || value === undefined || validFloat(value))) {
     return 'Coordinate or heading out of range';
   }
-  if (!row.item || !row.name.trim() || !groundCenter(row)) {
+  if (!row.item || !row.name?.trim() || !groundCenter(row)) {
     return true;
   }
   if (row.min_x > row.max_x || row.min_y > row.max_y) {

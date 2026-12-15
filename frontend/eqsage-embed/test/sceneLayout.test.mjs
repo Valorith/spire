@@ -4,6 +4,31 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { initialLayout, entityPoint, layoutPositions, layoutRows, arrange } from '../src/components/spire/scene/workspace/layout.js';
 import { createJournal, observeEdits } from '../src/components/spire/scene/workspace/journal.js';
 import { patchRecord, writeLayout } from '../src/components/spire/record-edit.js';
+import { checkScene } from '../src/components/spire/scene/workspace/scene-checks.js';
+
+test('scene checks distinguish missing records from models that are intentionally hidden or still loading', () => {
+  const coords = { x: 5, y: 7, z: 0 };
+  const door = { pos_x: 10, pos_y: 9, pos_z: 2, opentype: 50 };
+  const data = {
+    spawns: [{ ...coords, id: 11, spawngroup: {}, spawnentries: [] }],
+    doors: [{ ...door, id: 2, doorid: 12, triggerdoor: 3 }, { ...door, id: 3, doorid: 12 }],
+    locations: {
+      trap: [{ ...coords, id: 5, radius: 10, chance: 102 }],
+      object: [{ id: 50, xpos: 1, ypos: 2, zpos: 3, objectname: 'CHEST' }],
+      ready: { object: false },
+    },
+    zones: [],
+  };
+  const issues = checkScene(data);
+  assert.deepEqual(issues.map(i => i.reason), [
+    'Empty spawn group', 'Duplicate door number', 'Missing door #3', 'Duplicate door number',
+    'Invalid trap chance or height',
+  ]);
+  assert.equal(issues[2].action, 'doorBehavior');
+  data.locations.ready.object = true;
+  assert.equal(checkScene(data).at(-1).reason, 'Model unavailable in scene');
+  assert.deepEqual(checkScene({ ...data, models: new Set(['object/50']) }), issues);
+});
 
 function target(x, id) {
   const row = { id, x, y: 5, z: -10, heading: 128, version: 0, zone: 'befallen', spawngroup_id: 7 };

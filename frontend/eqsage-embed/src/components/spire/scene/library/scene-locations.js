@@ -16,12 +16,14 @@ function useLayer(kind, hidden) {
   const zone = gameController.ZoneController;
   const { scene } = zone;
   const [rows, setRows] = useState(null);
+  const [ready, setReady] = useState(false);
   const [attempt, reload] = useReducer(n => n + 1, 0);
   const append = useRef();
   useEffect(() => {
     if (hidden || !selectedZone?.zoneidnumber || !scene || scene.isDisposed) return;
     setRows(null);
-    const layer = createLocationLayer(kind, zone, setRows);
+    setReady(false);
+    const layer = createLocationLayer(kind, zone, setRows, setReady);
     append.current = layer.addSaved;
     const generation = zone.loadGeneration;
     locationApi(Spire, kind, selectedZone).load().then(rows => {
@@ -35,7 +37,7 @@ function useLayer(kind, hidden) {
     };
   }, [Spire, selectedZone, kind, scene, zone, hidden, attempt, reconcilePlacements]);
 
-  return { rows, reload, add: saved => append.current?.(saved) };
+  return { rows, ready, reload, add: saved => append.current?.(saved) };
 }
 
 function useRecords(kind, active) {
@@ -90,7 +92,8 @@ export function useSceneLocations(view, inspect = false, testTraps = false) {
   return {
     object: objects.rows, groundSpawn: items.rows, retryGround: items.reload, retryObjects: objects.reload,
     trap: traps.rows, zonePoint: points.rows, retryTraps: traps.reload, retryPoints: points.reload,
-    failed: { trap: traps.failed, zonePoint: points.failed },
+    ready: { object: objects.ready, groundSpawn: items.ready },
+    failed: { trap: traps.failed, zonePoint: points.failed, object: objects.rows === false, groundSpawn: items.rows === false },
     add(kind, row) {
       return (kind === 'object' ? objects : items).add(row);
     },

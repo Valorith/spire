@@ -29,6 +29,7 @@ import { useView } from './workspace/visibility';
 import { useSimulation } from './workspace/use-simulation';
 import { SimulationPanel, SimulationStatus } from './workspace/simulation';
 import { Templates } from './workspace/templates';
+import { SceneChecks } from './workspace/scene-checks.jsx';
 import { openWorkspace, TransformButton } from './workspace/launch';
 import './scene.scss';
 
@@ -49,7 +50,7 @@ export function SceneTools({ session, onPlay }) {
   const recent = useRef([]);
   const view = useView();
   const [settings, setSettings] = useState(null);
-  const locations = useSceneLocations(view, tool?.kind === 'templates' || !!tool?.template,
+  const locations = useSceneLocations(view, ['templates', 'checks'].includes(tool?.kind) || !!tool?.template,
     !!session && (tool?.kind === 'simulation' || settings?.traps));
   const simulation = useSimulation(session, view, locations, settings);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
@@ -361,6 +362,19 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
   if (tool?.kind === 'layers') return <LayersPanel locations={locations} session={session} close={close} />;
   if (tool?.kind === 'bookmarks') return <Bookmarks session={session} close={close} />;
+  if (tool?.kind === 'checks') return <SceneChecks locations={locations} close={close}
+    edit={async ({ kind, record, action }) => {
+      const id = record.id;
+      if (action === 'layout') return transform([{ kind, id, row: record }]);
+      if (action === 'record' && kind !== 'npc') {
+        if (await toggleDialog(drawerFor(kind), { kind, id })) close();
+        return;
+      }
+      if (kind === 'npc' && session) select(id);
+      const menu = action === 'menu' || (kind === 'npc' && !activeNpc(record)?.npc_type);
+      setTool(menu ? { kind: 'menu', id, left: window.innerWidth - 12, top: window.innerHeight / 3 } :
+        { kind: action === 'record' ? 'spawn' : action, id });
+    }} />;
   if (tool?.kind === 'templates') return <Templates locations={locations} close={close}
     place={(template, point) => setTool(point ? { kind: 'layout', template, copy: { point }, refs: template.entries } :
       { kind: 'pick', template })} />;
