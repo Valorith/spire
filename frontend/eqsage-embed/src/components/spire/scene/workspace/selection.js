@@ -11,13 +11,13 @@ export function collectTargets(spawns, doors, locations) {
   const add = (kind, row, mesh, actor) => {
     const point = entityPoint(kind, row);
     if (!point || !row.id) return;
-    const npc = actor && spawnPreviewEntry(row.spawnentries, actor.spawnEntry.npcTypeId)?.npc_type;
-    const nativeSize = npc && (npc.size || 6 * Math.abs(mesh?.scaling.y ?? 1));
+    const npc = kind === 'npc' && spawnPreviewEntry(row.spawnentries, actor?.spawnEntry.npcTypeId)?.npc_type;
+    const nativeSize = actor && npc && (npc.size || 6 * Math.abs(mesh.scaling.y));
     targets.push({ kind, row, point, mesh, npc, actor, nativeSize });
   };
   for (const row of spawns) {
     const actor = actors.spawns[row.id];
-    add('npc', row, actor?.rootNode, actor);
+    add('npc', row, actor?.rootNode ?? actors.missingSpawnMarkers.get(row.id), actor);
   }
   const leaves = new Map(zone.doorNode?.getChildren().map(m => [m.dataReference?.id, m]));
   for (const row of doors) add('door', row, leaves.get(row.id));
@@ -140,6 +140,7 @@ export function previewSelection(items) {
         else mesh.rotation.z = start.rotation.z;
         mesh.position.copyFrom(pose.point);
         if (mesh.metadata?.workspaceMarker) mesh.position.y += 1;
+        if (mesh.metadata?.missingSpawnModel) mesh.position.y += start.lift;
         if (actor) {
           if (pose.point.equalsWithEpsilon(point, 0.000001)) mesh.position.y = start.floor;
           mesh.position.y += start.lift * ratio;

@@ -85,7 +85,7 @@ function motion(row, npc, actor, zone, surfaces) {
   };
 }
 
-const quiet = { events: [], aggro: 0, assist: 0, moving: 0, message: '' };
+const quiet = { events: [], names: [], aggro: 0, assist: 0, moving: 0, message: '' };
 
 export class Rehearsal {
   state = quiet;
@@ -106,7 +106,6 @@ export class Rehearsal {
     this.cooldown = new Map();
     this.clock = 0;
     this.nextScan = 0;
-    this.near = [];
     if (settings?.locks) this.doorTest = this.checkDoor;
   }
 
@@ -160,6 +159,7 @@ export class Rehearsal {
     this.ring.clear();
     this.inside.clear();
     this.cooldown.clear();
+    this.contacts = null;
     this.clock = 0;
     this.nextTrap = 0;
     this.publish(quiet);
@@ -214,7 +214,8 @@ export class Rehearsal {
     const blue = assist.slice(0, 8).flatMap(e => arrows(elevated(e.peer.point, 0.42), elevated(e.from.point, 0.42)));
     this.red = guide(zone.scene, 'aggro-contact', red, '#ff835e');
     this.blue = guide(zone.scene, 'assist-contact', blue, '#48ddff');
-    const ids = aggro.map(a => a.row.id).join(',') + '/' + assist.map(a => a.peer.row.id).join(',');
+    const key = e => e.row.id + ':' + e.npc.id + ':' + e.npc.name;
+    const ids = aggro.map(key).join(',') + '/' + assist.map(a => key(a.peer)).join(',');
     if (ids !== this.contacts) {
       this.contacts = ids;
       this.publish({ aggro: aggro.length, assist: assist.length,

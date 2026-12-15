@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { Ray } from '@babylonjs/core/Culling/ray.core.js';
 import South from '@mui/icons-material/South';
-import FilterCenterFocus from '@mui/icons-material/FilterCenterFocus';
+import Visibility from '@mui/icons-material/Visibility';
 import { sceneView } from '../../../../viewer/helpers/sceneVisibility';
 import { useView } from './visibility';
 import { Reuse, templateSelection } from './templates';
@@ -41,9 +41,15 @@ function Options({ items, pose, origin, change, set, busy, dirty, duplicate, cop
   const data = { ...item.row, ...pose.values };
   const slider = (key, name, min, max, step = 1, suffix = '') => {
     const mixed = !Object.hasOwn(pose.values, key) && items.some(i => i.row[key] !== data[key]);
-    const value = data[key] ?? min;
+    // The server treats zero as an unconditional trap. Keep its stored
+    // sentinel when returning to full chance, even after a slider drag.
+    const trap = item.kind === 'trap' && key === 'chance';
+    const value = trap && data.chance === 0 ? 100 : data[key] ?? min;
     return <label>{name}<input type="range" aria-label={name} min={min} max={Math.max(max, value)}
-      step={step} value={value} disabled={busy} onChange={e => change({ [key]: e.target.valueAsNumber }, key)} />
+      step={step} value={value} disabled={busy} onChange={e => {
+        const next = e.target.valueAsNumber;
+        change({ [key]: trap && item.row.chance === 0 && next === 100 ? 0 : next }, key);
+      }} />
       <output>{mixed ? '—' : value + suffix}</output></label>;
   };
   const group = items.length > 1;
@@ -51,7 +57,7 @@ function Options({ items, pose, origin, change, set, busy, dirty, duplicate, cop
   return <div className="layout-options">
     {!copy && <Reuse items={items} duplicate={duplicate} disabled={busy || dirty} />}
     <button type="button" disabled={busy} aria-pressed={!!isolated} title="Isolate selection"
-      aria-label="Isolate selection" onClick={isolate}><FilterCenterFocus /></button>
+      aria-label="Isolate selection" onClick={isolate}><Visibility /></button>
     <button disabled={busy} type="button" title="Set on ground" aria-label="Set on ground"
       onClick={() => form('floor')}><South /></button>
     {group && <>
@@ -86,7 +92,7 @@ function Options({ items, pose, origin, change, set, busy, dirty, duplicate, cop
         {slider('max_allowed', 'Quantity', 1, 100)}
       </>}
       {item.kind === 'trap' && !group && <>
-        {slider('chance', 'Chance', 0, 100, 1, '%')}
+        {slider('chance', 'Chance', 1, 100, 1, '%')}
         {slider('radius', 'Radius', 0.1, 60, 0.1)}
         {slider('maxzdiff', 'Height', 0, 60, 0.1)}
       </>}

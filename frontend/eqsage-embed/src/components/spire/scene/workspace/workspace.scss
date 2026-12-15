@@ -77,11 +77,12 @@
   }
   .scene-layers {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 5px;
     button:not(.MuiButtonBase-root) {
       display: flex;
       align-items: center;
+      overflow-wrap: anywhere;
       gap: 8px;
       padding: 10px 8px;
       color: #bec5cf;
@@ -93,6 +94,7 @@
       &[aria-pressed=true] {
         background: linear-gradient(140deg, #25364a, #172233);
         border-color: #56637a;
+        box-shadow: inset 2px 0 #e6bf6e;
         color: #fff1cc;
         svg { color: #ffd780; }
       }
@@ -107,8 +109,8 @@
     border-bottom: 1px solid #ffffff1c;
     .MuiButton-root { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
   }
-  .door-motion input {
-    width: 85px;
+  .door-motion :is(input, select) {
+    min-width: 0;
     color: #ffdf98;
     background: #0c131d;
     border: 1px solid #56637a;
@@ -179,7 +181,8 @@
       white-space: nowrap;
     }
     label { display: inline-flex; align-items: center; color: var(--gold); }
-    input { accent-color: var(--gold); max-width: 130px; min-width: 42px; cursor: pointer; }
+    input { accent-color: var(--gold); }
+    input[type=range] { max-width: 130px; min-width: 42px; cursor: pointer; }
     output { color: #86edf7; font: bold 14px Arial, sans-serif; min-width: 4ch; }
   }
   .layout-scope {
@@ -228,10 +231,11 @@
 .route-draft .scene-route strong { flex: 1; }
 .door-motion {
   display: grid;
-  grid-template-columns: 54px minmax(48px, 1fr) 66px;
-  gap: 12px;
+  grid-template-columns: max-content minmax(48px, 1fr) minmax(44px, max-content);
+  gap: 18px;
   align-items: center;
-  > :last-child { text-align: right; color: #ffdf96; padding: 0; }
+  > :last-child { text-align: right; color: #ffdf96; font-variant-numeric: tabular-nums; }
+  &:has(> input) { grid-template-columns: minmax(0, 1fr) 85px; gap: 10px; }
 }
 .sage-landing.MuiPaper-root {
   background: #101b28;

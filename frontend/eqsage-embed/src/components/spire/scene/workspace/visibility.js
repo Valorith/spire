@@ -39,6 +39,9 @@ export function useVisibility(view, excluded) {
       for (const [id, actor] of Object.entries(actors.spawns)) {
         filter('npc', id, actor.rootNode, actor.rootNode?.position.y);
       }
+      for (const [id, marker] of actors.missingSpawnMarkers) {
+        filter('npc', id, marker, marker.metadata?.spawn?.z);
+      }
       for (const mesh of zone.doorNode?.getChildren() || []) {
         if (mesh.dataReference) filter('door', mesh.dataReference.id, mesh, mesh.position.y);
       }

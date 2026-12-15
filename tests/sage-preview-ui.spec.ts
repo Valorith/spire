@@ -4922,9 +4922,13 @@ test.describe('Sage preview UI', () => {
 
   test('local spawn preview filters an overnight spawn and Play tests reset without writes', async ({ page }) => {
     const row = preview.state.spawns.find((s: any) => s.zone === 'befallen')
-    for (const e of preview.state.spawnentries.filter((e: any) => e.spawngroup_id === row.spawngroup_id)) {
+    const entries = preview.state.spawnentries.filter((e: any) => e.spawngroup_id === row.spawngroup_id)
+    for (const e of entries) {
       Object.assign(e, { min_time: 19, max_time: 4, condition_value_filter: 1, chance: 100 })
     }
+    const original = preview.state.npcTypes.find((n: any) => n.id === entries[0].npc_id)
+    preview.state.npcTypes.push({ ...original, id: 99813, name: 'early_watch' })
+    preview.state.spawnentries.push({ ...entries[0], npc_id: 99813, min_time: 5, max_time: 9 })
     Object.assign(row, { _condition: 0 })
     preview.state.traps.push({ id: 99812, zone: 'befallen', version: 0, effect: 4, effectvalue: 7, chance: 0,
       x: -97, y: -842, z: -70, radius: 8, maxzdiff: 5 })
@@ -4934,8 +4938,8 @@ test.describe('Sage preview UI', () => {
       if (req.method() !== 'GET' && req.url().includes('/sage-edit/')) writes.push(req.url())
     })
     const actor = () => page.evaluate(id => {
-      const a = (window as any).gameController.SpawnController.spawns[id].rootNode
-      return { visible: a.isEnabled(), point: a.position.asArray() }
+      const { rootNode, spawnEntry } = (window as any).gameController.SpawnController.spawns[id]
+      return { visible: rootNode.isEnabled(), point: rootNode.position.asArray(), npc: spawnEntry.npcTypeId }
     }, source.id)
     const before = await actor()
     await btn('Scene tools').click()
@@ -4947,12 +4951,21 @@ test.describe('Sage preview UI', () => {
     await btn('Reroll').click()
     await btn('Apply').click()
     await expect.poll(actor).toEqual(before)
+    await btn('Preview settings').click()
+    const hour = page.getByRole('slider', { name: 'Game hour' })
+    await hour.press('Home')
+    for (let n = 1; n < 5; n++) await hour.press('ArrowRight')
+    await btn('Apply').click()
+    await expect.poll(async () => (await actor()).npc).toBe(99813)
     await btn('Stop simulation').click()
+    await expect.poll(actor).toEqual(before)
     await btn('Play').click()
     await expect(btn('Exit Play')).toBeVisible()
     await btn('Scene tools').click()
     await page.getByRole('menuitem', { name: 'Play tests' }).click()
     await btn('Start preview').click()
+    await expect(page.getByRole('group', { name: 'Simulation' })).toContainText('Trap #99812')
+    await btn('Restart').click()
     await expect(page.getByRole('group', { name: 'Simulation' })).toContainText('Trap #99812')
     await btn('Stop simulation').click()
     await expect.poll(actor).toEqual(before)
