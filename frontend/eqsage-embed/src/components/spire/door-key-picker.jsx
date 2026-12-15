@@ -13,7 +13,7 @@ import { EntitySearch } from './entity-search';
 import { useItemTooltip } from './item-tooltip';
 import { doorEdits, patchDoor } from './door-edits';
 import { RecordConflict } from './record-edit';
-import { TransformButton } from './scene/workspace/launch';
+import { DoorToolsButton, TransformButton } from './scene/workspace/launch';
 import superFancyBg from '../images/super_fancy_bg.png';
 
 const fields = ['keyitem', 'nokeyring', 'lockpick'];
@@ -24,13 +24,13 @@ function KeyIcon({ item }) {
   </span>;
 }
 
-function DoorKeyDialog({ door, node, session, close }) {
+function DoorKeyDialog({ door, node, session, close, replacement }) {
   const { Spire } = useMainContext();
   const { setDoors, trackEdit } = useZoneContext();
   const tooltip = useItemTooltip();
   const edits = doorEdits(node);
   const [original] = useState(() => edits.draft(door));
-  const [item, setItem] = useState(original.keyitem ? { id: original.keyitem } : null);
+  const [item, setItem] = useState(replacement ?? (original.keyitem ? { id: original.keyitem } : null));
   const [noRing, setNoRing] = useState(!!original.nokeyring);
   const [skill, setSkill] = useState(String(original.lockpick ?? 0));
   const [saving, setSaving] = useState(false);
@@ -46,7 +46,7 @@ function DoorKeyDialog({ door, node, session, close }) {
 
   useEffect(() => {
     const id = original.keyitem;
-    if (!id) {
+    if (!id || replacement) {
       return;
     }
     let current = true;
@@ -62,7 +62,7 @@ function DoorKeyDialog({ door, node, session, close }) {
     return () => {
       current = false;
     };
-  }, [original, Spire]);
+  }, [original, Spire, replacement]);
 
   const save = async () => {
     if (saving || !valid || !Object.keys(changes).length || node.isDisposed()) {
@@ -129,6 +129,7 @@ function DoorKeyDialog({ door, node, session, close }) {
         </Stack>
       </DialogContent>
       <DialogActions>
+        <DoorToolsButton row={door} close={close} disabled={saving || !valid || !!Object.keys(changes).length} />
         <TransformButton kind="door" row={door} close={close} disabled={saving || !valid || !!Object.keys(changes).length} />
         <Button disabled={saving} onClick={close}>Cancel</Button>
         <Button variant="contained" onClick={save} disabled={saving || !valid || !Object.keys(changes).length}>
@@ -141,15 +142,16 @@ function DoorKeyDialog({ door, node, session, close }) {
 
 export function DoorKeyPicker({ session }) {
   const { doors } = useZoneContext();
-  const [id, setId] = useState(null);
+  const [request, setRequest] = useState(null);
+  const id = request?.id ?? request;
   const node = gameController.ZoneController.doorNode;
   useEffect(() => {
     const canvas = gameController.canvas;
-    const show = event => setId(event.detail);
+    const show = event => setRequest(event.detail);
     canvas?.addEventListener('sage-door-key', show);
     return () => canvas?.removeEventListener('sage-door-key', show);
   }, [node]);
   const door = id !== null && doors.find(row => row.id === id);
   return door && node ? <DoorKeyDialog key={id} door={door} node={node}
-    session={session} close={() => setId(null)} /> : null;
+    replacement={request?.item} session={session} close={() => setRequest(null)} /> : null;
 }

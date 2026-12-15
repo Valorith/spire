@@ -21,6 +21,7 @@ import { SceneLibrary } from './library/scene-library';
 import { useSceneLocations } from './library/scene-locations';
 import { collectTargets, listenForSelection } from './workspace/selection';
 import { LayoutEditor } from './workspace/layout-editor';
+import { DoorBehavior } from './workspace/door-behavior';
 import { ToolsMenu, SelectInScene } from './workspace/tools';
 import { EditHistory } from './workspace/history';
 import { TransformButton } from './workspace/launch';
@@ -157,7 +158,7 @@ export function SceneTools({ session, onPlay }) {
       onPlay(point);
     };
     const quick = async ({ detail }) => {
-      const layout = detail.action === 'layout';
+      const layout = detail.action === 'layout' || detail.action === 'doorBehavior';
       if (zone.pickingRaycast || (!layout && (session?.paused || hasScenePopup()))) {
         return;
       }
@@ -345,12 +346,12 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'tools') return <ToolsMenu anchor={tool} open={kind => setTool({ kind })} close={close} />;
   if (tool?.kind === 'select') return <SelectInScene locations={locations} select={transform} close={close} />;
   if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
+  if (tool?.kind === 'doorBehavior') return <DoorBehavior id={tool.id} locations={locations} session={session} close={close} />;
   if (tool?.kind === 'layout') return <LayoutEditor locations={locations} session={session} close={close}
     refs={tool.refs ?? [{ kind: 'npc', id: tool.id }]} select={transform} />;
   if (tool?.kind === 'library' || tool?.kind === 'sample') {
     return <SceneLibrary session={session} initialPoint={tool.point} sampling={tool.kind === 'sample'} recent={recent} locations={locations}
-      onNpcDrop={({ spawn, entry }) => setTool({ kind: entry.kind === 'npc' ? 'entries' : 'loot',
-        id: spawn.id, addition: entry.row })}
+      onNpcDrop={({ spawn, entry }, kind, fields) => setTool({ kind, fields, id: spawn.id, addition: entry.row })}
       onClose={close} onEdit={async (kind, id) => {
         if (kind === 'npc') {
           select(id);
@@ -388,7 +389,8 @@ export function SceneTools({ session, onPlay }) {
     return <SpawnGroupMenu anchor={tool} row={row} currentId={entry?.npc_id} onChoose={preview} onClose={close} />;
   }
   if (['merchant', 'loot'].includes(tool?.kind) && npc) {
-    return <NPCInventory kind={tool.kind} npc={npc} onClose={close} spawn={row} droppedItem={tool.addition} />;
+    return <NPCInventory kind={tool.kind} npc={npc} onClose={close} spawn={row} droppedItem={tool.addition}
+      defaults={tool.fields} />;
   }
   if (tool?.kind === 'patrol' && row) {
     return <Patrol spawn={row} npc={npc} onClose={close} />;
@@ -399,7 +401,7 @@ export function SceneTools({ session, onPlay }) {
   }
   if (['appearance', 'ranges', 'roam'].includes(tool?.kind) && row) {
     return <SpawnPropertiesDialog spawn={row} npc={entry} kind={tool.kind === 'roam' ? 'group' : 'npc'}
-      view={tool.kind} onClose={close} />;
+      view={tool.kind} defaults={tool.fields} onClose={close} />;
   }
   if (['npc', 'spawn', 'group'].includes(tool?.kind) && row) {
     return <SpawnPropertiesDialog spawn={row} npc={entry} kind={tool.kind} onClose={close} />;

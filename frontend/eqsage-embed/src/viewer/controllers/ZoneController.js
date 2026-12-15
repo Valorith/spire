@@ -38,7 +38,7 @@ const {
   MultiMaterial,
 } = BABYLON;
 
-const frontFacing = (p0, p1, p2, ray) => {
+export const frontFacing = (p0, p1, p2, ray) => {
   const normal = Vector3.Cross(p0.subtract(p1), p2.subtract(p1));
   return Vector3.Dot(ray.direction, normal) > 0;
 };
@@ -97,7 +97,7 @@ const hasPassThroughMaterial = (material) => {
   );
 };
 
-const isBoundaryMesh = (mesh) => {
+export const isBoundaryMesh = (mesh) => {
   if (!mesh) {
     return false;
   }
@@ -114,7 +114,7 @@ const isBoundaryMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasBoundaryMaterial) === true;
 };
 
-const isPassThroughMesh = (mesh) => {
+export const isPassThroughMesh = (mesh) => {
   if (!mesh) {
     return false;
   }
@@ -131,7 +131,7 @@ const isPassThroughMesh = (mesh) => {
   return material?.subMaterials?.some?.(hasPassThroughMaterial) === true;
 };
 
-const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
+export const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
 // WLD oceans use animated W1/WATER materials. Other pass-through
 // animations include fires and lava, which are not swimmable.
 const isSwimmableOverlay = mesh => isWaterMaterial(mesh) || /^(?:w\d+|water\w*|ocean\w*)$/i.test(mesh.material?.name);

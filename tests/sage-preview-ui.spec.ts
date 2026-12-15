@@ -4984,6 +4984,9 @@ test.describe('Sage preview UI', () => {
   })
 
   test('drops NPCs and items on a model to edit spawn chances and group loot', async ({ page }) => {
+    test.slow()
+    Object.assign(preview.state.items.find((i: any) => i.id === 8001), { slots: 131072, material: 2 })
+    preview.state.npcTypes.forEach((n: any) => { n.class = 41 })
     await page.setViewportSize({ width: 1280, height: 800 })
     const { source, npc, nameplate, btn, errors } = await openSceneTools(page)
     const count = preview.state.spawns.length
@@ -5015,6 +5018,12 @@ test.describe('Sage preview UI', () => {
     await expect(panel).toHaveCount(0, { timeout: 15000 })
     expect(entries()).toMatchObject([{ npc_id: npc.id, chance: 70 }, { npc_id: other.id, chance: 30 }])
     expect(preview.state.spawns).toHaveLength(count)
+    await drag(8001, true)
+    await expect(btn('Add to stock')).toBeVisible()
+    await expect(btn('Try on appearance')).toBeVisible()
+    await btn('Equip as loot').click()
+    await expect(page.getByRole('checkbox', { name: 'Equip' })).toBeChecked()
+    await btn('Cancel').click()
     await drag(8001, true)
     await btn('Add as loot').click()
     const loot = page.getByRole('complementary', { name: 'Loot' })
@@ -6939,6 +6948,7 @@ test.describe('Sage preview UI', () => {
   })
 
   test('right-click edits door keys in the editor and Play Mode without moving the door', async ({ page }) => {
+    test.slow()
     const door = preview.state.doors.find((row: any) => row.zone === 'befallen')
     Object.assign(door, {
       name: 'DOOR1', opentype: 0, pos_x: -180.835, pos_y: -851.728, pos_z: -69.971,
@@ -6971,6 +6981,27 @@ test.describe('Sage preview UI', () => {
     const dialog = page.getByRole('dialog', { name: /Door #/ })
     const save = dialog.getByRole('button', { name: 'Save door' })
     const read = () => preview.state.doors.find((row: any) => row.id === door.id)
+    await clickDoor('right')
+    await dialog.getByRole('button', { name: 'Door behavior' }).click()
+    const behavior = page.getByRole('complementary', { name: 'Door behavior' })
+    await behavior.getByRole('slider', { name: 'Preview swing' }).press('End')
+    await expect(behavior.getByRole('button', { name: '90°' })).toBeVisible()
+    await behavior.getByRole('button', { name: 'Portal', exact: true }).click()
+    await behavior.getByRole('combobox', { name: 'Destination zone' }).fill('befallen')
+    await page.getByRole('option', { name: 'befallen', exact: true }).click()
+    await behavior.getByRole('button', { name: 'Pick on map' }).click()
+    const landing = page.getByRole('button', { name: 'Use landing' })
+    await expect(landing).toBeEnabled({ timeout: 18000 })
+    await page.getByRole('slider', { name: 'Landing heading' }).press('End')
+    const map = page.locator('canvas[aria-label="Destination terrain"]')
+    const bounds = (await map.boundingBox())!
+    const coords = page.locator('.landing-controls output')
+    const start = await coords.textContent()
+    await map.click({ position: { x: bounds.width * 0.63, y: bounds.height * 0.48 } })
+    await expect(coords).not.toHaveText(start!)
+    await landing.click()
+    await behavior.getByRole('button', { name: 'Cancel' }).click()
+    expect(read().opentype).toBe(0)
     await clickDoor('right')
     await expect(dialog).toContainText('Charred Bone Key')
     const current = dialog.locator('.sage-key-current')

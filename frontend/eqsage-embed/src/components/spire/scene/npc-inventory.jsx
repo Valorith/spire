@@ -156,7 +156,7 @@ function InventoryForm({ data, draft, loot, form, fields, multiple, tables, dupl
         <MenuItem value={0}>New loot drop</MenuItem>
         {data.drops?.map(d => <MenuItem key={d.id} value={d.id}>{dropName(d)}</MenuItem>)}
       </TextField>)}
-    {droppedItem && <input type="range" aria-label="Drop rate" min="0" max="100" step="0.1"
+    {droppedItem && loot && <input type="range" aria-label="Drop rate" min="0" max="100" step="0.1"
       style={{ accentColor: '#f3cc76', cursor: 'pointer' }} value={form.chance || 0}
       disabled={saving} onChange={e => change({ chance: e.target.valueAsNumber })} />}
     {!remove && <div className="scene-stock-fields">
@@ -193,12 +193,12 @@ function inventoryDraft(data, draft, loot, drop) {
   return { fields, original, form, dirty, tables, multiple, duplicateDrop, invalidInput };
 }
 
-export function NPCInventory({ kind, npc, onClose, spawn, droppedItem }) {
+export function NPCInventory({ kind, npc, onClose, spawn, droppedItem, defaults }) {
   const { Spire, gameController } = useMainContext();
   const { setSpawns, trackEdit } = useZoneContext();
   const { openAlert } = useAlertContext();
   const [data, setData] = useState(null);
-  const [draft, setDraft] = useState(droppedItem ? { item: droppedItem } : null);
+  const [draft, setDraft] = useState(droppedItem ? { item: droppedItem, changes: defaults } : null);
   const [recipient, setRecipient] = useState(npc.id);
   const group = !!droppedItem && recipient === 'group';
   const members = droppedItem ? spawn.spawnentries.filter(Boolean) : [];
@@ -235,7 +235,7 @@ export function NPCInventory({ kind, npc, onClose, spawn, droppedItem }) {
     }
   };
   const refresh = () => {
-    setDraft(droppedItem ? { item: droppedItem } : null);
+    setDraft(droppedItem ? { item: droppedItem, changes: defaults } : null);
     setDrop(0);
     setData(null);
     setError('');
@@ -320,7 +320,7 @@ export function NPCInventory({ kind, npc, onClose, spawn, droppedItem }) {
     actions={reload ? <Button onClick={refresh}>Reload</Button> : row && !remove && !picking && !replacement &&
       <IconButton title="Remove item" aria-label="Remove item" disabled={saving} onClick={() => edit({ remove: true })}
         sx={{ color: '#f99780', mr: 'auto' }}><DeleteOutline /></IconButton>}>
-    {droppedItem && <TextField select fullWidth size="small" label="Give loot to" value={recipient}
+    {droppedItem && loot && <TextField select fullWidth size="small" label="Give loot to" value={recipient}
       sx={{ mb: 2 }} disabled={saving} onChange={event => {
         setRecipient(event.target.value);
         setData(null);

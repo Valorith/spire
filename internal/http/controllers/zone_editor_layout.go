@@ -16,7 +16,7 @@ import (
 var layoutFields = map[string]string{
 	"spawn_2":      "x y z heading respawntime variance",
 	"npc_type":     "size",
-	"door":         "pos_x pos_y pos_z heading size incline close_timer_ms disable_timer",
+	"door":         "pos_x pos_y pos_z heading size incline close_timer_ms disable_timer opentype triggerdoor triggertype dest_zone dest_instance dest_x dest_y dest_z dest_heading",
 	"object":       "xpos ypos zpos heading size size_percentage incline",
 	"ground_spawn": "min_x max_x min_y max_y max_z heading respawn_timer max_allowed",
 	"trap":         "x y z radius maxzdiff chance",

@@ -11,6 +11,7 @@ import { PlacementActions, placementFields } from './placement-fields';
 import { usePlacedRecords } from './use-placed-records';
 import { BoundaryHandles } from '../scene/workspace/boundaries';
 import { TransformButton } from '../scene/workspace/launch';
+import { ChooseLanding } from '../scene/workspace/destination';
 
 const limitChoices = createFilterOptions({ limit: 80 });
 const rowStyle = { direction: 'row', spacing: 1 };
@@ -63,6 +64,7 @@ function ZonePointFields({ editor, zones }) {
           <Button disabled={locked} onClick={moveDestination}>Pick Destination</Button>
         )}
       </Stack>
+      <ChooseLanding target={target} prefix="target_" row={draft} change={change} disabled={locked} />
       <Stack {...rowStyle}>
         {integer('zoneinst', 'Source Instance', 0, 65535)}
         {number('buffer', 'Buffer')}

@@ -12,7 +12,7 @@ import { useZoneContext } from '../../zone/zone-context';
 import { useAlertContext } from '../../../context/alerts';
 import { useOverlayContext } from '../provider';
 import { NumericField } from '../numeric-field';
-import { TransformButton } from '../scene/workspace/launch';
+import { DoorToolsButton, TransformButton } from '../scene/workspace/launch';
 import { deleteRecord, editRejectionMessage, RecordConflict } from '../record-edit';
 import { useLocationMarkers, useObjectPreview } from './location-markers';
 import { createDoor, doorEdits, newDoor, nextDoorNumber, patchDoor } from '../door-edits';
@@ -398,6 +398,7 @@ export function DoorsDrawer({ initialId, initialPoint }) {
             </Button>
             <Button disabled={locked} onClick={teleport}>Teleport</Button>
             <TransformButton kind="door" row={door} disabled={locked} />
+            <DoorToolsButton row={door} disabled={locked} />
             <IconButton disabled={locked} title="Door key" aria-label="Door key"
               onClick={() => gameController.canvas.dispatchEvent(new CustomEvent('sage-door-key', { detail: door.id }))}>
               <VpnKeyIcon />

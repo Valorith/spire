@@ -1,10 +1,19 @@
 import React from 'react';
 import { IconButton } from '@mui/material';
 import OpenWith from '@mui/icons-material/OpenWith';
+import Link from '@mui/icons-material/Link';
 import { gameController } from '../../../../viewer/controllers/GameController';
 
 export function openWorkspace(action, details = {}) {
   gameController.canvas.dispatchEvent(new CustomEvent('sage-quick-tool', { detail: { action, ...details } }));
+}
+
+export function DoorToolsButton({ row, disabled, close }) {
+  return <IconButton aria-label="Door behavior" title="Door behavior" disabled={disabled || !row?.id}
+    onClick={() => {
+      close?.();
+      openWorkspace('doorBehavior', { id: row.id });
+    }}><Link /></IconButton>;
 }
 
 export function TransformButton({ kind, row, disabled, close }) {

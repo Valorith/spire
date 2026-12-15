@@ -313,7 +313,7 @@ body:has(.scene-library[data-active=true]) #renderCanvas { cursor: crosshair; }
   .npc-drop-choice {
     width: min(292px, calc(100vw - 24px));
     left: clamp(12px, var(--drop-x) + 76px, 100vw - 304px);
-    top: clamp(12px, var(--drop-y) - 36px, 100dvh - 205px);
+      top: clamp(12px, var(--drop-y) - 36px, 100dvh - 348px);
     max-height: calc(100dvh - 24px);
     overflow: auto;
     padding: 13px;

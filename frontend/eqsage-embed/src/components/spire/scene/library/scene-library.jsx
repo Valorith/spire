@@ -15,7 +15,7 @@ import { collectTargets, pickTarget, resolveTargets } from '../workspace/selecti
 import { assetsById } from '../workspace/preferences';
 import { modelKey } from '../../drawers/location-data';
 import { groundFor } from '../footprints';
-import { NpcDrop, npcAt } from './npc-drop';
+import { NpcDrop, DoorDrop, npcAt } from './npc-drop';
 import { AssetDrawer, labelFor } from './asset-drawer';
 import { captureGesture, surfaceAt } from './gesture';
 import { previewModel } from './preview-model';
@@ -152,7 +152,7 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
     canvas.focus({ preventScroll: true });
   };
   const follow = (candidate, e, release = false) => {
-    const hit = npcAt(candidate.entry, e, spawns);
+    const hit = npcAt(candidate.entry, e, spawns, doors);
     const point = hit ? null : surfaceAt(e, snap);
     if (release && hit) {
       gesture.current = null;
@@ -272,7 +272,7 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
       canvas.removeEventListener('pointerdown', down, true);
       canvas.removeEventListener('pointermove', move);
     };
-  }, [canvas, armedEntry, dragging, snap, spawns]);
+  }, [canvas, armedEntry, dragging, snap, spawns, doors]);
 
   const focus = () => {
     if (draft) camera.focusPlacement(draft.point, { mesh: model?.root, panelWidth: 0, minDistance: 3 });
@@ -370,9 +370,20 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
     {sample && <button type="button" className="asset-cancel" onClick={() => setSample(false)}>
       <Colorize />Sample from scene<Close />
     </button>}
-    {target && <NpcDrop key={target.spawn.id} target={target} cancel={reset}
+    {target?.door && <DoorDrop target={target} cancel={reset}
+      separate={() => {
+        setTarget(null);
+        setArmed(initialPose(target.entry));
+      }}
+      accept={() => {
+        onClose();
+        canvas.dispatchEvent(new CustomEvent('sage-door-key', {
+          detail: { id: target.door.id, item: target.entry.row },
+        }));
+      }} />}
+    {target?.spawn && <NpcDrop key={target.spawn.id} target={target} cancel={reset}
       separate={() => drop(initialPose(target.entry), groundFor(target.spawn))}
-      accept={() => onNpcDrop(target)} />}
+      accept={(kind, fields) => onNpcDrop(target, kind, fields)} />}
     {armed && <>
       <div ref={cursor} className="asset-cursor" hidden />
       {!dragging && <button type="button" className="asset-cancel" onClick={reset} aria-label="Cancel placement">

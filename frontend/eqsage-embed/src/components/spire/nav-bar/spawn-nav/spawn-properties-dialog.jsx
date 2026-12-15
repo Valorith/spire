@@ -12,7 +12,7 @@ import { usePublishNpc } from './use-publish-npc';
 import { VisualProperties } from '../../scene/visual-properties';
 import { useDraftHistory } from '../../scene/draft-history';
 
-export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
+export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose, defaults }) {
   const { Spire, gameController } = useMainContext();
   const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
   const { openAlert } = useAlertContext();
@@ -38,6 +38,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
     committedSpawn({ id: spawn.id }, flushSpawn).then(() => api.load()).then((row) => {
       if (active) {
         setOriginal(row);
+        if (defaults) setDraft(defaults);
       }
     }).catch(() => {
       if (active) {
@@ -47,7 +48,7 @@ export function SpawnPropertiesDialog({ spawn, npc, kind, view, onClose }) {
     return () => {
       active = false;
     };
-  }, [api, id, title, retry, spawn.id, flushSpawn, reset]);
+  }, [api, id, title, retry, spawn.id, flushSpawn, reset, defaults, setDraft]);
 
   useDiscardGuard(kind === 'npc' ? 'NPC' : kind === 'group' ? 'spawn group' : 'spawn', dirty, saving);
 
