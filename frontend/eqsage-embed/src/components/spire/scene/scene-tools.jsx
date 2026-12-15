@@ -26,6 +26,7 @@ import { ToolsMenu, SelectInScene } from './workspace/tools';
 import { EditHistory } from './workspace/history';
 import { Bookmarks, LayersPanel } from './workspace/views';
 import { useView, useVisibility } from './workspace/visibility';
+import { Templates } from './workspace/templates';
 import { TransformButton } from './workspace/launch';
 import './scene.scss';
 
@@ -45,7 +46,7 @@ export function SceneTools({ session, onPlay }) {
   const pendingPreview = useRef(null);
   const recent = useRef([]);
   const view = useView();
-  const locations = useSceneLocations(view);
+  const locations = useSceneLocations(view, tool?.kind === 'templates' || !!tool?.template);
   useVisibility(view);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
   const row = tool?.id && spawns.find(s => s.id === tool.id);
@@ -250,7 +251,9 @@ export function SceneTools({ session, onPlay }) {
       if (!current) {
         return;
       }
-      if (point && placement === 'create') {
+      if (point && tool.template) {
+        setTool({ kind: 'layout', template: tool.template, copy: { point }, refs: tool.template.entries });
+      } else if (point && placement === 'create') {
         setTool({ kind: placement, point });
       } else {
         setTool(null);
@@ -352,8 +355,12 @@ export function SceneTools({ session, onPlay }) {
   if (tool?.kind === 'history') return <EditHistory locations={locations} direction={tool.direction} close={close} />;
   if (tool?.kind === 'layers') return <LayersPanel locations={locations} session={session} close={close} />;
   if (tool?.kind === 'bookmarks') return <Bookmarks session={session} close={close} />;
+  if (tool?.kind === 'templates') return <Templates locations={locations} close={close}
+    place={(template, point) => setTool(point ? { kind: 'layout', template, copy: { point }, refs: template.entries } :
+      { kind: 'pick', template })} />;
   if (tool?.kind === 'doorBehavior') return <DoorBehavior id={tool.id} locations={locations} session={session} close={close} />;
   if (tool?.kind === 'layout') return <LayoutEditor locations={locations} session={session} close={close}
+    template={tool.template} copy={tool.copy} duplicate={refs => setTool({ kind: 'layout', refs, copy: {} })}
     refs={tool.refs ?? [{ kind: 'npc', id: tool.id }]} select={transform} />;
   if (tool?.kind === 'library' || tool?.kind === 'sample') {
     return <SceneLibrary session={session} initialPoint={tool.point} sampling={tool.kind === 'sample'} recent={recent} locations={locations}

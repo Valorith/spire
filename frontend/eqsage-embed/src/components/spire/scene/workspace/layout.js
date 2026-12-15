@@ -31,7 +31,7 @@ export function initialLayout(items) {
   const single = items.length === 1;
   const point = items.reduce((sum, item) => sum.addInPlace(item.point), Vector3.Zero()).scale(1 / items.length);
   const kind = single ? first.kind : 'layout';
-  const heading = single ? first.row.heading ?? 0 : 0;
+  const heading = single ? first.initialHeading ?? first.row.heading ?? 0 : 0;
   const scalable = single && (kind === 'door' || kind === 'object' ||
     (kind === 'npc' && !!first.npc && first.nativeSize > 0 && canScale({ kind, row: first.npc })));
   return {
@@ -54,7 +54,7 @@ export function layoutPositions(items, pose, origin) {
       pose.point.y + base.y,
       pose.point.z + base.z * c - base.x * s,
     );
-    const original = item.row.heading ?? 0;
+    const original = item.initialHeading ?? item.row.heading ?? 0;
     const heading = single ? pose.heading : pose.heading === 0 && pose.face === undefined
       ? original : wrapHeading((pose.face ?? original) + pose.heading);
     if (item.kind === 'trap') point.set(Math.round(point.x), Math.round(point.y), Math.round(point.z));

@@ -1125,11 +1125,22 @@ export const ZoneProvider = ({ children }) => {
 
   const loadCallback = useCallback(
     async (
-      { type, spawn, npcId, reuseSpawns } = {
+      { type, spawn, spawns: batch, npcId, reuseSpawns } = {
         type : 'refresh',
         spawn: null,
       }
     ) => {
+      if (type === 'batch') {
+        const actors = gameController.SpawnController;
+        const scene = gameController.ZoneController.scene;
+        await actors.addSpawns(batch, true);
+        if (scene !== gameController.ZoneController.scene || scene.isDisposed) return;
+        setSpawns(old => [...old, ...batch]);
+        if (gameController.settings.showSpawns && batch.some(row => !actors.spawns[row.id])) {
+          throw new Error('Missing model');
+        }
+        return;
+      }
       if (type === 'create') {
         if (!spawn) {
           return;

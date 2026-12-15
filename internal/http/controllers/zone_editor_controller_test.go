@@ -78,6 +78,9 @@ func TestZoneEditorRejectsInvalidRequests(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{"/zone_point", `{"zone":"test","target_zone_id":0}`},
 		{"/scene_layout", `{"rows":[]}`},
+		{"/scene_copy", `{"zone":"test","zone_id":1,"rows":[]}`},
+		{"/scene_copy", `{"zone":"test","zone_id":1,"rows":[{"resource":"npc_type","source":{"id":12},"position":{"x":1,"y":1,"z":1,"heading":1}}]}`},
+		{"/scene_copy", `{"zone":"test","zone_id":1,"rows":[{"resource":"object","source":{"id":12,"zoneid":2},"position":{"x":1,"y":1,"z":1,"heading":1}}]}`},
 		{"/scene_layout", `{"rows":[{"resource":"door","id":22,"changes":{"pos_x":3}}]}`},
 		{"/scene_layout", `{"rows":[{"resource":"door","id":22,"expected":{"zone":"qeynos"},"changes":{"zone":"other"}}]}`},
 		{"/scene_layout", `{"rows":[{"resource":"object","id":1,"expected":{"xpos":2},"changes":{"xpos":5}},{"resource":"object","id":1,"expected":{"xpos":5},"changes":{"xpos":6}}]}`},
@@ -421,6 +424,65 @@ func TestZoneEditorSeparatePathRevisionStore(t *testing.T) {
 	}
 }
 
+func TestZoneEditorSceneCopy(t *testing.T) {
+	db := zoneTestDatabase(t)
+	db.Config.DisableForeignKeyConstraintWhenMigrating = true
+	if err := db.Migrator().CreateTable(&models.Door{}, &models.GroundSpawn{}, &models.ZonePoint{}, &models.Trap{}, &models.Object{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"CREATE TABLE zone (id INT PRIMARY KEY, zoneidnumber INT, short_name VARCHAR(32), version INT) ENGINE=InnoDB",
+		"INSERT INTO zone VALUES (1,36,'befallen',0)",
+		"INSERT INTO doors (id,zone,version,doorid,triggerdoor,name) VALUES (11,'befallen',0,8,7,'LEFT'),(12,'befallen',-1,7,8,'RIGHT')",
+		"INSERT INTO ground_spawns (id, zoneid, min_x,max_x,min_y,max_y,item) VALUES (15,36,1,7,-2,6,77)",
+		"INSERT INTO zone_points (id,zone,version,number,target_zone_id) VALUES (16,'befallen',0,1,4)",
+		"INSERT INTO traps (id,zone,version,chance) VALUES (19,'befallen',0,100)",
+		"INSERT INTO object (id,zoneid,version) VALUES (20,36,0)",
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := editorServer(database.NewResolver(database.NewConnections(db, db, nil), nil, nil, nil))
+	var rows []echo.Map
+	for i, kind := range []string{"door", "door", "ground_spawn", "zone_point", "trap", "object"} {
+		row := editorTable(kind)
+		if err := db.Take(row, []int{11, 12, 15, 16, 19, 20}[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, echo.Map{"resource": kind, "source": row, "position": echo.Map{"x": 100 + i, "y": 200, "z": 10, "heading": 300}})
+	}
+	save := func(input []echo.Map, status int) {
+		t.Helper()
+		data, err := json.Marshal(echo.Map{"zone": "befallen", "zone_id": 36, "version": 0, "rows": input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := sendEditorRequest(e, http.MethodPost, "/scene_copy", data); rec.Code != status {
+			t.Fatalf("got %d wanted %d %s", rec.Code, status, rec.Body.String())
+		}
+	}
+	check := func(sql string, want int) {
+		t.Helper()
+		var got int
+		if err := db.Raw(sql).Scan(&got).Error; err != nil || got != want {
+			t.Fatalf("%s: %d want %d %v", sql, got, want, err)
+		}
+	}
+	save(rows[:1], 409)
+	obj := rows[len(rows)-1]["source"].(*models.Object)
+	obj.Itemid = 99
+	save(rows, 409)
+	check("SELECT COUNT(*) FROM doors", 2)
+	check("SELECT COUNT(*) FROM ground_spawns", 1)
+	obj.Itemid = 0
+	save(rows, 200)
+	check("SELECT COUNT(*) FROM doors a INNER JOIN doors b ON a.triggerdoor=b.doorid AND b.triggerdoor=a.doorid WHERE a.version=0 AND b.version=0 AND a.id>12 AND b.id>12", 2)
+	check("SELECT COUNT(*) FROM ground_spawns WHERE min_x=99 AND max_x=105 AND min_y=196 AND max_y=204 AND item=77", 1)
+	check("SELECT COUNT(*) FROM zone_points WHERE number<>1 AND target_zone_id=4", 1)
+	check("SELECT COUNT(*) FROM traps WHERE x=104 AND chance=100", 1)
+}
+
 func TestZoneEditorIntegration(t *testing.T) {
 	db := zoneTestDatabase(t)
 	db.Config.DisableForeignKeyConstraintWhenMigrating = true
@@ -679,6 +741,21 @@ func TestZoneEditorIntegration(t *testing.T) {
 			t.Fatal("invalid linked spawn")
 		}
 		copyRequest["mode"], copyRequest["name"] = "copy", "group-b"
+		second := linked
+		second.Spawnentries = batch.Entries
+		group := echo.Map{"zone": "befallen", "zone_id": 36, "rows": []echo.Map{
+			{"resource": "spawn_2", "source": snapshot, "position": copyRequest["position"], "name": "new-group"},
+			{"resource": "spawn_2", "source": second, "position": copyRequest["position"], "name": "new-sibling"},
+		}}
+		var copies []models.Spawn2
+		post("/scene_copy", group, 200, &copies)
+		if len(copies) != 2 || copies[0].SpawngroupID != copies[1].SpawngroupID || copies[0].SpawngroupID == created.SpawngroupID ||
+			len(copies[0].Spawnentries) != 2 || copies[1].Spawnentries[0].SpawngroupID != copies[1].SpawngroupID {
+			t.Fatalf("copied spawns no longer grouped: %+v", copies)
+		}
+		exec(fmt.Sprintf("DELETE FROM spawn2 WHERE spawngroupID=%d", copies[0].SpawngroupID))
+		exec(fmt.Sprintf("DELETE FROM spawnentry WHERE spawngroupID=%d", copies[0].SpawngroupID))
+		exec(fmt.Sprintf("DELETE FROM spawngroup WHERE id=%d", copies[0].SpawngroupID))
 		exec("CREATE TRIGGER block_copy BEFORE INSERT ON spawn2 FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='failed'")
 		post("/spawn_copy", copyRequest, 500, nil)
 		check("SELECT COUNT(*) FROM spawngroup", 1)

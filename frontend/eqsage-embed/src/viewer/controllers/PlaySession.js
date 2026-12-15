@@ -128,8 +128,7 @@ export class PlaySession {
     }
     // Leave Reset and Exit pointing to the player's original starting place.
     this.controller.releaseInput();
-    this.player.reset();
-    this.player.feet.copyFrom(floor);
+    this.player.reset(floor);
     this.controller.camera.rotation.copyFrom(rotation);
     this.editView?.current.rotation.copyFrom(rotation);
     this.zoom(distance - this.distance);

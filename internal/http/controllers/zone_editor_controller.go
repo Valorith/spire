@@ -205,6 +205,8 @@ func parseZoneEdit(c echo.Context) (zoneEdit, error) {
 	switch resource {
 	case "scene_layout":
 		return parseSceneLayout(c)
+	case "scene_copy":
+		return parseSceneCopy(c)
 	case "loot", "merchant":
 		return parseInventoryEdit(c, resource)
 	case "spawn_2", "spawn_template":

@@ -5,6 +5,8 @@ import South from '@mui/icons-material/South';
 import FilterCenterFocus from '@mui/icons-material/FilterCenterFocus';
 import { sceneView } from '../../../../viewer/helpers/sceneVisibility';
 import { useView } from './visibility';
+import { Reuse, templateSelection } from './templates';
+import { previewCopies, useCopySelection } from './copy';
 import { useZoneContext } from '../../../zone/zone-context';
 import { useAlertContext } from '../../../../context/alerts';
 import { gameController } from '../../../../viewer/controllers/GameController';
@@ -30,7 +32,7 @@ function floor(point) {
   return hit?.pickedPoint?.y;
 }
 
-function Options({ items, pose, origin, change, set, busy }) {
+function Options({ items, pose, origin, change, set, busy, dirty, duplicate, copy, link, setLink }) {
   const { isolated } = useView();
   const isolate = () => sceneView(gameController.ZoneController.scene)
     .set({ isolated: isolated ? null : new Set(items.map(recordKey)) });
@@ -47,6 +49,7 @@ function Options({ items, pose, origin, change, set, busy }) {
   const group = items.length > 1;
   const form = (action, axis) => set(arrange(items, pose, origin, action, axis, floor));
   return <div className="layout-options">
+    {!copy && <Reuse items={items} duplicate={duplicate} disabled={busy || dirty} />}
     <button type="button" disabled={busy} aria-pressed={!!isolated} title="Isolate selection"
       aria-label="Isolate selection" onClick={isolate}><FilterCenterFocus /></button>
     <button disabled={busy} type="button" title="Set on ground" aria-label="Set on ground"
@@ -61,36 +64,42 @@ function Options({ items, pose, origin, change, set, busy }) {
         Match facing
       </button>
     </>}
-    {common && item.kind === 'npc' && <>
-      {!group && <button type="button" disabled={busy} onClick={() => {
-        const here = gameController.CameraController.camera.position.subtract(pose.point);
-        set({ ...pose, heading: spawnHeadingForDirection(here.z, here.x) });
-      }}>Face me</button>}
-      {slider('respawntime', 'Respawn', 0, 1800, 1, 's')}
+    {copy && items.some(item => item.kind === 'npc') && <label>
+      <input type="checkbox" checked={link} disabled={busy} onChange={e => setLink(e.target.checked)} />
+      Share original spawn groups
+    </label>}
+    {!copy && <>
+      {common && item.kind === 'npc' && <>
+        {!group && <button type="button" disabled={busy} onClick={() => {
+          const here = gameController.CameraController.camera.position.subtract(pose.point);
+          set({ ...pose, heading: spawnHeadingForDirection(here.z, here.x) });
+        }}>Face me</button>}
+        {slider('respawntime', 'Respawn', 0, 1800, 1, 's')}
+      </>}
+      {common && item.kind === 'door' && <>
+        {slider('close_timer_ms', 'Close', 0, 15000, 100, 'ms')}
+        <button type="button" disabled={busy} aria-pressed={!!data.disable_timer}
+          onClick={() => change({ disable_timer: Number(!data.disable_timer) })}>Stay open</button>
+      </>}
+      {common && item.kind === 'groundSpawn' && <>
+        {slider('respawn_timer', 'Respawn', 0, 1800, 1, 's')}
+        {slider('max_allowed', 'Quantity', 1, 100)}
+      </>}
+      {item.kind === 'trap' && !group && <>
+        {slider('chance', 'Chance', 0, 100, 1, '%')}
+        {slider('radius', 'Radius', 0.1, 60, 0.1)}
+        {slider('maxzdiff', 'Height', 0, 60, 0.1)}
+      </>}
+      {item.kind === 'zonePoint' && !group && !!data.is_virtual && <>
+        {slider('width', 'Width', 1, 100)}
+        {slider('height', 'Height', 1, 100)}
+      </>}
+      {item.kind === 'object' && !group && item.row.type === 0 &&
+        <label>Incline<input type="range" min={Math.min(-256, pose.incline)} max={Math.max(256, pose.incline)}
+          disabled={busy} aria-label="Object incline" value={pose.incline}
+          onChange={e => set({ ...pose, incline: e.target.valueAsNumber }, 'incline')} />
+        <output>{Math.round(pose.incline * 360 / 512)}°</output></label>}
     </>}
-    {common && item.kind === 'door' && <>
-      {slider('close_timer_ms', 'Close', 0, 15000, 100, 'ms')}
-      <button type="button" disabled={busy} aria-pressed={!!data.disable_timer}
-        onClick={() => change({ disable_timer: Number(!data.disable_timer) })}>Stay open</button>
-    </>}
-    {common && item.kind === 'groundSpawn' && <>
-      {slider('respawn_timer', 'Respawn', 0, 1800, 1, 's')}
-      {slider('max_allowed', 'Quantity', 1, 100)}
-    </>}
-    {item.kind === 'trap' && !group && <>
-      {slider('chance', 'Chance', 0, 100, 1, '%')}
-      {slider('radius', 'Radius', 0.1, 60, 0.1)}
-      {slider('maxzdiff', 'Height', 0, 60, 0.1)}
-    </>}
-    {item.kind === 'zonePoint' && !group && !!data.is_virtual && <>
-      {slider('width', 'Width', 1, 100)}
-      {slider('height', 'Height', 1, 100)}
-    </>}
-    {item.kind === 'object' && !group && item.row.type === 0 &&
-      <label>Incline<input type="range" min={Math.min(-256, pose.incline)} max={Math.max(256, pose.incline)}
-        disabled={busy} aria-label="Object incline" value={pose.incline}
-        onChange={e => set({ ...pose, incline: e.target.valueAsNumber }, 'incline')} />
-      <output>{Math.round(pose.incline * 360 / 512)}°</output></label>}
   </div>;
 }
 
@@ -104,13 +113,35 @@ const title = item => item.kind === 'npc' ? sceneName(item.npc) : ({
   door: item.row.name, object: item.row.display_name || item.row.objectname,
 })[item.kind] + ' #' + item.row.id;
 
-function Transform({ selection, locations, session, close, select }) {
-  const { spawns, doors } = useZoneContext();
+function Transform({ selection, locations, session, close, select, duplicate, copy, template }) {
+  const { spawns, doors, placementWarning } = useZoneContext();
   const { openAlert } = useAlertContext();
   const { canvas, ZoneController: zone, CameraController: camera } = gameController;
   const { save } = useLayoutWrites(locations);
-  const [origin] = useState(() => initialLayout(selection));
-  const history = useDraftHistory(origin);
+  const saveCopy = useCopySelection(locations);
+  const [link, setLink] = useState(false);
+  const [models, report] = useState({});
+  const [origin] = useState(() => {
+    const layout = initialLayout(selection);
+    if (copy) layout.entry = { ...layout.entry, kind: 'layout', scalable: false };
+    return layout;
+  });
+  const history = useDraftHistory(() => {
+    if (!copy) return origin;
+    if (copy.point) return { ...origin, point: copy.point };
+    const point = origin.point.add(new Vector3(5, 0, 0));
+    const offsets = selection.map(item => {
+      const offset = item.point.subtract(origin.point);
+      if (item.actor) {
+        const here = gameController.SpawnController.getSpawnGroundY(item.actor);
+        const destination = floor(point.add(offset));
+        if (Number.isFinite(destination) && Math.abs(here - destination) < 4) offset.y = destination - point.y;
+      }
+      return offset;
+    });
+    if (offsets.length === 1) return { ...origin, point: point.add(offsets[0]) };
+    return { ...origin, point, offsets };
+  });
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState(0);
@@ -126,10 +157,12 @@ function Transform({ selection, locations, session, close, select }) {
   const pose = preview ?? history.value;
   const next = layoutPositions(selection, pose, origin);
   const single = selection.length === 1;
-  const name = single ? title(selection[0]) : selection.length + ' selected';
+  const name = template?.name || (copy ? 'Copy · ' : '') + (single ? title(selection[0]) : selection.length + ' selected');
   const resizeNpc = single && selection[0].kind === 'npc' && pose.scale !== origin.scale;
   const dirty = history.value !== origin;
-  const locked = busy || !!invalid || (resizeNpc && !shared);
+  const warning = copy && selection.map(item => placementWarning(item.kind)).find(Boolean);
+  const locked = busy || !!warning || !!invalid || !!models.loading || (resizeNpc && !shared);
+  const startCopy = () => duplicate(selection.map(refFor));
   const hasDoor = selection.some(i => i.kind === 'door');
   const model = useMemo(() => ({
     meshes: selection.flatMap(item => item.mesh ? [item.mesh, ...item.mesh.getChildMeshes()] : []),
@@ -142,7 +175,7 @@ function Transform({ selection, locations, session, close, select }) {
     const visible = avatar?.isEnabled(false);
     if (visible) avatar.setEnabled(false);
     zone.pickingRaycast = true;
-    const handles = transforms.current = previewSelection(selection);
+    const handles = transforms.current = copy ? previewCopies(selection, model, report) : previewSelection(selection);
     canvas.focus({ preventScroll: true });
     return () => {
       handles.restore();
@@ -151,11 +184,11 @@ function Transform({ selection, locations, session, close, select }) {
       zone.pickingRaycast = false;
       camera.releaseInput();
     };
-  }, [camera, canvas, zone, session, selection, hasDoor]);
+  }, [camera, canvas, zone, session, selection, hasDoor, copy, model]);
   useLayoutEffect(() => transforms.current.apply(next));
   const focus = () => {
     const span = Math.max(...next.map(item => item.point.subtract(pose.point).length() * 2));
-    camera.focusPlacement(pose.point, { mesh: single ? selection[0].mesh : null, panelWidth: 0, span, minDistance: 4 });
+    camera.focusPlacement(pose.point, { mesh: single && !copy ? selection[0].mesh : null, panelWidth: 0, span, minDistance: 4 });
     canvas.focus({ preventScroll: true });
   };
   const change = (fields, key) => history.set(current =>
@@ -177,6 +210,11 @@ function Transform({ selection, locations, session, close, select }) {
     setBusy(true);
     setError('');
     try {
+      if (copy) {
+        await saveCopy(next, link, transforms.current.restore);
+        close();
+        return;
+      }
       const rows = layoutRows(next, pose, origin);
       if (rows.length) {
         await save(rows, name, transforms.current.restore);
@@ -191,7 +229,7 @@ function Transform({ selection, locations, session, close, select }) {
     }
   };
   useEffect(() => {
-    if (busy || dirty || preview) return;
+    if (busy || dirty || preview || copy) return;
     return listenForSelection(() => collectTargets(spawns, doors, locations), (refs, toggle) => {
       const active = new Map(selection.map(item => [recordKey(item), refFor(item)]));
       for (const ref of refs) {
@@ -203,7 +241,7 @@ function Transform({ selection, locations, session, close, select }) {
       else if (active.size > 64) openAlert('Select up to 64 entities.', 'warning');
       else select([...active.values()]);
     });
-  }, [busy, dirty, preview, selection, spawns, doors, locations, close, select, openAlert]);
+  }, [busy, dirty, preview, selection, spawns, doors, locations, close, select, openAlert, copy]);
   useEffect(() => {
     const key = e => {
       if (e.defaultPrevented || e.isComposing || hasScenePopup()) return;
@@ -213,6 +251,7 @@ function Transform({ selection, locations, session, close, select }) {
         action = gesture.current ? () => { gesture.current(); gesture.current = null; setPreview(null); } : close;
       } else if (isEditingText(e) || gesture.current || e.altKey) return;
       else if (e.ctrlKey || e.metaKey) {
+        if (k === 'd') action = !copy && !dirty ? startCopy : () => {};
         if (k === 'z' || k === 'y') action = (e.shiftKey || k === 'y' ? history.redo : history.undo) || (() => {});
       } else if (k === '1') action = () => setMode('move');
       else if (k === '2' && pose.entry.rotatable) action = () => setMode('rotate');
@@ -228,16 +267,19 @@ function Transform({ selection, locations, session, close, select }) {
     return () => window.removeEventListener('keydown', key, true);
   });
   return <div className="scene-library" data-active="true">
-    {!single && next.map(item => <SelectionMark key={recordKey(item)} item={item} />)}
-    {single && <BoundaryHandles kind={selection[0].kind} row={bounds}
+    {(!single || copy) && next.map(item => <SelectionMark key={recordKey(item)} item={item} />)}
+    {single && !copy && <BoundaryHandles kind={selection[0].kind} row={bounds}
       center={next[0].point} disabled={busy} change={resize} />}
     <TransformHandles pose={pose} mode={mode} model={model} snap={snap} gesture={gesture} disabled={busy}
       onPreview={setPreview} onCommit={history.set} />
     <PlacementToolbar inspector name={name} pose={pose} mode={mode} setMode={setMode} snap={snap}
       toggleSnap={() => setSnap(v => !v)} busy={busy} disabled={!dirty || locked} history={history}
       focus={focus} details={details} toggleDetails={() => setDetails(v => !v)} cancel={close}
-      save={commit} reportInvalid={reportInvalid} error={error}>
-      <Options items={selection} pose={pose} origin={origin} change={change} set={history.set} busy={busy} />
+      save={commit} saveText={copy ? 'Place copy' : undefined} reportInvalid={reportInvalid} loading={models.loading}
+      error={warning || error || (models.missing ? 'Markers only · ' + models.missing + ' unavailable models' : '')}>
+      <Options items={selection} pose={pose} origin={origin} change={change} set={history.set} busy={busy}
+        dirty={dirty} duplicate={startCopy} copy={copy} link={link} setLink={setLink} />
+      {copy && selection.some(i => i.row.pathgrid > 0) && <div className="layout-scope">Patrol paths stay with the originals</div>}
       {resizeNpc && <label className="layout-scope"><input type="checkbox" disabled={busy} checked={shared}
         onChange={e => setShared(e.target.checked)} />Resize all uses of NPC #{selection[0].npc.id}</label>}
     </PlacementToolbar>
@@ -248,10 +290,11 @@ export function LayoutEditor({ refs, locations, ...props }) {
   const { spawns, doors } = useZoneContext();
   // Opening from a drawer remounts the fixed object layer. Keep its models
   // synchronized when they arrive without resetting the gesture history.
-  const selection = useMemo(() => resolveTargets(collectTargets(spawns, doors, locations), refs),
-    [spawns, doors, locations.object, locations.groundSpawn, locations.trap, locations.zonePoint, refs]);
+  const selection = useMemo(() => templateSelection(resolveTargets(collectTargets(spawns, doors, locations), refs), props.template),
+    [spawns, doors, locations.object, locations.groundSpawn, locations.trap, locations.zonePoint, refs, props.template]);
   if (!selection.length || selection.length !== refs.length) return <div className="scene-library">
     <button type="button" className="asset-cancel" onClick={props.close}>Selection unavailable · Close</button>
   </div>;
-  return <Transform key={selection.map(recordKey).join(':')} selection={selection} locations={locations} {...props} />;
+  return <Transform key={(props.copy ? 'copy/' : '') + selection.map(recordKey).join(':')}
+    selection={selection} locations={locations} {...props} />;
 }

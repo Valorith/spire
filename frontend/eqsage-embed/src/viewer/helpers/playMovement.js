@@ -52,8 +52,8 @@ export class PlayMovement {
     return null;
   }
 
-  reset() {
-    this.feet.copyFrom(this.start);
+  reset(position = this.start) {
+    this.feet.copyFrom(position);
     this.grounded = true;
     this.moving = false;
     this.velocity = this.elapsed = 0;

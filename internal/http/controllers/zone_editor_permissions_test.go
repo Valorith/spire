@@ -109,6 +109,9 @@ func TestZoneEditorCompositePermissions(t *testing.T) {
 	copy := echo.Map{"source": source, "mode": "link", "position": echo.Map{"x": 5, "y": 4, "z": 6, "heading": 0}}
 	grant("npc_type", 1, 0)
 	grant("spawnentry", 1, 0)
+	send("POST", "scene_copy", echo.Map{"zone": "befallen", "zone_id": 36, "rows": []echo.Map{
+		{"resource": "spawn_2", "source": source, "position": copy["position"], "name": "copy"},
+	}}, 403, nil)
 	send("POST", "scene_layout", echo.Map{"rows": []echo.Map{
 		{"resource": "spawn_2", "id": source.ID, "expected": echo.Map{"x": 0}, "changes": echo.Map{"x": 1}},
 		{"resource": "npc_type", "id": 1, "expected": echo.Map{"size": 1}, "changes": echo.Map{"size": 2}},

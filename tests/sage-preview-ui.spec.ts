@@ -4882,6 +4882,44 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('saved templates and duplicate use separate placement previews and one guarded create', async ({ page }) => {
+    const { errors, source, btn, target } = await openSceneTools(page)
+    const copies: any[] = []
+    await page.route('**/api/v1/sage-edit/scene_copy', async route => {
+      const { rows, link } = route.request().postDataJSON()
+      copies.push({ rows, link })
+      const row = rows[0]
+      await route.fulfill({ json: [{ ...row.source, ...row.position, id: 98512, pathgrid: 0 }] })
+    })
+    await target('left')
+    await btn('Transform in scene').click()
+    await btn('Save as template').click()
+    await page.getByRole('textbox', { name: 'Template name' }).fill('Watch post')
+    await btn('Save template').click()
+    await btn('Duplicate selection').click()
+    await expect(btn('Place copy')).toBeVisible()
+    await expect(btn('Place copy')).toBeEnabled({timeout:15000})
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).gameController.currentScene.getNodeByName('catalogue-preview')?.isEnabled())).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(btn('Place copy')).toHaveCount(0)
+    expect(copies).toHaveLength(0)
+    await btn('Scene tools').click()
+    await page.getByRole('menuitem', { name: 'Templates' }).click()
+    await btn('Watch post · 1').click()
+    await page.mouse.click(550, 480)
+    await expect(btn('Place copy')).toBeVisible()
+    await page.getByLabel('Share original spawn groups').check()
+    await btn('Place copy').click()
+    await expect(btn('Place copy')).toHaveCount(0)
+    expect(copies).toHaveLength(1)
+    expect(copies[0].link).toBe(true)
+    expect(copies[0].rows[0].source.id).toBe(source.id)
+    expect(copies[0].rows[0].position.x).not.toBe(source.x)
+    await expect.poll(() => page.evaluate(() => !!(window as any).gameController.SpawnController.spawns[98512])).toBe(true)
+    expect(errors).toEqual([])
+  })
+
   test('scene layers survive distance culling and bookmarks restore the camera', async ({ page }) => {
     const { errors, source, btn } = await openSceneTools(page)
     const menu = async (name: string) => {

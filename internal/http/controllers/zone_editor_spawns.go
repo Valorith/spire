@@ -144,17 +144,28 @@ func createNPCFromTemplate(tx *gorm.DB, id int, expected, name string, size *flo
 
 // Copy an existing point, never a caller-supplied list of group settings.
 // Keep instance-specific filters and timers but leave assigned patrols behind.
+type copyPosition struct {
+	X, Y, Z, Heading *float32
+}
+
+type spawnCopyInput struct {
+	Source   models.Spawn2 `json:"source"`
+	Position *copyPosition `json:"position"`
+	Version  int16         `json:"version"`
+	Mode     string        `json:"mode"`
+	Name     string        `json:"name"`
+}
+
 func parseSpawnCopy(c echo.Context) (zoneEdit, error) {
-	var in struct {
-		Source   models.Spawn2 `json:"source"`
-		Position *struct {
-			X, Y, Z, Heading *float32
-		} `json:"position"`
-		Version int16  `json:"version"`
-		Mode    string `json:"mode"`
-		Name    string `json:"name"`
+	var in spawnCopyInput
+	if c.Bind(&in) != nil {
+		return zoneEdit{}, errors.New("Invalid spawn copy")
 	}
-	if c.Bind(&in) != nil || in.Source.ID <= 0 || in.Source.SpawngroupID <= 0 || in.Source.Zone.String == "" ||
+	return prepareSpawnCopy(in, nil)
+}
+
+func prepareSpawnCopy(in spawnCopyInput, copies map[int]models.Spawngroup) (zoneEdit, error) {
+	if in.Source.ID <= 0 || in.Source.SpawngroupID <= 0 || in.Source.Zone.String == "" ||
 		(in.Source.Version != -1 && in.Version != in.Source.Version) || in.Position == nil ||
 		in.Position.X == nil || in.Position.Y == nil || in.Position.Z == nil || in.Position.Heading == nil ||
 		*in.Position.Heading < 0 || *in.Position.Heading > 512 ||
@@ -164,6 +175,10 @@ func parseSpawnCopy(c echo.Context) (zoneEdit, error) {
 	expected, err := entryMap(in.Source.SpawngroupID, in.Source.Spawnentries)
 	if err != nil || len(expected) == 0 {
 		return zoneEdit{}, errors.New("Missing or invalid source entries")
+	}
+	expectedGroup := in.Source.Spawngroup
+	if expectedGroup != nil {
+		expectedGroup.Spawn2 = nil
 	}
 	in.Source.Spawngroup, in.Source.Spawnentries = nil, nil
 	edit := zoneEdit{resources: []string{"spawn_2"}, readOnly: []string{"zone", "npc_type"},
@@ -203,6 +218,9 @@ func parseSpawnCopy(c echo.Context) (zoneEdit, error) {
 		if err := tx.Clauses(lockRow).Take(&group, source.SpawngroupID).Error; err != nil {
 			return nil, err
 		}
+		if expectedGroup != nil && !reflect.DeepEqual(group, *expectedGroup) {
+			return nil, operationalEditorConflict("Source group changed. Reload the zone.")
+		}
 		var entries []models.Spawnentry
 		if err := tx.Clauses(lockRow).Where("spawngroupID=?", group.ID).Order("npcID").Find(&entries).Error; err != nil {
 			return nil, err
@@ -212,7 +230,12 @@ func parseSpawnCopy(c echo.Context) (zoneEdit, error) {
 			return nil, operationalEditorConflict("Source group changed. Reload the zone.")
 		}
 		p := in.Position
-		if in.Mode == "copy" {
+		if copy, exists := copies[group.ID]; exists {
+			group = copy
+			for i := range entries {
+				entries[i].SpawngroupID = group.ID
+			}
+		} else if in.Mode == "copy" {
 			group.ID, group.Name = 0, in.Name
 			if group.MaxX > group.MinX && group.MaxY > group.MinY {
 				dx, dy := *p.X-source.X, *p.Y-source.Y
@@ -227,6 +250,9 @@ func parseSpawnCopy(c echo.Context) (zoneEdit, error) {
 			}
 			if err := tx.Omit(clause.Associations).Create(&entries).Error; err != nil {
 				return nil, err
+			}
+			if copies != nil {
+				copies[source.SpawngroupID] = group
 			}
 		}
 		source.ID, source.SpawngroupID, source.Version, source.Pathgrid = 0, group.ID, in.Version, 0
