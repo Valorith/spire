@@ -1,7 +1,30 @@
-## [Unreleased] (Beta)
+## [Unreleased] (Beta) 12/14/2026
 
-* Added achievement definition and reward editing under World Data for servers with achievement support.
-* Added Character Achievements under Player Operations to inspect progress and repair offline character state.
+**Sage 3D zone editor**
+* Drag models from the new library to place NPCs, doors, objects and ground items. Place traps and zone points directly on the terrain.
+* Move, rotate and align groups together. Reuse encounter layouts as templates.
+* Duplicate a zone and choose which spawns, paths, doors and other records to copy.
+* Search the current zone or the full NPC list, adjust spawn chances and preview appearance changes in place.
+* Drop items onto NPCs to edit loot, equipment and merchant stock, or onto doors to assign keys.
+* Draw patrol routes on the terrain, adjust roam boundaries and preview movement before saving.
+* Link doors in the scene and pick portal and zone point destinations on the map.
+* Find nearby content, isolate a floor or layer, and bookmark views to revisit later.
+
+**Sage Play Mode and testing**
+* Explore in first or third person. Walk, run, jump, swim, open doors and target NPCs while editing a zone.
+* Preview which NPCs appear as you change the time of day, expansion, spawn conditions or content flags.
+* Test patrols, aggro and assist ranges, keys and traps without writing game data. Normal editor saves still apply.
+* Scene checks flag missing models, broken links and possible terrain problems. Jump straight to each issue to fix it.
+
+**Sage performance and reliability**
+* Zones open faster and crowded scenes run more smoothly.
+* Fixed missing scenery, misplaced doors, distorted NPC animations and problems exporting zones to GLB.
+* Undo or redo supported edits. Spire now warns about conflicting saves and protects unfinished changes when switching views.
+
+**Achievements**
+* In World Data, create achievement categories, set completion criteria and offer automatic rewards or a choice of rewards.
+* In Player Operations, review progress, reset or complete achievements and retry failed rewards. Spire logs repairs and requires the character to be offline.
+* The editors have separate permissions and appear only on servers with the required EQEmu achievement tables.
 
 ## [5.10.0] (Beta) 11/10/2026
 
