@@ -1,4 +1,4 @@
-## [Unreleased] (Beta) 12/14/2026
+## [5.11.0] (Beta) 12/15/2026
 
 **Sage 3D zone editor**
 * Drag models from the new library to place NPCs, doors, objects and ground items. Place traps and zone points directly on the terrain.
