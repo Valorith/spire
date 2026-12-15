@@ -6028,6 +6028,13 @@ test.describe('Sage preview UI', () => {
     const face = npc.face || 0
     await target()
     await action('Appearance')
+    await btn('Copy look').click()
+    await btn('Hair').click()
+    await btn('Hair color 4').click()
+    await expect(btn('Hair color 4')).toHaveAttribute('aria-pressed', 'true')
+    await btn('Undo change').click()
+    await btn('Face').click()
+    await expect(page.locator('.sage-portrait img').first()).toBeVisible({ timeout: 12000 })
     await page.getByRole('combobox', { name: 'Race' }).fill('Skeleton')
     await page.getByRole('option', { name: 'Skeleton #60', exact: true }).click()
     await expect(btn('Male')).toBeDisabled()

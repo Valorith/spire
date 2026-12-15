@@ -102,6 +102,75 @@
   button { cursor: pointer; }
 }
 .route-draft .scene-route strong { flex: 1; }
+.race-choice {
+  width: 38px;
+  height: 38px;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  overflow: hidden;
+  margin-right: 8px;
+  span[hidden], span:not([hidden]) + svg { display: none; }
+  svg { color: #b4b9c5; }
+}
+.sage-portrait {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  img { width: 100%; height: 100%; object-fit: contain; }
+  i, svg { width: 15px; height: 15px; opacity: .4; }
+  i { border: 1px solid #a48f5a; transform: rotate(45deg); }
+}
+.sage-tool .sage-wardrobe {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  .scene-switch button { font-size: 15px; }
+  .look-options {
+    display: flex;
+    gap: 5px;
+    position: relative;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #a68b56 #111b26;
+    padding-bottom: 4px;
+    button:not(.MuiButtonBase-root) {
+      position: relative;
+      flex: 0 0 64px;
+      height: 74px;
+      border-radius: 4px;
+      border: 1px solid #b9a57975;
+      background: radial-gradient(ellipse at 50% 76%, #324459, #09131e);
+      padding: 1px;
+      overflow: hidden;
+      &:hover, &[aria-pressed=true] { border-color: #f3d693; box-shadow: inset 0 0 10px #f4bb4624; }
+      &[aria-pressed=true] small { background: #f3d693; color: #101b2c; text-shadow: none; }
+    }
+    small { position: absolute; bottom: 0; right: 0; padding: 2px 5px; font: bold 12px Arial; background: #08121eee; }
+  }
+  .look-colors {
+    display: grid;
+    grid-template-columns: repeat(12, 1fr);
+    gap: 4px;
+    button:not(.MuiButtonBase-root) {
+      padding: 0;
+      &, &:enabled:hover, &:focus-visible { background: var(--swatch); }
+      box-shadow: inset 0 0 0 1px #d6ceaa65, inset 0 -3px 7px #16091044;
+      border-radius: 50%;
+      aspect-ratio: 1;
+      &:hover, &[aria-pressed=true] { outline: 1px solid #ffd682; outline-offset: 1px; }
+    }
+  }
+  .look-actions {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    .scene-variant { width: 108px; margin-right: auto; }
+    > button { width: 35px; height: 35px; display: grid; place-items: center; color: #edd293; border-radius: 4px; }
+    > button:hover { background: #ffffff16; }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .sage-grip::before { transition: none; }
 }

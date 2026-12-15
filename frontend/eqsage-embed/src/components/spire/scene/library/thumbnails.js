@@ -37,6 +37,10 @@ function studio(scene) {
       // View a door across the wide face even if the asset was authored
       // edge-on. Allow for the height of a tabletop seen from above.
       const direction = dim.x > 2 * dim.z ? new Vector3(-0.44, 0.32, -1) : new Vector3(-1, 0.32, -0.44);
+      if (model.portrait) {
+        direction.set(-1, 0.06, -0.18);
+        center.y += dim.y * 0.31;
+      }
       const { x, z } = direction;
       direction.x = x * Math.cos(yaw) - z * Math.sin(yaw);
       direction.z = x * Math.sin(yaw) + z * Math.cos(yaw);
@@ -46,7 +50,8 @@ function studio(scene) {
       // A fixed envelope prevents the model from pulsing in and out as
       // the viewer turns it. Static images can use a slightly closer crop.
       const radius = Math.hypot(dim.x, dim.z);
-      const half = display ? Math.max(radius, dim.y + radius * 0.3, 0.01) * 0.53
+      const half = model.portrait ? Math.max(dim.y * 0.235, 0.01) :
+        display ? Math.max(radius, dim.y + radius * 0.3, 0.01) * 0.53
         : Math.max(extent(side), extent(up), 0.01) * 0.55;
       camera.position.copyFrom(center.add(direction.scale(span * 2)));
       camera.setTarget(center);
@@ -168,7 +173,10 @@ export function makeThumbnails(scene) {
       let model, url;
       try {
         if (!cancelled()) model = await previewModel(entry, scene, cancelled, true);
-        if (model && !cancelled()) url = await draw(model, cancelled);
+        if (model && !cancelled()) {
+          model.portrait = entry.portrait;
+          url = await draw(model, cancelled);
+        }
       } catch {
         // The sprite or category icon remains usable for incomplete clients.
       } finally {
@@ -195,7 +203,7 @@ export function makeThumbnails(scene) {
     },
     stop,
     request(entry, update) {
-      const key = imageKey(entry);
+      const key = (entry.portrait ? 'portrait/' : '') + imageKey(entry);
       if (cache.has(key)) {
         update(cache.get(key));
         return;

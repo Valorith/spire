@@ -54,7 +54,7 @@ const {
 
 // Approximate sRGB tints measured relative to untinted hair in Spire's
 // facial appearance sprites. The Luclin equipment textures are grayscale.
-const hairTints = [
+export const hairTints = [
   '#573216', '#7d5028', '#925f3f', '#e19968', '#b4150a', '#fb6523',
   '#ff9c56', '#e9ce34', '#fdfaa5', '#fffeb8', '#ffffd8', '#fffffc',
   '#ffffff', '#fffffe', '#e1e0d7', '#c6e4e7', '#72a49c', '#4c746f',
@@ -2560,10 +2560,12 @@ export class BabylonSpawn {
     // Two actors with the same body and head can have different peaks in
     // their idle clip. Share measurements only across identical geometry.
     this.appearanceBoundsKey = '';
+    this.appearanceStyles = Object.create(null);
     for (const mesh of root.getChildMeshes(false)) {
       const metadata = mesh.material?.metadata;
       const part = (metadata?.gltf?.extras ?? metadata?.extras)?.spireAppearance;
       if (!part) continue;
+      (this.appearanceStyles[part.field] ??= new Set()).add(part.style);
       // Discard only this instance's unused primitives. Siblings in a crowd
       // can have independent styles and still share materials and textures.
       const fallback = part.field === 'luclin_hairstyle' ? 0 : 255;

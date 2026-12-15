@@ -10,8 +10,8 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import raceData from '../../../viewer/common/raceData.json';
 import { frameDraft, useDraftActor } from './draft-actor';
 import { ScenePanelFrame } from './scene-panel';
+import { Wardrobe, RaceSprite } from './workspace/wardrobe';
 
-const variants = [['face', 'Face'], ['texture', 'Body'], ['helmtexture', 'Head']];
 const sexes = ['Male', 'Female', 'Neutral'];
 const races = raceData.filter(race => race.name && Object.keys(race).some(key =>
   ['0', '1', '2'].includes(key) && race[key])).sort((a, b) => a.name.localeCompare(b.name));
@@ -72,6 +72,10 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
       <Autocomplete options={races} size="small" disableClearable disabled={busy} value={race}
         componentsProps={{ popper: { sx: { zIndex: 200160 } } }} getOptionLabel={raceName}
         isOptionEqualToValue={(a, b) => a.id === b.id}
+        renderOption={(props, option) => <li {...props} key={option.id}>
+          <RaceSprite race={option.id} gender={option[queued.gender] ? queued.gender : [2, 0, 1].find(i => option[i])} />
+          {raceName(option)}
+        </li>}
         renderInput={params => <TextField {...params} label="Race" />}
         onChange={(_, next) => {
           const gender = next[queued.gender] ? queued.gender : [2, 0, 1].find(id => next[id]);
@@ -81,10 +85,7 @@ export function Appearance({ spawn, original, draft, setDraft, invalid, panel })
         {sexes.map((name, gender) => <button key={name} type="button" aria-pressed={gender === queued.gender}
           disabled={busy || !race[gender]} onClick={() => change({ gender })}>{name}</button>)}
       </div>
-      <div className="scene-variants">
-        {variants.map(([key, label]) => <Variant key={key} label={label} disabled={busy} error={invalid.has(key)}
-          value={draft[key] ?? original[key] ?? 0} update={value => change({ [key]: value })} />)}
-      </div>
+      <Wardrobe {...{ queued, original, change, busy, draft, invalid, spawn, status, Variant }} />
       <Stack direction="row" spacing={2} alignItems="center" sx={{ pr: 1 }}>
         <TextField size="small" type="number" label="Size" inputProps={{ min: 0, step: 0.1 }}
           value={draft.size ?? original.size ?? 0} disabled={busy} error={invalid.has('size')}
