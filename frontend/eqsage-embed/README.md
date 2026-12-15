@@ -2,6 +2,8 @@
 
 This package contains the native React/Babylon EQ Sage zone editor embed used by Spire's `/sage` route.
 
+See [Editing a zone in Sage](../../docs/development/sage-scene-tools.md) for scene controls, shared edits, templates and local Play tests.
+
 ## Default local workflow
 
 1. Run `npm --prefix frontend run watch:eqsage-embed`
