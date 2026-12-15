@@ -54,12 +54,23 @@ export const isTextureAnimationFrameReady = (texture) => {
 };
 
 export const applyTextureAnimationFrame = (targetTexture, frameTexture) => {
-  if (!targetTexture || !isTextureAnimationFrameReady(frameTexture)) {
+  if (
+    !targetTexture ||
+    targetTexture.isDisposed ||
+    targetTexture._texture === null ||
+    targetTexture._scene === null ||
+    frameTexture?.isDisposed ||
+    frameTexture?._scene === null ||
+    !isTextureAnimationFrameReady(frameTexture)
+  ) {
     return false;
   }
 
   const internalTexture =
     frameTexture.getInternalTexture?.() ?? frameTexture._texture;
+  if (!internalTexture || targetTexture._texture === internalTexture) {
+    return false;
+  }
   targetTexture._texture = internalTexture;
   return true;
 };

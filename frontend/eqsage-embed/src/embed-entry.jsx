@@ -32,30 +32,20 @@ const renderApp = async (container, spireBridge, options = {}) => {
   notifyStage(options, 'embed:loading', 'Loading EQ Sage shell');
   markStage('render:imports:start');
   debugSageLog('[SageEmbed]', 'render:imports:start');
-  debugSageLog('[SageEmbed]', 'import:main:start');
-  notifyStage(options, 'embed:imports', 'Loading main view');
-  const { Main } = await import('./components/main/main');
-  debugSageLog('[SageEmbed]', 'import:main:done');
-
-  debugSageLog('[SageEmbed]', 'import:state:start');
-  notifyStage(options, 'embed:imports', 'Loading state store');
-  const { GlobalStoreProvider } = await import('./state');
-  debugSageLog('[SageEmbed]', 'import:state:done');
-
-  debugSageLog('[SageEmbed]', 'import:context:start');
-  notifyStage(options, 'embed:imports', 'Loading startup context');
-  const { MainProvider } = await import('./components/main/context');
-  debugSageLog('[SageEmbed]', 'import:context:done');
-
-  debugSageLog('[SageEmbed]', 'import:settings:start');
-  notifyStage(options, 'embed:imports', 'Loading settings');
-  const { SettingsProvider } = await import('./context/settings');
-  debugSageLog('[SageEmbed]', 'import:settings:done');
-
-  debugSageLog('[SageEmbed]', 'import:alerts:start');
-  notifyStage(options, 'embed:imports', 'Loading alerts');
-  const { AlertProvider } = await import('./context/alerts');
-  debugSageLog('[SageEmbed]', 'import:alerts:done');
+  notifyStage(options, 'embed:imports', 'Loading EQ Sage modules');
+  const [
+    { Main },
+    { GlobalStoreProvider },
+    { MainProvider },
+    { SettingsProvider },
+    { AlertProvider },
+  ] = await Promise.all([
+    import('./components/main/main'),
+    import('./state'),
+    import('./components/main/context'),
+    import('./context/settings'),
+    import('./context/alerts'),
+  ]);
   markStage('render:imports:done');
   debugSageLog('[SageEmbed]', 'render:imports:done');
 

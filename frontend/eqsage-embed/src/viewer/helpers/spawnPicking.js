@@ -27,7 +27,17 @@ function candidates(scene, ray, pixelSize) {
         nearby.set(actor, !radius || ray.intersectsSphere({ center: root.position, radius: radius * 1.25 }, padding));
       }
       if (!nearby.get(actor)) continue;
-      if (mesh.skeleton || mesh.morphTargetManager) mesh.refreshBoundingInfo(true, true);
+      if (mesh.skeleton || mesh.morphTargetManager) {
+        const renderId = scene.getRenderId?.();
+        const isStaticPose = actor.staticPreviewPoseApplied === true && !mesh.morphTargetManager;
+        if (renderId == null || mesh._spirePickBoundsRenderId !== renderId) {
+          if (!isStaticPose || !mesh._spirePickBoundsStaticReady) {
+            mesh.refreshBoundingInfo(true, true);
+            mesh._spirePickBoundsStaticReady = isStaticPose;
+          }
+          mesh._spirePickBoundsRenderId = renderId;
+        }
+      }
     }
     // Avoid testing every label in the zone on every sample. Only a direct
     // click can select text, so its box needs no extra margin.
@@ -73,9 +83,12 @@ export function pickSceneSpawn(zone, canvas, event, openGroup) {
   const { meshes, reach } = candidates(scene, center, pixelSize);
   if (!meshes.length) return null;
 
+  const bodyMeshes = meshes.filter(m => !m.metadata.nameplate);
   let surfaces;
   const visibleHit = (ray, labels = false) => {
-    const hit = ray.intersectsMeshes(meshes).find(h =>
+    const pool = labels ? meshes : bodyMeshes;
+    if (!pool.length) return null;
+    const hit = ray.intersectsMeshes(pool).find(h =>
       !h.pickedMesh.metadata.nameplate || (labels && hitText(h)));
     if (!hit) return null;
     // Zone terrain is intentionally non-pickable for normal editor events.

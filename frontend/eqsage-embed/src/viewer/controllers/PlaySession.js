@@ -11,6 +11,8 @@ export class PlaySession {
   avatar = null;
   pauses = new Set();
   pauseListeners = new Set();
+  _pausedCamPos = null;
+  _followBack = new Vector3();
 
   subscribePause = listener => {
     this.pauseListeners.add(listener);
@@ -166,10 +168,17 @@ export class PlaySession {
     const { camera, movementKeys } = controller;
     if (this.paused) {
       // A finder or inspector can frame content far from the paused player.
+      // Skip redundant prepare/waterLevel raycasts while the camera is stationary.
+      if (this._pausedCamPos?.equalsWithEpsilon(camera.position, 1e-4)) {
+        return;
+      }
+      if (!this._pausedCamPos) this._pausedCamPos = camera.position.clone();
+      else this._pausedCamPos.copyFrom(camera.position);
       player.world.prepare(camera.position);
       this.setUnderwater(Number.isFinite(player.world.waterLevel(camera.position)));
       return;
     }
+    this._pausedCamPos = null;
     const { x: pitch, y: yaw } = camera.rotation;
     if (player.world.doors.update(Math.min(seconds, 0.15), player.feet)) {
       player.world.refreshDoors();
@@ -211,12 +220,15 @@ export class PlaySession {
 
     // Pull the camera in before a wall or low ceiling. Hide the body when
     // the camera would be inside it, preserving the requested zoom outdoors.
-    const back = new Vector3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+    const cosPitch = Math.cos(pitch);
+    const back = this._followBack.set(-Math.sin(yaw) * cosPitch, Math.sin(pitch), -Math.cos(yaw) * cosPitch);
     const obstacle = this.distance && player.world.cast(camera.position, back, this.distance + 0.4);
     const range = obstacle ? obstacle.distance - 0.4 : this.distance;
     avatar.root.setEnabled(range >= 3);
     if (range >= 3) {
-      camera.position.addInPlace(back.scale(range));
+      camera.position.x += back.x * range;
+      camera.position.y += back.y * range;
+      camera.position.z += back.z * range;
       avatar.update(player, yaw);
     }
   }

@@ -149,11 +149,16 @@ class ImageProcessor {
     }
     globals.GlobalStore.actions.setLoadingTitle(archive ? `Loading ${archive}` : 'Loading Images');
     let count = 0;
+    let lastProgressAt = 0;
     const updateProgress = () => {
       count++;
-      globals.GlobalStore.actions.setLoadingText(
-        `Decoded ${count} of ${unionImages.length} images`
-      );
+      const now = performance.now();
+      if (count === unionImages.length || now - lastProgressAt >= 100) {
+        lastProgressAt = now;
+        globals.GlobalStore.actions.setLoadingText(
+          `Decoded ${count} of ${unionImages.length} images`
+        );
+      }
     };
 
     const rootHandle = globals.gameController.rootFileSystemHandle;

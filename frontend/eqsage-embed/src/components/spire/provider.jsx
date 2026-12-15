@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConfirm } from 'material-ui-confirm';
 
 /**
@@ -95,15 +95,17 @@ export const OverlayProvider = ({ children }) => {
     setDialogState({});
     return true;
   }, []);
+  const contextValue = useMemo(
+    () => ({
+      dialogState,
+      toggleDialog,
+      closeDialogs,
+      registerCloseGuard,
+    }),
+    [dialogState, toggleDialog, closeDialogs, registerCloseGuard]
+  );
   return (
-    <OverlayContext.Provider
-      value={{
-        dialogState,
-        toggleDialog,
-        closeDialogs,
-        registerCloseGuard,
-      }}
-    >
+    <OverlayContext.Provider value={contextValue}>
       {children}
     </OverlayContext.Provider>
   );

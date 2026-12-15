@@ -2,7 +2,6 @@ import BABYLON from '@bjs';
 import { editorHidden } from '../helpers/sceneVisibility';
 import { GameControllerChild } from './GameControllerChild';
 import { optimizeBoundingBoxes } from 'sage-core/s3d/bsp/region-utils';
-import { readZoneRegions } from 'sage-core/s3d/s3d-decoder';
 import { getEQFile, writeEQFile } from 'sage-core/util/fileHandler';
 import { GlobalStore } from '../../state';
 import { assetUrl } from '../../embed-config';
@@ -490,7 +489,9 @@ class ZoneController extends GameControllerChild {
     }
     // A second toggle while the file is loading should only change visibility.
     delete node.metadata.archive;
-    this.regionLoad = readZoneRegions(archive).then((regions) => {
+    this.regionLoad = import('sage-core/s3d/s3d-decoder')
+      .then(({ readZoneRegions }) => readZoneRegions(archive))
+      .then((regions) => {
       if (node !== this.regionNode || node.isDisposed()) return;
       this.metadata.regions = regions;
       this.metadata.spireRegionsBuilt = true;
@@ -1112,13 +1113,34 @@ class ZoneController extends GameControllerChild {
       const shouldLoadStaticObjects =
         !window.__spireSagePreview || this.gc.settings.loadStaticObjects === true;
       if (shouldLoadStaticObjects) {
-        for (const [key, value] of Object.entries(metadata.objects ?? {})) {
+        const objectEntries = Object.entries(metadata.objects ?? {});
+        const prefetchLookahead = 4;
+        const prefetchedBuffers = new Map();
+        const startPrefetch = (idx) => {
+          if (idx >= objectEntries.length || prefetchedBuffers.has(idx)) return;
+          const [key] = objectEntries[idx];
+          prefetchedBuffers.set(
+            idx,
+            this.gc.loadEQGltfFile?.('objects', `${key}.glb`).catch(() => null) ??
+              getEQFile('objects', `${key}.glb`).catch(() => null)
+          );
+        };
+        for (let i = 0; i < Math.min(prefetchLookahead, objectEntries.length); i++) {
+          startPrefetch(i);
+        }
+        let lastYield = performance.now();
+        for (let i = 0; i < objectEntries.length; i++) {
           assertCurrentLoad();
-          await yieldToBrowser();
+          startPrefetch(i + prefetchLookahead);
+          const [key, value] = objectEntries[i];
+          const preloadedBuffer = await prefetchedBuffers.get(i);
+          prefetchedBuffers.delete(i);
+          assertCurrentLoad();
           for (const mesh of await this.instantiateObjects(key, value, {
-            isCancelled: () => !isCurrentLoad(),
-            scene      : loadScene,
-            zoneLayers : !!window.__spireSagePreview,
+            isCancelled    : () => !isCurrentLoad(),
+            preloadedBuffer,
+            scene          : loadScene,
+            zoneLayers     : !!window.__spireSagePreview,
           })) {
             if (!mesh) {
               continue;
@@ -1127,7 +1149,10 @@ class ZoneController extends GameControllerChild {
             mesh.parent = this.objectContainer;
             if (window.__spireSagePreview && isWeatherBarrier(key)) this.addZoneOverlay(mesh, true);
           }
-          await yieldToBrowser();
+          if (performance.now() - lastYield >= 16) {
+            await yieldToBrowser();
+            lastYield = performance.now();
+          }
           assertCurrentLoad();
         }
       }
@@ -1177,9 +1202,11 @@ class ZoneController extends GameControllerChild {
     const targetScene = options.scene ?? this.scene;
     const isCancelled = options.isCancelled ?? (() => false);
     const folder = options.folder ?? 'objects';
-    const objectBuffer =
-      (await this.gc.loadEQGltfFile?.(folder, `${modelName}.glb`)) ||
-      (await getEQFile(folder, `${modelName}.glb`));
+    const objectBuffer = options.preloadedBuffer !== undefined
+      ? options.preloadedBuffer
+      : this.gc.loadEQGltfFile
+        ? await this.gc.loadEQGltfFile(folder, `${modelName}.glb`)
+        : await getEQFile(folder, `${modelName}.glb`);
     if (!objectBuffer || isCancelled() || !targetScene || isSceneDisposed(targetScene)) {
       return [];
     }
@@ -1374,10 +1401,12 @@ class ZoneController extends GameControllerChild {
     // A large water plane can be split across many meshes. Load each set
     // of frames once and retain the imported texture as its first frame.
     const materials = new Set([...this.effectMeshes].map((mesh) => mesh.material));
+    const animations = [];
     await Promise.all([...materials].map(async (material) => {
-      const base = material.albedoTexture;
-      const { frames, animationDelay } = material.metadata?.gltf?.extras ?? {};
+      const base = material?.albedoTexture;
+      const { frames, animationDelay } = material?.metadata?.gltf?.extras ?? {};
       if (!base || !Array.isArray(frames) || !(animationDelay > 0)) return;
+      const baseInternal = base.getInternalTexture?.() ?? base._texture;
       const textures = await loadTextureAnimationFrames(frames, base, async (name) => {
         const buffer = await getEQFile('textures', `${name}.png`).catch(() => null);
         if (!buffer || isSceneDisposed(scene)) return null;
@@ -1389,19 +1418,46 @@ class ZoneController extends GameControllerChild {
         texture.hasAlpha = base.hasAlpha;
         return texture;
       });
-      if (isSceneDisposed(scene)) return;
-      let last = performance.now();
-      let index = 0;
-      scene.onBeforeRenderObservable.add(() => {
-        if (!scene.animationsEnabled || this.gc.settings.showWaterEffects === false) return;
-        const now = performance.now();
-        if (now - last < animationDelay) return;
-        last = now;
-        index = (index + 1) % textures.length;
-        const frame = textures[index];
-        if (isTextureAnimationFrameReady(frame)) material.albedoTexture = frame;
+      if (isSceneDisposed(scene) || textures.length < 2) return;
+      animations.push({
+        animationDelay,
+        base,
+        baseInternal,
+        index: 0,
+        last : performance.now(),
+        textures,
       });
     }));
+    if (!animations.length || isSceneDisposed(scene)) return;
+    // Share a single per-frame observer across all animated water materials and
+    // swap the underlying internal texture to avoid PBR material dirtying.
+    // Restore the original internal texture before scene disposal so frame 0's
+    // GPU texture is properly released and animated frames are not double-disposed.
+    scene.onDisposeObservable.addOnce(() => {
+      for (const anim of animations) {
+        if (anim.base && anim.base._texture && anim.baseInternal) {
+          anim.base._texture = anim.baseInternal;
+        }
+      }
+    });
+    scene.onBeforeRenderObservable.add(() => {
+      if (!scene.animationsEnabled || this.gc.settings.showWaterEffects === false) return;
+      const now = performance.now();
+      for (const anim of animations) {
+        if (now - anim.last < anim.animationDelay) continue;
+        anim.last = now;
+        anim.index = (anim.index + 1) % anim.textures.length;
+        const frame = anim.textures[anim.index];
+        if (!anim.base || !anim.base._texture) continue;
+        if (frame === anim.base) {
+          if (anim.baseInternal && anim.base._texture !== anim.baseInternal) {
+            anim.base._texture = anim.baseInternal;
+          }
+        } else {
+          applyTextureAnimationFrame(anim.base, frame);
+        }
+      }
+    });
   }
 
   async addTextureAnimations() {
@@ -1480,6 +1536,9 @@ class ZoneController extends GameControllerChild {
       const interval = setInterval(() => {
         if (isSceneDisposed(targetScene)) {
           clearInterval(interval);
+          return;
+        }
+        if (!targetScene.animationsEnabled) {
           return;
         }
 

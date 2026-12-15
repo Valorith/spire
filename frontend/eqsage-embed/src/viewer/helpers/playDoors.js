@@ -10,6 +10,7 @@ export class PlayDoors {
   constructor(meshes) {
     this.leaves = new Map();
     this.interactions = [];
+    this.active = new Set();
     for (const mesh of meshes) {
       const row = mesh.dataReference;
       if (row && teleport(row)) {
@@ -82,19 +83,25 @@ export class PlayDoors {
     const side = (center.z - hinge.z) * (feet.x - hinge.x) - (center.x - hinge.x) * (feet.z - hinge.z);
     best.target = opening ? (side > 0 ? -TURN : TURN) : 0;
     best.timer = 0;
+    this.active.add(best);
   }
 
   update(seconds, feet) {
+    if (!this.active.size) return false;
     let moved = false;
-    for (const door of this.leaves.values()) {
+    for (const door of this.active) {
       const { mesh, angle } = door;
       if (mesh.isDisposed()) {
+        this.active.delete(door);
         continue;
       }
       if (door.timer > 0 && (door.timer -= seconds) <= 0) {
         door.target = 0;
       }
       if (angle === door.target) {
+        if (door.timer <= 0) {
+          this.active.delete(door);
+        }
         continue;
       }
       const remaining = door.target - angle;
@@ -102,20 +109,31 @@ export class PlayDoors {
       // Pause a closing leaf before it sweeps through the player.
       const box = mesh.getBoundingInfo().boundingBox;
       if (!door.target && feet.y < box.maximumWorld.y && feet.y + 5.8 > box.minimumWorld.y) {
-        const p = feet.subtract(mesh.position);
-        const arm = door.center.subtract(mesh.position);
-        const x = arm.x * Math.cos(next) + arm.z * Math.sin(next);
-        const z = arm.z * Math.cos(next) - arm.x * Math.sin(next);
-        const fraction = Math.max(0, Math.min(2, (p.x * x + p.z * z) / (x * x + z * z || 1)));
-        if (Math.hypot(p.x - x * fraction, p.z - z * fraction) < 1.5) {
+        const px = feet.x - mesh.position.x;
+        const pz = feet.z - mesh.position.z;
+        const armX = door.center.x - mesh.position.x;
+        const armZ = door.center.z - mesh.position.z;
+        const cosNext = Math.cos(next);
+        const sinNext = Math.sin(next);
+        const x = armX * cosNext + armZ * sinNext;
+        const z = armZ * cosNext - armX * sinNext;
+        const fraction = Math.max(0, Math.min(2, (px * x + pz * z) / (x * x + z * z || 1)));
+        if (Math.hypot(px - x * fraction, pz - z * fraction) < 1.5) {
           continue;
         }
       }
       door.angle = next;
       mesh.rotation.y = door.yaw + next;
       mesh.computeWorldMatrix(true);
-      if (next === door.target && next) {
-        door.timer = door.delay;
+      if (next === door.target) {
+        if (next) {
+          door.timer = door.delay;
+          if (door.timer <= 0) {
+            this.active.delete(door);
+          }
+        } else {
+          this.active.delete(door);
+        }
       }
       moved = true;
     }
@@ -123,6 +141,7 @@ export class PlayDoors {
   }
 
   reset() {
+    this.active.clear();
     for (const door of this.leaves.values()) {
       if (door.mesh.isDisposed()) {
         continue;

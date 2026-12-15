@@ -97,6 +97,18 @@ export const ZoneChooserDialog = ({ open }) => {
       return expansionFilter.includes(z.expansion);
     });
   }, [zoneList, expansionFilter]);
+  const zoneOptions = useMemo(
+    () =>
+      filteredZoneList.map((z, idx) => ({
+        label: `${z.long_name} - ${z.short_name} ${
+          z.version > 0 ? `[v${z.version}]` : ''
+        }`.trim(),
+        id  : idx,
+        key : `${z.id}-${z.zoneidnumber}`,
+        zone: z,
+      })),
+    [filteredZoneList]
+  );
 
   const handleExpansionFilterChange = (event) => {
     const {
@@ -432,16 +444,7 @@ export const ZoneChooserDialog = ({ open }) => {
                   </li>
                 );
               }}
-              options={filteredZoneList.map((zone, idx) => {
-                return {
-                  label: `${zone.long_name} - ${zone.short_name} ${
-                    zone.version > 0 ? `[v${zone.version}]` : ''
-                  }`.trim(),
-                  id  : idx,
-                  key : `${zone.id}-${zone.zoneidnumber}`,
-                  zone,
-                };
-              })}
+              options={zoneOptions}
               renderInput={(params) => (
                 <TextField
                   {...params}

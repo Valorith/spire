@@ -1,4 +1,4 @@
-import React, { createContext, useState, useCallback, useContext, useEffect } from 'react';
+import React, { createContext, useState, useCallback, useContext, useEffect, useMemo } from 'react';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
 import Portal from '@mui/material/Portal';
@@ -34,12 +34,10 @@ export const AlertProvider = ({ children }) => {
     };
   }, [openAlert]);
 
+  const contextValue = useMemo(() => ({ openAlert }), [openAlert]);
+
   return (
-    <AlertContext.Provider
-      value={{
-        openAlert,
-      }}
-    >
+    <AlertContext.Provider value={contextValue}>
       {/* Spire sizes direct children of the Sage root to fill the viewport.
           A fixed notice must stay at its edge, clear of the selected NPC. */}
       <Portal>

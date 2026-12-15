@@ -68,10 +68,25 @@ const deleteStoredDirectory = async (name) => {
  *   - `checkHandlePermissions` (Function): Function to check and update permissions.
  *   - `fsHandle` (FileSystemDirectoryHandle|null): The current file system handle.
  */
+const getInitialElectronDirectory = (name) => {
+  if (typeof window === 'undefined' || !hasElectronFileBridge()) {
+    return null;
+  }
+  const activeDir = name === 'eqdir' && window.electronAPI.getActiveEqDirectory
+    ? window.electronAPI.getActiveEqDirectory()
+    : localStorage.getItem(name);
+  return activeDir || null;
+};
+
 export const usePermissions = (name = 'eqdir') => {
-  const [fsHandle, setFsHandle] = useState(null);
-  const [permissionStatus, setPermissionStatus] = useState(
-    PermissionStatusTypes.NeedEQDir
+  const [fsHandle, setFsHandle] = useState(() => {
+    const initialDir = getInitialElectronDirectory(name);
+    return initialDir ? createDirectoryHandle(initialDir) : null;
+  });
+  const [permissionStatus, setPermissionStatus] = useState(() =>
+    getInitialElectronDirectory(name)
+      ? PermissionStatusTypes.Ready
+      : PermissionStatusTypes.NeedEQDir
   );
 
   useEffect(() => {
@@ -112,12 +127,18 @@ export const usePermissions = (name = 'eqdir') => {
     (async () => {
       let persistedDir = await getStoredDirectory(name);
       if (!persistedDir) {
+        setFsHandle((current) => (current ? null : current));
         setPermissionStatus(PermissionStatusTypes.NeedEQDir);
         return;
       }
       if (hasElectronFileBridge()) {
-        persistedDir = createDirectoryHandle(persistedDir);
-      } else if (
+        setFsHandle((current) =>
+          current?.path === persistedDir ? current : createDirectoryHandle(persistedDir)
+        );
+        setPermissionStatus(PermissionStatusTypes.Ready);
+        return;
+      }
+      if (
         persistedDir.kind !== 'directory' ||
         typeof persistedDir.queryPermission !== 'function'
       ) {

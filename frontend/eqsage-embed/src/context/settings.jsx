@@ -1,4 +1,4 @@
-import React, { createContext, useState, useCallback, useContext, useEffect } from 'react';
+import React, { createContext, useState, useCallback, useContext, useEffect, useMemo } from 'react';
 import {
   CAMERA_FLY_SPEED_DEFAULT,
   clampFlySpeed,
@@ -89,14 +89,16 @@ export const SettingsProvider = ({
       return stateCallback ? stateCallback(itemKey, options, updated) : updated;
     });
   }, [stateCallback]);
+  const contextValue = useMemo(
+    () => ({
+      ...defaultOptions,
+      ...options,
+      setOption,
+    }),
+    [defaultOptions, options, setOption]
+  );
   return (
-    <SettingsContext.Provider
-      value={{
-        ...defaultOptions,
-        ...options,
-        setOption,
-      }}
-    >
+    <SettingsContext.Provider value={contextValue}>
       {children}
     </SettingsContext.Provider>
   );

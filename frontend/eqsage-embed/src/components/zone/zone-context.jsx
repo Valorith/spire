@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useZoneEdits } from './use-zone-edits';
 import { renderFrame } from '../../viewer/helpers/renderFrame';
 import { useMainContext } from '../main/context';
@@ -1287,28 +1287,31 @@ export const ZoneProvider = ({ children }) => {
     };
   }, [gameController, loadCallback, selectedZone, Spire, invalidateRefresh]);
 
-  const retryRecords = () => {
+  const retryRecords = useCallback(() => {
     // Keep a healthy population (and its active edits) when just the doors failed.
     const onlyDoors = recordLoad?.failures.length === 1 && recordLoad.failures[0] === 'doors';
     return loadCallback({
       type       : 'refresh',
       reuseSpawns: onlyDoors ? recordLoad : null,
     });
-  };
+  }, [loadCallback, recordLoad]);
+
+  const contextValue = useMemo(
+    () => ({
+      ...edits,
+      recordLoad,
+      retryRecords,
+      spawns,
+      setSpawns,
+      doors,
+      setDoors,
+      loadCallback,
+    }),
+    [edits, recordLoad, retryRecords, spawns, setSpawns, doors, setDoors, loadCallback]
+  );
 
   return (
-    <ZoneContext.Provider
-      value={{
-        ...edits,
-        recordLoad,
-        retryRecords,
-        spawns,
-        setSpawns,
-        doors,
-        setDoors,
-        loadCallback,
-      }}
-    >
+    <ZoneContext.Provider value={contextValue}>
       {children}
     </ZoneContext.Provider>
   );

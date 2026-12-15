@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { doorChain, indexDoors } from '../src/viewer/helpers/doorLinks.js';
+import { PlayDoors } from '../src/viewer/helpers/playDoors.js';
 import { defaultScenario, doorAccess, eligibleEntries, rangeContacts, spawnScenario, testTrap }
   from '../src/viewer/helpers/playScenario.js';
 import { defaultView, visibleInView } from '../src/viewer/helpers/sceneVisibility.js';
@@ -35,6 +36,29 @@ test('weighted rolls respect flags, group limits and disabled entries, repeatabl
     assert.deepEqual(spawnScenario(rows, options).winners, winners);
   }
   assert.deepEqual(spawnScenario(rows, defaultScenario).hidden, new Set());
+});
+
+test('a simulated portal activates linked hinges only and reset stops the animation', () => {
+  const mesh = (id, opentype) => ({
+    dataReference: { id, opentype, disable_timer: 1 },
+    position: new Vector3(-2, 0, 6), rotation: Vector3.Zero(),
+    getBoundingInfo: () => ({ boundingBox: { centerWorld: new Vector3(0, 4, 6) } }),
+    isDisposed: () => false, computeWorldMatrix() {},
+  });
+  const portal = mesh(1, 57), linked = mesh(2, 6), other = mesh(3, 0);
+  const doors = new PlayDoors([portal, linked, other]);
+  const world = { cast: () => ({ mesh: portal, distance: 6 }) };
+  const feet = Vector3.Zero();
+  const ray = { origin: new Vector3(0, 4, 0), direction: new Vector3(0, 0, 1) };
+  assert.equal(doors.use(world, feet, 0, ray), false);
+  assert.equal(doors.use(world, feet, 0, ray, () => ({ allowed: true, linked: new Set([2]) })), true);
+  assert.equal(doors.update(0.1, feet), true);
+  assert.notEqual(linked.rotation.y, 0);
+  assert.equal(other.rotation.y, 0);
+  assert.equal(portal.rotation.y, 0);
+  doors.reset();
+  assert.equal(doors.update(0.1, feet), false);
+  assert.equal(linked.rotation.y, 0);
 });
 
 test('preview keys honor key ring, pick skill, guild and trigger-only doors', () => {

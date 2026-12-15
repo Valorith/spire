@@ -200,20 +200,23 @@ const updateCachedDirectoryEntry = (fs, directoryPath, entry) => {
 };
 
 const removeCachedDirectoryEntry = (fs, directoryPath, name) => {
-  const { directoryEntryCache } = listings(fs);
+  const { directoryEntryCache, directoryEntryRequests } = listings(fs);
   const key = getDirectoryCacheKey(directoryPath);
-  const cached = directoryEntryCache.get(key);
-  if (!cached) {
-    return;
-  }
-
   const lowerName = name.toLowerCase();
-  directoryEntryCache.set(
-    key,
-    createDirectorySnapshot(
-      cached.entries.filter((entry) => entry.name.toLowerCase() !== lowerName)
-    )
-  );
+  const remove = (cached) => {
+    if (!cached) return;
+    const existing = cached.entriesByLowerName.get(lowerName);
+    if (existing) {
+      cached.entriesByName.delete(existing.name);
+      cached.entriesByLowerName.delete(lowerName);
+    } else {
+      cached.entriesByName.delete(name);
+    }
+    cached.expiresAt = Date.now() + DIRECTORY_CACHE_TTL_MS;
+  };
+  const pending = directoryEntryRequests.get(key);
+  if (pending) pending.then(remove, () => {});
+  else remove(directoryEntryCache.get(key));
 };
 
 const getParentDirectory = (path) => path.slice(0, path.lastIndexOf('/'));
@@ -298,6 +301,19 @@ export class SageFileSystemDirectoryHandle {
     return 'granted';
   }
 
+  async collectFileNames(filter = undefined, out = []) {
+    const snapshot = await readDirectoryEntries(this.#fs, this.#path);
+    for (const f of snapshot.entriesByName.values()) {
+      if (f.isDirectory) {
+        const subDir = new SageFileSystemDirectoryHandle(f.path, this.#fs);
+        await subDir.collectFileNames(filter, out);
+      } else if (!filter || filter(f.name)) {
+        out.push(f.name);
+      }
+    }
+    return out;
+  }
+
   async *values() {
     const { entries } = await readDirectoryEntries(this.#fs, this.#path);
     for (const f of entries) {
@@ -343,6 +359,19 @@ export class SageFileSystemDirectoryHandle {
       snapshot.entriesByLowerName.get(path.toLowerCase());
     if (entry?.isDirectory) {
       await this.#fs.deleteFolder(fullPath);
+      const { directoryEntryCache, directoryEntryRequests } = listings(this.#fs);
+      const removedKey = getDirectoryCacheKey(fullPath);
+      const prefix = `${removedKey}/`;
+      for (const cachedKey of Array.from(directoryEntryCache.keys())) {
+        if (cachedKey === removedKey || cachedKey.startsWith(prefix)) {
+          directoryEntryCache.delete(cachedKey);
+        }
+      }
+      for (const pendingKey of Array.from(directoryEntryRequests.keys())) {
+        if (pendingKey === removedKey || pendingKey.startsWith(prefix)) {
+          directoryEntryRequests.delete(pendingKey);
+        }
+      }
     } else if (entry?.isFile) {
       await this.#fs.deleteFile(fullPath);
     }

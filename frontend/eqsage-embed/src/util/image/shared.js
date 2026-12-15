@@ -54,42 +54,31 @@ export async function parseTexture(name, shaderType, data) {
   if (header.byteLength >= 2 && header.getUint16(0, true) === 0x4d42) {
     try {
       const img = await Jimp.read(data);
-      let maskColor;
+      const pixels = img.bitmap.data;
+      const isMasked = shaderType === ShaderType.TransparentMasked;
+      const maskR = isMasked ? pixels[0] : 0;
+      const maskG = isMasked ? pixels[1] : 0;
+      const maskB = isMasked ? pixels[2] : 0;
+      const maskA = isMasked ? pixels[3] : 0;
+      const hasAlphaShader = Boolean(alphaShaderMap[shaderType]);
+      const isDiffuse = shaderType === undefined || shaderType === ShaderType.Diffuse;
 
-      if (shaderType === ShaderType.TransparentMasked) {
-        const firstPixelIdx = 0;
-        maskColor = {
-          r: img.bitmap.data[firstPixelIdx],
-          g: img.bitmap.data[firstPixelIdx + 1],
-          b: img.bitmap.data[firstPixelIdx + 2],
-          a: img.bitmap.data[firstPixelIdx + 3],
-        };
-      }
+      for (let idx = 0; idx < pixels.length; idx += 4) {
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+        let alpha = pixels[idx + 3];
 
-      img.scan(0, 0, img.bitmap.width, img.bitmap.height, (_x, _y, idx) => {
-        const r = img.bitmap.data[idx];
-        const g = img.bitmap.data[idx + 1];
-        const b = img.bitmap.data[idx + 2];
-        let alpha = img.bitmap.data[idx + 3];
-
-        if (shaderType === ShaderType.TransparentMasked) {
-          if (
-            r === maskColor.r &&
-            g === maskColor.g &&
-            b === maskColor.b &&
-            alpha === maskColor.a
-          ) {
+        if (isMasked) {
+          if (r === maskR && g === maskG && b === maskB && alpha === maskA) {
             alpha = 0;
           }
-        } else if (alphaShaderMap[shaderType]) {
+        } else if (hasAlphaShader) {
           alpha = shaderAlpha(shaderType, r, g, b);
-        } else if (
-          shaderType === undefined ||
-          shaderType === ShaderType.Diffuse
-        ) {
+        } else if (isDiffuse) {
           alpha = 255;
         } else {
-          const maxRgb = Math.max(r, g, b);
+          const maxRgb = r > g ? (r > b ? r : b) : (g > b ? g : b);
           alpha =
             maxRgb <= fullAlphaToDoubleAlphaThreshold
               ? maxRgb
@@ -99,8 +88,8 @@ export async function parseTexture(name, shaderType, data) {
                 );
         }
 
-        img.bitmap.data[idx + 3] = alpha;
-      });
+        pixels[idx + 3] = alpha;
+      }
 
       return await img.getBufferAsync(Jimp.MIME_PNG);
     } catch (e) {
@@ -123,39 +112,42 @@ export async function parseTexture(name, shaderType, data) {
   const bmp = new Jimp(w, h);
   const alphaMode = textureAlphaMode(decompressed);
   const unusedAlpha = shaderType === ShaderType.Diffuse && alphaMode === 'unused';
+  const isMasked = shaderType === ShaderType.TransparentMasked;
+  const useShaderAlpha = Boolean(alphaShaderMap[shaderType]) && alphaMode !== 'placeholder';
+  const maskR = isMasked ? decompressed[0] : 0;
+  const maskG = isMasked ? decompressed[1] : 0;
+  const maskB = isMasked ? decompressed[2] : 0;
+  const maskA = isMasked ? decompressed[3] : 0;
 
-  let maskColor;
-  if (shaderType === ShaderType.TransparentMasked) {
-    maskColor = {
-      r: decompressed[0],
-      g: decompressed[1],
-      b: decompressed[2],
-      a: decompressed[3],
-    };
+  // Copy RGBA pixels and apply vertical flip in a single pass, avoiding
+  // per-pixel Jimp.scan callbacks and a second full-image flip pass.
+  const dst = bmp.bitmap.data;
+  const rowBytes = w * 4;
+  for (let y = 0; y < h; y++) {
+    const srcRow = y * rowBytes;
+    const dstRow = (h - 1 - y) * rowBytes;
+    for (let x = 0; x < rowBytes; x += 4) {
+      const si = srcRow + x;
+      const di = dstRow + x;
+      const r = decompressed[si];
+      const g = decompressed[si + 1];
+      const b = decompressed[si + 2];
+      let alpha = unusedAlpha ? 255 : decompressed[si + 3];
+
+      if (isMasked) {
+        if (r === maskR && g === maskG && b === maskB && alpha === maskA) {
+          alpha = 0;
+        }
+      } else if (useShaderAlpha) {
+        alpha = shaderAlpha(shaderType, r, g, b);
+      }
+
+      dst[di] = r;
+      dst[di + 1] = g;
+      dst[di + 2] = b;
+      dst[di + 3] = alpha;
+    }
   }
 
-  bmp.scan(0, 0, w, h, (_x, _y, idx) => {
-    bmp.bitmap.data[idx] = decompressed[idx];
-    bmp.bitmap.data[idx + 1] = decompressed[idx + 1];
-    bmp.bitmap.data[idx + 2] = decompressed[idx + 2];
-    let alpha = unusedAlpha ? 255 : decompressed[idx + 3];
-
-    if (shaderType === ShaderType.TransparentMasked) {
-      if (
-        bmp.bitmap.data[idx] === maskColor.r &&
-        bmp.bitmap.data[idx + 1] === maskColor.g &&
-        bmp.bitmap.data[idx + 2] === maskColor.b &&
-        alpha === maskColor.a
-      ) {
-        alpha = 0;
-      }
-    } else if (alphaShaderMap[shaderType] && alphaMode !== 'placeholder') {
-      alpha = shaderAlpha(shaderType, decompressed[idx], decompressed[idx + 1], decompressed[idx + 2]);
-    }
-
-    bmp.bitmap.data[idx + 3] = alpha;
-  });
-
-  bmp.flip(false, true);
   return await bmp.getBufferAsync(Jimp.MIME_PNG);
 }

@@ -7,7 +7,11 @@ const RADIUS = 1.1;
 const FLOAT_DEPTH = 4.35;
 const UP = Vector3.Up();
 const DOWN = Vector3.Down();
+const tmpAbove = new Vector3();
+const tmpDir = new Vector3();
+const tmpBefore = new Vector3();
 const above = (v, height) => new Vector3(v.x, v.y + height, v.z);
+const aboveToTmp = (v, height) => tmpAbove.set(v.x, v.y + height, v.z);
 
 export class PlayMovement {
   grounded = true;
@@ -107,19 +111,25 @@ export class PlayMovement {
   slide(dx, dz, retry = true) {
     const distance = Math.hypot(dx, dz);
     if (distance < 0.0001) return;
-    const direction = new Vector3(dx / distance, 0, dz / distance);
+    const dirX = dx / distance;
+    const dirZ = dz / distance;
+    tmpDir.set(dirX, 0, dirZ);
     let limit = distance;
     let wall;
-    for (const height of [this.grounded || this.swimming ? STEP : 0.1, HEIGHT / 2, HEIGHT - 0.05]) {
-      const hit = this.world.cast(above(this.feet, height), direction, distance + RADIUS, true);
+    const lowHeight = this.grounded || this.swimming ? STEP : 0.1;
+    const rayLength = distance + RADIUS;
+    for (let i = 0; i < 3; i++) {
+      const height = i === 0 ? lowHeight : i === 1 ? HEIGHT / 2 : HEIGHT - 0.05;
+      const hit = this.world.cast(aboveToTmp(this.feet, height), tmpDir, rayLength, true);
       if (hit && hit.distance - RADIUS < limit) {
         limit = Math.max(0, hit.distance - RADIUS);
         wall = hit.normal;
       }
     }
-    this.feet.addInPlace(direction.scale(limit));
+    this.feet.x += dirX * limit;
+    this.feet.z += dirZ * limit;
     if (!wall || !retry) return;
-    const along = (direction.x * wall.z - direction.z * wall.x) * (distance - limit) /
+    const along = (dirX * wall.z - dirZ * wall.x) * (distance - limit) /
       (wall.x * wall.x + wall.z * wall.z);
     this.slide(wall.z * along, -wall.x * along, false);
   }
@@ -128,15 +138,15 @@ export class PlayMovement {
     const p = this.feet;
     const surface = level - FLOAT_DEPTH;
     const dy = Math.min(surface - p.y, dive * 10 * DT);
-    const floor = this.world.cast(above(p, STEP), DOWN, 2 * STEP);
+    const floor = this.world.cast(aboveToTmp(p, STEP), DOWN, 2 * STEP);
     const rise = floor ? STEP - floor.distance : -Infinity;
     const motion = Math.max(rise, dy);
-    if (this.world.cast(above(p, 0.05 + Math.max(0, rise)), UP, HEIGHT - 0.05)) {
+    if (this.world.cast(aboveToTmp(p, 0.05 + Math.max(0, rise)), UP, HEIGHT - 0.05)) {
       p.copyFrom(before);
       this.swimming = this.inDeepWater();
       this.moving = false;
       return;
-    } else if (motion <= 0 || !this.world.cast(above(p, HEIGHT), UP, motion)) {
+    } else if (motion <= 0 || !this.world.cast(aboveToTmp(p, HEIGHT), UP, motion)) {
       p.y += motion;
     }
     this.velocity = 0;
@@ -148,42 +158,42 @@ export class PlayMovement {
   step(dx, dz, dive = 0) {
     const p = this.feet;
     this.world.prepare(p);
-    const before = p.clone();
+    tmpBefore.copyFrom(p);
     this.slide(dx, dz);
     // Airborne feet can pass just below a ledge. A stair-height probe
     // there would sample a body of water on top of the ceiling.
     const probe = this.grounded || this.swimming ? STEP : 0.01;
-    let water = this.world.waterLevel(above(p, probe));
+    let water = this.world.waterLevel(aboveToTmp(p, probe));
     if (Number.isFinite(water) && water - p.y >= FLOAT_DEPTH - 0.01 &&
         (this.swimming || this.velocity <= 0)) {
-      this.swim(before, water, dive);
+      this.swim(tmpBefore, water, dive);
       return;
     }
     this.swimming = false;
     this.velocity = Math.max(-54, this.velocity - 48 * DT);
     const dy = this.velocity * DT;
     const lift = this.grounded ? STEP : 0.01;
-    const floor = () => this.world.cast(above(p, lift), DOWN, lift + STEP + 1);
-    const landingOffset = hit => dy <= 0 && hit && Math.abs(hit.normal.y) >= 0.65 &&
-      hit.distance <= lift + (this.grounded ? STEP : -dy) + 0.001
-      ? lift - hit.distance : null;
-    const hit = floor();
+    const floorReach = lift + STEP + 1;
+    const maxLandDist = lift + (this.grounded ? STEP : -dy) + 0.001;
+    const hit = this.world.cast(aboveToTmp(p, lift), DOWN, floorReach);
     const rise = hit ? lift - hit.distance : 0;
     // Measure from the feet at the end of this step. A floor farther
     // below a falling player cannot supply headroom until they reach it.
-    let landing = landingOffset(hit);
+    let landing = dy <= 0 && hit && Math.abs(hit.normal.y) >= 0.65 && hit.distance <= maxLandDist
+      ? lift - hit.distance : null;
     const offset = landing ?? Math.min(0, dy);
     if ((hit && Math.abs(hit.normal.y) < 0.65 && rise > 0) ||
-        this.world.cast(above(p, 0.05 + offset), UP, HEIGHT - 0.05)) {
-      p.copyFrom(before);
-      water = this.world.waterLevel(above(p, probe));
-      landing = landingOffset(floor());
+        this.world.cast(aboveToTmp(p, 0.05 + offset), UP, HEIGHT - 0.05)) {
+      p.copyFrom(tmpBefore);
+      water = this.world.waterLevel(aboveToTmp(p, probe));
+      const retryHit = this.world.cast(aboveToTmp(p, lift), DOWN, floorReach);
+      landing = dy <= 0 && retryHit && Math.abs(retryHit.normal.y) >= 0.65 && retryHit.distance <= maxLandDist
+        ? lift - retryHit.distance : null;
     }
-    const travel = Vector3.Distance(p, before);
-    this.moving = travel > 0.001;
+    this.moving = Vector3.DistanceSquared(p, tmpBefore) > 0.000001;
 
     if (dy > 0) {
-      const ceiling = this.world.cast(above(p, HEIGHT), UP, dy + 0.01);
+      const ceiling = this.world.cast(aboveToTmp(p, HEIGHT), UP, dy + 0.01);
       if (ceiling) this.velocity = 0;
       else p.y += dy;
       return;

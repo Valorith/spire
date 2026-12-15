@@ -96,6 +96,7 @@ const drawLabel = (scene, measure, line, group, level) => {
   material.backFaceCulling = false;
   material.disableLighting = true;
   material.fogEnabled = false;
+  material.freeze();
   return {
     material, texture, users: 0, icon, drawLevel,
     groupU    : group ? iconX / textureWidth : null,

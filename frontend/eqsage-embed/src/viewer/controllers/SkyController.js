@@ -15,9 +15,35 @@ const {
 const skyUrl = 'https://eqrequiem.blob.core.windows.net/assets/sky/';
 
 class SkyController extends GameControllerChild {
-  #moveInterval = -1;
+  #moveObserver = null;
+  #moveScene = null;
   dispose() {
-    clearInterval(this.#moveInterval);
+    if (this.#moveObserver && this.#moveScene) {
+      this.#moveScene.onBeforeRenderObservable.remove(this.#moveObserver);
+    }
+    this.#moveObserver = null;
+    this.#moveScene = null;
+  }
+
+  #attachScrollObserver(scene, cloudTexture, upperLayerTexture) {
+    this.dispose();
+    if (!scene || !cloudTexture || !upperLayerTexture) {
+      return;
+    }
+    this.#moveScene = scene;
+    this.#moveObserver = scene.onBeforeRenderObservable.add(() => {
+      if (!scene.animationsEnabled) return;
+      const step = (Math.min(scene.getEngine()?.getDeltaTime?.() ?? 16, 100) / 10) * 0.0001;
+      cloudTexture.uOffset += step;
+      cloudTexture.vOffset += step;
+      upperLayerTexture.vOffset -= step * 2;
+    });
+    scene.onDisposeObservable.addOnce(() => {
+      if (this.#moveScene === scene) {
+        this.#moveObserver = null;
+        this.#moveScene = null;
+      }
+    });
   }
 
   /**
@@ -49,12 +75,7 @@ class SkyController extends GameControllerChild {
     const [cloudTexture] = cloudLayer.material.getActiveTextures();
     const [upperLayerTexture] = upperLayer.material.getActiveTextures();
 
-    this.#moveInterval = setInterval(() => {
-      cloudTexture.uOffset += 0.0001;
-      cloudTexture.vOffset += 0.0001;
-      upperLayerTexture.vOffset -= 0.0001;
-      upperLayerTexture.vOffset -= 0.0001;
-    }, 10);
+    this.#attachScrollObserver(scene, cloudTexture, upperLayerTexture);
   }
 
   /**
@@ -118,12 +139,7 @@ class SkyController extends GameControllerChild {
 
     // cloudLayer.material.disableLighting = true;
 
-    this.#moveInterval = setInterval(() => {
-      cloudTexture.uOffset += 0.0001;
-      cloudTexture.vOffset += 0.0001;
-      upperLayerTexture.vOffset -= 0.0001;
-      upperLayerTexture.vOffset -= 0.0001;
-    }, 10);
+    this.#attachScrollObserver(scene, cloudTexture, upperLayerTexture);
 
     // this.setFog(scene);
   }

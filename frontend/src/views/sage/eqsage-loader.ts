@@ -68,7 +68,6 @@ const getEmbedCacheKey = () => {
     return embedCacheKey
   }
 
-  const sessionNonce = Date.now().toString(36)
   const scriptSources = Array.from(document.scripts)
     .map((script) => script.src || '')
     .filter(Boolean)
@@ -83,13 +82,13 @@ const getEmbedCacheKey = () => {
     for (const pattern of patterns) {
       const match = source.match(pattern)
       if (match?.[1]) {
-        embedCacheKey = `${match[1]}-${sessionNonce}-${embedRuntimeRevision}`
+        embedCacheKey = `${match[1]}-${embedRuntimeRevision}`
         return embedCacheKey
       }
     }
   }
 
-  embedCacheKey = `embed-${sessionNonce}-${embedRuntimeRevision}`
+  embedCacheKey = `embed-${embedRuntimeRevision}`
   return embedCacheKey
 }
 
@@ -344,23 +343,27 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     return response
   }
 
-  // The backend serializes cache mutations to protect files shared by several
-  // character archives. Keeping a small client-side window avoids building a
-  // large queue of overlapping requests and reduces socket/memory pressure
-  // during a full character-cache refresh.
-  const maxConcurrentTransfers = 4
-  let activeTransfers = 0
-  const pendingTransferSlots: Array<() => void> = []
-  const waitForTransferSlot = async () => {
-    if (activeTransfers >= maxConcurrentTransfers) {
-      await new Promise<void>((resolve) => pendingTransferSlots.push(resolve))
+  // Keep reads and mutations in separate bounded pools so concurrent texture
+  // reads can saturate the HTTP/1.1 connection limit without stalling behind
+  // cache writes or risking socket/memory pressure during bulk refreshes.
+  const createSlotLimiter = (maxConcurrent: number) => {
+    let active = 0
+    const pending: Array<() => void> = []
+    return {
+      async acquire() {
+        if (active >= maxConcurrent) {
+          await new Promise<void>((resolve) => pending.push(resolve))
+        }
+        active += 1
+      },
+      release() {
+        active -= 1
+        pending.shift()?.()
+      },
     }
-    activeTransfers += 1
   }
-  const releaseTransferSlot = () => {
-    activeTransfers -= 1
-    pendingTransferSlots.shift()?.()
-  }
+  const readTransferSlots = createSlotLimiter(6)
+  const writeTransferSlots = createSlotLimiter(4)
   const sageFsErrorStatus = (error: unknown) =>
     Number(String(error).match(/\((\d+)\)$/)?.[1] || 0)
   const isRetryableSageFsError = (error: unknown) => {
@@ -383,7 +386,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)))
   const readTransferRequests = new Map<string, Promise<ArrayBuffer | null>>()
   const readWithRetryUnshared = async (filePath: string) => {
-    await waitForTransferSlot()
+    await readTransferSlots.acquire()
     try {
       // A large character zone can briefly contend with model-cache writes on
       // the same local HTTP bridge. Give transient transport failures a small,
@@ -406,7 +409,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
       }
       throw new Error(`Sage filesystem read-file exhausted retries: ${filePath}`)
     } finally {
-      releaseTransferSlot()
+      readTransferSlots.release()
     }
   }
   const readWithRetry = async (filePath: string) => {
@@ -433,7 +436,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     filePath: string,
     data: ArrayBuffer | ArrayBufferView | string
   ) => {
-    await waitForTransferSlot()
+    await writeTransferSlots.acquire()
     try {
       // Capturing successive large model and animation request bodies can
       // stall an inspected browser. Reuse one binary upload across retries.
@@ -467,7 +470,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
         }
       }
     } finally {
-      releaseTransferSlot()
+      writeTransferSlots.release()
     }
   }
   const deleteWithRetry = async (
@@ -479,7 +482,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     // and retry conflicts plus temporary Windows file locks. A failed cache
     // cleanup is nonfatal after the retry window because the existing asset is
     // still usable; malformed, unauthorized paths remain fatal.
-    await waitForTransferSlot()
+    await writeTransferSlots.acquire()
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -512,7 +515,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
         }
       }
     } finally {
-      releaseTransferSlot()
+      writeTransferSlots.release()
     }
   }
 
@@ -627,8 +630,13 @@ export const loadEqSageEmbed = async (isCurrent: () => boolean): Promise<EqSageE
   // Attach the global stylesheet synchronously so a quick Back can always
   // remove it, even while the client directory is still being checked.
   ensureStyle(baseUrl)
-  await installSpireSageFileBridge(isCurrent)
+  // Fetch the embed entry module in parallel with local bridge validation
+  // so startup does not pay the two HTTP round-trips sequentially.
+  const [, module] = await Promise.all([
+    installSpireSageFileBridge(isCurrent),
+    import(/* webpackIgnore: true */ `${baseUrl}/eqsage-embed.js?v=${cacheKey}`) as Promise<EqSageEmbedModule>,
+  ])
   if (!isCurrent()) return null
 
-  return import(/* webpackIgnore: true */ `${baseUrl}/eqsage-embed.js?v=${cacheKey}`) as Promise<EqSageEmbedModule>
+  return module
 }
