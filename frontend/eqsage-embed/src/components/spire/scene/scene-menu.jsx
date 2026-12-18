@@ -40,7 +40,7 @@ export function spawnName(row, npc) {
   return missing ? `Missing NPC #${missing.npc_id}` : `Empty spawn #${row.id}`;
 }
 
-export function SceneMenu({ anchor, row, npc, playing, canPlay, choose, close }) {
+export function SceneMenu({ anchor, row, npc, canPlay, choose, close }) {
   const variants = row?.spawnentries?.filter(e => e?.npc_type).length > 1;
   const [details, setDetails] = useState(false);
   const unassigned = row && !npc;
@@ -54,7 +54,7 @@ export function SceneMenu({ anchor, row, npc, playing, canPlay, choose, close })
     ['spawn', Tune, 'Spawn rules'],
     hasGroup && ['group', Groups, 'Edit group'],
     hasGroup && ['roam', CropFree, 'Roam area'],
-    !playing && ['inspect', Settings, 'Spawn editor'],
+    ['inspect', Settings, 'Spawn editor'],
   ] : row ? [
     variants && ['groupPreview', Groups, 'Preview spawn'],
     ['npc', Person, 'Edit NPC'],

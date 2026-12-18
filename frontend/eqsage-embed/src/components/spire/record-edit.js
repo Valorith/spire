@@ -92,4 +92,5 @@ export async function deleteRecord(Spire, resource, expected) {
   if (data?.id !== id) {
     throw new Error('Unexpected delete response');
   }
+  return data;
 }

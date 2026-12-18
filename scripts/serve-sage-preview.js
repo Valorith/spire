@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { loadItemCatalog } = require('./sage-preview-items');
 const { editPreview, validCopyTables, hasPointNumber, advancePath } = require('./sage-preview-edits');
 const crypto = require('crypto');
 const execFile = require('util').promisify(require('child_process').execFile);
@@ -209,6 +210,10 @@ const matchesClause = (entity, clause) => {
       return actual <= expected;
     case 'eq':
     default:
+      // EQ zone short names vary in case even within the same spawn table.
+      if (clause.field === 'zone' && typeof actual === 'string' && typeof expected === 'string') {
+        return actual.toLowerCase() === expected.toLowerCase();
+      }
       return actual === expected;
   }
 };
@@ -707,7 +712,7 @@ const createPreviewDatabaseBridge = (env = getPreviewEnv(), execute = execFile) 
   };
 };
 
-const json = (res, statusCode, payload) => {
+const jsonHeaders = (res, statusCode) => {
   res.writeHead(statusCode, {
     'Access-Control-Allow-Origin' : '*',
     'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
@@ -715,7 +720,32 @@ const json = (res, statusCode, payload) => {
     'Cache-Control'              : 'no-store, no-cache, must-revalidate',
     'Content-Type'               : 'application/json; charset=utf-8',
   });
+};
+
+const json = (res, statusCode, payload) => {
+  jsonHeaders(res, statusCode);
   res.end(JSON.stringify(payload));
+};
+
+const sendItems = (res, state, rows) => {
+  if (!state.itemDetail) return json(res, 200, rows);
+  // Unpaged exports can exceed V8's maximum string size. Expand only one
+  // batch at a time and respect the client's read speed.
+  jsonHeaders(res, 200);
+  let offset = 0;
+  const write = () => {
+    while (offset < rows.length && !res.destroyed) {
+      const batch = rows.slice(offset, offset + 100).map(state.itemDetail);
+      const prefix = offset ? ',' : '[';
+      offset += batch.length;
+      if (!res.write(prefix + JSON.stringify(batch).slice(1, -1))) {
+        res.once('drain', write);
+        return;
+      }
+    }
+    res.end(offset ? ']' : '[]');
+  };
+  write();
 };
 
 const readJsonBody = (req) =>
@@ -1563,8 +1593,11 @@ const buildSeedState = (zoneData) => {
   };
 };
 
-const createPreviewState = ({ zoneData = readZoneData() } = {}) =>
-  buildSeedState(clone(zoneData));
+const createPreviewState = ({ zoneData = readZoneData(), itemCatalog = process.env.SAGE_PREVIEW_ITEM_CATALOG } = {}) => {
+  const state = buildSeedState(clone(zoneData));
+  if (itemCatalog) Object.assign(state, loadItemCatalog(itemCatalog));
+  return state;
+};
 
 const normalizeDoor = (state, door) => {
   const normalized = {
@@ -1642,17 +1675,37 @@ const buildSpawnEntryPayload = (state, spawnentry) => ({
   ),
 });
 
-const buildSpawnPayload = (state, spawn, includeGroup = false) => {
-  const spawnentries = state.spawnentries
-    .filter((entry) => entry.spawngroup_id === spawn.spawngroup_id)
-    .map((entry) => buildSpawnEntryPayload(state, entry));
-
-  return {
-    ...clone(spawn),
-    ...(includeGroup && { spawngroup: clone(state.spawngroups.find(row => row.id === spawn.spawngroup_id) ?? null) }),
-    spawnentries,
-  };
+// Join once per response so large zones don't scan the whole NPC catalogue
+// per entry. Request-local indexes also pick up edits without invalidation.
+const buildSpawnPayloads = (state, spawns, includeGroup = false) => {
+  if (!spawns.length) return [];
+  const entries = new Map(spawns.map(row => [row.spawngroup_id, []]));
+  const groups = new Map();
+  if (includeGroup) {
+    for (const group of state.spawngroups) {
+      if (entries.has(group.id)) groups.set(group.id, group);
+    }
+  }
+  const npcs = new Map();
+  for (const entry of state.spawnentries) {
+    const list = entries.get(entry.spawngroup_id);
+    if (!list) continue;
+    list.push(entry);
+    npcs.set(entry.npc_id, null);
+  }
+  for (const npc of state.npcTypes) {
+    if (npcs.has(npc.id)) npcs.set(npc.id, npc);
+  }
+  return spawns.map(spawn => ({
+    ...spawn,
+    ...(includeGroup && { spawngroup: groups.get(spawn.spawngroup_id) ?? null }),
+    spawnentries: entries.get(spawn.spawngroup_id).map(entry => ({
+      ...entry, npc_type: npcs.get(entry.npc_id),
+    })),
+  }));
 };
+
+const buildSpawnPayload = (state, spawn) => buildSpawnPayloads(state, [spawn])[0];
 
 const findIndexById = (collection, id) =>
   collection.findIndex((entry) => Number(entry.id) === Number(id));
@@ -1883,13 +1936,14 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
   }
 
   if (req.method === 'GET' && reqPath === '/api/v1/items') {
-    json(res, 200, clone(applyQuery(state.items, reqUrl.searchParams)));
+    sendItems(res, state, applyQuery(state.items, reqUrl.searchParams));
     return;
   }
 
   if (req.method === 'POST' && reqPath === '/api/v1/items/bulk') {
     const { ids } = await readJsonBody(req);
-    json(res, 200, clone(state.items.filter((item) => ids.includes(item.id))));
+    const requested = new Set(ids);
+    sendItems(res, state, state.items.filter(item => requested.has(item.id)));
     return;
   }
 
@@ -2166,9 +2220,7 @@ const createApiHandler = (state, databaseBridge = null, fixture = null) => {
     json(
       res,
       200,
-      applyQuery(state.spawns, reqUrl.searchParams).map((spawn) =>
-        buildSpawnPayload(state, spawn, includeGroup)
-      )
+      buildSpawnPayloads(state, applyQuery(state.spawns, reqUrl.searchParams), includeGroup)
     );
     return;
   }

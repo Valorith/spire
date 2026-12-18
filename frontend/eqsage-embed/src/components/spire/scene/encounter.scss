@@ -1,0 +1,663 @@
+@use './spire-theme' as *;
+
+@mixin commit-action {
+  background: $brass;
+  color: #351709;
+  text-shadow: 0 1px #fff6;
+  font-weight: bold;
+  border-color: #f6ce76;
+  &:hover:enabled, &:focus-visible { color: #351709; filter: brightness(1.12); }
+}
+
+.sage-leather, .sage-target.sage-leather, .scene-library .placement-strip {
+  color: $text;
+  background: $surface;
+  border: 2px solid $frame;
+  box-shadow: $shadow;
+  text-shadow: 0 2px 2px #050810;
+}
+
+.sage-leather {
+  box-sizing: border-box;
+  pointer-events: auto;
+  font: 16px/1.25 Georgia, serif;
+  border-radius: 10px;
+  button {
+    font: inherit;
+    text-shadow: inherit;
+    background: none;
+    color: inherit;
+    border: 1px solid transparent;
+    cursor: pointer;
+    padding: 4px;
+    border-radius: 5px;
+    transition: background-color .13s, color .13s;
+    &:hover:enabled, &:focus-visible { background-color: $hover; color: $focus; }
+    &:focus-visible { outline: 2px solid $focus; }
+    &:disabled { opacity: .5; cursor: default; }
+  }
+}
+
+.sage-ribbon.spire-left-nav {
+  position: fixed;
+  z-index: 100005 !important;
+  inset: 0 0 auto;
+  height: 56px;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  gap: 8px;
+  > button:first-child { color: $focus; font-size: 24px; letter-spacing: 2px; }
+  .sage-zone {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 19px;
+    background: #0b0b108c;
+    border-color: $edge;
+    max-width: 32%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 5px 26px;
+  }
+  .sage-play-controls {
+    position: static;
+    // The flex row spans the central zone button. Only its controls own clicks.
+    pointer-events: none;
+    > button { pointer-events: auto; }
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    align-items: center;
+    flex: 1;
+    gap: 2px;
+    button { height: 34px; min-width: 32px; border: 1px solid transparent; }
+    .sage-add-entity, .sage-place-menu { order: -1; border-color: $edge; }
+    .sage-add-entity { flex-direction: row-reverse; }
+    .sage-active-mode { margin-left: auto; }
+    > button:first-of-type { border-color: $edge; padding-inline: 12px; }
+  }
+  .sage-active-mode {
+    padding: 6px 18px;
+    background: $brass;
+    color: #30150a;
+    border-radius: 5px;
+    text-shadow: none;
+    font-weight: bold;
+  }
+  ~ .spire-editor-logo { display: none; }
+  ~ .spire-editor-header { transform: translateY(56px); }
+  ~ .spire-left-nav { z-index: 100003 !important; }
+  ~ .spire-left-nav .builder-left-nav { z-index: 100004; }
+
+  // Below 881px the zone actions move to the left edge above the rail.
+  @media (max-width: 880px) {
+    ~ .spire-left-nav :is(.builder-left-nav, .builder-left-nav-bg) {
+      top: 139px;
+      height: calc(100vh - 139px);
+    }
+  }
+}
+
+.sage-ribbon.is-playing {
+  .sage-zone { max-width: min(32%, calc(100% - 810px)); }
+  .sage-speed-slider {
+    position: fixed;
+    top: 64px;
+    right: clamp(8px, 16vw, 164px);
+    width: min(248px, calc(100vw - 24px));
+    padding: 6px 10px 6px 14px;
+    pointer-events: auto;
+    animation: encounter-enter .16s ease-out;
+  }
+  &:has(.sage-speed-slider) { z-index: 100021 !important; }
+  @media (max-width: 760px) {
+    .sage-speed-slider { right: 12px; }
+    .sage-active-mode { display: none; }
+    .sage-play-controls > button:first-of-type { margin-left: auto; }
+    .sage-run-speed:has(span) {
+      flex-direction: column;
+      gap: 0;
+      svg { font-size: 18px; }
+      span { font-size: 11px; }
+    }
+  }
+  @media (max-width: 540px) {
+    .sage-play-controls {
+      > button { padding-inline: 3px; }
+      > button:first-of-type, .sage-add-entity { font-size: 0; gap: 0; padding-inline: 3px; }
+    }
+  }
+  @media (max-width: 389px) {
+    gap: 3px;
+    .sage-play-controls {
+      flex: 1;
+      gap: 1px;
+      > button { flex: 1 1 0; min-width: 0; padding-inline: 0; }
+      > button svg { font-size: 20px; }
+    }
+  }
+}
+
+.sage-compass.playing {
+  [aria-label="Compass"] {
+    background: $surface;
+    border-color: $gold;
+    box-shadow: 0 0 0 2px #0a101a, 0 0 0 3px $edge, inset 0 0 15px #050810;
+  }
+}
+
+.sage-target.sage-leather {
+  padding: 6px;
+  border-radius: 10px;
+  animation: encounter-enter .18s ease-out;
+  .sage-target-row button span { color: #ffe49b; }
+  .npc-adjust { background: #0b0b1080; border-radius: 0 0 6px 6px; }
+  .npc-fields button:not([aria-pressed=true]) { color: #d3dae6; }
+  .npc-commit button:last-child { background: $brass; color: #30150a; text-shadow: none; }
+  button:enabled:hover, button:focus-visible { background-color: $hover; color: $focus; }
+}
+
+@media (max-width: 760px) {
+  .sage-ribbon:has(.sage-speed-slider) ~ .sage-target { top: 122px; }
+}
+
+.sage-encounter {
+  position: fixed;
+  inset: 78px 20px 20px;
+  z-index: 100001;
+  pointer-events: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  > section, .encounter-transform {
+    position: relative;
+    padding: 18px;
+    width: clamp(284px, 26vw, 390px);
+    max-height: calc(100vh - 182px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: $edge $field;
+    animation: encounter-enter .18s ease-out;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 4px;
+      pointer-events: none;
+      border-radius: 7px;
+      background: radial-gradient(circle at 0 0, transparent 10px, #81959caa 11px, transparent 12px) top left,
+        radial-gradient(circle at 100% 0, transparent 10px, #81959caa 11px, transparent 12px) top right,
+        radial-gradient(circle at 0 100%, transparent 10px, #81959caa 11px, transparent 12px) bottom left,
+        radial-gradient(circle at 100% 100%, transparent 10px, #81959caa 11px, transparent 12px) bottom right;
+      background-size: 14px 14px;
+      background-repeat: no-repeat;
+    }
+    &::before {
+      content: '';
+      position: absolute;
+      top: 5px;
+      left: calc(50% - 6px);
+      width: 10px;
+      height: 10px;
+      background: radial-gradient(at 35% 35%, #e9f6ff, #568abb 40%, #15273b);
+      border: 1px solid $focus;
+      box-shadow: 0 0 0 2px #313c4b, 0 0 0 3px $gold;
+      transform: rotate(45deg);
+    }
+  }
+  .encounter-close, .encounter-toggle {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    color: #d3dae6;
+    font-size: 23px;
+    line-height: 23px;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+  }
+  .encounter-character .encounter-toggle { right: 44px; }
+  .encounter-toggle {
+    border-color: $edge;
+    background: #0b0b1080;
+    svg { font-size: 20px; }
+  }
+  > section {
+    overscroll-behavior: contain;
+    transform-origin: top left;
+    animation: encounter-restore .18s ease-out;
+    &.encounter-group { transform-origin: top right; }
+    &.is-minimized {
+      width: fit-content;
+      padding: 4px;
+      overflow: visible;
+      animation: encounter-dock .16s ease-out;
+      &::before, &::after { display: none; }
+      .encounter-toggle {
+        position: static;
+        display: flex;
+        gap: 8px;
+        width: auto;
+        height: 36px;
+        padding: 0 10px;
+        border: none;
+        background-color: transparent;
+        svg:last-child { font-size: 15px; }
+        &:hover { background-color: $hover; color: #fff2b2; }
+      }
+    }
+  }
+  .encounter-heading, .encounter-members button, .encounter-links, .npc-commit, .encounter-loot {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .encounter-heading {
+    padding-right: 58px;
+    margin-bottom: 8px;
+    h2 { margin: 0; font: normal clamp(18px, 1.5vw, 24px) Georgia, serif; overflow-wrap: anywhere; }
+    .encounter-portrait { width: 64px; height: 64px; border-radius: 50%; border: 2px solid $gold; }
+  }
+  .encounter-portrait, .encounter-loot button {
+    display: grid;
+    place-items: center;
+    background: radial-gradient(#364c63, #090e15);
+    border: 1px solid $edge;
+    box-shadow: inset 0 0 6px #000, 0 1px 2px #04070a;
+    overflow: hidden;
+    border-radius: 4px;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    img { width: 100%; height: 100%; object-fit: cover; }
+  }
+  .npc-adjust, .encounter-loot {
+    border-block: 1px solid $edge;
+    padding-block: 10px;
+    margin-block: 6px;
+  }
+  .npc-adjust label, .encounter-stat, summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 39px;
+  }
+  summary {
+    cursor: pointer;
+    border-radius: 4px;
+    &:hover, &:focus-visible { color: $focus; background: linear-gradient(90deg, transparent, $hover); }
+    &::after {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border: solid $gold;
+      border-width: 0 2px 2px 0;
+      margin-right: 10px;
+      transform: translateY(-2px) rotate(45deg);
+      @media (prefers-reduced-motion: no-preference) { transition: transform .16s ease-out; }
+    }
+  }
+  details[open] summary::after { transform: translateY(2px) rotate(225deg); }
+  details[open] > :not(summary) {
+    @media (prefers-reduced-motion: no-preference) { animation: encounter-enter .16s ease-out; }
+  }
+  input[type=number] {
+    width: 100px;
+    min-width: 0;
+    background: $field;
+    border: 1px solid $edge;
+    color: inherit;
+    font: inherit;
+    border-radius: 4px;
+    padding: 4px;
+    text-align: center;
+    &[aria-invalid=true] { border-color: #ff685c; }
+  }
+  .encounter-stat > span { width: 44px; }
+  .encounter-stat input[type=number] { width: 62px; }
+  input[type=range] {
+    appearance: none;
+    cursor: ew-resize;
+    flex: 1;
+    min-width: 0;
+    height: 8px;
+    background: linear-gradient(90deg, var(--track, $gold) var(--fill), #1c2839 var(--fill));
+    border-radius: 5px;
+    border: 1px solid $edge;
+    &:focus-visible { outline: 2px solid $focus; outline-offset: 5px; }
+    &:disabled { opacity: .6; cursor: default; }
+    &:enabled:hover::-webkit-slider-thumb { box-shadow: 0 0 8px #ffc45d99, 0 1px 4px black; }
+    &::-webkit-slider-thumb {
+      appearance: none;
+      width: 17px;
+      height: 17px;
+      border: 2px solid $frame;
+      border-radius: 50%;
+      background: radial-gradient(at 30% 30%, #ffffff, #a9c7e2 30%, #38516c 80%);
+      box-shadow: 0 1px 4px black;
+    }
+  }
+  .npc-commit {
+    flex-wrap: wrap;
+    margin-top: 8px;
+    small { margin-right: auto; }
+    button { padding: 7px 9px; }
+    button:last-child { @include commit-action; }
+  }
+  .encounter-links { justify-content: space-between; }
+  .encounter-title { font-size: 21px; }
+  .encounter-loot {
+    flex-wrap: wrap;
+    gap: 6px;
+    button { position: relative; width: clamp(40px, 4vw, 60px); height: clamp(40px, 4vw, 60px); font-size: 22px; }
+    small {
+      position: absolute;
+      bottom: 0;
+      right: 0;
+      font: bold 12px/16px Arial, sans-serif;
+      padding-inline: 3px;
+      background: #0b0b10e6;
+      color: $focus;
+      border-radius: 4px 0 0;
+    }
+    .sage-key-slot { display: grid; place-items: center; }
+  }
+  .encounter-members {
+    max-height: 28vh;
+    overflow-y: auto;
+    button { width: 100%; text-align: left; }
+    [aria-pressed=true] { color: #ffda87; }
+    span:nth-child(2) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+  .encounter-chances {
+    width: 100%;
+    margin-top: 10px;
+    height: 16px;
+    overflow: hidden;
+    display: flex;
+    padding: 1px;
+    border: 1px solid $gold;
+    background: $field;
+    &:enabled:hover { border-color: #fff2c6; box-shadow: 0 0 8px #ffcc6359; }
+    span { background: $brass; transition: width .16s; }
+    span:nth-child(even) { background: linear-gradient(#91c5f1, #4072a3); }
+    span:nth-child(3n) { background: #81a993; }
+  }
+  .encounter-transform {
+    position: absolute;
+    inset: auto 0 0;
+    margin: auto;
+    width: max-content;
+    display: flex;
+    gap: 8px;
+    padding: 12px;
+    &::before, &::after { display: none; }
+    button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 7px 18px;
+      font-size: 18px;
+      border-color: $gold;
+      background: linear-gradient(#374c63, #172537);
+      &:hover:enabled { background: $brass; color: #401000; text-shadow: none; }
+    }
+  }
+}
+
+@keyframes encounter-enter {
+  from { opacity: 0; transform: translateY(6px); }
+}
+@keyframes encounter-dock {
+  from { opacity: .6; transform: scale(1.15); }
+}
+@keyframes encounter-restore {
+  from { opacity: .6; transform: scale(.93); }
+}
+
+@media (max-width: 940px) {
+  .sage-ribbon.spire-left-nav .sage-zone { display: none; }
+  .sage-encounter {
+    inset: auto 6px 6px;
+    max-height: 47vh;
+    pointer-events: auto;
+    overscroll-behavior: contain;
+    overflow: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    // Give the active form the space normally occupied by disabled transforms.
+    &:has(.encounter-group:not(.is-minimized) .quick-loot) {
+      max-height: 52dvh;
+      .encounter-transform { display: none; }
+    }
+    > section { flex: 1 1 280px; max-height: none; }
+    > section.is-minimized {
+      position: fixed;
+      top: 64px;
+      &.encounter-character { left: 6px; }
+      &.encounter-group { right: 6px; }
+    }
+    .encounter-transform {
+      position: static;
+      order: -1;
+      width: 100%;
+      justify-content: center;
+      padding: 6px;
+      button { font-size: 15px; padding: 4px 6px; gap: 3px; }
+    }
+  }
+}
+@media (max-width: 600px) {
+  .sage-ribbon.spire-left-nav {
+    padding: 0 4px;
+    > button:first-child { font-size: 15px; letter-spacing: 0; }
+    .sage-active-mode { display: none; }
+    .sage-play-controls {
+      min-width: 0;
+      overflow-x: auto;
+      > button { flex-shrink: 0; }
+    }
+  }
+}
+@media (max-width: 389px) {
+  .sage-ribbon.spire-left-nav .sage-play-controls {
+    > button:first-of-type, .sage-add-entity {
+      padding-inline: 3px;
+      font-size: 0;
+      gap: 0;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sage-target.sage-leather, .sage-ribbon .sage-speed-slider,
+  .sage-encounter > section, .sage-encounter > section.is-minimized,
+  .sage-encounter .encounter-transform, .sage-leather button,
+  .sage-encounter .encounter-chances span { animation: none; transition: none; }
+}
+
+.sage-encounter .quick-loot {
+  scroll-margin-block: 14px;
+  display: grid;
+  gap: 12px;
+  padding: 14px 10px 10px;
+  margin: 10px 0;
+  border: 1px solid $edge;
+  border-radius: 8px;
+  background: linear-gradient(150deg, #172535, #0d141e);
+  box-shadow: inset 0 2px 10px #0009, 0 1px #90afcc33;
+  @media (prefers-reduced-motion: no-preference) { animation: encounter-enter .16s ease-out; }
+  .MuiInputBase-root, .quick-pick, .quick-fields div {
+    background: $field;
+    border-radius: 5px;
+    color: $text;
+    font: 16px Georgia, serif;
+  }
+  .MuiInputLabel-root { color: #d3dae6; font-size: 15px; }
+  .MuiOutlinedInput-root fieldset { border-color: $edge; }
+  .MuiOutlinedInput-root.Mui-focused fieldset { border-color: $gold; }
+  .quick-pick, .quick-fields div, .quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .quick-pick {
+    text-align: left;
+    border-color: $edge;
+    overflow-wrap: anywhere;
+    .sage-key-slot { display: grid; place-items: center; min-width: 40px; }
+    span:last-child { margin-left: auto; }
+  }
+  .quick-fields {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 5px 10px;
+    label { font-size: 15px; color: #d3dae6; }
+    div { border: 1px solid $edge; padding: 0 3px; gap: 0; }
+    div:focus-within { border-color: $focus; }
+    div:has([aria-invalid=true]) { border-color: #ff8076; }
+    div:last-child { padding-right: 9px; }
+    button { font-size: 20px; color: $gold; width: 30px; flex-shrink: 0; }
+    input {
+      appearance: textfield;
+      width: 100%;
+      min-width: 0;
+      padding: 6px 0;
+      border: none;
+      background: none;
+      color: inherit;
+      text-align: center;
+      font: inherit;
+      &::-webkit-inner-spin-button, &::-webkit-outer-spin-button { appearance: none; margin: 0; }
+    }
+  }
+  .quick-actions button { padding: 7px 10px; }
+  .quick-actions button:last-child {
+    flex: 1;
+    @include commit-action;
+  }
+  &[data-removing=true] .quick-actions button:last-child {
+    background: linear-gradient(#a53228, #650f14);
+    border-color: #f09176;
+    color: #fff1dc;
+    text-shadow: 0 1px #400;
+  }
+  [role=alert] { color: #ffa99a; overflow-wrap: anywhere; }
+}
+.MuiPaper-root.sage-key-options.quick-options {
+  background: #121d29;
+  .MuiAutocomplete-listbox { max-height: min(34vh, 280px); }
+  .MuiAutocomplete-option.Mui-focused { background: #344a60; }
+  .MuiAutocomplete-loading, .MuiAutocomplete-noOptions { color: #d3dae6; }
+}
+
+.sage-encounter {
+  .encounter-loot input {
+    flex: 1;
+    min-width: 0;
+    background: $field;
+    border: 1px solid $edge;
+    border-radius: 5px;
+    color: inherit;
+    font: inherit;
+    padding: 9px;
+    &::placeholder { color: #b6c4d5; }
+    &:focus { outline: 1px solid $gold; }
+  }
+  .scene-items {
+    max-height: min(28dvh, 300px);
+    margin: 0 0 8px;
+    scrollbar-color: $edge $field;
+    button { display: flex; text-align: left; border-bottom: 1px solid #81959c55; }
+    .sage-key-slot {
+      flex: 0 0 42px;
+      display: grid;
+      place-items: center;
+      height: 42px;
+      background: $field;
+      border: 1px solid $edge;
+      border-radius: 4px;
+    }
+    small { color: #ffda8c; }
+  }
+  .quick-fields input:focus { outline: none; }
+}
+
+.sage-encounter {
+  .pending-edit {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ffdb70;
+    box-shadow: 0 0 7px #ffc341;
+  }
+  .chance-list {
+    max-height: min(32dvh, 320px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: $edge $field;
+    padding: 0 9px;
+    margin: 0 -6px;
+  }
+  .quick-chance {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding-block: 4px 8px;
+    span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+    output { color: $gold; }
+    input { grid-column: 1 / -1; accent-color: $gold; width: 100%; margin: 0; }
+  }
+  .loot-flags {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    label { display: flex; align-items: center; gap: 7px; cursor: pointer; min-height: 30px; }
+    input {
+      appearance: none;
+      display: grid;
+      place-items: center;
+      width: 17px;
+      height: 17px;
+      margin: 0;
+      background: $field;
+      border: 1px solid $edge;
+      border-radius: 4px;
+      cursor: pointer;
+      &:checked { background: $brass; }
+      &:checked::after {
+        content: '';
+        width: 5px;
+        height: 9px;
+        border: solid #351709;
+        border-width: 0 2px 2px 0;
+        transform: translateY(-1px) rotate(45deg);
+      }
+      @media (forced-colors: active) { appearance: auto; }
+    }
+    button { color: #ffb4a2; }
+  }
+  .quick-pick button { margin-left: auto; font-size: 14px; color: $gold; }
+  .encounter-members button[aria-pressed=true] {
+    box-shadow: inset 3px 0 $gold;
+    background: linear-gradient(90deg, #6689af40, transparent);
+  }
+}
+.sage-copy-distance {
+  position: fixed;
+  z-index: 100004;
+  pointer-events: none;
+  border-radius: 6px;
+  padding: 4px 9px;
+  background: #1d102bee;
+  border: 1px solid #d1aaff;
+  color: #f7eaff;
+  box-shadow: 0 2px 10px #19043599;
+  font: 14px Georgia, serif;
+  font-variant-numeric: tabular-nums;
+}

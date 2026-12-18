@@ -4,7 +4,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
-const { createPreviewServer } = require('../scripts/serve-sage-preview.js')
+const { createPreviewServer, createPreviewState } = require('../scripts/serve-sage-preview.js')
 
 let baseUrl = ''
 let api: APIRequestContext
@@ -169,6 +169,13 @@ test.describe('Sage preview API', () => {
 
     expect(spawns).toHaveLength(1)
     expect(spawns[0].spawnentries[0].npc_type.name).toBe('Preview Guard')
+
+    const mixedCase = await api.get(
+      `/api/v1/spawn_2s?where=zone__Tutorial.version__${tutorial.version}&includes=Spawnentries.NpcType,Spawngroup`
+    )
+    expect(await mixedCase.json()).toEqual([{
+      ...spawns[0], spawngroup: expect.objectContaining({ id: spawns[0].spawngroup_id }),
+    }])
 
     const npcResponse = await api.get('/api/v1/npc_types?where=name_like_preview')
     expect(npcResponse.ok()).toBeTruthy()
@@ -508,6 +515,32 @@ test.describe('Sage preview API', () => {
       expect((await create('Second Sentinel')).status()).toBe(409)
       expect(sizes()).toEqual(before.map(n => n + 1))
       expect(state.npcTypes[0]).toEqual(source)
+    } finally {
+      await preview.close()
+    }
+  })
+
+  test('searches a full item snapshot and limits inventory responses to referenced items', async ({ request }, testInfo) => {
+    const file = testInfo.outputPath('items.jsonl')
+    const items = Array.from({ length: 205 }, (_, i) => [9000 + i, 'Gem ' + i, 675, 'IT63', i])
+    fs.writeFileSync(file, [['id', 'name', 'icon', 'idfile', 'ac'], ...items].map(row => JSON.stringify(row)).join('\n'))
+    const state = createPreviewState({ itemCatalog: file })
+    const npc = state.npcTypes[0]
+    npc.loottable_id = 123
+    state.inventories['loot:123'] = { loot: [{ item_id: 9204 }] }
+    const preview = createPreviewServer({ databaseBridge: null, state })
+    try {
+      await new Promise<void>(resolve => preview.server.listen(0, '127.0.0.1', resolve))
+      const url = 'http://127.0.0.1:' + preview.server.address().port + '/api/v1/'
+      const get = async (route: string) => (await request.get(url + route)).json()
+      expect(await get('items')).toHaveLength(items.length)
+      expect(await get('items?where=name_like_Gem%20204&limit=50')).toMatchObject([{ id: 9204, ac: 204 }])
+      expect(await get('items?where=id__8001')).toEqual([])
+      const bulk = await request.post(url + 'items/bulk', { data: { ids: [9001, 9204] } })
+      expect(await bulk.json()).toMatchObject([{ id: 9001, ac: 1 }, { id: 9204, ac: 204 }])
+      const loot = await get('sage-edit/loot/' + npc.id)
+      expect(Object.keys(loot.items)).toEqual(['9204'])
+      expect(loot.items[9204].name).toBe('Gem 204')
     } finally {
       await preview.close()
     }

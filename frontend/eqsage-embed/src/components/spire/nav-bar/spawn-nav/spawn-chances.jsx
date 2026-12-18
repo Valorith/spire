@@ -17,7 +17,7 @@ export function SpawnChances({ spawn, addition, draft, setDraft, total, saving, 
   const shared = spawns.filter(s => s.spawngroup_id === spawn.spawngroup_id).length;
   const percent = total === 100 && sharedRules(draft) && draft.every(e => Number.isInteger(e.chance));
   const sliders = percent && !weights && draft.length > 1;
-  const ordered = [...draft.filter(e => e.npc_id === addition.id), ...draft.filter(e => e.npc_id !== addition.id)];
+  const ordered = addition ? [...draft.filter(e => e.npc_id === addition.id), ...draft.filter(e => e.npc_id !== addition.id)] : draft;
   return <ScenePanelFrame title="Spawn chances" icon={Groups} detail={'Group #' + spawn.spawngroup_id}
     dirty busy={saving} disabled={disabled} onSave={() => finish(true)} onClose={() => finish(false)}
     saveText={shared > 1 ? 'Save for ' + shared + ' spawns' : 'Save group'}>

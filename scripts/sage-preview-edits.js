@@ -63,6 +63,13 @@ function editRow(state, resource, id, { expected, changes, expected_path, revisi
     if (!fields.every((key) => Object.hasOwn(expected, key))) return invalid();
     if (!same(row, expected, Object.keys(expected))) return conflict();
     rows.splice(index, 1);
+    if (resource === 'spawn_2') {
+      const restore = randomUUID();
+      const removed = state.removedSpawns ??= new Map();
+      if (removed.size >= 512) removed.delete(removed.keys().next().value);
+      removed.set(restore, row);
+      return ok({ id, restore });
+    }
     return ok({ id });
   }
   if (!changes || !Object.keys(changes).length) return invalid();
@@ -231,8 +238,17 @@ function inventory(state, method, kind, id, body) {
   const lists = state.inventories;
   const data = lists[key] ?? { loot: [], stock: [], drops: [], links: [] };
   const revision = createHash('sha256').update(JSON.stringify([key, owner.id, owner.name, owners, data])).digest('hex');
-  if (method === 'GET') return ok({ ...data, revision, npc_id: id, list_id: listId, users,
-    items: Object.fromEntries(state.items.map(item => [item.id, item])) });
+  if (method === 'GET') {
+    const ids = new Set((loot ? data.loot : data.stock)?.map(row => loot ? row.item_id : row.item));
+    const items = {};
+    if (ids.size) {
+      for (const item of state.items) {
+        if (ids.delete(item.id)) items[item.id] = item;
+        if (!ids.size) break;
+      }
+    }
+    return ok({ ...data, revision, npc_id: id, list_id: listId, users, items });
+  }
   if (body.revision !== revision) return conflict();
   const item = body.item_id;
   const replacement = body.action === 'replace' ? body.replacement_id : item;
@@ -300,6 +316,18 @@ function editPreview(state, method, resource, id, body, allocation = state) {
     return editRow(state, resource, id, body, method === 'DELETE');
   }
   if (method !== 'POST' || id != null) return invalid();
+  if (resource === 'spawn_restore') {
+    const row = state.removedSpawns?.get(body.token);
+    if (!row || state.spawns.some(s => s.id === row.id) ||
+        !state.spawngroups.some(group => group.id === row.spawngroup_id)) return conflict();
+    const zone = state.zoneData.find(z => z.short_name === row.zone && (row.version === -1 || (z.version ?? 0) === row.version));
+    if (!zone || (row.pathgrid > 0 && !state.grids.some(g => g.id === row.pathgrid && g.zoneid === zone.zoneidnumber))) return conflict();
+    const spawnentries = state.spawnentries.filter(entry => entry.spawngroup_id === row.spawngroup_id)
+      .map(entry => ({ ...entry, npc_type: state.npcTypes.find(npc => npc.id === entry.npc_id) }));
+    state.spawns.push(row);
+    state.removedSpawns.delete(body.token);
+    return ok({ ...row, spawnentries });
+  }
   if (resource === 'spawnentry') return editEntries(state, body);
   if (resource === 'spawn_copy') {
     const { source, mode, name, position } = body;

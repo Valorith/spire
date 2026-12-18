@@ -208,6 +208,9 @@ func prepareRowEdit(resource string, id int, in rowEdit, remove bool) (zoneEdit,
 				if deleted.RowsAffected != 1 {
 					return nil, operationalEditorConflict("Record no longer exists")
 				}
+				if spawn, ok := model.(*models.Spawn2); ok {
+					return deletedSpawn(*spawn), nil
+				}
 				return echo.Map{"id": id}, nil
 			}
 			// The picker may have loaded a grid that was removed before the

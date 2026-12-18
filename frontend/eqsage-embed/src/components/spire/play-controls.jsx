@@ -91,12 +91,21 @@ export function usePlayStart(onChange, generation) {
   return { start: generation === null ? null : start, dialog };
 }
 
+export function SageRibbon({ zone, headerText, navigation, onMenu, onZone, playing, children }) {
+  return <header className={`sage-leather sage-ribbon spire-left-nav${playing ? ' is-playing' : ''}`}>
+    <button type="button" aria-label="Sage menu" aria-expanded={navigation} onClick={onMenu}
+      title="Sage menu">✧ SAGE</button>
+    <button type="button" className="sage-zone" title={headerText} onClick={onZone}>{zone} ›</button>
+    {children}
+  </header>;
+}
+
 function SceneButtons() {
   const view = useView();
   const open = (action, event) => {
     const rect = event.currentTarget.getBoundingClientRect();
     window.gameController.canvas.dispatchEvent(new CustomEvent('sage-quick-tool', {
-      detail: { action, left: rect.left, top: rect.bottom + 18 },
+      detail: { action, filter: event.shiftKey ? 'favorites' : event.altKey ? 'recent' : 'all', left: rect.left, top: rect.bottom + 18 },
     }));
   };
   return <>
@@ -107,7 +116,7 @@ function SceneButtons() {
     </button>
     {filtered(view) && <button type="button" aria-label="Active layers" title="Active layers"
       onClick={event => open('layers', event)}><Layers style={{ color: '#64e3fa' }} /></button>}
-    <button type="button" title="Add to scene (Insert)" aria-label="Add to scene" className="sage-add-entity"
+    <button type="button" title="Add to scene (Insert) · Shift for favorites · Alt for recent" aria-label="Add to scene" className="sage-add-entity"
       onClick={event => open('library', event)}><Add />Add</button>
     <button type="button" title="Pick a location first" aria-label="Place content" className="sage-place-menu"
       onClick={event => open('create', event)}><ArrowDropDown /></button>
@@ -205,7 +214,8 @@ export function PlayLauncher({ start }) {
 
   return <>
     <div className="sage-play-controls">
-      <button type="button" onClick={() => start()}><PlayArrow />Play</button>
+      <span className="sage-active-mode">Edit</span>
+      <button type="button" aria-label="Play" title="Play" onClick={() => start()}><PlayArrow />Play</button>
       <button type="button" aria-label="Drop player" title="Drop player" aria-pressed={armed}
         onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
         <AccessibilityNew />
@@ -216,11 +226,12 @@ export function PlayLauncher({ start }) {
   </>;
 }
 
-export function PlayToolbar({ session }) {
+export function PlayToolbar({ session, ribbon }) {
   const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
   const [adjusting, setAdjusting] = useState(false);
   const [speed, setSpeed] = useState(session.player.runSpeed);
-  const bar = useRef();
+  const speedButton = useRef();
+  const slider = useRef();
   const focusScene = () => session.controller.canvas.focus({ preventScroll: true });
   const changeSpeed = value => {
     session.player.runSpeed = value;
@@ -233,7 +244,7 @@ export function PlayToolbar({ session }) {
       return;
     }
     const outside = e => {
-      if (!bar.current?.contains(e.target)) setAdjusting(false);
+      if (!slider.current?.contains(e.target) && !speedButton.current?.contains(e.target)) setAdjusting(false);
     };
     const close = e => {
       if (e.key !== 'Escape' && !(e.key === 'Enter' && e.target.type === 'range')) return;
@@ -249,36 +260,38 @@ export function PlayToolbar({ session }) {
       window.removeEventListener('keydown', close, true);
     };
   }, [adjusting, paused, session]);
-  if (paused) {
+  if (paused && !ribbon.navigation) {
     return null;
   }
-  return <div className="sage-play-controls playing" ref={bar}>
-    <button type="button" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Exit Play</button>
-    <button type="button" className="sage-run-speed" aria-label="Run speed" aria-expanded={adjusting}
-      title={'Run speed · ' + speed + '×'} onClick={event => {
-        setAdjusting(open => !open);
-        if (event.detail || adjusting) focusScene();
-      }}>
-      <DirectionsRun />{!adjusting && speed !== 1 && <span>{speed}×</span>}
-    </button>
-    {adjusting ? <div className="sage-speed-slider">
-      <input type="range" min="0.5" max="2" step="0.1" value={speed} aria-label="Run speed"
-        aria-valuetext={speed + '×'} onChange={e => changeSpeed(e.target.valueAsNumber)}
-        onPointerUp={focusScene} />
-      <output>{speed.toFixed(1)}×</output>
-      <button type="button" aria-label="Reset run speed" title="Reset to 1×" onClick={() => {
-        changeSpeed(1);
-        focusScene();
-      }}>
-        <Restore />
+  return <SageRibbon {...ribbon} playing>
+    <div className="sage-play-controls playing">
+      <span className="sage-active-mode">Play</span>
+      <button type="button" aria-label="Exit Play" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Edit</button>
+      <button type="button" ref={speedButton} className="sage-run-speed" aria-label="Run speed" aria-expanded={adjusting}
+        title={'Run speed · ' + speed + '×'} onClick={event => {
+          setAdjusting(open => !open);
+          if (event.detail || adjusting) focusScene();
+        }}>
+        <DirectionsRun />{!adjusting && speed !== 1 && <span>{speed}×</span>}
       </button>
-    </div> : <>
+      {adjusting && <div ref={slider} className="sage-speed-slider sage-leather">
+        <input type="range" min="0.5" max="2" step="0.1" value={speed} aria-label="Run speed"
+          aria-valuetext={speed + '×'} onChange={e => changeSpeed(e.target.valueAsNumber)}
+          onPointerUp={focusScene} />
+        <output>{speed.toFixed(1)}×</output>
+        <button type="button" aria-label="Reset run speed" title="Reset to 1×" onClick={() => {
+          changeSpeed(1);
+          focusScene();
+        }}>
+          <Restore />
+        </button>
+      </div>}
       <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
       <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
         session.zoom(session.distance >= 3 ? -session.distance : 14);
         focusScene();
       }}><SwitchCamera /></button>
       <SceneButtons />
-    </>}
-  </div>;
+    </div>
+  </SageRibbon>;
 }

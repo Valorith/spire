@@ -72,7 +72,7 @@ function useGhost(pose) {
   return model;
 }
 
-export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint, recent, locations, sampling }) {
+export function SceneLibrary({ initialFilter, session, onClose, onEdit, onNpcDrop, initialPoint, recent, locations, sampling }) {
   const { selectedZone, Spire } = useMainContext();
   const { spawns, doors, trackEdit, setDoors, loadCallback, placementWarning, markUnconfirmedPlacement } = useZoneContext();
   const { openAlert } = useAlertContext();
@@ -112,14 +112,10 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
     live.current = true;
     zone.pickingRaycast = true;
     canvas.classList.add('sage-library-open');
-    const avatar = camera.play?.avatar?.root;
-    const visible = avatar?.isEnabled(false);
-    if (visible) avatar.setEnabled(false);
     return () => {
       live.current = false;
       gesture.current?.();
       camera.releaseInput();
-      if (visible && !avatar.isDisposed()) avatar.setEnabled(true);
       zone.pickingRaycast = false;
       canvas.classList.remove('sage-library-open');
       Spire.dismissItemPreview?.();
@@ -364,7 +360,7 @@ export function SceneLibrary({ session, onClose, onEdit, onNpcDrop, initialPoint
   });
 
   return <div className="scene-library" data-active={!!pose || sample}>
-    <AssetDrawer begin={startFromCard} close={onClose} recent={recent.current} locations={locations} initialKind="npc"
+    <AssetDrawer initialFilter={initialFilter} begin={startFromCard} close={onClose} recent={recent.current} locations={locations} initialKind="npc"
       sample={() => setSample(true)} hidden={sample || !!draft || !!target?.released || (!!armed && !dragging)}
       dragging={dragging} lastPlaced={lastPlaced} onEdit={onEdit} />
     {sample && <button type="button" className="asset-cancel" onClick={() => setSample(false)}>

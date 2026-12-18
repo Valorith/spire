@@ -714,6 +714,23 @@ func TestZoneEditorIntegration(t *testing.T) {
 	if created.ID <= 0 || created.SpawngroupID <= 0 {
 		t.Fatal("missing generated IDs")
 	}
+	t.Run("restore deleted placement without replacing a reused ID", func(t *testing.T) {
+		var receipt struct{ Restore string }
+		send(http.MethodDelete, "/spawn_2/"+strconv.Itoa(created.ID), echo.Map{"expected": created}, 200, &receipt)
+		check("SELECT COUNT(*) FROM spawn2", 0)
+		restore := echo.Map{"token": receipt.Restore}
+		exec(fmt.Sprintf("INSERT INTO spawn2(id, x) VALUES (%d,99)", created.ID))
+		post("/spawn_restore", restore, 409, nil)
+		check("SELECT x FROM spawn2", 99)
+		exec(fmt.Sprintf("DELETE FROM spawn2 WHERE id=%d", created.ID))
+		var restored models.Spawn2
+		post("/spawn_restore", restore, 200, &restored)
+		if restored.ID != created.ID || restored.SpawngroupID != created.SpawngroupID ||
+			restored.X != created.X || len(restored.Spawnentries) != 1 || restored.Spawnentries[0].NpcType == nil {
+			t.Fatalf("incorrect restored spawn: %+v", restored)
+		}
+		post("/spawn_restore", restore, 409, nil)
+	})
 	var entries []models.Spawnentry
 	if err := db.Find(&entries).Error; err != nil || len(entries) != 1 || entries[0].NpcID != 47 {
 		t.Fatalf("creation: %+v %v", entries, err)

@@ -70,7 +70,7 @@ function Options({ items, pose, origin, change, set, busy, dirty, duplicate, cop
         Match facing
       </button>
     </>}
-    {copy && items.some(item => item.kind === 'npc') && <label>
+    {copy && !copy.uniqueNpc && items.some(item => item.kind === 'npc') && <label>
       <input type="checkbox" checked={link} disabled={busy} onChange={e => setLink(e.target.checked)} />
       Share original spawn groups
     </label>}
@@ -119,12 +119,12 @@ const title = item => item.kind === 'npc' ? sceneName(item.npc) : ({
   door: item.row.name, object: item.row.display_name || item.row.objectname,
 })[item.kind] + ' #' + item.row.id;
 
-function Transform({ selection, locations, session, close, select, duplicate, copy, template }) {
+function Transform({ initialMode, selection, locations, session, close, select, duplicate, copy, template }) {
   const { spawns, doors, placementWarning } = useZoneContext();
   const { openAlert } = useAlertContext();
   const { canvas, ZoneController: zone, CameraController: camera } = gameController;
   const { save } = useLayoutWrites(locations);
-  const saveCopy = useCopySelection(locations);
+  const saveCopy = useCopySelection(locations, template);
   const [link, setLink] = useState(false);
   const [models, report] = useState({});
   const [origin] = useState(() => {
@@ -134,7 +134,7 @@ function Transform({ selection, locations, session, close, select, duplicate, co
   });
   const history = useDraftHistory(() => {
     if (!copy) return origin;
-    if (copy.point) return { ...origin, point: copy.point };
+    if (copy.point) return { ...origin, point: copy.point, heading: copy.heading ?? origin.heading };
     const point = origin.point.add(new Vector3(5, 0, 0));
     const offsets = selection.map(item => {
       const offset = item.point.subtract(origin.point);
@@ -151,7 +151,11 @@ function Transform({ selection, locations, session, close, select, duplicate, co
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState(0);
-  const [mode, setMode] = useState('move');
+  const [mode, setMode] = useState(() => {
+    if (initialMode === 'scale' && origin.entry.scalable) return 'scale';
+    if (initialMode === 'rotate' && origin.entry.rotatable) return 'rotate';
+    return 'move';
+  });
   const [snap, setSnap] = useState(false);
   const [details, setDetails] = useState(false);
   const [shared, setShared] = useState(false);
@@ -163,7 +167,7 @@ function Transform({ selection, locations, session, close, select, duplicate, co
   const pose = preview ?? history.value;
   const next = layoutPositions(selection, pose, origin);
   const single = selection.length === 1;
-  const name = template?.name || (copy ? 'Copy · ' : '') + (single ? title(selection[0]) : selection.length + ' selected');
+  const name = template?.name || (copy?.uniqueNpc ? 'Unique NPC · ' : copy ? 'Copy · ' : '') + (single ? title(selection[0]) : selection.length + ' selected');
   const resizeNpc = single && selection[0].kind === 'npc' && pose.scale !== origin.scale;
   const dirty = history.value !== origin;
   const warning = copy && selection.map(item => placementWarning(item.kind)).find(Boolean);
@@ -177,15 +181,11 @@ function Transform({ selection, locations, session, close, select, duplicate, co
   useGroundMarker(pose.point, spawnYaw(pose.heading));
   useLayoutEffect(() => {
     const finishDoors = hasDoor && session?.editDoors();
-    const avatar = session?.avatar?.root;
-    const visible = avatar?.isEnabled(false);
-    if (visible) avatar.setEnabled(false);
     zone.pickingRaycast = true;
     const handles = transforms.current = copy ? previewCopies(selection, model, report) : previewSelection(selection);
     canvas.focus({ preventScroll: true });
     return () => {
       handles.restore();
-      if (visible && !avatar.isDisposed()) avatar.setEnabled(true);
       if (finishDoors) finishDoors();
       zone.pickingRaycast = false;
       camera.releaseInput();
@@ -217,7 +217,7 @@ function Transform({ selection, locations, session, close, select, duplicate, co
     setError('');
     try {
       if (copy) {
-        await saveCopy(next, link, transforms.current.restore);
+        await saveCopy(next, link, transforms.current.restore, copy.uniqueNpc);
         close();
         return;
       }
@@ -281,7 +281,7 @@ function Transform({ selection, locations, session, close, select, duplicate, co
     <PlacementToolbar inspector name={name} pose={pose} mode={mode} setMode={setMode} snap={snap}
       toggleSnap={() => setSnap(v => !v)} busy={busy} disabled={!dirty || locked} history={history}
       focus={focus} details={details} toggleDetails={() => setDetails(v => !v)} cancel={close}
-      save={commit} saveText={copy ? 'Place copy' : undefined} reportInvalid={reportInvalid} loading={models.loading}
+      save={commit} saveText={copy?.uniqueNpc ? 'Place unique NPC' : copy ? 'Place copy' : undefined} reportInvalid={reportInvalid} loading={models.loading}
       error={warning || error || (models.missing ? 'Markers only · ' + models.missing + ' unavailable models' : '')}>
       <Options items={selection} pose={pose} origin={origin} change={change} set={history.set} busy={busy}
         dirty={dirty} duplicate={startCopy} copy={copy} link={link} setLink={setLink} />

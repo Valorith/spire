@@ -14,7 +14,7 @@ import { SpawnIcon } from '../common/icons/spawn';
 import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
-import { PlayLauncher, PlayToolbar, usePlayStart } from './play-controls';
+import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
 import { DoorKeyPicker } from './door-key-picker';
 import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
@@ -29,6 +29,7 @@ import { useMainContext } from '../main/context';
 import { assetUrl } from '../../embed-config';
 
 import './overlay.scss';
+import './scene/encounter.scss';
 import { debugSageLog, markStage } from '../../debug-stage';
 
 const Compass = React.lazy(() =>
@@ -80,7 +81,7 @@ function useZonePanel(inZone, session, dialogState, rightDrawerOpen) {
   const panelOpen = Boolean(editingDoors || rightDrawerOpen || dialogState.items || dialogState.locations);
   useLayoutEffect(() => {
     if (session && panelOpen) {
-      return session.pause();
+      return session.pauseForEditor();
     }
   }, [session, panelOpen]);
   useLayoutEffect(() => {
@@ -109,16 +110,6 @@ function useZonePanel(inZone, session, dialogState, rightDrawerOpen) {
   return panelOpen;
 }
 
-function PlayOverlay({ session, panelOpen, children }) {
-  return <>
-    {!panelOpen && <PlayToolbar session={session} />}
-    <SceneTools session={session} />
-    <DoorKeyPicker session={session} />
-    {children}
-    <Suspense fallback={null}><Compass playing /></Suspense>
-  </>;
-}
-
 function zoneTitle(current) {
   return current?.long_name
     ? `${current.long_name} - ${current.short_name}${current.version > 0 ? ` [v${current.version}]` : ''}`
@@ -133,8 +124,31 @@ export const SpireOverlay = ({ inZone }) => {
     Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen, rootFileSystemHandle,
   } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
+  const [locked, setLocked] = useState(false);
+  const [inlineEdit, setInlineEdit] = useState(false);
+  const lockSpawn = useCallback((lock, inline = false) => {
+    setLocked(lock);
+    setInlineEdit(inline);
+  }, []);
+  const [navigation, setNavigation] = useState(false);
+  useEffect(() => {
+    if (!navigation) return;
+    const dismiss = event => {
+      if (event.key === 'Escape' || event.target === window.gameController?.canvas ||
+          event.target.closest?.('.sage-play-controls')) setNavigation(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    window.addEventListener('pointerdown', dismiss);
+    return () => {
+      window.removeEventListener('keydown', dismiss);
+      window.removeEventListener('pointerdown', dismiss);
+    };
+  }, [navigation]);
   const [placement, setPlacement] = useState(null);
+  const [inspecting, setInspecting] = useState(null);
+  const [minimizedPanels, setMinimizedPanels] = useState({ character: false, group: false });
   const [session, setSession] = useState(null);
+  useEffect(() => setNavigation(false), [session]);
   useLayoutEffect(() => {
     if (inZone && session) return () => session.exit();
   }, [inZone, session]);
@@ -194,6 +208,11 @@ export const SpireOverlay = ({ inZone }) => {
 
   const panelOpen = useZonePanel(inZone, session, dialogState, rightDrawerOpen);
 
+  const modal = !panelOpen && Object.values(dialogState).some(Boolean);
+  useLayoutEffect(() => {
+    if (session && (navigation || modal || (locked && !inlineEdit))) return session.pause();
+  }, [session, navigation, modal, locked, inlineEdit]);
+
   const leaveEditor = useCallback(async () => {
     // Browser Back skips the focus change caused by clicking the toolbar.
     // Commit fields that save on blur before waiting for outstanding writes.
@@ -242,17 +261,34 @@ export const SpireOverlay = ({ inZone }) => {
         }
       }}>
       <Suspense fallback={null}>
-        {!session && <OverlayDialogs />}
-        {(session ? panelOpen : dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
+        <OverlayDialogs />
+        {(dialogState.doors || dialogState.items || dialogState.locations) && <Drawer />}
       </Suspense>
     </PanelBoundary>
   );
-  if (inZone && session) {
-    return <PlayOverlay session={session} panelOpen={panelOpen}>{panelOpen && panels}</PlayOverlay>;
-  }
   const headerText = zoneTitle(current);
+  const ribbon = {
+    zone: current?.long_name ?? headerText,
+    headerText,
+    navigation,
+    onMenu: () => setNavigation(!navigation),
+    onZone: async () => {
+      if (await leaveEditor()) {
+        session?.exit();
+        setZoneDialogOpen(true);
+      }
+    },
+  };
+  const editing = inZone && !placement && !panelOpen;
+  const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
   return (
     <>
+      {editing && !session && <SageRibbon {...ribbon}>
+        {launch && <PlayLauncher key={recordLoad.generation} start={play.start} />}
+      </SageRibbon>}
+      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} />}
+      {inZone && session && inspecting == null && <Suspense fallback={null}><Compass playing /></Suspense>}
+      {((!session && !editing) || navigation) && <>
       <img
         alt=""
         className={panelOpen ? 'spire-editor-logo has-editor' : 'spire-editor-logo'}
@@ -274,7 +310,7 @@ export const SpireOverlay = ({ inZone }) => {
           pointerEvents: 'none',
         }}>
         {/** Compass */}
-        {inZone && !panelOpen && (
+        {inZone && !session && !panelOpen && (
           <Suspense fallback={null}>
             <Compass />
           </Suspense>
@@ -380,6 +416,7 @@ export const SpireOverlay = ({ inZone }) => {
       </Box>
       <Box
         className="spire-left-nav"
+        onClick={() => setNavigation(false)}
         sx={{
           height       : '100vh',
           pointerEvents: 'none',
@@ -451,8 +488,7 @@ export const SpireOverlay = ({ inZone }) => {
           />
         </NavLeft>
       </Box>
-      {play.start && !panelOpen && !placement &&
-        !Object.values(dialogState).some(Boolean) && <PlayLauncher key={recordLoad.generation} start={play.start} />}
+      </>}
       {play.dialog}
       {inZone && loadFailures.length > 0 && (
         <Alert severity="warning" action={<Button color="inherit" onClick={retry}>Retry</Button>}
@@ -461,10 +497,14 @@ export const SpireOverlay = ({ inZone }) => {
         </Alert>
       )}
       {panels}
-      {inZone && <SpawnNavBar loadingRecords={loadingRecords} />}
-      {inZone && !loadingRecords && <DoorKeyPicker />}
-      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`}
-        onPlay={!panelOpen && !placement ? play.start : null} />}
+      {inZone && <SpawnNavBar key={session ? 'play' : 'edit'} loadingRecords={loadingRecords} onLock={lockSpawn}
+        onInspect={setInspecting} minimizedPanels={minimizedPanels}
+        togglePanel={key => setMinimizedPanels(prev => ({ ...prev, [key]: !prev[key] }))} />}
+      {inZone && !loadingRecords && <DoorKeyPicker session={session} />}
+      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}-${session ? 'play' : 'edit'}`}
+        session={session} inspecting={inspecting}
+        canCopy={!locked && !navigation && !placement && !panelOpen && !modal}
+        onPlay={!session && !locked && !panelOpen && !placement ? play.start : null} />}
     </>
   );
 };

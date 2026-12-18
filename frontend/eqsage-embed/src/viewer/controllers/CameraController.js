@@ -62,10 +62,9 @@ class CameraController extends GameControllerChild {
       this.canvas?.classList.contains('sage-library-open');
   }
 
-  // During a scene edit the camera can leave the paused player. Menus and
-  // modal pickers alone must never hand keyboard input to the free camera.
+  // An inspector can frame a remote record, but only Edit owns free flight.
   get freeCamera() {
-    return !this.play || (this.play.paused && this.editorPanelOpen);
+    return !this.play;
   }
 
   rememberView() {
@@ -174,6 +173,11 @@ class CameraController extends GameControllerChild {
         height = size.y;
         span = Math.max(size.x, size.y, size.z);
       }
+    }
+    if (this.play?.placing && !this.play.paused) {
+      // Aim from the player's eyes. The chase camera follows this rotation.
+      this.play.lookAt(target);
+      return;
     }
     this.frameSelection({
       target, heading: Math.PI / 4, height, panelWidth, subject: mesh, minDistance,
@@ -846,7 +850,6 @@ class CameraController extends GameControllerChild {
           this.applyWheelMovement();
         }
         this.applyKeyboardMovement();
-        this.play?.update(0);
         if (this.selectionView && (
           !this.camera.position.equalsWithEpsilon(this.selectionView.position, 0.05) ||
           !this.camera.rotation.equalsWithEpsilon(this.selectionView.rotation, 0.05)
@@ -1125,8 +1128,17 @@ class CameraController extends GameControllerChild {
   keyDownHandler = (e) => {
     if (!this.freeCamera) {
       if (this.play.paused) {
-        return;
+        if (!e.repeat && this.editorPanelOpen && this.play.pauses.size === 1 &&
+            this.shouldHandleCameraKey(e) && !hasScenePopup() &&
+            (this.normalizeMovementKey(e.key, e.code) || e.key === ' ')) {
+          this.play.resumeWalking?.();
+        }
+        if (this.play.paused) return;
       }
+      // A dismissed dialog can still be fading out. Only the current tool
+      // owns these shortcuts, regardless of lingering transition elements.
+      if (e.defaultPrevented || (['Escape', 'r', 'R', 'f', 'F'].includes(e.key) &&
+          (this.play.placing || this.editorPanelOpen || document.querySelector('.sage-encounter')))) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         this.play.exit();

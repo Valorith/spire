@@ -1,3 +1,4 @@
+import { currentJournal } from '../../scene/workspace/journal.js';
 import { deleteRecord, patchRecord, RecordConflict } from '../../record-edit.js';
 
 // Strip joins and scene metadata before comparing or publishing a row.
@@ -55,9 +56,20 @@ export async function committedSpawn(spawn, flush) {
   return committed ? { ...spawn, ...committed } : spawn;
 }
 
+export function recordPlacement(Spire, spawn, token) {
+  if (!spawn?.id || !spawn.spawngroup_id) return;
+  const placed = { placement: { spawn: spawnPayload(spawn) } };
+  const absent = { placement: token ? { token } : null };
+  const changes = token ? absent : placed;
+  currentJournal(Spire)?.record([{ resource: 'placement', id: spawn.id,
+    expected: token ? placed : absent, changes }], [changes], (token ? 'Delete' : 'Place') + ' spawn #' + spawn.id);
+}
+
 export async function deleteSpawn(Spire, spawn, flush) {
   const committed = await committedSpawn(spawn, flush);
-  return deleteRecord(Spire, 'spawn_2', spawnPayload(committed));
+  const saved = await deleteRecord(Spire, 'spawn_2', spawnPayload(committed));
+  if (saved?.restore) recordPlacement(Spire, committed, saved.restore);
+  return saved;
 }
 
 // Keep the latest desired values and last acknowledged row per spawn. A change

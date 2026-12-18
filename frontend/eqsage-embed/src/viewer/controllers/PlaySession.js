@@ -9,6 +9,7 @@ import { showGroupIcons } from '../helpers/spawnNameplate';
 export class PlaySession {
   distance = 0;
   avatar = null;
+  placing = false;
   pauses = new Set();
   pauseListeners = new Set();
   _pausedCamPos = null;
@@ -22,6 +23,27 @@ export class PlaySession {
   get paused() {
     return this.pauses.size > 0;
   }
+
+  // A remote inspector can borrow the view until the player starts walking.
+  // Never release another owner's pause (e.g. a confirmation dialog).
+  pauseForEditor() {
+    const resume = this.pause();
+    const finish = () => {
+      if (this.resumeWalking === finish) this.resumeWalking = null;
+      resume();
+    };
+    this.resumeWalking = finish;
+    return finish;
+  }
+
+  lookAt(target) {
+    const delta = target.subtract(this.player.feet);
+    const { rotation } = this.controller.camera;
+    rotation.y = Math.atan2(delta.x, delta.z);
+    rotation.x = Math.atan2(this.eyeHeight - delta.y, Math.hypot(delta.x, delta.z));
+  }
+
+  eyeHeight = 5.1;
 
   pause() {
     const token = Symbol();
@@ -186,7 +208,7 @@ export class PlaySession {
     player.advance(seconds, movementKeys, yaw, pitch);
     this.simulation?.update(Math.min(seconds, 0.15), player.feet);
     camera.position.copyFrom(player.feet);
-    camera.position.y += 5.1;
+    camera.position.y += this.eyeHeight;
     // The chase camera and avatar root have no dependency on the human
     // archive. Place both now, even if a tool pauses the first frame.
     if (avatar) {

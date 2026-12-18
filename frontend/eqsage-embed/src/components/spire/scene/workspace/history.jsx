@@ -48,9 +48,10 @@ export function EditHistory({ locations, close, direction }) {
   }, [direction]);
   const focus = entry => {
     const { resource, id, expected } = entry.rows[0];
-    const spawn = spawns.find(row => resource === 'spawn_2' ? row.id === id : resource === 'spawngroup'
-      ? row.spawngroup_id === id : resource === 'npc_type' && row.spawnentries?.some(e => e.npc_id === id));
+    const spawn = spawns.find(row => ['placement', 'spawn_2'].includes(resource) ? row.id === id : ['spawngroup', 'spawnentry'].includes(resource)
+      ? row.spawngroup_id === id : ['npc_type', 'loot'].includes(resource) && row.spawnentries?.some(e => e.npc_id === id));
     if (spawn) return gameController.SpawnController.focusSpawn(spawn, true);
+    if (resource === 'placement') return openAlert('Spawn is currently removed.', 'warning');
     const kind = ({ ground_spawn: 'groundSpawn', zone_point: 'zonePoint' })[resource] ?? resource;
     const records = kind === 'door' ? doors : locations[kind];
     const point = entityPoint(kind, (records || []).find(row => row.id === id) ?? expected);

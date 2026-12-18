@@ -592,6 +592,17 @@ class SpawnController extends GameControllerChild {
       void selectedVisual.promoteToLiveAnimation?.();
     }
     this.showTargetRing(spawn);
+    const ring = this.targetRing;
+    if (ring && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+      const start = performance.now();
+      const settle = now => {
+        if (this.targetRing !== ring || ring.isDisposed()) return;
+        const t = Math.min(1, Math.max(0, now - start) / 210);
+        ring.scaling.setAll(1 + 0.22 * (1 - t) ** 3);
+        if (t < 1) requestAnimationFrame(settle);
+      };
+      requestAnimationFrame(settle);
+    }
     if (showPath) {
       this.showSpawnPath(spawn.pathgrid ? spawn.grid ?? [] : []);
     }

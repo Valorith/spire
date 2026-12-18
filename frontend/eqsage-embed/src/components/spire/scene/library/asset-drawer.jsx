@@ -215,11 +215,11 @@ function ModelCard({ kind, row, thumbnails, begin, disabled }) {
 }
 
 export const AssetDrawer = React.memo(function AssetDrawer({
-  begin, close, recent, locations, hidden, dragging, initialKind, lastPlaced, onEdit, sample,
+  begin, close, recent, locations, hidden, dragging, initialKind, initialFilter, lastPlaced, onEdit, sample,
 }) {
   const [kind, setKind] = useState(initialKind);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState(initialFilter ?? 'all');
   const list = useRef();
   const input = useRef();
   const end = useRef();

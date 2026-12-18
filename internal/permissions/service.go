@@ -379,7 +379,7 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 			resource = "loottable"
 		case "merchant":
 			resource = "merchantlist"
-		case "spawn_copy", "spawn_template":
+		case "spawn_copy", "spawn_template", "spawn_restore":
 			resource = "spawn_2"
 		}
 		return s.CanAccessRoute(c, user, connectionId, "/api/v1/"+resource, c.Request().Method != http.MethodGet)

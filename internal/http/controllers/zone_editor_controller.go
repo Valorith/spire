@@ -23,10 +23,11 @@ type ZoneEditorController struct {
 	db          *database.Resolver
 	permissions *permissions.Service
 	audit       *auditlog.UserEvent
+	removed     spawnArchive
 }
 
 func NewZoneEditorController(db *database.Resolver, permissions *permissions.Service, audit *auditlog.UserEvent) *ZoneEditorController {
-	return &ZoneEditorController{db, permissions, audit}
+	return &ZoneEditorController{db: db, permissions: permissions, audit: audit}
 }
 
 func (z *ZoneEditorController) Routes() []*routes.Route {
@@ -78,6 +79,7 @@ func (z *ZoneEditorController) authorizedDatabase(c echo.Context, duplicate bool
 }
 
 type zoneEdit struct {
+	restoreToken   string
 	resources      []string
 	readOnly       []string
 	apply          func(*gorm.DB) (any, error)
@@ -125,6 +127,17 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 	db, conn, problem := z.authorizedDatabase(c, false, edit.readOnly, edit.resources...)
 	if problem != nil {
 		return c.JSON(problem.Code, echo.Map{"error": problem.Message})
+	}
+	owner := spawnOwner{request.GetUser(c).ID, conn.ServerDatabaseConnectionId}
+	committed := false
+	if edit.restoreToken != "" {
+		row, ok := z.removed.take(owner, edit.restoreToken)
+		if !ok {
+			return c.JSON(http.StatusConflict, echo.Map{"error": "Spawn restore expired. Reload the zone."})
+		}
+		edit.description = fmt.Sprintf("Restored spawn #%d in %s", row.ID, row.Zone.String)
+		edit.apply = restoreSpawn(row)
+		defer func() { z.removed.release(edit.restoreToken, committed) }()
 	}
 	if edit.structuralPath {
 		if err := database.PreparePathRevisions(db); err != nil {
@@ -191,6 +204,10 @@ func (z *ZoneEditorController) mutate(c echo.Context) error {
 			return c.JSON(http.StatusInternalServerError, echo.Map{"error": "Could not save the zone edit"})
 		}
 	}
+	committed = true
+	if deleted, ok := result.(deletedSpawn); ok {
+		result = echo.Map{"id": deleted.ID, "restore": z.removed.add(owner, models.Spawn2(deleted))}
+	}
 	if z.audit != nil {
 		z.audit.LogBoundEvent(c, conn, "ZONE_EDIT", edit.description)
 	}
@@ -203,6 +220,14 @@ func parseZoneEdit(c echo.Context) (zoneEdit, error) {
 		return parseRowEdit(c, resource)
 	}
 	switch resource {
+	case "spawn_restore":
+		var in struct {
+			Token string `json:"token"`
+		}
+		if c.Bind(&in) != nil || in.Token == "" {
+			return zoneEdit{}, errors.New("Missing spawn restore token")
+		}
+		return zoneEdit{resources: []string{"spawn_2"}, readOnly: []string{"zone", "spawngroup", "spawnentry", "npc_type", "grid"}, restoreToken: in.Token}, nil
 	case "scene_layout":
 		return parseSceneLayout(c)
 	case "scene_copy":

@@ -3,7 +3,7 @@
 // joins, or actor references from the original editor.
 const journals = new WeakMap();
 const labels = {
-  spawn_2: 'Spawn', npc_type: 'NPC', spawngroup: 'Group', door: 'Door',
+  placement: 'Placement', loot: 'Loot', spawnentry: 'Spawn group', spawn_2: 'Spawn', npc_type: 'NPC', spawngroup: 'Group', door: 'Door',
   object: 'Object', ground_spawn: 'Ground item', trap: 'Trap', zone_point: 'Zone point',
 };
 const pretty = {

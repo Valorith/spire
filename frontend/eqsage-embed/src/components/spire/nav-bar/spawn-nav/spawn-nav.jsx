@@ -24,11 +24,13 @@ import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { gameController } from '../../../../viewer/controllers/GameController';
 import './spawn-nav.scss';
+import { Encounter } from '../../scene/encounter';
 import { TransformButton } from '../../scene/workspace/launch';
 
 const emptyEntries = [];
 
-export default function SpawnNavBar({ loadingRecords }) {
+export default function SpawnNavBar({ loadingRecords, onLock, onInspect, minimizedPanels, togglePanel }) {
+  const [advanced, setAdvanced] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [index, setIndex] = useState(0);
   const [editor, setEditor] = useState(null);
@@ -53,12 +55,22 @@ export default function SpawnNavBar({ loadingRecords }) {
   const close = useCallback(() => {
     setGroup(null);
     cancelPick.current?.(null);
+    setAdvanced(false);
     setSelectedId(null);
     setEditor(null);
     controller.clearSpawnSelection();
   }, [controller]);
 
-  const hasSpawn = Boolean(spawn);
+  useEffect(() => {
+    onInspect(spawn?.id ?? null);
+    return () => onInspect(null);
+  }, [onInspect, spawn?.id]);
+  const locked = busy || picking || Boolean(editor) || adjusting;
+  useEffect(() => {
+    onLock(locked, adjusting && !busy && !picking && !editor);
+    return () => onLock(false);
+  }, [locked, onLock, adjusting, busy, picking, editor]);
+  const hasSpawn = Boolean(spawn && (advanced || !npc?.npc_type));
   useEffect(() => {
     setRightDrawerOpen(hasSpawn);
     return () => setRightDrawerOpen(false);
@@ -80,10 +92,11 @@ export default function SpawnNavBar({ loadingRecords }) {
   }, [selectedId, flushSpawn]);
 
   useEffect(() => {
-    if (loadingRecords || dialogState.doors || dialogState.items || dialogState.locations) {
+    // Play can own a target ring even when the encounter editor is closed.
+    if (loadingRecords || (selectedId != null && (dialogState.doors || dialogState.items || dialogState.locations))) {
       close();
     }
-  }, [loadingRecords, dialogState.doors, dialogState.items, dialogState.locations, close]);
+  }, [loadingRecords, selectedId, dialogState.doors, dialogState.items, dialogState.locations, close]);
 
   useEffect(() => {
     if (!selectedZone) {
@@ -97,6 +110,7 @@ export default function SpawnNavBar({ loadingRecords }) {
       if (!await closeDialogs()) {
         return false;
       }
+      setAdvanced(false);
       setSelectedId(row.id);
       setEditor(null);
       setIndex(0);
@@ -134,7 +148,7 @@ export default function SpawnNavBar({ loadingRecords }) {
   }, [spawn, busy, picking, changeSpawn, pickLocation]);
 
   useEffect(() => {
-    if (!spawn || editor || Object.values(dialogState).some(Boolean)) {
+    if (!spawn || editor || locked || Object.values(dialogState).some(Boolean)) {
       return;
     }
     const handleKey = (event) => {
@@ -150,9 +164,9 @@ export default function SpawnNavBar({ loadingRecords }) {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [close, dialogState, spawn, editor, move]);
+  }, [close, dialogState, spawn, editor, move, locked]);
 
-  const locked = busy || picking || Boolean(editor) || adjusting;
+
   useEffect(() => {
     const canvas = gameController.canvas;
     if (!canvas || loadingRecords || locked) {
@@ -231,7 +245,11 @@ export default function SpawnNavBar({ loadingRecords }) {
           onClose={() => setEditor(null)}
         />
       )}
-      <Box
+      {!advanced && npc?.npc_type ? <Encounter key={spawn.id} spawn={spawn} npc={npc.npc_type}
+        minimizedPanels={minimizedPanels} togglePanel={togglePanel}
+        entries={entries} preview={previewNpc} locked={locked} disabled={busy || picking || !!group}
+        onEditing={setAdjusting} close={close} advanced={() => setAdvanced(true)}
+        editEntries={() => setEditor('entries')} /> : <Box
         component="aside" aria-label="Spawn editor" className="nav-bg nav-bg-open"
         sx={{
           width        : 'min(340px, calc(100vw - 86px))', position     : 'fixed',
@@ -240,6 +258,7 @@ export default function SpawnNavBar({ loadingRecords }) {
         }}
       >
         <Stack key={spawn.id} spacing={1.5}>
+          {npc?.npc_type && <Button disabled={locked} onClick={() => setAdvanced(false)}>‹ Back to encounter</Button>}
           <Stack direction="row" alignItems="center">
             <Typography variant="h6" sx={{ flex: 1 }}>Spawn #{spawn.id}</Typography>
             <TransformButton kind="npc" row={spawn} disabled={locked} />
@@ -321,7 +340,7 @@ export default function SpawnNavBar({ loadingRecords }) {
           <SpawnGrid key={spawn.id} spawn={spawn} index={index} setIndex={setIndex}
             busy={locked} setBusy={setBusy} pickLocation={pickLocation} />
         </Stack>
-      </Box>
+      </Box>}
     </>
   );
 }

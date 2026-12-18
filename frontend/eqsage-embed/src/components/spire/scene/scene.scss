@@ -1,9 +1,11 @@
+@use './spire-theme' as *;
+
 @mixin window {
-  background: linear-gradient(125deg, #25344570, #090f18b0), url('../../images/super_fancy_bg.png') #101821;
-  color: #f6edd4;
-  border: 1px solid #b99d61;
+  background: $surface;
+  color: $text;
+  border: 1px solid $frame;
   border-radius: 5px;
-  box-shadow: 0 7px 28px #000b, inset 0 0 0 2px #0b111b, inset 0 0 0 3px #b99d614d;
+  box-shadow: $shadow;
   font: 16px Georgia, serif;
   text-shadow: 0 1px 2px #000;
   pointer-events: auto;
@@ -154,7 +156,8 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
     & + button { border-left: 1px solid #87714188; flex-shrink: 0; }
   }
 }
-@media (max-width: 460px) {
+.sage-compass.playing { top: 68px; }
+@media (max-width: 760px) {
   .sage-compass.playing {
     top: auto;
     bottom: 16px;
@@ -446,9 +449,24 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
 }
 
 canvas.sage-pick-point { cursor: crosshair; }
+#renderCanvas.sage-copying { cursor: copy; }
 body:has(.sage-tool) {
   .sage-play-controls, .spire-left-nav, .spire-editor-logo { visibility: hidden; }
   @media (max-width: 900px), (max-height: 540px) {
     .sage-compass { visibility: hidden; }
+  }
+}
+
+.scene-items {
+  overscroll-behavior: contain;
+  .scene-item {
+    box-sizing: border-box;
+    > span:nth-child(2) {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    small { flex-shrink: 0; }
   }
 }

@@ -1,6 +1,6 @@
 import { v4 } from 'uuid';
 import { postEdit } from '../record-edit';
-import { spawnPayload } from '../nav-bar/spawn-nav/spawn-edits';
+import { spawnPayload, recordPlacement } from '../nav-bar/spawn-nav/spawn-edits';
 import { entryPayload, makeSpawnEntry } from '../nav-bar/spawn-nav/spawn-entries';
 
 export async function createSpawn(Spire, zone, npc, point, { heading = 0, respawntime = 1200, variance = 0, newName, size } = {}) {
@@ -20,8 +20,10 @@ export async function createSpawn(Spire, zone, npc, point, { heading = 0, respaw
     if (!entry?.npc_type?.id || entry.npc_id !== entry.npc_type.id || entry.npc_id === npc.id) {
       throw new Error('Missing created NPC');
     }
+    recordPlacement(Spire, created);
     return created;
   }
+  recordPlacement(Spire, created);
   const entry = makeSpawnEntry(created.spawngroup_id, npc);
   return { ...created, spawnentries: [{ ...entry, npc_type: npc }] };
 }
@@ -31,6 +33,7 @@ export async function copySpawn(Spire, zone, source, position, mode) {
   const created = await postEdit(Spire, 'spawn_copy', {
     source: { ...spawnPayload(source), spawnentries }, name: v4(), mode, position, version: Number(zone.version ?? 0),
   });
+  recordPlacement(Spire, created);
   const npcs = new Map(source.spawnentries.map(entry => [entry.npc_id, entry.npc_type]));
   return {
     ...created,

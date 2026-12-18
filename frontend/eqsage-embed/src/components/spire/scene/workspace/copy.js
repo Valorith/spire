@@ -10,6 +10,8 @@ import { doorEdits } from '../../door-edits';
 import { loadDoorsForZone } from '../../door-loader';
 import { modelKey } from '../../drawers/location-data';
 import { previewModel } from '../library/preview-model';
+import { copySpawn, createSpawn } from '../create-spawn';
+import { atPoint } from '../draft-actor';
 
 const resources = { npc: 'spawn_2', door: 'door', object: 'object', groundSpawn: 'ground_spawn',
   trap: 'trap', zonePoint: 'zone_point' };
@@ -29,21 +31,31 @@ function copyRow({ kind, row, point, heading }) {
   return { resource, position, source };
 }
 
-export function useCopySelection(locations) {
+export function useCopySelection(locations, template) {
   const { Spire, selectedZone } = useMainContext();
   const { markUnconfirmedPlacement, trackEdit, flushEdits, setDoors, loadCallback } = useZoneContext();
   const { openAlert } = useAlertContext();
   const zone = gameController.ZoneController;
   const scene = zone.scene;
-  return async (items, link, finishPreview) => {
+  return async (items, link, finishPreview, uniqueNpc) => {
     const kinds = new Set(items.map(item => item.kind));
     if (zone.doorNode) await doorEdits(zone.doorNode).flush();
     if (!await flushEdits() || zone.scene !== scene || scene.isDisposed) throw new RecordConflict(null, 'Scene changed.');
-    const body = { zone: selectedZone.short_name, version: selectedZone.version ?? 0, zone_id: selectedZone.zoneidnumber,
-      link, rows: items.map(copyRow) };
     let saved;
     try {
-      saved = await trackEdit(postEdit(Spire, 'scene_copy', body));
+      // Match Duplicate for one live spawn. Commit a template or selection
+      // as one layout, even when a template happens to contain just one NPC.
+      if (!template && items.length === 1 && items[0].kind === 'npc') {
+        const { point, heading, row } = items[0];
+        saved = [await trackEdit(uniqueNpc ? createSpawn(Spire, selectedZone, uniqueNpc, point, {
+          heading, respawntime: row.respawntime, variance: row.variance, newName: uniqueNpc.name,
+        }) : copySpawn(Spire, selectedZone, row, atPoint(point, heading), link ? 'link' : 'copy'))];
+      } else {
+        saved = await trackEdit(postEdit(Spire, 'scene_copy', {
+          zone: selectedZone.short_name, version: selectedZone.version ?? 0, zone_id: selectedZone.zoneidnumber,
+          link, rows: items.map(copyRow),
+        }));
+      }
       if (!Array.isArray(saved) || saved.length !== items.length || saved.some((row, i) => !row?.id ||
           row.id === items[i].row.id || (items[i].kind === 'npc' && !row.spawnentries?.length))) {
         throw new Error('Invalid copy response');
@@ -66,7 +78,7 @@ export function useCopySelection(locations) {
       if (item.kind !== 'npc') continue;
       const npcs = new Map(item.row.spawnentries.map(entry => [entry.npc_id, entry.npc_type]));
       const spawn = saved[index];
-      spawn.spawnentries = spawn.spawnentries.map(e => ({ ...e, npc_type: npcs.get(e.npc_id) }));
+      spawn.spawnentries = spawn.spawnentries.map(e => ({ ...e, npc_type: e.npc_type ?? npcs.get(e.npc_id) }));
       spawns.push(spawn);
     }
     if (spawns.length) tasks.push(loadCallback({ type: 'batch', spawns }));
@@ -90,7 +102,7 @@ export function previewCopies(items, model, report) {
       const asset = kind === 'npc' ? npc || row.spawnentries?.[0]?.npc_type :
         kind === 'groundSpawn' ? { idfile: row.name } : { name: modelKey(row.objectname || row.name) };
       if (!asset) continue;
-      const mesh = await previewModel({ kind, row: asset }, scene, () => cancelled).catch(error => {
+      const mesh = await previewModel({ kind, row: asset, ghost: kind === 'npc' }, scene, () => cancelled).catch(error => {
         if (!cancelled) console.warn('Unable to preview ' + kind + ' #' + row.id, error);
         return null;
       });

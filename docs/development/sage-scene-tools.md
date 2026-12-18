@@ -1,12 +1,29 @@
 # Editing a zone in Sage
 
-Open **Scene tools** in the toolbar in Edit or Play. To try a layout without saving, select a spawn, press **T**, drag an axis, then cancel. In Play, opening an editor pauses movement.
+Open **Scene tools** in the toolbar in Edit or Play. To try a layout without saving, select a spawn, press **T**, drag an axis, then cancel. In Play, you can walk while browsing, placing and transforming content. If an inspector frames a distant record, focus the scene and move to return to your player.
+
+The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit** to return to the editor camera. In Play, click the runner to adjust speed. **Esc** dismisses the active tool first. Open **SAGE → Spawns** or an NPC’s **Spawn settings → Spawn editor** for the full encounter controls. Switching zones ends Play.
+
+## Edit an encounter
+
+In Edit or Play, click an NPC or its nameplate to open the encounter panels. In Play, **F8** selects a nearby NPC with compact target controls. Choose **Add** to browse assets or **SAGE** for the zone drawers, settings and export commands.
+
+- Click **−** to minimize either panel. Click **NPC** in the top left or **Loot** in the top right to restore it with your edits intact. Sage remembers which panels are minimized as you switch NPCs during the session.
+- Adjust **Level** or **Size** with the sliders or enter a value. Expand **Difficulty** for HP and damage limits. **Save NPC** updates every use of the NPC type. **Cancel** restores the preview.
+- Click **+** under **Loot**, search by name or item ID, set quantity and chance, then choose **Add item**. Each copy rolls separately. The new drop applies to this NPC type and leaves other NPC types on a shared table unchanged.
+- Click an item to change quantity, chance or equipment, or confirm its removal. **Advanced** opens the drop rules. Click **Loot** for the whole table. More than four items turn the icons into a scrollable list you can filter by name or ID.
+- Open **Awareness** to see aggro and assist ranges on terrain. You can keep walking in Play while adjusting the encounter. Focus the scene first if you are typing into a field.
+- Click a spawn member to preview it. Use **Spawn Group** to add or remove members. Click the distribution bar to adjust percentages in place. Other members split the remaining chance proportionally. Groups with conditional rules use the detailed editor.
+- Choose **Move**, **Rotate** or **Scale** below the model. Open **Advanced** for coordinates, timing, rules and path grids.
 
 ## Select and place
 
 | Action | Control |
 | --- | --- |
 | Find an entity | **Ctrl+K** |
+| Copy a selected NPC | Hold **Ctrl** and point at the ground. Scroll to turn. Hold **Alt** to snap to the grid. The ring turns orange near another NPC. Click to stage and choose **Place copy** to save. This uses the original NPC types. |
+| Make a unique NPC | Hold **Ctrl+Shift** when clicking the ground, then choose **Place unique NPC**. This creates a new NPC type for the visible member in its own spawn group. |
+| Open pinned or recent assets | **Shift+Insert** or **Shift+click Add** opens favorites. **Alt+click Add** opens recent placements. Press **1–9** to choose an asset. |
 | Select a group | **Shift+click** each model or **Shift+drag** a rectangle. **Select in scene** also works without Shift. |
 | Transform the selection | Drag the center or an axis. Use **1** for move, **2** for rotate and **3** for scale where supported. |
 | Adjust the pose | Wheel to turn, **Ctrl+wheel** to resize. Hold **Alt** for fine steps or **Shift** for snapping. |
@@ -38,4 +55,4 @@ Right-click a door to change its key or open **Door behavior**. Preview supporte
 - In Play, **Play tests** previews nearby paths, roaming, aggro and assist lines, test keys, locks and traps. Restart clears the test key ring and trap state. Stop to restore the scene. Running the simulation writes no game data. Saving through the normal editing tools still changes records.
 - The preview estimates proximity and sight. It limits motion to 40 nearby actors and range checks to 96. Server faction rules, scripts, combat and pathfinding can change the outcome. Portal tests report the destination without zoning.
 
-**Edit history** keeps up to 40 supported saved field changes for the current zone session. Creates, copies, deletes, route changes and group membership changes are outside that history. If a save conflicts or its result is uncertain, reload and check the affected records before repeating it.
+**Edit history** keeps up to 40 changes for the zone session. **Ctrl+Z** and **Ctrl+Y** cover supported field and layout changes, single NPC placements, copies and deletions, spawn group changes and quick loot edits. Undoing placement removes the spawn point and keeps the NPC type and group. Restoring a deleted point requires the same server process, user and connection, an available restore receipt and an unused spawn ID. Conditional loot removals, advanced inventory edits, route changes and multi-object creation or deletion are outside this history. If a save conflicts or its result is uncertain, reload and check the affected records before repeating it.

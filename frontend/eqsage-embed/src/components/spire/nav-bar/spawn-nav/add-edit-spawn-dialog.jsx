@@ -13,7 +13,7 @@ import { useZoneContext } from '../../../zone/zone-context';
 import { useMainContext } from '../../../main/context';
 import { useAlertContext } from '../../../../context/alerts';
 import { committedSpawn } from './spawn-edits';
-import { dropSpawnEntry, makeSpawnEntry, saveSpawnEntries, validChances, validEntry } from './spawn-entries';
+import { entryPayload, dropSpawnEntry, makeSpawnEntry, saveSpawnEntries, validChances, validEntry } from './spawn-entries';
 import { SpawnChances } from './spawn-chances';
 import { AssignNPC } from '../../scene/spawn-placement';
 import './spawn-search.scss';
@@ -88,10 +88,10 @@ function EntryRules({ entry, setField, saving }) {
   );
 }
 
-export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, addition }) => {
+export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, addition, chances, inline }) => {
   const { Spire } = useMainContext();
   const { openAlert } = useAlertContext();
-  const { spawns, setSpawns, flushSpawn, trackEdit } = useZoneContext();
+  const { spawns, setSpawns, flushSpawn, trackEdit, journal } = useZoneContext();
   const latest = useRef(spawns);
   latest.current = spawns;
   const [draft, setDraft] = useState(() => addition ? dropSpawnEntry(spawn.spawngroup_id, entries, addition) : entries);
@@ -106,6 +106,10 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, ad
   const save = async () => {
     const committed = await committedSpawn(spawn, flushSpawn);
     await saveSpawnEntries(Spire, groupId, entries, draft);
+    const snapshot = rows => ({ entries: rows.map(entry => entryPayload(entry, groupId)) });
+    const changes = snapshot(draft);
+    journal.record([{ resource: 'spawnentry', id: groupId, expected: snapshot(entries), changes }],
+      [changes], 'Spawn group #' + groupId);
     const sameGroup = (row) => row.spawngroup_id === groupId;
     const updated = (row) => ({ ...row, spawnentries: draft });
     setSpawns((rows) => rows.map((row) => sameGroup(row) ? updated(row) : row));
@@ -147,7 +151,10 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, ad
     onClose();
   };
 
-  if (addition) {
+  if (inline) return inline({ draft, setDraft, finish, saving, disabled: !dirty || !valid || saving,
+    shared: spawns.filter(row => row.spawngroup_id === groupId).length });
+
+  if (addition || chances) {
     return <SpawnChances spawn={spawn} addition={addition} draft={draft} setDraft={setDraft} total={total}
       saving={saving} disabled={!dirty || !valid || saving} finish={finish} EntryRules={EntryRules} />;
   }

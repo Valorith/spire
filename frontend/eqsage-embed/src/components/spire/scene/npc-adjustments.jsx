@@ -79,8 +79,12 @@ function RangePreview({ spawn, aggro, assist }) {
 
 // Register a close guard only while editing. An idle target must never
 // replace the guard of another drawer or pause movement in Play.
-function Editing({ session, onEditing, busy, cancel }) {
-  useDiscardGuard('NPC', true, busy);
+export function NpcEditing(props) {
+  useDiscardGuard('NPC', true, props.busy);
+  return <EditingLock {...props} />;
+}
+
+export function EditingLock({ session, onEditing, busy, cancel }) {
   useLayoutEffect(() => {
     onEditing(true);
     const zone = gameController.ZoneController;
@@ -105,13 +109,14 @@ function Editing({ session, onEditing, busy, cancel }) {
   return null;
 }
 
-export function NpcAdjustments({ spawn, npc, disabled, session, onEditing }) {
+export function NpcAdjustments({ spawn, npc, disabled, session, onEditing, encounter }) {
   const { Spire } = useMainContext();
   const { spawns, trackEdit, flushSpawn } = useZoneContext();
   const { openAlert } = useAlertContext();
   const publish = usePublishNpc();
   const scalable = canScale({ kind: 'npc', row: npc });
   const [field, setField] = useState(scalable ? fields[0] : fields[1]);
+  const [ranges, setRanges] = useState(false);
   const [draft, setDraft] = useState({});
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -124,7 +129,7 @@ export function NpcAdjustments({ spawn, npc, disabled, session, onEditing }) {
   }, [npc.race, npc.gender]);
   const { key, label, min, step, color } = field;
   const { values, invalid } = propertyChanges('npc', npc, draft);
-  const dirty = Object.keys(values).length > 0;
+  const dirty = Object.keys(values).length > 0 || invalid.size > 0;
   const size = key === 'size';
   const automatic = size && !(draft.size ?? npc.size);
   const current = automatic ? nativeSize : Number(draft[key] ?? npc[key] ?? min);
@@ -138,9 +143,13 @@ export function NpcAdjustments({ spawn, npc, disabled, session, onEditing }) {
     setConflict(false);
     setField(scalable ? fields[0] : fields[1]);
   };
-  const previewSize = busy ? draft.size : values.size;
+  const previewValue = name => {
+    if (invalid.has(name)) return undefined;
+    return busy && draft[name] != null ? Number(draft[name]) : values[name];
+  };
+  const previewSize = previewValue('size');
   useSizePreview(spawn, npc, previewSize === 0 ? nativeSize : previewSize);
-  useLevelPreview(spawn, npc, busy ? draft.level : values.level);
+  useLevelPreview(spawn, npc, previewValue('level'));
   const shared = useMemo(() => spawns.filter(s => s.spawnentries?.some(e => e?.npc_id === npc.id)).length,
     [npc.id, spawns]);
 
@@ -169,9 +178,48 @@ export function NpcAdjustments({ spawn, npc, disabled, session, onEditing }) {
   };
 
   return <section aria-label="Quick NPC edits" className="npc-adjust" style={{ '--adjust-color': color || '#efd18a' }}>
-    {(dirty || busy) && <Editing session={session} onEditing={onEditing} busy={busy} cancel={cancel} />}
-    {color && !disabled && <RangePreview spawn={spawn} aggro={draft.aggroradius ?? npc.aggroradius ?? 0}
-      assist={draft.assistradius ?? npc.assistradius ?? 0} />}
+    {(dirty || busy) && <NpcEditing session={session} onEditing={onEditing} busy={busy} cancel={cancel} />}
+    {(color || ranges) && !disabled && <RangePreview spawn={spawn} aggro={Number(draft.aggroradius ?? npc.aggroradius ?? 0)}
+      assist={Number(draft.assistradius ?? npc.assistradius ?? 0)} />}
+    {encounter ? <>
+      {[fields[1], fields[0]].map(({ key: name, label: title, min: low, max: high, step: increment }) => {
+        const fixed = name === 'size' && !scalable;
+        const raw = draft[name] ?? npc[name];
+        const value = name === 'size' && !raw ? nativeSize : Number(raw ?? low);
+        const limit = Math.max(high, npc[name] || 0, name === 'size' ? Math.ceil(nativeSize * 2) : 0);
+        return <div className="encounter-stat" key={name}>
+          <span>{title}</span>
+          <input type="range" aria-label={'NPC ' + title} min={low} max={limit} step={increment}
+            disabled={locked || fixed} value={value}
+            style={{ '--fill': (value - low) / (limit - low) * 100 + '%' }}
+            onChange={e => setDraft({ ...draft, [name]: e.target.valueAsNumber })} />
+          <input type="number" aria-label={title + ' value'} min={name === 'size' ? 0 : low}
+            max={name === 'size' ? undefined : limit} step={increment} disabled={locked || fixed}
+            aria-invalid={invalid.has(name)} value={raw === '' ? '' : name === 'size' && !raw ? Number(value.toFixed(1)) : raw ?? low}
+            onChange={e => setDraft({ ...draft, [name]: e.target.value })} />
+        </div>;
+      })}
+      <details onToggle={e => setRanges(e.currentTarget.open)}>
+        <summary>Awareness</summary>
+        {radii.map(({ key, label, color }) => <div key={key} className="encounter-stat">
+          <span style={{ color }}>{label}</span>
+          <input type="range" aria-label={label + ' range'} min="0" max={Math.max(200, npc[key] || 0)}
+            style={{ '--track': color, '--fill': Number(draft[key] ?? npc[key] ?? 0) / Math.max(200, npc[key] || 0) * 100 + '%' }}
+            disabled={locked} value={draft[key] ?? npc[key] ?? 0}
+            onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
+          <input type="number" aria-label={label + ' radius'} min="0" disabled={locked}
+            aria-invalid={invalid.has(key)} value={draft[key] ?? npc[key] ?? 0}
+            onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
+        </div>)}
+      </details>
+      <details>
+        <summary>Difficulty</summary>
+        {Object.entries({ hp: 'HP', mindmg: 'Min damage', maxdmg: 'Max damage' }).map(([name, title]) =>
+          <label key={name}>{title}<input type="number" min="0" disabled={locked}
+            aria-invalid={invalid.has(name)} value={draft[name] ?? npc[name] ?? 0}
+            onChange={e => setDraft({ ...draft, [name]: e.target.value })} /></label>)}
+      </details>
+    </> : <>
     <div className="npc-fields">
       {fields.map(item => {
         const fixed = item.key === 'size' && !scalable;
@@ -193,6 +241,7 @@ export function NpcAdjustments({ spawn, npc, disabled, session, onEditing }) {
       {size && <button type="button" className="npc-auto" disabled={locked} title="Use race default"
         aria-pressed={automatic} onClick={() => change(automatic ? Number(current.toFixed(1)) : 0)}>Auto</button>}
     </div>
+    </>}
     {(dirty || busy) && <div className="npc-commit">
       {conflict ? <small role="alert">NPC changed</small> :
         <small title={'NPC #' + npc.id}>{shared > 1 ? shared + ' in zone' : 'NPC #' + npc.id}</small>}
