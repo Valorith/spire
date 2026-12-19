@@ -83,6 +83,16 @@ for (const entry of raceData) {
 const containerPoseValuesCache = new WeakMap();
 const containerHeadBonesCache = new WeakMap();
 
+// Keep successful requests and confirmed misses. A failed read must be
+// retryable, but a late rejection must not evict a replacement after a refresh.
+function cacheSpawnRequest(cache, key, load) {
+  const request = load().catch(error => {
+    if (cache[key] === request) delete cache[key];
+    throw error;
+  });
+  cache[key] = request;
+}
+
 // Keep the native mesh, pick target and hierarchy. Only skip submitting
 // distant bodies to the GPU, preserving other mesh and label LOD rules.
 const selectZoneDetail = (mesh, camera) =>
@@ -1183,7 +1193,7 @@ class SpawnController extends GameControllerChild {
         if (!generated || this.assetContainers !== cache || scene?.isDisposed) return null;
         return this.loadAssetContainerFromEQ(folder, file, scene, skin, livePose);
       };
-      cache[key] = (async () => {
+      cacheSpawnRequest(cache, key, async () => {
         // The local file bridge can briefly fail while a zone archive is
         // being written. Retry existing files before substituting a model.
         try {
@@ -1197,10 +1207,12 @@ class SpawnController extends GameControllerChild {
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (this.assetContainers !== cache || scene?.isDisposed) return null;
         return load().catch((error) => {
+          // Only Live has an appearance queue that can retry the import.
+          if (livePose) throw error;
           console.warn(`Error retrying asset container ${key}`, error);
           return null;
         });
-      })();
+      });
     }
     return cache[key];
   }
@@ -1766,7 +1778,7 @@ class SpawnController extends GameControllerChild {
         !secondary && window.__spireSagePreview
           ? PREVIEW_OBJECT_MODEL_ALIASES[modelName]
           : null;
-      this.assetContainers[key] = (async () => {
+      cacheSpawnRequest(this.assetContainers, key, async () => {
         // A cached substitute must not win just because the native archive
         // hasn't been converted yet. Try each source, including conversion,
         // before advancing to the next one.
@@ -1810,7 +1822,7 @@ class SpawnController extends GameControllerChild {
           delete this.missingAssets[modelName];
         }
         return objectContainer;
-      })();
+      });
     }
     return this.assetContainers[key];
   }
@@ -2636,8 +2648,11 @@ class SpawnController extends GameControllerChild {
       if (window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[modelName]) {
         return modelName;
       }
-      this.modelAvailabilityPromises[modelName] ??= this.hasSpawnAsset(modelName);
-      if (await this.modelAvailabilityPromises[modelName]) {
+      const cache = this.modelAvailabilityPromises;
+      if (!cache[modelName]) {
+        cacheSpawnRequest(cache, modelName, () => this.hasSpawnAsset(modelName));
+      }
+      if (await cache[modelName]) {
         return modelName;
       }
     }
