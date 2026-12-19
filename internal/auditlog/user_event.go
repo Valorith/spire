@@ -79,7 +79,9 @@ func (e *UserEvent) BeginEditorAction(c echo.Context, name, description string) 
 	return persistEvent(db.WithContext(ctx), request.GetUser(c).ID, conn.ServerDatabaseConnectionId, name, description)
 }
 
-func (e *UserEvent) FinishEditorAction(c echo.Context, id uint, description string) error {
+// The connection's optional webhook receives only the explicit notification.
+// The full audit description can include private player data.
+func (e *UserEvent) FinishEditorAction(c echo.Context, id uint, description, notification string) error {
 	conn := request.BoundConnection(c)
 	db := e.db.GetSpireDb()
 	if conn == nil || db == nil || id == 0 {
@@ -99,12 +101,12 @@ func (e *UserEvent) FinishEditorAction(c echo.Context, id uint, description stri
 	if result.RowsAffected != 1 {
 		return errors.New("editor action audit record was not updated")
 	}
-	if conn.ServerDatabaseConnectionId == 0 {
+	if conn.ServerDatabaseConnectionId == 0 || notification == "" {
 		return nil
 	}
 	// Copy just the message and destinations. A pooled Echo context must
 	// never escape the request, and slow hooks must not delay the response.
-	if send := webhookDelivery(conn.ServerDatabaseConnection, user.UserName, description); send != nil {
+	if send := webhookDelivery(conn.ServerDatabaseConnection, user.UserName, notification); send != nil {
 		select {
 		case e.notifications <- struct{}{}:
 			go func() {

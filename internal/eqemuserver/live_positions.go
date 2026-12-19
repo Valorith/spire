@@ -69,7 +69,9 @@ func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (obs
 			manage = liveRuleOn(v.RuleValue)
 		}
 	}
-	return observe, observe && manage
+	// Live commands act through World, outside the database middleware.
+	// A named connection can still address the protected game server.
+	return observe, observe && manage && !env.IsHostedReadOnlyModeEnabled()
 }
 
 func liveRuleOn(value string) bool {
@@ -133,8 +135,7 @@ func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm
 	}
 
 	request.BindConnection(c, conn)
-	readOnly := env.IsHostedReadOnlyModeEnabled() && conn.ServerDatabaseConnectionId == 0
-	return route, game, manage && canWrite && !readOnly
+	return route, game, manage && canWrite
 }
 
 func (a *Controller) localLiveWorld(conn models.UserServerDatabaseConnection) string {

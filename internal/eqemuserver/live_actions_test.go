@@ -324,7 +324,8 @@ func checkLiveAudit(t *testing.T, db *gorm.DB) {
 		t.Fatal(err, calls.Load())
 	}
 	var data string
-	if err := db.Raw("SELECT data FROM spire_user_event_log WHERE event_name='SAGE_LIVE_ACTION'").Row().Scan(&data); err != nil || !strings.Contains(data, `"status":"ok"`) || strings.Contains(data, "private reason") {
+	if err := db.Raw("SELECT data FROM spire_user_event_log WHERE event_name='SAGE_LIVE_ACTION'").Row().Scan(&data); err != nil ||
+		!strings.Contains(data, `"status":"ok"`) || !strings.Contains(data, `"name":"Scout"`) || strings.Contains(data, "private reason") {
 		t.Fatal(err, data)
 	}
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
@@ -334,7 +335,7 @@ func checkLiveAudit(t *testing.T, db *gorm.DB) {
 		t.Fatal("ordinary editor event was not recorded", err)
 	}
 	request.BindConnection(c, models.UserServerDatabaseConnection{ServerDatabaseConnectionId: 8})
-	if err := a.userevent.FinishEditorAction(c, id, "wrong connection"); err == nil {
+	if err := a.userevent.FinishEditorAction(c, id, "wrong connection", ""); err == nil {
 		t.Fatal("overwrote an event from a different connection")
 	}
 
@@ -369,8 +370,14 @@ func checkLiveAudit(t *testing.T, db *gorm.DB) {
 	for _, path := range []string{"/connection", "/monitor"} {
 		select {
 		case msg := <-messages:
-			if !strings.HasPrefix(msg, path+" ") || !strings.Contains(msg, `\"status\":\"ok\"`) || strings.Contains(msg, "private reason") {
+			if !strings.HasPrefix(msg, path+" ") || !strings.Contains(msg, `\"status\":\"ok\"`) ||
+				!strings.Contains(msg, `\"action\":\"ban\"`) || !strings.Contains(msg, `\"event_id\":`) {
 				t.Fatalf("incorrect webhook %s", msg)
+			}
+			for _, private := range []string{"private reason", "Scout", "token", "zone", "instance", "position", "play_feet"} {
+				if strings.Contains(msg, private) {
+					t.Fatalf("webhook exposed %s", private)
+				}
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatalf("missing %s notification", path)

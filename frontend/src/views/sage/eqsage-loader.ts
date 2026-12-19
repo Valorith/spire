@@ -1,3 +1,5 @@
+import { AppEnv } from '@/app/env/app-env'
+
 type EqSageEmbedModule = {
   mountSpireZoneEditor: (
     container: HTMLElement,
@@ -297,9 +299,9 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     detachFileBridge = null
   }
 
-  // A hosted editor uses the browser's directory handle. Never send a
-  // local path or a directory selection request to the remote Spire host.
-  if (!isLoopbackSageHost()) return
+  // A private forward can make a production site look like localhost.
+  // Only a local Spire process can serve the desktop filesystem bridge.
+  if (!AppEnv.isAppLocal() || !isLoopbackSageHost()) return
 
   // Converting assets can write to this directory. A rejected selection
   // must lead back to the picker, even if another installation is valid.

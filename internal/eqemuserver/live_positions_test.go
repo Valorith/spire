@@ -228,6 +228,9 @@ func TestLivePersistedRule(t *testing.T) {
 	if err != nil {
 		t.Fatal("SPIRE_LIVE_TEST_DSN must use a TCP database address")
 	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
 	var cfg eqemuserverconfig.EQEmuConfigJson
 	cfg.Server.Database = &eqemuserverconfig.DatabaseConfig{Host: host, Port: dbPort, Db: dbTarget.DBName}
 	cfg.Server.World.Telnet.Port = port
@@ -262,6 +265,14 @@ func TestLivePersistedRule(t *testing.T) {
 	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || !manage {
 		t.Fatal("expected both default rules")
 	}
+	t.Run("hosted read-only still permits viewing", func(t *testing.T) {
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("IS_HOSTED_READ_ONLY_MODE", "1")
+		t.Setenv("SPIRE_LIVE_CONNECTION_ID", "7")
+		if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || manage {
+			t.Fatal("hosted read-only must keep Live view-only even with a pin and both rules")
+		}
+	})
 	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4}); observe || manage {
 		t.Fatal("zone overrides did not disable both rules")
 	}
@@ -607,7 +618,7 @@ func TestLiveDisconnectWaitsForZoneClose(t *testing.T) {
 }
 
 func checkLiveDisconnect(t *testing.T, acknowledge bool) {
-	received := make(chan struct{})
+	received := make(chan error, 1)
 	done := make(chan struct{})
 	release := make(chan struct{})
 	var cancelled, stopped time.Time
@@ -631,28 +642,31 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 			return
 		}
 		io.Copy(io.Discard, frame)
-		if acknowledge {
+		probe := func() error {
 			// A successful WriteClose can just mean the kernel buffered it.
 			// Require a pong before replying to prove Spire is still reading.
 			conn.PayloadType = websocket.PingFrame
 			if _, err := conn.Write([]byte("closing")); err != nil {
-				t.Errorf("probing the closing socket: %v", err)
-				return
+				return err
 			}
 			pong, err := conn.NewFrameReader()
-			if err != nil || pong.PayloadType() != websocket.PongFrame {
-				t.Errorf("client did not wait for the close reply: %v", err)
-				return
+			if err != nil {
+				return err
 			}
-			if payload, err := io.ReadAll(pong); err != nil || string(payload) != "closing" {
-				t.Errorf("unexpected pong %q: %v", payload, err)
-				return
+			payload, err := io.ReadAll(pong)
+			if err != nil {
+				return err
 			}
-			if err := conn.WriteClose(1000); err != nil {
-				t.Errorf("acknowledging close: %v", err)
+			if pong.PayloadType() != websocket.PongFrame || string(payload) != "closing" {
+				t.Errorf("unexpected close probe reply %q", payload)
 			}
+			return conn.WriteClose(1000)
 		}
-		close(received)
+		if acknowledge {
+			received <- probe()
+		} else {
+			received <- nil
+		}
 		<-release
 	}))
 	defer server.Close()
@@ -665,8 +679,9 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 			func([]byte, []byte) { cancelled = time.Now(); cancel() }, nil)
 		stopped = time.Now()
 	}()
+	var probeErr error
 	select {
-	case <-received:
+	case probeErr = <-received:
 	case <-time.After(3 * time.Second):
 		t.Fatal("zone did not receive close")
 	}
@@ -675,8 +690,10 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for socket cleanup")
 	}
-	if !acknowledge && stopped.Sub(cancelled) < liveCloseGrace {
-		t.Fatalf("closed early while waiting for a silent zone after %v", stopped.Sub(cancelled))
+	// A descheduled peer can lose the socket mid-probe once the grace
+	// expires. Judge early shutdown by the client's own elapsed time.
+	if elapsed := stopped.Sub(cancelled); elapsed < liveCloseGrace && (!acknowledge || probeErr != nil) {
+		t.Fatalf("closed before acknowledgement after %v (probe error: %v)", elapsed, probeErr)
 	}
 }
 

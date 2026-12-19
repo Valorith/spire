@@ -29,6 +29,16 @@ func TestLiveTransportSettings(t *testing.T) {
 			t.Fatalf("local default unexpectedly pinned: %+v", route)
 		}
 	}
+	t.Run("missing session secret", func(t *testing.T) {
+		t.Setenv("SPIRE_LIVE_CONNECTION_ID", "7")
+		for _, key := range []string{"", " \t"} {
+			t.Setenv("JWT_SECRET_KEY", key)
+			if route, configured := hostedLiveRoute(2, 7); !configured || route != (liveRoute{}) {
+				t.Fatalf("hosted connection allowed without a session secret: %+v", route)
+			}
+		}
+	})
+	t.Setenv("JWT_SECRET_KEY", "test-session-key")
 	const absent = "-"
 	for _, tc := range []struct {
 		name, pin, world, socks string

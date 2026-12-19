@@ -83,7 +83,8 @@ export async function getSageLiveAccess (loopback: boolean) {
       return { view: true, manage: !AppEnv.isHostedReadOnlyModeEnabled() }
     }
     const view = grants.read_all || !!grants.read?.includes('eqemuserver/live-positions')
-    const manage = view && (grants.write_all || !!grants.write?.includes('eqemuserver/live-action'))
+    const manage = view && !AppEnv.isHostedReadOnlyModeEnabled() &&
+      (grants.write_all || !!grants.write?.includes('eqemuserver/live-action'))
     return { view, manage }
   } catch {
     return denied

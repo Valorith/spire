@@ -5,10 +5,11 @@ import (
 	"errors"
 	"net"
 	"os"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/EQEmuTools/spire/internal/env"
 	"github.com/EQEmuTools/spire/internal/telnet"
 	"golang.org/x/net/proxy"
 	"golang.org/x/sync/singleflight"
@@ -88,14 +89,18 @@ func (h *liveHub) source(route liveRoute, zone liveZone) (liveSource, bool) {
 // World. A partial or invalid configuration must never fall back to a
 // different installation. Neither hosts nor ports come from the browser.
 func hostedLiveRoute(userID, connectionID uint) (route liveRoute, configured bool) {
-	id, pinned := os.LookupEnv("SPIRE_LIVE_CONNECTION_ID")
+	want, pinned := env.LiveConnectionID()
 	world, hasWorld := os.LookupEnv("SPIRE_LIVE_WORLD_PORT")
 	tunnel, hasTunnel := os.LookupEnv("SPIRE_LIVE_SOCKS5_PORT")
 	if !pinned && !hasWorld && !hasTunnel {
 		return liveRoute{}, false
 	}
-	want, err := strconv.ParseUint(id, 10, 64)
-	if err != nil || userID == 0 || want == 0 || want != uint64(connectionID) || (hasWorld && world == "") {
+	// The hosted sign-in middleware reads this separately from APP_KEY.
+	// Never authorize a game connection without a configured session secret.
+	if strings.TrimSpace(os.Getenv("JWT_SECRET_KEY")) == "" {
+		return liveRoute{}, true
+	}
+	if userID == 0 || want == 0 || want != uint64(connectionID) || (hasWorld && world == "") {
 		return liveRoute{}, true
 	}
 	route.world = liveAddress("127.0.0.1", world)

@@ -148,7 +148,14 @@ func (a *Controller) dispatchLiveAction(c echo.Context, source liveSource, cmd l
 	}
 	event.Status = feed.act(c.Request().Context(), cmd)
 	payload, _ = json.Marshal(event)
-	if err := a.userevent.FinishEditorAction(c, id, string(payload)); err != nil {
+	// Keep names, identifiers, zone, instance and destinations in Spire.
+	// The event ID lets an operator look up the full record locally.
+	notification, _ := json.Marshal(struct {
+		EventID uint   `json:"event_id"`
+		Action  string `json:"action"`
+		Status  string `json:"status"`
+	}{id, cmd.Action, event.Status})
+	if err := a.userevent.FinishEditorAction(c, id, string(payload), string(notification)); err != nil {
 		c.Logger().Errorf("Could not record result for live action %d (status=%q): %v", id, event.Status, err)
 	}
 	return c.JSON(http.StatusOK, echo.Map{"status": event.Status})
