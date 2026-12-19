@@ -21,6 +21,7 @@ import {
 import { fragmentNameCleaner } from '../util/util';
 import { characterMaterialGroups, characterMeshes } from '../util/character-geometry';
 import { S3DAnimationWriter, animationMap } from '../util/animation-helper';
+import { sharedCharacterAnimations } from './animation/animation';
 import { EQGDecoder } from '../eqg/eqg-decoder';
 import { PFSArchive } from '../pfs/pfs';
 import { Sound } from './sound/sound';
@@ -105,8 +106,8 @@ const loadSharedTracks = async (root, name) => {
     if (!track.isNameParsed) track.parseTrackData();
     rigs.get(track.modelName)?.addTrackData(track);
   }
-  // Keep the track data without retaining the entire world and meshes.
-  return new Map([...rigs].map(([key, rig]) => [key, rig.serializeAnimations()]));
+  // Keep the shared clips independent of the world, meshes and file reader.
+  return new Map([...rigs].map(([key, rig]) => [key, sharedCharacterAnimations(rig.animations)]));
 };
 
 const getSharedAnimations = async (source, boneCount) => {

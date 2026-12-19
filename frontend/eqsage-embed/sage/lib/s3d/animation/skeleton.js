@@ -419,16 +419,17 @@ export class SkeletonHierarchy extends WldFragment {
       const realFrame = frame >= track.frames.length ? 0 : frame;
       currentBone = this.skeleton[boneIndex].parent;
 
-      const scaleValue = track.frames[realFrame].scale;
+      const transform = track.frames.at(realFrame);
+      const scaleValue = transform.scale;
       const scaleMat = mat4.fromScaling(mat4.create(), [scaleValue, scaleValue, scaleValue]);
 
-      const rotationQuat = quat.normalize(quat.create(), track.frames[realFrame].rotation); // Assuming rotation is a quaternion
+      const rotationQuat = quat.normalize(quat.create(), transform.rotation);
       
       
       const rotationMatrix = mat4.fromQuat(mat4.create(), rotationQuat);
       
 
-      const translation = track.frames[realFrame].translation;
+      const translation = transform.translation;
       const translateMat = mat4.fromTranslation(mat4.create(), translation);
 
       const modelMatrix = mat4.multiply(mat4.create(), mat4.multiply(mat4.create(), translateMat, rotationMatrix), scaleMat);

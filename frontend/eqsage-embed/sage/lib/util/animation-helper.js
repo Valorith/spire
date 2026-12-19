@@ -345,7 +345,7 @@ export class S3DAnimationWriter {
           continue;
         }
 
-        const poseTransform = poseArray[boneName].trackDefFragment.frames[0];
+        const poseTransform = poseArray[boneName].trackDefFragment.frames.at(0);
         if (poseTransform === null) {
           continue;
         }
@@ -382,9 +382,9 @@ export class S3DAnimationWriter {
       }
 
       let totalTimeForBone = 0;
-      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.[0]?.scale;
+      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.at(0)?.scale;
       const frameTransform = (index) => {
-        const transform = trackArray[boneName].trackDefFragment.frames[index];
+        const transform = trackArray[boneName].trackDefFragment.frames.at(index);
         return isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
           ? { ...transform, scale: poseScale }
           : transform;

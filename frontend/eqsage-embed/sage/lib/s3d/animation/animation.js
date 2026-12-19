@@ -1,4 +1,48 @@
 
+// Shared WLD animations outlive the source archive. Store each track in
+// one buffer instead of cloning two vectors and a record for every frame.
+// Native tracks and JSON sidecars still use ordinary arrays. Readers only
+// need length and at() while exporting the selected character.
+class SharedFrames {
+  constructor(frames) {
+    this.length = frames.length;
+    this.values = new Float32Array(this.length * 8);
+    for (let i = 0; i < this.length; i++) {
+      const { translation, rotation, scale } = frames[i];
+      this.values.set(translation, i * 8);
+      this.values.set(rotation, i * 8 + 3);
+      // A missing WLD scale is distinct from zero.
+      this.values[i * 8 + 7] = scale ?? NaN;
+    }
+  }
+
+  at(index) {
+    if (index < 0 || index >= this.length) return;
+    const start = index * 8;
+    const scale = this.values[start + 7];
+    return {
+      translation: this.values.subarray(start, start + 3),
+      rotation: this.values.subarray(start + 3, start + 7),
+      scale: Number.isNaN(scale) ? undefined : scale,
+    };
+  }
+}
+
+export function sharedCharacterAnimations(animations) {
+  const tracks = new Map();
+  const byName = entries => Object.fromEntries(Object.entries(entries).map(([name, track]) => {
+    const def = track.trackDefFragment;
+    if (!tracks.has(def)) tracks.set(def, { frames: new SharedFrames(def.frames) });
+    return [name, { trackDefFragment: tracks.get(def), frameMs: track.frameMs }];
+  }));
+  return Object.fromEntries(Object.entries(animations).map(([name, clip]) => [name, {
+    ...clip,
+    tracks: byName(clip.tracks),
+    tracksCleaned: byName(clip.tracksCleaned),
+    tracksCleanedStripped: byName(clip.tracksCleanedStripped),
+  }]));
+}
+
 export class Animation {
   animModelBase = '';
   /**
