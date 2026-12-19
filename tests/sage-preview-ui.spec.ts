@@ -4729,6 +4729,7 @@ test.describe('Sage preview UI', () => {
       return tracks.size
     })
     expect(active).toBeGreaterThan(0)
+    await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
     await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
     const counts = await page.evaluate(() => (window as any).__tracksOnDispose)
@@ -6423,6 +6424,18 @@ test.describe('Sage preview UI', () => {
     expect((await state()).player).toBeUndefined()
     expect((await state()).bodies).toEqual([])
     expect((await state()).labels).toEqual([])
+    // The live human must not replace the full rig used by Edit and Play.
+    const rigs = await page.evaluate(async () => {
+      const spawns = (window as any).gameController.SpawnController
+      const pose = await spawns.getAssetContainer('hum', false, {livePose: true})
+      const full = await spawns.getAssetContainer('hum')
+      const again = await spawns.getAssetContainer('hum', false, {livePose: true})
+      const clips = (rig: any) => rig.animationGroups.map((g: any) => g.name.toLowerCase())
+      return {pose: clips(pose), full: clips(full), reused: again === full}
+    })
+    expect(rigs.pose).toContain('o01')
+    expect(rigs.full.length).toBeGreaterThan(rigs.pose.length)
+    expect(rigs.reused).toBe(true)
     await live.click()
     await expect(page.getByRole('button', {name: 'Players 1'})).toBeVisible()
     await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))

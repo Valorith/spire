@@ -1,9 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { retainLivePoseClips } from '../src/viewer/helpers/animationValidation.js';
 import { liveGroundY, LivePositions, readPositions } from '../src/viewer/helpers/livePositions.js';
 
 const actor = (x, heading = 0, name = 'Guard') => [7, 1, x, 30, 0, heading, name, 405, 3001];
 const sample = (changes, full = false, removed = []) => ({full, changes, removed});
+
+test('Live imports the authored pose, idles and fallback clips on classic rigs', () => {
+  const clips = (...names) => names.map(name => ({ name }));
+  const source = clips('pos', 'c01', 'd02', 'O01', 'p01', 'p04', 'idle_a');
+  const json = { animations: source };
+  retainLivePoseClips({ json });
+  assert.deepEqual(json.animations.map(c => c.name), ['pos', 'O01', 'p01', 'p04', 'idle_a']);
+  assert.equal(source.length, 7);
+  const legacy = { animations: clips('pos', 'c01', 'c02', 'o01') };
+  retainLivePoseClips({ json: legacy });
+  assert.deepEqual(legacy.animations.map(c => c.name), ['pos', 'c01', 'o01']);
+});
+
+test('Live preserves unfamiliar rigs and models without standing animations', () => {
+  for (const animations of [undefined, [], [{ name: 'pos' }], [{ name: 'o01' }, { name: 'run' }],
+    [{ name: 'stnd_mdr.ani-nooffset' }, { name: 'swim' }]]) {
+    const json = { animations };
+    retainLivePoseClips({ json });
+    assert.equal(json.animations, animations);
+  }
+});
 
 test('live movement interpolates across north and snaps teleports and reused ids', () => {
   const positions = new LivePositions();

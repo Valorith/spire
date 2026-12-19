@@ -41,7 +41,7 @@ async function pose(controller, scene, group, stale) {
     name: model, x: 0, y: 0, z: 0, heading: 0,
   }, model, null);
   try {
-    if (!await actor.initializeCharacter(true, true) || stale() ||
+    if (!await actor.initializeCharacter(true, true, { livePose: true }) || stale() ||
         actor.rootNode.getScene() !== scene || actor.isInvisibleGuide) return;
     const idle = actor.getPreferredVisualAnimationGroup();
     if (idle) {

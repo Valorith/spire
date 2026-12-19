@@ -2,6 +2,7 @@ import BABYLON from '@bjs';
 import { editorHidden } from '../helpers/sceneVisibility';
 import { AnimationGroup } from '@babylonjs/core/Animations/animationGroup';
 import { Constants } from '@babylonjs/core/Engines/constants';
+import { LoadAssetContainerAsync } from '@babylonjs/core/Loading/sceneLoader';
 import { repairCachedHipScale } from 'sage-core/util/character-geometry';
 import raceData from '../common/raceData.json';
 import {
@@ -34,6 +35,7 @@ import {
   inspectAnimationGroupVitality,
   inspectAnimationSetVitality,
   isStaticProp,
+  retainLivePoseClips,
 } from '../helpers/animationValidation';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import {
@@ -1086,7 +1088,7 @@ class SpawnController extends GameControllerChild {
     );
   }
 
-  async loadAssetContainerFromEQ(folder, file, scene = this.currentScene, skin) {
+  async loadAssetContainerFromEQ(folder, file, scene = this.currentScene, skin, livePose = false) {
     const model = file.replace(/\.glb$/i, '').toLowerCase();
     const refreshModel = folder === 'models' && !skin && this.isPreviewCharacter(model)
       ? async ({ nodes }) => {
@@ -1110,13 +1112,10 @@ class SpawnController extends GameControllerChild {
     const rawData = ArrayBuffer.isView(fileBuffer)
       ? fileBuffer
       : new Uint8Array(fileBuffer);
-    const container = await SceneLoader.LoadAssetContainerAsync(
-      '',
-      rawData,
-      scene,
-      undefined,
-      '.glb'
-    );
+    const container = await LoadAssetContainerAsync(rawData, scene, {
+      pluginExtension: '.glb',
+      pluginOptions: livePose ? { gltf: { onParsed: retainLivePoseClips } } : undefined,
+    });
     // Babylon starts the first clip on import. Cached template bones must
     // stay at rest. Only the instances selected for display should animate.
     for (const group of container.animationGroups) {
@@ -1152,13 +1151,19 @@ class SpawnController extends GameControllerChild {
     }
   }
 
-  getCachedAssetContainer(folder, file, skin) {
-    const key = `${folder}/${file}${skin ? `/skin/${skin}` : ''}`;
+  // Live can reuse an existing full rig, but its reduced import must never
+  // be returned to Edit, Play or Model Review.
+  assetCacheKey(key, livePose) {
+    return livePose && !this.assetContainers[key] ? `${key}/live` : key;
+  }
+
+  getCachedAssetContainer(folder, file, skin, livePose = false) {
+    const key = this.assetCacheKey(`${folder}/${file}${skin ? `/skin/${skin}` : ''}`, livePose);
     const cache = this.assetContainers;
     if (!cache[key]) {
       const scene = this.currentScene;
       const load = async () => {
-        const container = await this.loadAssetContainerFromEQ(folder, file, scene, skin);
+        const container = await this.loadAssetContainerFromEQ(folder, file, scene, skin, livePose);
         if (!skin || folder !== 'models' || !/^[a-z0-9]{3}\d{2}\.glb$/.test(file)) return container;
         const model = file.slice(0, -4);
         if (this.getCharacterContainerExtras(container).some((extras) =>
@@ -1172,7 +1177,7 @@ class SpawnController extends GameControllerChild {
           { eqgSkinModel: model }
         );
         if (!generated || this.assetContainers !== cache || scene?.isDisposed) return null;
-        return this.loadAssetContainerFromEQ(folder, file, scene, skin);
+        return this.loadAssetContainerFromEQ(folder, file, scene, skin, livePose);
       };
       cache[key] = (async () => {
         // The local file bridge can briefly fail while a zone archive is
@@ -1319,6 +1324,7 @@ class SpawnController extends GameControllerChild {
 
   async getFirstAssetContainer(folder, files, originalName, options = {}) {
     const {
+      livePose = false,
       generateIfMissing = false,
       optional = false,
       skipOrientationRefresh = false,
@@ -1327,8 +1333,14 @@ class SpawnController extends GameControllerChild {
       skipMissingRefresh = false,
     } = options;
     const requestedFile = `${originalName}.glb`;
+    const invalidateFiles = () => {
+      for (const file of files) {
+        delete this.assetContainers[`${folder}/${file}`];
+        delete this.assetContainers[`${folder}/${file}/live`];
+      }
+    };
     for (const file of files) {
-      const container = await this.getCachedAssetContainer(folder, file);
+      const container = await this.getCachedAssetContainer(folder, file, undefined, livePose);
       if (container) {
         const characterPolicyRefreshReason =
           !skipCharacterPolicyRefresh && folder === 'models'
@@ -1348,9 +1360,7 @@ class SpawnController extends GameControllerChild {
           if (generated) {
             container.dispose?.();
             delete window.__spireSageMissingModelTextures?.[`/eq/models/${file}`];
-            for (const candidate of files) {
-              delete this.assetContainers[`${folder}/${candidate}`];
-            }
+            invalidateFiles();
             return this.getFirstAssetContainer(folder, files, originalName, {
               ...options,
               skipCharacterPolicyRefresh: true,
@@ -1383,9 +1393,7 @@ class SpawnController extends GameControllerChild {
           );
           if (generated) {
             container.dispose?.();
-            for (const candidate of files) {
-              delete this.assetContainers[`${folder}/${candidate}`];
-            }
+            invalidateFiles();
             return this.getFirstAssetContainer(
               folder,
               files,
@@ -1424,9 +1432,7 @@ class SpawnController extends GameControllerChild {
         { stopAfterFirstSuccessfulSource: true }
       );
       if (generated) {
-        for (const file of files) {
-          delete this.assetContainers[`${folder}/${file}`];
-        }
+        invalidateFiles();
         return this.getFirstAssetContainer(folder, files, originalName, {
           ...options,
           skipMissingRefresh: true,
@@ -1716,7 +1722,7 @@ class SpawnController extends GameControllerChild {
   }
 
   getAssetContainer(modelName, secondary = false, options = {}) {
-    const key = `model/${modelName}/${
+    const key = this.assetCacheKey(`model/${modelName}/${
       secondary
         ? 'secondary'
         : options.generateIfMissing
@@ -1724,7 +1730,7 @@ class SpawnController extends GameControllerChild {
           : options.optional
             ? 'optional'
             : 'primary'
-    }`;
+    }`, options.livePose);
     if (!this.assetContainers[key]) {
       const allowFallbackModels =
         !window.__spireSagePreview && !window.__spireSageStrictSpawnModels;
@@ -1759,6 +1765,7 @@ class SpawnController extends GameControllerChild {
             substituted ? [`${candidate}.glb`] : files,
             candidate,
             {
+              livePose: options.livePose,
               generateIfMissing: !!options.generateIfMissing || (!!previewAlias && !options.optional),
               optional: secondary || !!options.optional || !!previewAlias,
             }

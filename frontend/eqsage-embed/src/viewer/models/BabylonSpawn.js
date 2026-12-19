@@ -2414,7 +2414,7 @@ export class BabylonSpawn {
   /**
    * @returns {boolean}
    */
-  async loadSpawnModel(zoneCrowd) {
+  async loadSpawnModel(zoneCrowd, livePose = false) {
     const guide = window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[this.modelName];
     this.isInvisibleGuide = !!guide;
     const baseModel = guide || this.modelName;
@@ -2434,7 +2434,7 @@ export class BabylonSpawn {
         await window.gameController.SpawnController.getAssetContainer(
           modelVariation,
           false,
-          { optional: true, generateIfMissing: true }
+          { optional: true, generateIfMissing: true, livePose }
         );
       if (assetContainer) {
         this.loadedModelVariation = modelVariation;
@@ -2443,7 +2443,7 @@ export class BabylonSpawn {
     if (!assetContainer) {
       assetContainer =
         await window.gameController.SpawnController.getAssetContainer(
-          baseModel
+          baseModel, false, { livePose }
         );
       if (assetContainer) {
         this.loadedModelVariation = baseModel;
@@ -2588,8 +2588,8 @@ export class BabylonSpawn {
 
   // Also used by Play Mode. Build the dressed rig without registering a
   // selectable NPC, a nameplate, a glow target or an idle animation.
-  async initializeCharacter(zoneCrowd, hidden = false) {
-    if (!await this.loadSpawnModel(zoneCrowd)) {
+  async initializeCharacter(zoneCrowd, hidden = false, { livePose = false } = {}) {
+    if (!await this.loadSpawnModel(zoneCrowd, livePose)) {
       return false;
     }
     if (hidden) this.rootNode.setEnabled(false);

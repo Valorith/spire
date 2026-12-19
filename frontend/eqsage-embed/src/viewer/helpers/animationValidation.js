@@ -361,6 +361,22 @@ export const selectPreferredVisualAnimationGroup = (
   );
 };
 
+// Live bakes a single standing pose. On classic rigs, skip decoding the
+// combat, movement and emote tracks before Babylon allocates their keyframes.
+// Keep the same pose and fallback candidates used by zoneSpawnCloneOptions.
+// Unfamiliar rigs still go through normal animation selection.
+export function retainLivePoseClips({ json }) {
+  const clips = json.animations;
+  if (!clips?.some(clip => /^o01$/i.test(clip.name)) ||
+      !clips.some(clip => POSE_ANIMATION_PATTERN.test(clip.name))) return;
+  const fallback = clips.find(clip => /^p04$/i.test(clip.name)) ??
+    clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
+  json.animations = clips.filter(clip =>
+    clip === fallback || POSE_ANIMATION_PATTERN.test(clip.name) ||
+    isNeutralIdleAnimationName(clip.name) || /^p01$/i.test(clip.name)
+  );
+}
+
 // A zone instance only plays its chosen idle. Clone that clip, the authored
 // pose and the neutral fallback used by applyNeutralSkeletonPose. Keep all
 // idle candidates for the animation checks. The source container stays intact
