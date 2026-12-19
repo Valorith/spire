@@ -75,10 +75,11 @@ func sameLiveDB(db *eqemuserverconfig.DatabaseConfig, host, port, name string) b
 	return db != nil && name != "" && db.Db == name && strings.EqualFold(db.Host, host) && db.Port == port
 }
 
+// Keep the console and game database bound to the same authorized connection.
 // Never use a grant on a remote editor connection to open the local zone API.
-func (a *Controller) liveConsole(c echo.Context, zone liveZone) string {
+func (a *Controller) liveAccess(c echo.Context, zone liveZone) (string, *gorm.DB) {
 	if !env.IsAppEnvLocal() || !a.serverconfig.Exists() {
-		return ""
+		return "", nil
 	}
 	user := request.GetUser(c)
 	var conn models.UserServerDatabaseConnection
@@ -86,38 +87,38 @@ func (a *Controller) liveConsole(c echo.Context, zone liveZone) string {
 		conn = a.db.GetUserConnection(user)
 		id, ok := request.AuthorizedConnectionID(c)
 		if !ok || id != conn.ServerDatabaseConnectionId || (id == 0 && !user.IsAdmin) {
-			return ""
+			return "", nil
 		}
 	}
 	content := a.db.BoundDatabase(models.Zone{}, user, conn)
-	rules := a.db.BoundDatabase(models.RuleValue{}, user, conn)
-	if !liveRuleEnabled(c.Request().Context(), content, rules, zone) {
-		return ""
+	game := a.db.BoundDatabase(models.RuleValue{}, user, conn)
+	if !liveRuleEnabled(c.Request().Context(), content, game, zone) {
+		return "", nil
 	}
 
 	cfg, err := a.serverconfig.Get()
 	if err != nil || cfg.Server.Database == nil {
-		return ""
+		return "", nil
 	}
 	if cfg.WebAdmin != nil && cfg.WebAdmin.Launcher != nil {
 		switch cfg.WebAdmin.Launcher.DistributedNodeType {
 		case LauncherNodeTypeRoot, LauncherNodeTypeLeaf:
-			return ""
+			return "", nil
 		}
 	}
 	if conn.ServerDatabaseConnectionId != 0 {
 		db := conn.ServerDatabaseConnection
 		if !sameLiveDB(cfg.Server.Database, db.DbHost, db.DbPort, db.DbName) {
-			return ""
+			return "", nil
 		}
 		if db.ContentDbUsername != "" {
 			if !sameLiveDB(cfg.Server.ContentDatabase, db.ContentDbHost, db.ContentDbPort, db.ContentDbName) {
-				return ""
+				return "", nil
 			}
 		}
 	}
 	console := cfg.Server.World.Telnet
-	return liveAddress(console.IP, console.Port)
+	return liveAddress(console.IP, console.Port), game
 }
 
 func liveAddress(host, port string) string {
@@ -141,15 +142,42 @@ func liveAddress(host, port string) string {
 	return net.JoinHostPort(host, port)
 }
 
-func liveInstances(list WorldZoneList, zone uint32) map[uint32]int {
+// World reports running instance IDs but not their versions. The base zone
+// always uses version zero. Check nonzero IDs in one query at discovery or
+// stream open, never while processing position frames.
+func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) (map[uint32]int, error) {
 	ports := make(map[uint32]int)
+	candidates := make(map[uint32]int)
+	var ids []uint32
 	for _, s := range list.Data {
-		if s.BootingUp || s.ZoneID != int(zone) || s.InstanceID < 0 || s.ClientPort < 1 || s.ClientPort > 65535 {
+		if s.BootingUp || s.ZoneID != int(zone.Zone) || s.InstanceID < 0 || s.InstanceID > 65535 ||
+			s.ClientPort < 1 || s.ClientPort > 65535 {
 			continue
 		}
-		ports[uint32(s.InstanceID)] = s.ClientPort
+		id := uint32(s.InstanceID)
+		if stream && id != zone.Instance {
+			continue
+		}
+		if id == 0 {
+			if zone.Version == 0 {
+				ports[0] = s.ClientPort
+			}
+			continue
+		}
+		candidates[id] = s.ClientPort
+		ids = append(ids, id)
 	}
-	return ports
+	if len(ids) > 0 {
+		var matches []uint32
+		if err := db.Table("instance_list").Where("zone = ? AND version = ? AND id IN ?", zone.Zone, zone.Version, ids).
+			Pluck("id", &matches).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range matches {
+			ports[id] = candidates[id]
+		}
+	}
+	return ports, nil
 }
 
 func (a *Controller) livePositions(c echo.Context) error {
@@ -158,14 +186,15 @@ func (a *Controller) livePositions(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	address := a.liveConsole(c, zone)
+	address, game := a.liveAccess(c, zone)
 	if address == "" {
 		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
 	}
-	if c.QueryParam("action") == "check" {
+	action := c.QueryParam("action")
+	if action == "check" {
 		return c.JSON(http.StatusOK, echo.Map{"status": "enabled"})
 	}
-	if c.QueryParam("action") != "instances" && c.QueryParam("action") != "stream" {
+	if action != "instances" && action != "stream" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid live action")
 	}
 	console := telnet.NewClientWithAddress(a.logger, address)
@@ -174,8 +203,12 @@ func (a *Controller) livePositions(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
-	ports := liveInstances(list, zone.Zone)
-	if c.QueryParam("action") == "instances" {
+	ctx := c.Request().Context()
+	ports, err := liveInstances(game.WithContext(ctx), list, zone, action == "stream")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Instance list unavailable")
+	}
+	if action == "instances" {
 		ids := make([]uint32, 0, len(ports))
 		for id := range ports {
 			ids = append(ids, id)
@@ -190,7 +223,6 @@ func (a *Controller) livePositions(c echo.Context) error {
 
 	// Stream the shared frames on the authenticated HTTP request. No browser
 	// access to server credentials, zone ports, or JWTs in logged URLs.
-	ctx := c.Request().Context()
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")

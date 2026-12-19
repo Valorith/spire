@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -80,6 +81,8 @@ func TestLivePersistedRule(t *testing.T) {
 	exec("CREATE TEMPORARY TABLE rule_sets (ruleset_id INT, name VARCHAR(32))")
 	exec("CREATE TEMPORARY TABLE rule_values (ruleset_id INT, rule_name VARCHAR(64), rule_value VARCHAR(8))")
 	exec("CREATE TEMPORARY TABLE variables (varname VARCHAR(32), value VARCHAR(32))")
+	exec("CREATE TEMPORARY TABLE instance_list (id INT PRIMARY KEY, zone INT, version INT)")
+	exec("INSERT INTO instance_list VALUES (7,5,1),(8,4,0),(9,4,1),(11,4,2)")
 	exec("INSERT INTO zone VALUES (4,0,2),(4,1,1),(4,2,0)")
 	exec("INSERT INTO rule_sets VALUES (1,'default'),(2,'custom')")
 	exec("INSERT INTO variables VALUES ('RuleSet','custom')")
@@ -129,35 +132,46 @@ func TestLivePersistedRule(t *testing.T) {
 	// and streaming HTTP response. Only World and zone are simulated.
 	target := liveZone{4, 1, 9}
 	zonePort := serveLiveTestZone(t, target)
-	listener.SetDeadline(time.Now().Add(3 * time.Second))
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(3 * time.Second))
-		fmt.Fprint(conn, "assuming admin\n\r> ")
-		lines := bufio.NewReader(conn)
-		for _, cmd := range []string{"echo off", "acceptmessages off", "api get_zone_list"} {
-			line, err := lines.ReadString('\n')
-			if err != nil || !strings.HasSuffix(line, cmd+"\n") {
-				t.Errorf("expected %s, got %q (%v)", cmd, line, err)
-				return
-			}
-			if cmd == "api get_zone_list" {
-				fmt.Fprintf(conn, `{"data":[{"zone_id":4,"instance_id":9,"client_port":%d}]}`+"\n\r", zonePort)
-			}
-			fmt.Fprint(conn, "> ")
-		}
-	}()
 	e := echo.New()
 	e.GET("/", a.livePositions)
 	web := httptest.NewServer(e)
 	defer web.Close()
 	client := web.Client()
 	client.Timeout = 5 * time.Second
+	// World doesn't report versions. Include the base zone, two other
+	// versions, a reassigned instance (7) and an expired one (12).
+	instances := func(version int, want ...uint32) {
+		t.Helper()
+		serveLiveTestWorldOnce(t, listener, zonePort)
+		res, err := client.Get(fmt.Sprintf("%s/?zone=4&version=%d&instance=0&action=instances", web.URL, version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var list struct {
+			Status    string   `json:"status"`
+			Instances []uint32 `json:"instances"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&list); err != nil || list.Status != "ok" || !slices.Equal(list.Instances, want) {
+			t.Fatalf("version %d: expected %v, got %+v (%v)", version, want, list, err)
+		}
+	}
+	instances(1, 9)
+	exec("UPDATE rule_values SET rule_value='true' WHERE ruleset_id=2")
+	instances(0, 0, 8)
+	instances(2, 11)
+	for _, id := range []int{0, 11, 12} {
+		serveLiveTestWorldOnce(t, listener, zonePort)
+		res, err := client.Get(fmt.Sprintf("%s/?zone=4&version=1&instance=%d&action=stream", web.URL, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 409 {
+			t.Fatalf("wrong instance %d: expected conflict, got %s", id, res.Status)
+		}
+	}
+	serveLiveTestWorldOnce(t, listener, zonePort)
 	res, err := client.Get(web.URL + "/?zone=4&version=1&instance=9&action=stream")
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +190,37 @@ func TestLivePersistedRule(t *testing.T) {
 	if err := decoder.Decode(&liveFrame{}); err != io.EOF {
 		t.Fatalf("stream did not close after disable: %v", err)
 	}
+}
+
+func serveLiveTestWorldOnce(t *testing.T, listener *net.TCPListener, zonePort int) {
+	t.Helper()
+	listener.SetDeadline(time.Now().Add(3 * time.Second))
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		fmt.Fprint(conn, "assuming admin\n\r> ")
+		lines := bufio.NewReader(conn)
+		for _, cmd := range []string{"echo off", "acceptmessages off", "api get_zone_list"} {
+			line, err := lines.ReadString('\n')
+			if err != nil || !strings.HasSuffix(line, cmd+"\n") {
+				t.Errorf("expected %s, got %q (%v)", cmd, line, err)
+				return
+			}
+			if cmd == "api get_zone_list" {
+				var rows []string
+				for _, id := range []int{0, 7, 8, 9, 11, 12} {
+					rows = append(rows, fmt.Sprintf(`{"zone_id":4,"instance_id":%d,"client_port":%d}`, id, zonePort))
+				}
+				fmt.Fprint(conn, `{"data":[`+strings.Join(rows, ",")+`]}`+"\n\r")
+			}
+			fmt.Fprint(conn, "> ")
+		}
+	}()
 }
 
 func TestLiveLoopback(t *testing.T) {
@@ -197,16 +242,22 @@ func TestLiveLoopback(t *testing.T) {
 func TestLiveDiscovery(t *testing.T) {
 	var list WorldZoneList
 	if err := json.Unmarshal([]byte(`{"data":[
-	  {"zone_id":4,"instance_id":11,"client_port":7010},
+	  {"zone_id":4,"instance_id":0,"client_port":7010},
 	  {"zone_id":4,"instance_id":12,"client_port":7011,"booting_up":true},
 	  {"zone_id":5,"instance_id":13,"client_port":7012},
+	  {"zone_id":4,"instance_id":65536,"client_port":7013},
 	  {"zone_id":4,"instance_id":14,"client_port":70000}
 	]}`), &list); err != nil {
 		t.Fatal(err)
 	}
-	got := liveInstances(list, 4)
-	if len(got) != 1 || got[11] != 7010 {
-		t.Fatal(got)
+	// Base-only discovery should never need the instance database.
+	got, err := liveInstances(nil, list, liveZone{Zone: 4}, false)
+	if err != nil || len(got) != 1 || got[0] != 7010 {
+		t.Fatal(got, err)
+	}
+	got, err = liveInstances(nil, list, liveZone{Zone: 4, Version: 1}, false)
+	if err != nil || len(got) != 0 {
+		t.Fatal(got, err)
 	}
 }
 
