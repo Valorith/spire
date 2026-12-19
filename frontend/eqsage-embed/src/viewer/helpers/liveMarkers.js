@@ -88,14 +88,15 @@ export function liveMarkers(controller, onRoster, onSelect) {
       // Babylon orients the face normal towards the click ray. Reject
       // walls and the underside of floors, even with smoothed vertices.
       if (!p || (hit.getNormal(true, false)?.y ?? 0) < .5 || (preview && occupied(p))) {
-        if (preview) return;
+        if (preview || !place(null)) return;
         destination = null;
         positions.dirty = true;
-        return place(null);
+        return;
       }
+      if (!place({ x: p.z, y: p.x, z: p.y + (selected.offset || 0) })) return;
       destination = p;
       positions.dirty = true;
-      return place({ x: p.z, y: p.x, z: p.y + (selected.offset || 0) });
+      return;
     }
     select(pickLiveActor(zone, event, positions.actors, visible, plates) ?? null);
   }

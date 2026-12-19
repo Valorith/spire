@@ -26,7 +26,32 @@ export function useLiveZone(Spire, zone, generation) {
   return [available === target ? target : null, setAvailable];
 }
 
-export function LiveMode({ api, target, title, exit, disable, canManage }) {
+// The editor outlives a Live layer. An already dispatched action can finish
+// after an instance switch, a hidden tab or even a return to Edit.
+export function useLiveFeedback() {
+  const [pending, setPending] = useState(false);
+  const [notice, notify] = useState(null);
+  useEffect(() => {
+    if (!notice) return;
+    let timer;
+    const resume = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(() => notify(null), notice.error ? 6500 : 3000);
+    };
+    resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [notice]);
+  return {
+    pending, setPending, notify,
+    notice: notice && <div className="sage-leather sage-live-notice" role={notice.error ? 'alert' : 'status'}>{notice.text}</div>,
+  };
+}
+
+export function LiveMode({ api, target, title, exit, disable, canManage, feedback }) {
   const [instances, setInstances] = useState([]);
   const [instance, select] = useState(null);
   const [status, setStatus] = useState('Connecting…');
@@ -37,7 +62,6 @@ export function LiveMode({ api, target, title, exit, disable, canManage }) {
   const [selection, setSelection] = useState(null);
   const selected = selection?.actor;
   const clients = useMemo(() => roster.filter(a => a.kind === 0), [roster]);
-  const [notice, setNotice] = useState(null);
   const header = useRef(null);
   const [hidden, setHidden] = useState(document.hidden);
   const layer = useRef(null);
@@ -45,11 +69,6 @@ export function LiveMode({ api, target, title, exit, disable, canManage }) {
   const options = useMemo(() => roster.filter(a => visible[a.category]).map(a =>
     <option key={a.id} value={a.id}>{liveActorName(a)}{isLiveCorpse(a.kind) && '’s corpse'} · #{a.id}</option>),
   [roster, visible]);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), notice.error ? 6500 : 3000);
-    return () => clearTimeout(timer);
-  }, [notice]);
   useEffect(() => {
     const visibility = () => setHidden(document.hidden);
     const escape = e => {
@@ -78,7 +97,6 @@ export function LiveMode({ api, target, title, exit, disable, canManage }) {
 
   useLayoutEffect(() => {
     setSelection(null);
-    setNotice(null);
     if (instance == null || hidden) return;
     const cancel = new AbortController();
     const { signal } = cancel;
@@ -168,7 +186,7 @@ export function LiveMode({ api, target, title, exit, disable, canManage }) {
     {selected && layer.current && !hidden && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
       manage={canManage && manage} summon={selection.summon} following={following === selected.id} follow={follow}
-      notify={(source, text, error) => { if (layer.current === source) setNotice({ text, error }); }} />}
-    {notice && <div className="sage-leather sage-live-notice" role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
+      feedback={feedback} />}
+    {feedback.notice}
   </>;
 }

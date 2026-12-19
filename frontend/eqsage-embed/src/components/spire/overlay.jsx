@@ -15,7 +15,7 @@ import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
-import { LiveMode, useLiveZone } from './live-mode';
+import { LiveMode, useLiveFeedback, useLiveZone } from './live-mode';
 import { DoorKeyPicker } from './door-key-picker';
 import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
@@ -165,6 +165,7 @@ export const SpireOverlay = ({ inZone }) => {
   const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
   const [liveZone, setLiveZone] = useLiveZone(Spire, selectedZone, inZone && !loadingRecords ? recordLoad.generation : null);
   const [watching, setWatching] = useState(null);
+  const feedback = useLiveFeedback();
   const live = !session && !!liveZone && watching === liveZone;
   const exitLive = useCallback(() => setWatching(null), []);
   const disableLive = useCallback(() => {
@@ -290,11 +291,12 @@ export const SpireOverlay = ({ inZone }) => {
   };
   if (live) return <LiveMode api={Spire.SpireApi} target={liveZone} title={ribbon.zone}
     canManage={Spire.mayManageLiveEntities?.() === true}
-    exit={exitLive} disable={disableLive} />;
+    exit={exitLive} disable={disableLive} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
   const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
   return (
     <>
+      {feedback.notice}
       {editing && !session && <SageRibbon {...ribbon}>
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start}
           onLive={liveZone ? async () => {

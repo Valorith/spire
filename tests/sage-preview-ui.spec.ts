@@ -6503,6 +6503,16 @@ test.describe('Sage preview UI', () => {
     await expect(button('Go to Wylin')).toHaveCount(0)
     await list.getByRole('button', {name: /Clients/}).click()
     await expect(button('Go to Mirae')).toHaveCount(0)
+    await page.setViewportSize({width: 412, height: 820})
+    await page.getByLabel('Zone instance').selectOption('31')
+    const toggle = list.getByRole('button', {name: /Clients 9/})
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.click()
+    await button('Go to Delsa').click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(target).toContainText('Delsa')
+    await expect(target.getByRole('button', {name: 'Teleport'})).toBeInViewport()
+    expect(sent).toHaveLength(1)
     expect(errors).toEqual([])
   })
 
@@ -6556,13 +6566,99 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Live distinguishes rejected actions and keeps delayed results across view changes', async ({ page }) => {
+    const player = [7, 0, 8, -78, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
+    await mockLiveFeed(page, [player], true)
+    let release: () => void
+    let sent = 0
+    await page.route('**/eqemuserver/live-action?*', async route => {
+      switch (++sent) {
+        case 1: return route.fulfill({status: 400, json: {error: 'Invalid live action'}})
+        case 2: return route.fulfill({status: 503, json: {error: 'Action audit unavailable'}})
+        case 3: return route.abort()
+        default:
+          await new Promise<void>(resolve => { release = resolve })
+          return route.fulfill({json: {status: 'ok'}})
+      }
+    })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', {name: 'Live', exact: true}).click()
+    const follow = page.getByLabel('Follow entity')
+    await follow.selectOption('7')
+    const target = page.getByRole('complementary', {name: 'Live target'})
+    const heal = target.getByRole('button', {name: 'Heal', exact: true})
+    for (const message of ['Spire rejected', 'Action log unavailable', 'No confirmation received']) {
+      await heal.click()
+      await expect(target.getByRole('alert')).toContainText(message)
+    }
+    await heal.click()
+    await expect.poll(() => sent).toBe(4)
+    await page.getByLabel('Zone instance').selectOption('31')
+    await follow.selectOption('7')
+    await expect(heal).toBeDisabled()
+    release!()
+    await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Base zone')
+    await expect(heal).toBeEnabled()
+    await expect(target.getByRole('alert')).toHaveCount(0)
+    await heal.click()
+    await expect.poll(() => sent).toBe(5)
+    const hide = (hidden: boolean) => page.evaluate(hidden => {
+      Object.defineProperty(document, 'hidden', {configurable: true, value: hidden})
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+    await hide(true)
+    await expect(target).toHaveCount(0)
+    release!()
+    await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Instance 31')
+    await hide(false)
+    await expect(follow).toBeVisible()
+    await page.getByRole('button', {name: 'Edit', exact: true}).click()
+    await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Instance 31')
+    expect(sent).toBe(5)
+    expect(errors).toEqual([])
+  })
+
+  test('Live retires a claimed XP award before the next corpse update', async ({ page }) => {
+    const saved = [10, 4, -4, -74, 3.75, 128, 'Delsa', 0, 0, 1, 0, 0, 6, 3.75, 31, 105, 193]
+    await mockLiveFeed(page, [saved], true)
+    let sent = 0
+    await page.route('**/eqemuserver/live-action?*', route => {
+      sent++
+      return route.fulfill({json: {status: 'unconfirmed'}})
+    })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', {name: 'Live', exact: true}).click()
+    const follow = page.getByLabel('Follow entity')
+    await follow.selectOption('10')
+    const target = page.getByRole('complementary', {name: 'Live target'})
+    const restore = target.getByRole('button', {name: 'Restore XP'})
+    await restore.click()
+    await restore.click()
+    await expect(target.getByRole('alert')).toContainText('XP awarded')
+    await expect(restore).toHaveCount(0)
+    await target.getByRole('button', {name: 'Close target'}).click()
+    await follow.selectOption('0')
+    await follow.selectOption('10')
+    await expect(target).toContainText('Delsa')
+    await expect(restore).toHaveCount(0)
+    await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}),
+      [...saved.slice(0, -2), 106, 193])
+    await expect(target).toHaveCount(0)
+    await follow.selectOption('10')
+    await expect(restore).toBeVisible()
+    expect(sent).toBe(1)
+    expect(errors).toEqual([])
+  })
+
   test('Live places a destination, swaps NPCs for corpses, and respects locks', async ({ page }) => {
     const npc = [8, 1, 8, -78, 3.75, 256, 'a_necromancer001', 916, 99999, 1, 0, 0, 6, 3.75, 17, 103, 15]
     const saved = [10, 4, -4, -74, 3.75, 128, 'Delsa', 0, 0, 1, 0, 0, 6, 3.75, 31, 105, 193]
     await mockLiveFeed(page, [npc, saved], true)
     const requests: any[] = []
-    await page.route('**/eqemuserver/live-action?*', route => {
+    let finishMove: () => void
+    await page.route('**/eqemuserver/live-action?*', async route => {
       requests.push(route.request().postDataJSON())
+      await new Promise<void>(resolve => { finishMove = resolve })
       return route.fulfill({json: {status: 'ok'}})
     })
     await page.setViewportSize({width: 1440, height: 840})
@@ -6601,6 +6697,20 @@ test.describe('Sage preview UI', () => {
     await expect.poll(() => requests.length).toBe(1)
     expect(requests[0]).toMatchObject({id: 8, token: 103, kind: 1, name: npc[6], action: 'move'})
     for (const [axis, value] of Object.entries(point)) expect(requests[0].position[axis]).toBeCloseTo(value, 3)
+    const ring = () => page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return (window as any).gameController.ZoneController.scene.getMeshByName('live-selection').position.asArray()
+    })
+    const submitted = await ring()
+    expect(submitted[0]).toBeCloseTo(point.y, 3)
+    expect(submitted[2]).toBeCloseTo(point.x, 3)
+    await page.mouse.click(431, 595)
+    expect(await ring()).toEqual(submitted)
+    await look(-1.45)
+    await page.mouse.click(720, 420)
+    expect(await ring()).toEqual(submitted)
+    await look(pitch)
+    finishMove!()
     await button('Kill').click()
     const corpse = [...npc]
     corpse[1] = 3
