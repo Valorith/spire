@@ -2,6 +2,7 @@ import { SkeletonHierarchy } from "../s3d/animation/skeleton"; // eslint-disable
 import { Animation } from '../s3d/animation/animation';
 import { quat, vec3 } from 'gl-matrix';
 import { needsHipScaleRepair } from './character-geometry.js';
+import { writeAnimationChannels } from './animation-channels.js';
 
 export const animationMap = {
   hum: 'elm',
@@ -444,66 +445,7 @@ export class S3DAnimationWriter {
       }
     }
 
-    for (const [
-      node,
-      { scale, rotation, translation, input },
-    ] of this.samplers.entries()) {
-      const inputAccessor = this.document
-        .createAccessor('time')
-        .setArray(new Float32Array(input))
-        .setType('SCALAR');
-
-      const samplerScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('scale')
-            .setArray(new Float32Array(scale))
-            .setType('VEC3')
-        );
-      const rotationScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('rotation')
-            .setArray(new Float32Array(rotation))
-            .setType('VEC4')
-        );
-      const translationSampler = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('translation')
-            .setArray(new Float32Array(translation))
-            .setType('VEC3')
-        );
-      const channelScale = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('scale')
-        .setSampler(samplerScale);
-      const channelRotation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('rotation')
-        .setSampler(rotationScale);
-      const channelTranslation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('translation')
-        .setSampler(translationSampler);
-
-      gltfAnimation.addSampler(channelScale.getSampler());
-      gltfAnimation.addSampler(channelRotation.getSampler());
-      gltfAnimation.addSampler(channelTranslation.getSampler());
-      gltfAnimation
-        .addChannel(channelScale)
-        .addChannel(channelRotation)
-        .addChannel(channelTranslation);
-    }
+    writeAnimationChannels(this.document, gltfAnimation, this.samplers, isCharacterAnimation);
     this.samplers.clear();
   }
 }

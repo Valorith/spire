@@ -676,9 +676,13 @@ const resolveTinyCharacterTexture = async (rawName, texture, options = {}, textu
     return null;
   }
 
+  // Tiny accessory textures have no skin slots. Avoid indexing the whole
+  // textures directory while the next character is still being converted.
+  const candidates = getCharacterSkinTextureCandidates(rawName);
+  if (!candidates.length) return null;
   const index = textureIndex ?? await getTextureFileIndex();
   if (index.size > 0) {
-    for (const candidate of getCharacterSkinTextureCandidates(rawName)) {
+    for (const candidate of candidates) {
       const indexedFileName = index.get(candidate) ?? index.get(normalizeTextureLookupKey(candidate));
       if (!indexedFileName) continue;
       const data = await getEQFile('textures', indexedFileName);
@@ -689,7 +693,7 @@ const resolveTinyCharacterTexture = async (rawName, texture, options = {}, textu
     return null;
   }
 
-  for (const candidate of getCharacterSkinTextureCandidates(rawName)) {
+  for (const candidate of candidates) {
     for (const extension of ['png', 'jpg', 'jpeg']) {
       const fileName = `${candidate}.${extension}`;
       const data = await getEQFile('textures', fileName);
