@@ -35,7 +35,7 @@ import {
   inspectAnimationGroupVitality,
   inspectAnimationSetVitality,
   isStaticProp,
-  retainLivePoseClips,
+  loadLivePoseContainer,
 } from '../helpers/animationValidation';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import {
@@ -1112,19 +1112,23 @@ class SpawnController extends GameControllerChild {
     const rawData = ArrayBuffer.isView(fileBuffer)
       ? fileBuffer
       : new Uint8Array(fileBuffer);
-    const container = await LoadAssetContainerAsync(rawData, scene, {
-      pluginExtension: '.glb',
-      pluginOptions: livePose ? { gltf: { onParsed: retainLivePoseClips } } : undefined,
-    });
-    // Babylon starts the first clip on import. Cached template bones must
-    // stay at rest. Only the instances selected for display should animate.
-    for (const group of container.animationGroups) {
-      if (group.isStarted) group.stop();
-    }
-    if (folder === 'models') {
-      repairCachedHipScale(container.animationGroups);
-      await this.applyModelMaterials(container, scene);
-    }
+    const load = async (onParsed) => {
+      const container = await LoadAssetContainerAsync(rawData, scene, {
+        pluginExtension: '.glb',
+        pluginOptions: onParsed ? { gltf: { onParsed } } : undefined,
+      });
+      // Babylon starts the first clip on import. Cached template bones must
+      // stay at rest. Only the instances selected for display should animate.
+      for (const group of container.animationGroups) {
+        if (group.isStarted) group.stop();
+      }
+      if (folder === 'models') repairCachedHipScale(container.animationGroups);
+      return container;
+    };
+    const container = livePose
+      ? await loadLivePoseContainer(load, () => scene !== this.currentScene || scene?.isDisposed)
+      : await load();
+    if (container && folder === 'models') await this.applyModelMaterials(container, scene);
     return container;
   }
 

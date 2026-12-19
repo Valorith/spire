@@ -142,9 +142,8 @@ func liveAddress(host, port string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// World reports running instance IDs but not their versions. The base zone
-// always uses version zero. Check nonzero IDs in one query at discovery or
-// stream open, never while processing position frames.
+// World reports running instance IDs without versions. Check nonzero IDs
+// in one query at discovery or stream open, never on position frames.
 func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) (map[uint32]int, error) {
 	ports := make(map[uint32]int)
 	candidates := make(map[uint32]int)
@@ -159,6 +158,8 @@ func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) 
 			continue
 		}
 		if id == 0 {
+			// EQEmu's Zone constructor uses Database::GetInstanceVersion(0),
+			// which returns zero regardless of whether the zone is static.
 			if zone.Version == 0 {
 				ports[0] = s.ClientPort
 			}

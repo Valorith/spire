@@ -242,7 +242,7 @@ func TestLiveLoopback(t *testing.T) {
 func TestLiveDiscovery(t *testing.T) {
 	var list WorldZoneList
 	if err := json.Unmarshal([]byte(`{"data":[
-	  {"zone_id":4,"instance_id":0,"client_port":7010},
+	  {"zone_id":4,"instance_id":0,"client_port":7010,"is_static_zone":true},
 	  {"zone_id":4,"instance_id":12,"client_port":7011,"booting_up":true},
 	  {"zone_id":5,"instance_id":13,"client_port":7012},
 	  {"zone_id":4,"instance_id":65536,"client_port":7013},
@@ -256,6 +256,17 @@ func TestLiveDiscovery(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	got, err = liveInstances(nil, list, liveZone{Zone: 4, Version: 1}, false)
+	if err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	// A direct stream for the static base stays version zero even when
+	// another instance is online. It doesn't need an instance_list query.
+	list.Data[1].BootingUp = false
+	got, err = liveInstances(nil, list, liveZone{Zone: 4}, true)
+	if err != nil || len(got) != 1 || got[0] != 7010 {
+		t.Fatal(got, err)
+	}
+	got, err = liveInstances(nil, list, liveZone{Zone: 4, Version: 1}, true)
 	if err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { retainLivePoseClips } from '../src/viewer/helpers/animationValidation.js';
+import {
+  loadLivePoseContainer,
+  retainLivePoseClips,
+  selectPreferredVisualAnimationGroup,
+} from '../src/viewer/helpers/animationValidation.js';
 import { liveGroundY, LivePositions, readPositions } from '../src/viewer/helpers/livePositions.js';
 
 const actor = (x, heading = 0, name = 'Guard') => [7, 1, x, 30, 0, heading, name, 405, 3001];
@@ -34,6 +38,60 @@ test('Live preserves unfamiliar rigs and models without standing animations', ()
     retainLivePoseClips({ json });
     assert.equal(json.animations, animations);
   }
+});
+
+async function importLiveRig(names, moving, stale = false) {
+  const imports = [];
+  const load = async (onParsed) => {
+    const json = { animations: names.map(name => ({ name })) };
+    onParsed?.({ json });
+    const container = {
+      animationGroups: json.animations.map(({ name }) => ({
+        name,
+        targetedAnimations: [{
+          target: { name: 'hip' },
+          animation: { getKeys: () => [{ value: 0 }, { value: name === moving ? 1 : 0 }] },
+        }],
+      })),
+      disposed: false,
+      dispose() { this.disposed = true; },
+    };
+    imports.push(container);
+    return container;
+  };
+  const result = await loadLivePoseContainer(load, () => stale);
+  return { imports, result };
+}
+
+test('Live preserves the selected moving clip when all named idles are static', async () => {
+  for (const clips of [
+    ['pos', 'p04', 'c01', 'o01'],
+    ['shvr', 'stnd', 'knel', 'idle'].map(name => name + '_ba_1_dkm.ani-nooffset'),
+  ]) {
+    const { imports, result } = await importLiveRig(clips, clips[2]);
+    assert.equal(imports.length, 2);
+    assert.equal(imports[0].disposed, true);
+    assert.equal(selectPreferredVisualAnimationGroup(imports[0].animationGroups), null);
+    assert.equal(result, imports[1]);
+    assert.equal(result.disposed, false);
+    assert.equal(selectPreferredVisualAnimationGroup(result.animationGroups).name, clips[2]);
+  }
+});
+
+test('Live imports moving idles and unfiltered rigs just once', async () => {
+  const { imports, result } = await importLiveRig(['pos', 'p04', 'c01', 'o01'], 'o01');
+  assert.equal(imports.length, 1);
+  assert.equal(result.animationGroups.length, 3);
+  assert.equal(selectPreferredVisualAnimationGroup(result.animationGroups).name, 'o01');
+  assert.equal((await importLiveRig(['pos', 'o01'])).imports.length, 1);
+  assert.equal((await importLiveRig(['stand', 'swim'])).imports.length, 1);
+});
+
+test('Live drops a reduced rig without reimporting after scene teardown', async () => {
+  const { imports, result } = await importLiveRig(['pos', 'p04', 'c01', 'o01'], 'c01', true);
+  assert.equal(imports.length, 1);
+  assert.equal(imports[0].disposed, true);
+  assert.equal(result, null);
 });
 
 test('live movement interpolates across north and snaps teleports and reused ids', () => {

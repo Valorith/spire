@@ -363,22 +363,39 @@ export const selectPreferredVisualAnimationGroup = (
 
 // Live bakes a single standing pose. Skip decoding combat, movement and
 // emote tracks before Babylon allocates their keyframes.
-// Keep the same pose and fallback candidates used by zoneSpawnCloneOptions.
-// Unfamiliar rigs still go through normal animation selection.
+// Keep the pose, idle and fallback candidates used by zoneSpawnCloneOptions.
+// Return true only if the loader will have to verify a reduced set.
 export function retainLivePoseClips({ json }) {
   const clips = json.animations;
-  if (!clips?.length) return;
+  if (!clips?.length) return false;
   const classic = clips.some(clip => /^o01$/i.test(clip.name)) &&
     clips.some(clip => POSE_ANIMATION_PATTERN.test(clip.name));
   const eqg = clips.some(clip => /^idle_.*\.ani-nooffset$/i.test(clip.name)) &&
     clips.some(clip => /^stnd_.*\.ani-nooffset$/i.test(clip.name));
-  if (!classic && !eqg) return;
+  if (!classic && !eqg) return false;
   const fallback = clips.find(clip => /^p04$/i.test(clip.name)) ??
     clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
   json.animations = clips.filter(clip =>
     clip === fallback || POSE_ANIMATION_PATTERN.test(clip.name) ||
     isNeutralIdleAnimationName(clip.name) || /^p01$/i.test(clip.name)
   );
+  return json.animations.length < clips.length;
+}
+
+export async function loadLivePoseContainer(load, isStale) {
+  let reduced = false;
+  const container = await load(data => { reduced = retainLivePoseClips(data); });
+  if (!reduced) return container;
+
+  // Only a moving idle is guaranteed to outrank every omitted clip in
+  // selectPreferredVisualAnimationGroup. Some rigs have static IDLE/STND
+  // tracks. Reuse the original GLB bytes for those rigs' full selection.
+  if (container.animationGroups.some(group =>
+    isNeutralIdleAnimationName(group.name) &&
+    inspectAnimationGroupVitality(group).dynamicTargetCount > 0
+  )) return container;
+  container.dispose();
+  return isStale() ? null : load();
 }
 
 // A zone instance only plays its chosen idle. Clone that clip, the authored
