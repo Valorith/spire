@@ -7,6 +7,76 @@ import { liveWalkClips } from './animationValidation.js';
 import { createPoseBoundsSampler } from './poseBounds.js';
 
 const attribute = 'bakedVertexAnimationSettingsInstanced';
+const walkCaches = new WeakMap();
+// Both genders of all 16 player races need about 10 MiB together.
+const maxCycles = 32, maxBytes = 12 * 1024 * 1024;
+
+// AssetContainer clones share the imported rig's static GLB buffers and
+// animation tracks. Keep only weak identities for them, never the clone,
+// its target nodes, or GPU state. Retargeted donors have per-clone tracks.
+function walkCache(scene) {
+  let cache = walkCaches.get(scene);
+  if (!cache) {
+    const ids = new WeakMap();
+    let next = 0;
+    cache = {
+      cycles: new Map(), bytes: 0,
+      id(asset) {
+        if (!ids.has(asset)) ids.set(asset, ++next);
+        return ids.get(asset);
+      },
+    };
+    walkCaches.set(scene, cache);
+    scene.onDisposeObservable.addOnce(disposed => walkCaches.delete(disposed));
+  }
+  return cache;
+}
+
+function cycleKey({ id }, actor, sources, group, clip) {
+  const donor = actor.previewAnimationDonor;
+  if (donor?.expected || donor?.attachedGroupCount || donor?.donorName) return;
+  const root = sources[0].getWorldMatrix();
+  const parts = [];
+  for (const mesh of sources) {
+    // A head with a private, remapped joint buffer cannot match a later
+    // clone. Don't let those one-use variants evict reusable cycles.
+    if (!mesh.geometry || mesh.metadata?.secondaryHeadBoneRemappedIndexCount > 0 ||
+        !mesh.getWorldMatrix().equals(root)) return;
+    const buffers = ['position', 'matricesIndices', 'matricesWeights'].map(kind => mesh.getVertexBuffer(kind));
+    if (buffers.some(buffer => !buffer || buffer.isUpdatable())) return;
+    parts.push([id(mesh.geometry), ...buffers.map(id)]);
+  }
+  const nodes = [actor.rootNode, ...actor.rootNode.getDescendants(false)];
+  const targets = new Map(nodes.map((node, i) => [node, i]));
+  const tracks = [];
+  for (const { animation, target } of clip.targetedAnimations) {
+    const keys = animation.getKeys?.();
+    if (!keys || !targets.has(target)) return;
+    tracks.push([id(animation), id(keys), targets.get(target), animation.targetProperty, animation.framePerSecond]);
+  }
+  return JSON.stringify([
+    id(actor.liveSkeleton), group.key, actor.resolvedModelAsset, actor.loadedModelVariation,
+    actor.secondaryHeadAsset, actor.appearanceBoundsKey, actor.scale, ...root.m, parts,
+    clip.name, clip.from, clip.to, tracks,
+  ]);
+}
+
+function remember(cache, key, idle, sample) {
+  const bytes = key.length * 2 + idle.byteLength + sample.matrices.byteLength;
+  if (!Number.isFinite(bytes) || bytes > maxBytes) return;
+  const { cycles } = cache;
+  if (cycles.has(key)) {
+    cache.bytes -= cycles.get(key).bytes;
+    cycles.delete(key);
+  }
+  while (cycles.size >= maxCycles || cache.bytes + bytes > maxBytes) {
+    const oldest = cycles.keys().next().value;
+    cache.bytes -= cycles.get(oldest).bytes;
+    cycles.delete(oldest);
+  }
+  cycles.set(key, { sample, idle, bytes });
+  cache.bytes += bytes;
+}
 
 // Sample bone transforms while the dressed rig is available. Row zero is
 // the standing pose. Every other row is a frame in a single walk cycle.
@@ -14,19 +84,37 @@ const attribute = 'bakedVertexAnimationSettingsInstanced';
 export async function bakeLiveWalk(actor, sources, group, stale) {
   const first = sources[0], skeleton = first.skeleton;
   const scene = first.getScene(), caps = scene.getEngine().getCaps();
-  if (!skeleton || !actor.liveSkeleton || actor.nativePoseOnly || actor.restingPose ||
+  if (scene.isDisposed || stale() || !skeleton || !actor.liveSkeleton || actor.nativePoseOnly || actor.restingPose ||
       !caps.textureFloat || !caps.maxVertexTextureImageUnits || skeleton.needInitialSkinMatrix) return;
   const world = first.computeWorldMatrix(true);
   if (!sources.every(s => s.skeleton === skeleton && s.useBones &&
+      !s.morphTargetManager && s.numBoneInfluencers <= 4 &&
       s.computeWorldMatrix(true).equalsWithEpsilon(world, .001))) return;
   const clips = liveWalkClips(actor.animationGroups);
   if (!clips.length) return;
-  const samplers = sources.map(createPoseBoundsSampler);
-  if (samplers.some(s => !s)) return;
+  const cache = walkCache(scene);
+  let samplers;
   for (const clip of clips) {
+    const key = cycleKey(cache, actor, sources, group, clip);
+    const idle = key && skeleton.getTransformMatrices(first);
+    const cached = key && cache.cycles.get(key);
+    if (cached && idle.length === cached.idle.length && idle.every((n, i) => n === cached.idle[i])) {
+      cache.cycles.delete(key);
+      cache.cycles.set(key, cached);
+      actor.rootNode.setEnabled(false);
+      attachWalk(scene, group, cached.sample);
+      return;
+    }
+    samplers ??= sources.map(createPoseBoundsSampler);
+    if (samplers.some(s => !s)) return;
     const standing = actor.captureAnimationTargetValues([clip]);
     try {
-      await sampleWalk(actor, first, samplers, clip, group, stale);
+      const pose = idle?.slice();
+      const sample = await sampleWalk(actor, first, samplers, clip, stale);
+      if (sample && !stale()) {
+        attachWalk(scene, group, sample);
+        if (key) remember(cache, key, pose, sample);
+      }
     } catch (error) {
       if (group.walk) throw error;
     }
@@ -38,7 +126,7 @@ export async function bakeLiveWalk(actor, sources, group, stale) {
   }
 }
 
-async function sampleWalk(actor, first, samplers, clip, group, stale) {
+async function sampleWalk(actor, first, samplers, clip, stale) {
   const scene = first.getScene(), skeleton = first.skeleton;
   const seconds = (clip.to - clip.from) / clip.targetedAnimations[0].animation.framePerSecond;
   if (!Number.isFinite(seconds) || seconds <= 0) return;
@@ -89,13 +177,17 @@ async function sampleWalk(actor, first, samplers, clip, group, stale) {
   const radius = Math.sqrt(Math.max(idleRadiusSquared, radiusSquared));
   if (!Number.isFinite(extent + floor + top + radius) || Math.abs(floor) > extent || Math.max(top, radius) > extent * 3) return;
   for (let i = stride + 13; i < matrices.length; i += 16) matrices[i] -= floor;
+  return { matrices, count, stride, seconds, radius, top: Math.max(idleTop, top - floor) };
+}
+
+function attachWalk(scene, group, { matrices, count, stride, seconds, radius, top }) {
   const texture = RawTexture.CreateRGBATexture(matrices, stride / 4, count + 1, scene,
     false, false, Texture.NEAREST_SAMPLINGMODE, Constants.TEXTURETYPE_FLOAT);
   const manager = new BakedVertexAnimationManager(scene);
   manager.texture = texture;
   group.walk = { manager, matrices, count, stride, seconds, index: 0 };
   group.radius = radius;
-  group.top = Math.max(idleTop, top - floor);
+  group.top = top;
 }
 
 export function updateLiveWalk(group, visible) {

@@ -10,7 +10,7 @@ import '@babylonjs/core/Meshes/thinInstanceMesh.js';
 import { Scene } from '@babylonjs/core/scene.js';
 import { zoneSpawnCloneOptions } from '../src/viewer/helpers/animationValidation.js';
 import { LivePositions } from '../src/viewer/helpers/livePositions.js';
-import { liveWalkHit, stepLiveWalk, updateLiveWalk } from '../src/viewer/helpers/liveWalk.js';
+import { bakeLiveWalk, liveWalkHit, stepLiveWalk, updateLiveWalk } from '../src/viewer/helpers/liveWalk.js';
 
 // Replace only the browser's character loader. Exercise the real queue,
 // Babylon mesh buffers and walk sampler without a configured game client.
@@ -146,15 +146,22 @@ test('Live shares default textures and only re-uploads changed appearances', t =
   assert.equal(playerUpload.mock.callCount(), 0);
 });
 
-async function sampleRig(t, fail = false, fallback = false) {
+function rigSource(t) {
   const source = makePart(t), scene = source.getScene();
   Object.assign(scene.getEngine().getCaps(), { textureFloat: true, maxVertexTextureImageUnits: 4 });
-  const vertices = [-1, 0, 0, 1, 0, 0, 0, 2, 0];
-  source.setVerticesData('position', vertices);
+  source.setVerticesData('position', [-1, 0, 0, 1, 0, 0, 0, 2, 0]);
   source.setVerticesData('matricesIndices', new Float32Array(12));
   source.setVerticesData('matricesWeights', [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
   source.setIndices([0, 1, 2]);
   source.scaling.x = -1;
+  globalThis.requestAnimationFrame = callback => setImmediate(callback);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  return source;
+}
+
+async function sampleRig(t, fail = false, fallback = false) {
+  const source = rigSource(t), scene = source.getScene();
+  const vertices = Array.from(source.getVerticesData('position'));
   const matrices = new Float32Array(32);
   Matrix.Identity().copyToArray(matrices);
   Matrix.Identity().copyToArray(matrices, 16);
@@ -164,8 +171,6 @@ async function sampleRig(t, fail = false, fallback = false) {
     animation: { framePerSecond: 30, getKeys: () => [{ value: 0 }, { value: 1 }] },
   }] };
   const loaded = Promise.withResolvers();
-  globalThis.requestAnimationFrame = callback => setImmediate(callback);
-  t.after(() => { delete globalThis.requestAnimationFrame; });
   t.mock.method(BabylonSpawn.prototype, 'initializeCharacter', function () {
     Object.assign(this, {
       rootNode: source, liveSkeleton: source.skeleton,
@@ -194,6 +199,125 @@ async function sampleRig(t, fail = false, fallback = false) {
   assert.deepEqual(Array.from(group.parts[0].getIndices()), [0, 2, 1]);
   return { group, part: group.parts[0], skin, vertices, apply };
 }
+
+// Like an AssetContainer, clone the mesh, rig and animation targets on
+// every opening, but share the imported geometry and native tracks.
+function reopenRig(t, boneCount = 1, frames = 6) {
+  const source = rigSource(t), scene = source.getScene();
+  const liveSkeleton = { bones: Array(boneCount).fill({}) };
+  const keys = [{ value: 0 }, { value: 1 }];
+  const animation = { framePerSecond: 30, getKeys: () => keys, targetProperty: 'position' };
+  const sample = t.mock.fn();
+  async function open({ key = '1/0/0/false', actor, track = animation, idle = 0, stale = () => false } = {}) {
+    const body = source.clone('actor');
+    const matrices = new Float32Array((boneCount + 1) * 16);
+    Matrix.Translation(0, idle, 0).copyToArray(matrices);
+    body.skeleton = { ...liveSkeleton, getTransformMatrices: () => matrices };
+    const group = { key };
+    await bakeLiveWalk({
+      rootNode: body, liveSkeleton, scale: 1,
+      animationGroups: [{ name: 'l01', from: 0, to: frames, targetedAnimations: [{ animation: track, target: body }] }],
+      captureAnimationTargetValues: () => matrices.slice(),
+      restoreAnimationTargetValues: saved => matrices.set(saved),
+      synchronizeSkeletonPose() {},
+      applyAnimationGroupFrame(_, frame) {
+        sample();
+        Matrix.Translation(0, 1 + frame / frames, 0).copyToArray(matrices);
+      },
+      ...actor,
+    }, [body], group, stale);
+    body.dispose();
+    return group;
+  }
+  return { open, source, sample, animation, scene };
+}
+
+test('reopening Live reuses native samples and bounds with fresh GPU and playback state', async t => {
+  const { open, sample, scene } = reopenRig(t);
+  const first = await open();
+  const { matrices, manager } = first.walk;
+  const texture = manager.texture;
+  stepLiveWalk(first.walk, 100);
+  manager.dispose(true);
+  assert.equal(scene.textures.includes(texture), false);
+  const second = await open();
+  assert.equal(sample.mock.callCount(), 6);
+  assert.equal(second.walk.matrices, matrices);
+  assert.equal(second.top, first.top);
+  assert.equal(second.radius, first.radius);
+  assert.notEqual(second.walk.manager, manager);
+  assert.notEqual(second.walk.manager.texture, texture);
+  assert.equal(second.walk.index, 0);
+  second.walk.manager.dispose(true);
+  assert.equal(scene.textures.length, 0);
+  assert.equal(scene.meshes.length, 1);
+  // Exercise the same disposal signal while the test still owns the
+  // template. A lingering reference to a scene must not keep its cycles.
+  scene.onDisposeObservable.notifyObservers(scene);
+  const reopened = await open();
+  assert.notEqual(reopened.walk.matrices, matrices);
+  reopened.walk.manager.dispose(true);
+});
+
+test('walk reuse requires the same rig, dressed buffers, pose, orientation, scale and native animation', async t => {
+  const { open, source, animation } = reopenRig(t);
+  const first = (await open()).walk.matrices;
+  for (const options of [
+    { key: '1/0/2/false' }, { actor: { liveSkeleton: {} } }, { actor: { scale: 2 } },
+    { actor: { secondaryHeadAsset: 'humhe01' } }, { actor: { appearanceBoundsKey: '/hair=1' } },
+    { track: { ...animation } }, { idle: .125 },
+  ]) {
+    const group = await open(options);
+    assert.notEqual(group.walk.matrices, first);
+    if (options.idle) assert.equal(group.walk.matrices[13], options.idle);
+    group.walk.manager.dispose(true);
+  }
+  source.rotation.y = Math.PI;
+  assert.notEqual((await open()).walk.matrices, first);
+  source.rotation.y = 0;
+  source.setVerticesData('position', [-2, 0, 0, 2, 0, 0, 0, 4, 0]);
+  const changed = await open();
+  assert.equal(changed.radius, 2);
+  assert.notEqual(changed.walk.matrices, first);
+  const donor = { actor: { previewAnimationDonor: { expected: true, donorName: 'hum' } } };
+  assert.notEqual((await open(donor)).walk.matrices, (await open(donor)).walk.matrices);
+  source.metadata = { secondaryHeadBoneRemappedIndexCount: 10 };
+  assert.notEqual((await open()).walk.matrices, (await open()).walk.matrices);
+  source.metadata = null;
+  source.setVerticesData('position', source.getVerticesData('position'), true);
+  assert.notEqual((await open()).walk.matrices, (await open()).walk.matrices);
+});
+
+test('interrupted cycles never populate the cache and changing the animation keys forces resampling', async t => {
+  const { open, sample, animation } = reopenRig(t);
+  const aborted = await open({ stale: () => sample.mock.callCount() > 0 });
+  assert.equal(aborted.walk, undefined);
+  const before = sample.mock.callCount();
+  const valid = await open();
+  assert.equal(sample.mock.callCount(), before + 6);
+  const next = [{ value: 1 }, { value: 3 }];
+  animation.getKeys = () => next;
+  assert.notEqual((await open()).walk.matrices, valid.walk.matrices);
+});
+
+test('scene samples evict the least recently used appearance and enforce the byte cap', async t => {
+  for (const [bones, frames, capacity] of [[1, 6, 32], [1024, 48, 3]]) {
+    const { open, scene } = reopenRig(t, bones, frames);
+    scene.getEngine().getCaps().maxTextureSize = 8192;
+    const cycle = async key => {
+      const { walk } = await open({ key });
+      walk.manager.dispose(true);
+      return walk.matrices;
+    };
+    const first = await cycle(0), second = await cycle(1);
+    for (let i = 2; i < capacity; i++) await cycle(i);
+    assert.equal(await cycle(0), first);
+    await cycle(capacity);
+    assert.equal(await cycle(0), first);
+    assert.notEqual(await cycle(1), second);
+    assert.equal(scene.textures.length, 0);
+  }
+});
 
 test('Live uploads bind vertices once, bounds the cycle and frees its texture at despawn', async t => {
   const { group, part, skin, vertices, apply } = await sampleRig(t);
