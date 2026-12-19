@@ -6360,7 +6360,8 @@ test.describe('Sage preview UI', () => {
             w.connections.push('start-' + instance)
             w.liveFrame = (frame: object) => controller.enqueue(new TextEncoder().encode(JSON.stringify({status: 'ok', ...frame}) + '\n'))
             w.liveFrame({full: true, removed: [], changes: [
-              [7, 0, 10, 20, 30, 512, 'Scout', 0, 0], [8, 1, 0, 1, 2, 0, 'a_rat', 123, 4],
+              [7, 0, 10, 20, 30, 512, 'Scout', 0, 0, 1, 0, 0, 6, 3.75],
+              [8, 1, 0, 1, 2, 0, 'a_rat', 123, 4, 36, 2, 0, 3, 1],
             ]})
             init?.signal?.addEventListener('abort', () => {
               w.connections.push('stop-' + instance)
@@ -6377,29 +6378,40 @@ test.describe('Sage preview UI', () => {
       const w = window as any
       const gc = w.gameController
       const scene = gc.ZoneController.scene
-      const player = scene.getMeshByName('live-Players')
+      const player = scene.getMeshByName('live-body-hum-0')
+      const bodies = scene.meshes.filter((m: any) => m.isEnabled() && m.name.startsWith('live-body-'))
+        .map((m: any) => m.name)
       return {
         spawns: gc.SpawnController.zoneSpawnsNode.isEnabled(),
         player: player?._thinInstanceDataStorage.matrixData && Array.from(player._thinInstanceDataStorage.matrixData.slice(12, 15)),
-        npcs: scene.getMeshByName('live-NPCs')?.isEnabled(),
+        bodies,
+        npcs: scene.getMeshByName('live-ring-NPCs')?.isEnabled(),
         connections: w.connections,
       }
     })
     const live = page.getByRole('button', {name: 'Live', exact: true})
     await live.click()
-    await expect.poll(state).toMatchObject({spawns: false, npcs: true, player: [20, 30, 10], connections: ['start-0']})
+    await expect.poll(state, {timeout: 15000}).toMatchObject({spawns: false, npcs: true, player: [20, 26.25, 10], connections: ['start-0']})
     await page.getByRole('button', {name: 'NPCs 1'}).click()
     await expect.poll(state).toMatchObject({npcs: false})
     await page.getByLabel('Follow entity').selectOption('7')
-    await page.evaluate(() => (window as any).liveFrame({changes: [[7, 0, 12, 23, 32, 0, 'Scout', 0, 0]], removed: [8]}))
+    await page.evaluate(() => (window as any).liveFrame({changes: [[7, 12, 23, 32, 0]], removed: [8]}))
     await expect(page.getByRole('button', {name: 'NPCs 0'})).toBeVisible()
-    await expect.poll(state).toMatchObject({player: [23, 32, 12]})
+    await expect.poll(state).toMatchObject({player: [23, 28.25, 12]})
+    // Same ID and coordinates. An illusion must retire the previous model.
+    await page.evaluate(() => (window as any).liveFrame({changes: [
+      [7, 0, 12, 23, 32, 0, 'Scout', 0, 0, 6, 0, 0, 6, 3.75],
+    ], removed: []}))
+    await expect.poll(async () => (await state()).bodies, {timeout: 15000}).toContain('live-body-dam-0')
+    expect((await state()).bodies).not.toContain('live-body-hum-0')
+    await expect(page.getByLabel('Follow entity')).toHaveValue('7')
     await page.getByLabel('Zone instance').selectOption('31')
     await expect.poll(state).toMatchObject({connections: ['start-0', 'stop-0', 'start-31']})
     await page.keyboard.press('Escape')
     await expect(live).toBeVisible()
     await expect.poll(state).toMatchObject({spawns: true, connections: ['start-0', 'stop-0', 'start-31', 'stop-31']})
     expect((await state()).player).toBeUndefined()
+    expect((await state()).bodies).toEqual([])
     await live.click()
     await expect(page.getByRole('button', {name: 'Players 1'})).toBeVisible()
     await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))

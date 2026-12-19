@@ -88,7 +88,7 @@ export function usePlayStart(onChange, generation) {
     <Button onClick={cancel} color="inherit">Cancel</Button>
   </Dialog>;
   // Both the toolbar and terrain menu must wait for any door-only retry.
-  return { start: generation === null ? null : start, dialog };
+  return { start: generation === null ? null : start, dialog, isStarting: () => !!pending.current };
 }
 
 export function SageRibbon({ zone, headerText, navigation, onMenu, onZone, playing, children }) {

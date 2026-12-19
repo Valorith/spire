@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LivePositions, readPositions } from '../src/viewer/helpers/livePositions.js';
+import { liveGroundY, LivePositions, readPositions } from '../src/viewer/helpers/livePositions.js';
 
 const actor = (x, heading = 0, name = 'Guard') => [7, 1, x, 30, 0, heading, name, 405, 3001];
 const sample = (changes, full = false, removed = []) => ({full, changes, removed});
@@ -23,6 +23,50 @@ test('live movement interpolates across north and snaps teleports and reused ids
   assert.notEqual(positions.actors.get(7), guard);
   assert.equal(positions.apply(sample([], false, [7]), 400), true);
   assert.equal(positions.actors.size, 0);
+});
+
+test('a taller repop clears the cached floor only at its spawn point', () => {
+  const spawn = { position: {x: -814, z: -206}, metadata: {zoneGroundY: -70} };
+  const orc = { kind: 1, spawn: 6953, x: -206, y: -814, z: -67.9, offset: 4.375 };
+  assert.equal(liveGroundY(orc, spawn), -70);
+  assert.equal(liveGroundY({...orc, y: -800}, spawn), orc.z - orc.offset);
+  assert.equal(liveGroundY({...orc, z: 20}, spawn), 20 - orc.offset);
+  assert.equal(liveGroundY({...orc, z: -100}, spawn), -100 - orc.offset);
+  assert.equal(liveGroundY(orc, null), orc.z - orc.offset);
+});
+
+test('batched movement checks teleports against the previous sample', () => {
+  const positions = new LivePositions();
+  positions.apply(sample([actor(0)], true), 0);
+  positions.apply(sample([[7, 50, 30, 0, 0]]), 20);
+  positions.apply(sample([[7, 100, 30, 0, 0]]), 21);
+  positions.step(121);
+  assert.equal(positions.actors.get(7).x, 50);
+  positions.apply(sample([[7, 0, 30, 0, 0]]), 140);
+  assert.equal(positions.actors.get(7).x, 0);
+});
+
+test('motion keeps appearance, illusions keep focus, repops replace the actor', () => {
+  const positions = new LivePositions();
+  const row = [...actor(10), 1, 0, 2, 6, 3.75];
+  positions.apply(sample([row], true), 0);
+  const first = positions.actors.get(7);
+  first.model = { parts: ['human'] };
+  assert.equal(positions.apply(sample([[7, 13, 20, 6, 32]]), 200), false);
+  positions.step(400);
+  assert.equal(first.x, 13);
+  assert.equal(first.race, 1);
+  assert.equal(positions.apply(sample([[...actor(13), 9, 1, 0, 8, 5]]), 400), true);
+  assert.equal(positions.actors.get(7), first);
+  assert.equal(first.race, 9);
+  assert.equal(first.model, null);
+  assert.equal(first.offset, 5);
+  positions.apply(sample([[...actor(10, 128, 'Orc'), 54, 2, 1, 5, 2]]), 600);
+  const replacement = positions.actors.get(7);
+  assert.notEqual(first, replacement);
+  assert.equal(replacement.race, 54);
+  positions.apply(sample([], false, [7]), 800);
+  assert.throws(() => positions.apply(sample([[7, 13, 20, 6, 32]]), 900), /Unknown actor/);
 });
 
 test('a fresh snapshot prunes stale entities and stationary frames skip redraws', () => {

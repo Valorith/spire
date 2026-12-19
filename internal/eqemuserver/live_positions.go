@@ -117,19 +117,28 @@ func (a *Controller) liveConsole(c echo.Context, zone liveZone) string {
 		}
 	}
 	console := cfg.Server.World.Telnet
-	switch console.IP {
-	case "", "localhost", "127.0.0.1", "0.0.0.0":
+	return liveAddress(console.IP, console.Port)
+}
+
+func liveAddress(host, port string) string {
+	switch strings.ToLower(host) {
+	case "", "localhost", "0.0.0.0":
+		host = "127.0.0.1"
 	default:
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() == nil || !ip.IsLoopback() {
+			return ""
+		}
+		host = ip.To4().String()
+	}
+	if port == "" {
+		port = "9000"
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
 		return ""
 	}
-	if console.Port == "" {
-		console.Port = "9000"
-	}
-	port, err := strconv.ParseUint(console.Port, 10, 16)
-	if err != nil || port == 0 {
-		return ""
-	}
-	return net.JoinHostPort("127.0.0.1", console.Port)
+	return net.JoinHostPort(host, port)
 }
 
 func liveInstances(list WorldZoneList, zone uint32) map[uint32]int {
@@ -182,7 +191,11 @@ func (a *Controller) livePositions(c echo.Context) error {
 	// Stream the shared frames on the authenticated HTTP request. No browser
 	// access to server credentials, zone ports, or JWTs in logged URLs.
 	ctx := c.Request().Context()
-	frames, leave := a.live.join(liveSource{zone, port}, streamLiveZone)
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
+	}
+	frames, leave := a.live.join(liveSource{zone, net.JoinHostPort(host, strconv.Itoa(port))}, streamLiveZone)
 	defer leave()
 	res := c.Response()
 	res.Header().Set("Content-Type", "application/x-ndjson")

@@ -3,8 +3,6 @@ package eqemuserver
 import (
 	"context"
 	"encoding/json"
-	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -13,7 +11,7 @@ import (
 
 type liveSource struct {
 	liveZone
-	port int
+	address string
 }
 
 type liveHub struct {
@@ -67,6 +65,11 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 				}
 			}
 			if len(f.viewers) == 0 {
+				// A replacement viewer must never inherit a cancelled producer,
+				// even while the old socket is still closing.
+				if h.feeds[source] == f {
+					delete(h.feeds, source)
+				}
 				cancel()
 			}
 		}
@@ -106,7 +109,7 @@ type liveFrame struct {
 }
 
 func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func() bool, publish func([]byte, bool)) {
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(source.port))
+	addr := source.address
 	config, err := websocket.NewConfig("ws://"+addr+"/", "http://"+addr)
 	if err != nil {
 		return

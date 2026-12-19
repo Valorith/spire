@@ -165,7 +165,7 @@ export const SpireOverlay = ({ inZone }) => {
   const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
   const [liveZone, setLiveZone] = useLiveZone(Spire, selectedZone, inZone && !loadingRecords ? recordLoad.generation : null);
   const [watching, setWatching] = useState(null);
-  const live = !!liveZone && watching === liveZone;
+  const live = !session && !!liveZone && watching === liveZone;
   const exitLive = useCallback(() => setWatching(null), []);
   const disableLive = useCallback(() => {
     setWatching(null);
@@ -297,7 +297,9 @@ export const SpireOverlay = ({ inZone }) => {
       {editing && !session && <SageRibbon {...ribbon}>
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start}
           onLive={liveZone ? async () => {
-            if (await leaveEditor()) setWatching(liveZone);
+            if (await leaveEditor() && !play.isStarting() && !window.gameController?.CameraController?.play) {
+              setWatching(liveZone);
+            }
           } : null} />}
       </SageRibbon>}
       {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} />}

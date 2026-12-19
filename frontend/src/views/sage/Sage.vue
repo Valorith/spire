@@ -19,7 +19,7 @@
 
 <script>
 import { AppEnv } from "@/app/env/app-env";
-import { canReadAdminApi } from "@/app/user/server-admin-access";
+import { canReadAdminApi, serverAdminAccess } from "@/app/user/server-admin-access";
 import UserContext from "@/app/user/UserContext";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
@@ -92,7 +92,8 @@ export default {
           }
         },
         mayViewLivePositions: () => AppEnv.isAppLocal() && (
-          !AppEnv.isLocalAuthEnabled() || UserContext.isAdmin() || canReadAdminApi("eqemuserver/live-positions")
+          !AppEnv.isLocalAuthEnabled() || canReadAdminApi("eqemuserver/live-positions") ||
+          (serverAdminAccess.grants?.connection_id === 0 && UserContext.isAdmin())
         ),
         SpireApi,
         SpireApiTypes: { ...SpireApiTypes, TrapApi },

@@ -6,23 +6,27 @@ The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit
 
 ## Watch a running zone
 
-**Live** shows the current positions and headings of players, NPCs and pets. Choose the base zone or a running instance, toggle each group, or select an entity to follow it. Choose **Free camera** to stop following. **Edit** or **Esc** restores the editable spawns. Live positions never change spawn records.
+**Live** shows the current positions and headings of players, NPCs and pets using the race models from your EverQuest installation. Cyan rings mark players, gold rings mark NPCs and purple rings mark pets. Choose the base zone or a running instance, toggle each group, or select an entity to follow it. Choose **Free camera** to stop following. **Edit** or **Esc** restores the editable spawns. Live positions never change spawn records.
 
 - Run local Spire, World and the zone processes on the same host. Spire needs the configured local World console and the zone WebSocket API from [Valorith/Server #192](https://github.com/Valorith/Server/pull/192). Distributed launchers and remote database targets are unsupported.
-- On authenticated installations, use an administrator account or grant read access to **Sage Live Positions**. On a local installation without authentication, anyone with access to Spire can view enabled zones. Keep access limited to trusted users.
+- With authentication enabled, the default connection requires a Spire administrator. For a selected connection, its owner or users with read access to **Sage Live Positions** can watch, including administrators who have that grant. On a local installation without authentication, anyone with access to Spire can view enabled zones. Keep access limited to trusted users.
 - Persist `Zone:EnableSpireLivePositions` in the intended ruleset, reload the affected zones' rules, then reopen the zone in Sage. The rule defaults to false. A missing or disabled rule hides **Live**. Spire reads the saved ruleset when the scene loads and skips World and zone connections while disabled.
 - The running zone checks its rule, zone ID, version and instance on each request. Disabling and reloading the rule stops the feed. Hidden players are omitted. If a stream ends, exit and reopen **Live** to reconnect.
+
+Sage shares a posed model across actors with matching race, gender and skin. It moves and rotates each model without copying equipment or playing per-character animations. A directional marker appears while a model loads and for unavailable or invisible models. A repop replaces the previous actors, and an illusion updates the model even when the actor keeps the same ID.
 
 Spire shares one zone WebSocket across viewers of the same instance. It requests at most five samples per second and streams changes to the browser over HTTP. Hidden tabs release their subscriptions. When the last viewer leaves, sampling stops.
 
 <details>
-<summary>Befallen examples with simulated positions</summary>
+<summary>Befallen on a local test server</summary>
 
-| Rule disabled | Base zone with all groups visible |
+| Rule disabled | Live base zone |
 | --- | --- |
-| ![Edit and Play without Live](images/sage/live-disabled.png) | ![Live player, NPC and pet positions](images/sage/live-zone.png) |
-| **Following Mira in instance 31** | **Same camera with NPCs hidden** |
-| ![Following the larger cyan player marker](images/sage/live-following.png) | ![Only players and pets visible](images/sage/live-filtered.png) |
+| ![Edit and Play without Live](images/sage/live-disabled.png) | ![NPCs in Befallen](images/sage/live-zone.png) |
+| **Following a headless test player in instance 31** | **Same player after a race change** |
+| ![Player and pet models](images/sage/live-players.png) | ![The same player as a troll](images/sage/live-illusion.png) |
+| **Gnome before a repop** | **Orc at the same spawn after a repop** |
+| ![Gnome at spawn 6953](images/sage/live-gnome.png) | ![Orc replacing the gnome](images/sage/live-orc.png) |
 
 </details>
 

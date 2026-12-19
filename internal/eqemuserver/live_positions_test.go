@@ -178,6 +178,22 @@ func TestLivePersistedRule(t *testing.T) {
 	}
 }
 
+func TestLiveLoopback(t *testing.T) {
+	for _, host := range []string{"localhost", "", "0.0.0.0", "127.0.0.1"} {
+		if got := liveAddress(host, ""); got != "127.0.0.1:9000" {
+			t.Errorf("unexpected default %q for %q", got, host)
+		}
+	}
+	if got := liveAddress("127.0.0.2", "9010"); got != "127.0.0.2:9010" {
+		t.Fatal(got)
+	}
+	for _, host := range []string{"127.0.0.1.example.com", "10.0.0.1", "example.com", "::1"} {
+		if liveAddress(host, "9000") != "" {
+			t.Errorf("unexpected address allowed %q", host)
+		}
+	}
+}
+
 func TestLiveDiscovery(t *testing.T) {
 	var list WorldZoneList
 	if err := json.Unmarshal([]byte(`{"data":[
@@ -215,7 +231,7 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 			}
 		}
 	}
-	source := liveSource{liveZone{1, 2, 3}, 7777}
+	source := liveSource{liveZone{1, 2, 3}, "127.0.0.1:7777"}
 	first, leave := h.join(source, run)
 	defer leave()
 	check := func(ch <-chan []byte, want string) {
@@ -260,6 +276,41 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 	}
 }
 
+func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
+	var h liveHub
+	source := liveSource{liveZone{4, 0, 0}, "127.0.0.1:7111"}
+	closing := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	_, leave := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, bool)) {
+		// Overflow the queue, then hold the producer in socket teardown.
+		for i := 0; i < 4; i++ {
+			publish([]byte("old"), true)
+		}
+		<-ctx.Done()
+		close(closing)
+		<-release
+	})
+	defer leave()
+	select {
+	case <-closing:
+	case <-time.After(time.Second):
+		t.Fatal("slow viewer did not shut down producer")
+	}
+	frames, leaveNext := h.join(source, func(_ context.Context, _ liveSource, _ func() bool, publish func([]byte, bool)) {
+		publish([]byte("fresh"), true)
+	})
+	defer leaveNext()
+	select {
+	case data := <-frames:
+		if string(data) != "fresh" {
+			t.Fatalf("attached to old feed: %s", data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replacement feed did not start")
+	}
+}
+
 func serveLiveTestZone(t *testing.T, target liveZone) int {
 	t.Helper()
 	var calls atomic.Int32
@@ -301,7 +352,7 @@ func serveLiveTestZone(t *testing.T, target liveZone) int {
 func TestLiveWebsocketStopsOnRuleChange(t *testing.T) {
 	target := liveZone{4, 2, 9}
 	var h liveHub
-	frames, leave := h.join(liveSource{target, serveLiveTestZone(t, target)}, streamLiveZone)
+	frames, leave := h.join(liveSource{target, liveAddress("", strconv.Itoa(serveLiveTestZone(t, target)))}, streamLiveZone)
 	defer leave()
 	for _, want := range []string{"ok", "disabled", ""} {
 		select {
