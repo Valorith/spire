@@ -10994,7 +10994,7 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
-  test('previews each group member without changing spawn chances or leaking scene resources', async ({ page }) => {
+  test('Live handles a same-ID repop and Edit previews each group member without changing spawn chances', async ({ page }) => {
     const base = previewBaseUrl + '/api/v1/'
     const [first, second] = await (await page.request.get(base +
       'spawn_2s?where=zone__befallen&includes=Spawnentries.NpcType')).json()
@@ -11007,11 +11007,40 @@ test.describe('Sage preview UI', () => {
       data: { ...entry, npc_id: other.id, chance: 30 },
     })
     expect(created.ok()).toBeTruthy()
+    const liveMember = (npc: any, token: number) => [
+      8, 1, first.x, first.y, first.z, 0, npc.name, npc.id, first.id,
+      npc.race, npc.gender, npc.texture, 6, 3.75, npc.level, token, 0,
+    ]
+    await mockLiveFeed(page, [liveMember(npc_type, 101)])
     const errors = await openBefallen(page)
     const requests: string[] = []
     page.on('request', (request) => {
       if (['PATCH', 'PUT', 'DELETE'].includes(request.method())) requests.push(request.url())
     })
+    // The same spawn point and runtime ID can repop with a different group
+    // member. Only Edit should offer a switcher on its nameplate.
+    await page.getByRole('button', { name: 'Live', exact: true }).click()
+    await page.getByLabel('Follow entity').selectOption('8')
+    const liveTarget = page.getByRole('complementary', { name: 'Live target' })
+    await expect(liveTarget).toContainText(npc_type.name)
+    const liveState = () => page.evaluate(() => {
+      const meshes = (window as any).gameController.currentScene.meshes
+      const plates = meshes.filter((m: any) => m.metadata?.nameplate && m.parent?.name === 'live-npc-8')
+      return {
+        models: meshes.filter((m: any) => m.isEnabled() && /^live-body-.+-0$/.test(m.name)).map((m: any) => m.name),
+        labels: plates.map(({ metadata: m }: any) => [m.textLines[0], m.level, !!m.levelU, m.groupU]),
+      }
+    })
+    await expect.poll(liveState).toEqual({
+      models: ['live-body-erf-0'], labels: [[npc_type.name, npc_type.level, true, null]],
+    })
+    await page.evaluate(row => (window as any).liveFrame({ changes: [row], removed: [] }), liveMember(other, 102))
+    await expect.poll(liveState).toEqual({
+      models: ['live-body-dam-0'], labels: [[other.name, other.level, true, null]],
+    })
+    await expect(liveTarget).toHaveCount(0)
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect.poll(liveState).toEqual({ models: [], labels: [] })
     const icon = await page.evaluate(async id => {
       const { SpawnController: actors, currentScene: scene, canvas } = (window as any).gameController
       const actor = actors.spawns[id]
@@ -11039,16 +11068,17 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('complementary', { name: 'Spawn editor' })).toHaveCount(0)
     await selectSpawnFromScene(page, first.id)
     const choose = async (npc: any) => {
-      const group = page.getByRole('combobox', { name: new RegExp('Group #' + first.spawngroup_id) })
-      await group.click()
-      await page.getByRole('option').filter({ hasText: npc.name }).click()
+      const editor = page.getByRole('complementary', { name: 'Spawn editor' })
+      const member = editor.getByRole('button', { name: npc.name.replace(/_/g, ' ') })
+      await member.click()
+      await expect(member).toHaveAttribute('aria-pressed', 'true')
       await expect.poll(() => page.evaluate(id => {
         const controller = (window as any).gameController.SpawnController
         const visual = controller.spawns[id]
         return [controller.selectedSpawnId, visual?.spawnEntry.npcTypeId, visual?.spawnEntry.name,
           visual?.nameplateMesh?.metadata?.textLines?.join(' - '), visual?.nameplateMesh?.metadata?.level]
       }, first.id)).toEqual([first.id, npc.id, npc.name, npc.name.replace(/_/g, ' '), npc.level])
-      await expect(group).toBeEnabled()
+      await expect(member).toBeEnabled()
     }
     const resources = () => page.evaluate(() => {
       const scene = (window as any).gameController.currentScene
@@ -11566,6 +11596,7 @@ test.describe('Sage preview UI', () => {
     test.skip(zones.some(zone => !fs.existsSync(path.join(eqRoot, 'eqsage', 'zones', zone + '.glb'))),
       'requires local generated indoor, empty and outdoor zones')
     test.setTimeout(240000)
+    await mockLiveFeed(page, [])
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.stack || error.message))
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(eqRoot))
@@ -11578,7 +11609,10 @@ test.describe('Sage preview UI', () => {
     })
     let baseline: number[] | undefined
     for (const [index, zone] of zones.entries()) {
-      if (index) await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
+      if (index) {
+        await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
+        await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
+      }
       await chooser.fill(zone)
       await page.getByRole('option', { name: new RegExp(' - ' + zone + '$', 'i') }).first().click()
       // Slow down the cache check so the first dialog is visible before
@@ -11622,6 +11656,14 @@ test.describe('Sage preview UI', () => {
       }
       if (!index) baseline = state.resources
       if (index === zones.length - 1) expect(state.resources).toEqual(baseline)
+      // Each new scene must own its stream, including an empty zone and
+      // a return to the first zone. No old listener should reopen a feed.
+      const connections = () => page.evaluate(() => (window as any).connections)
+      const closed = Array(index).fill(['start-0', 'stop-0']).flat()
+      await page.getByRole('button', { name: 'Live', exact: true }).click()
+      await expect.poll(connections).toEqual([...closed, 'start-0'])
+      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      await expect.poll(connections).toEqual([...closed, 'start-0', 'stop-0'])
       if (zone !== 'iceclad') continue
 
       const cameraPosition = () => page.evaluate(() =>
