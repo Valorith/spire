@@ -2457,7 +2457,7 @@ export class BabylonSpawn {
     // EQG layouts index skins directly, independently of the classic WLD
     // tens digit convention. Cache the resulting model by mesh AND skin.
     const skin = await window.gameController.SpawnController.getEqgSkin(
-      assetContainer, this.spawnEntry.texture
+      assetContainer, this.spawnEntry.texture, livePose
     );
     if (skin) {
       assetContainer = skin.container;

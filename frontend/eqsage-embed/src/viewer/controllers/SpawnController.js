@@ -1237,13 +1237,13 @@ class SpawnController extends GameControllerChild {
     );
   }
 
-  async getEqgSkin(container, texture) {
+  async getEqgSkin(container, texture, livePose = false) {
     const skin = Number(texture);
     if (!Number.isInteger(skin) || skin <= 0) return null;
     const model = this.getCharacterContainerExtras(container)
       .find((extras) => extras.spireEqgSkinModels)?.spireEqgSkinModels[skin];
     if (!model || !/^[a-z0-9_]+$/.test(model)) return null;
-    const variant = await this.getCachedAssetContainer('models', `${model}.glb`, skin);
+    const variant = await this.getCachedAssetContainer('models', `${model}.glb`, skin, livePose);
     if (variant) await this.addPreviewAnimationDonor(model.slice(0, 3), variant);
     return variant ? { model, container: variant } : null;
   }

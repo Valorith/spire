@@ -361,14 +361,18 @@ export const selectPreferredVisualAnimationGroup = (
   );
 };
 
-// Live bakes a single standing pose. On classic rigs, skip decoding the
-// combat, movement and emote tracks before Babylon allocates their keyframes.
+// Live bakes a single standing pose. Skip decoding combat, movement and
+// emote tracks before Babylon allocates their keyframes.
 // Keep the same pose and fallback candidates used by zoneSpawnCloneOptions.
 // Unfamiliar rigs still go through normal animation selection.
 export function retainLivePoseClips({ json }) {
   const clips = json.animations;
-  if (!clips?.some(clip => /^o01$/i.test(clip.name)) ||
-      !clips.some(clip => POSE_ANIMATION_PATTERN.test(clip.name))) return;
+  if (!clips?.length) return;
+  const classic = clips.some(clip => /^o01$/i.test(clip.name)) &&
+    clips.some(clip => POSE_ANIMATION_PATTERN.test(clip.name));
+  const eqg = clips.some(clip => /^idle_.*\.ani-nooffset$/i.test(clip.name)) &&
+    clips.some(clip => /^stnd_.*\.ani-nooffset$/i.test(clip.name));
+  if (!classic && !eqg) return;
   const fallback = clips.find(clip => /^p04$/i.test(clip.name)) ??
     clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
   json.animations = clips.filter(clip =>

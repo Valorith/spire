@@ -18,6 +18,15 @@ test('Live imports the authored pose, idles and fallback clips on classic rigs',
   assert.deepEqual(legacy.animations.map(c => c.name), ['pos', 'c01', 'o01']);
 });
 
+test('Live keeps native EQG standing and idle choices without loading every emote', () => {
+  const json = { animations: [
+    'shvr_ba_1_dkm', 'knel_ba_1_dkm', 'stnd_ba_1_dkm', 'idle_mt_1_dkm', 'idle_ba_1_dkm',
+  ].map(name => ({ name: name + '.ani-nooffset' })) };
+  const [first, , stand, mount, idle] = json.animations;
+  retainLivePoseClips({ json });
+  assert.deepEqual(json.animations, [first, stand, mount, idle]);
+});
+
 test('Live preserves unfamiliar rigs and models without standing animations', () => {
   for (const animations of [undefined, [], [{ name: 'pos' }], [{ name: 'o01' }, { name: 'run' }],
     [{ name: 'stnd_mdr.ani-nooffset' }, { name: 'swim' }]]) {
