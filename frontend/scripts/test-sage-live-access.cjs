@@ -21,6 +21,7 @@ function compile(source) {
 }
 
 const access = compile('app/user/server-admin-access.ts');
+const environment = compile('app/env/app-env.ts');
 const loader = compile('views/sage/eqsage-loader.ts');
 const sage = compile('views/sage/Sage.vue');
 const spireApi = compile('app/api/spire-api.ts');
@@ -70,6 +71,70 @@ test('anonymous access requires a local installation and loopback', async () => 
   assert.deepEqual(await live({ ...guest, local: true }), none);
   assert.deepEqual(await live({ ...guest, loopback: true }), none);
   assert.deepEqual(await live({ user: null }), none);
+});
+
+test('startup shares environment discovery, retries a failed read and requires explicit setup state', async () => {
+  let requests = 0;
+  const redirects = [];
+  const router = { push: async path => { redirects.push(path); } };
+  const get = async () => {
+    requests++;
+    if (requests === 1) throw Error('offline');
+    if (requests === 2) return { data: { data: {} } };
+    return { data: { data: { env: 'production', is_spire_initialized: requests >= 4 } } };
+  };
+  const deps = {
+    '../api/spire-api': { SpireApi: { v1: () => ({ get }) } },
+    '@/routes': { ROUTE: { SPIRE_INITIALIZE: '/initialize', HOME: '/' } },
+  };
+  const { AppEnv } = environment({ require: name => deps[name] });
+  assert.deepEqual(await Promise.all([AppEnv.init(), AppEnv.init(), AppEnv.init()]), [false, false, false]);
+  assert.equal(requests, 2);
+  AppEnv.routeCheckSpireInitialized({ fullPath: '/sage' }, router);
+  assert.deepEqual(redirects, []);
+  assert.equal(await AppEnv.init(), true);
+  AppEnv.routeCheckSpireInitialized({ fullPath: '/sage' }, router);
+  assert.deepEqual(redirects, ['/initialize']);
+  await AppEnv.reload();
+  AppEnv.routeCheckSpireInitialized({ fullPath: '/initialize' }, router);
+  assert.deepEqual(redirects, ['/initialize', '/']);
+});
+
+test('a late environment or switched login gets its own Live permission snapshot', async () => {
+  for (const local of [false, true]) {
+    let ready = false, id = 7, reads = 0;
+    const deps = {
+      vue: { observable: obj => obj },
+      '@/app/env/app-env': { AppEnv: {
+        getEnv: () => ready ? (local ? 'desktop' : 'production') : undefined,
+        init: async () => false,
+        isLocalAuthEnabled: () => local, isGithubAuthEnabled: () => !local,
+        isAppLocal: () => local, isHostedReadOnlyModeEnabled: () => false, isSpireInitialized: () => ready,
+      } },
+      '@/app/user/UserContext': { getAccessToken: () => String(id), getUser: async () => ({ id, is_admin: !local }) },
+      '@/app/api/spire-api': { SpireApi: { v1: () => ({ get: async () => {
+        reads++;
+        return { data: id === 7 ? member : { ...member, write: null } };
+      } }) } },
+      '@/app/achievement-schema': { setAchievementConnection() {} },
+      '@/routes': { ROUTE: {} },
+    };
+    const api = access({ require: name => deps[name] });
+    await api.refreshServerAdminAccess();
+    assert.equal(api.serverAdminAccess.grants, null);
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, none);
+    assert.equal(reads, 0);
+    ready = true;
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, operator);
+    assert.equal(api.serverAdminAccess.grants, null);
+    assert.equal(reads, 1);
+    await api.refreshServerAdminAccess();
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, operator);
+    assert.equal(reads, 2);
+    id++;
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, viewer);
+    assert.equal(reads, 3);
+  }
 });
 
 test('Live sign-in from an older tab leaves the replacement session intact', () => {
@@ -234,28 +299,23 @@ test('Sage recovers the environment before capturing a session, Live grants or l
   for (const mode of ['desktop', 'production', 'unavailable', 'left']) {
     const window = { location: new URL('https://localhost/sage?sageEqDir=C:/EQ'), setTimeout() {} };
     const requests = [];
-    let env, finish, captured, bridge, attempts = 0;
+    let finish, captured, bridge, attempts = 0;
     const ready = new Promise(resolve => { finish = resolve; });
-    const AppEnv = {
-      getEnv: () => env,
-      isAppLocal: () => env === 'desktop',
-      isLocalAuthEnabled: () => false,
-      isGithubAuthEnabled: () => false,
-      isSpireInitialized: () => true,
-      async init() {
-        if (!attempts++) throw Error('failed route bootstrap');
-        await ready;
-        if (mode === 'unavailable') throw Error('environment unavailable');
-        env = mode === 'left' ? 'desktop' : mode;
-      },
+    const get = async () => {
+      if (!attempts++) throw Error('failed route bootstrap');
+      await ready;
+      if (mode === 'unavailable') throw Error('environment unavailable');
+      const env = mode === 'left' ? 'desktop' : mode;
+      return { data: { data: { env, is_spire_initialized: true, settings: [] } } };
     };
     const deps = {
       vue: { observable: obj => obj },
-      '@/app/env/app-env': { AppEnv },
+      '../api/spire-api': { SpireApi: { v1: () => ({ get }) } },
+      '@/app/user/UserContext': { deleteAccessToken() {} },
       '@/routes': { ROUTE: {} },
       '@/app/achievement-schema': { setAchievementConnection() {} },
       '../../app/navbar': { Navbar: { collapse() {} } },
-      './live-session': { createLiveSession() { captured = env; return { isCurrent: () => true }; } },
+      './live-session': { createLiveSession() { captured = AppEnv.getEnv(); return { isCurrent: () => true }; } },
     };
     class HTMLElement {}
     const globals = {
@@ -267,9 +327,10 @@ test('Sage recovers the environment before capturing a session, Live grants or l
       localStorage: { setItem() {} },
       fetch: async url => { requests.push(url); return { ok: true, json: async () => ({ root: 'C:/EQ' }) }; },
     };
+    const { AppEnv } = deps['@/app/env/app-env'] = environment(globals);
     deps['./eqsage-loader'] = loader(globals);
     deps['@/app/user/server-admin-access'] = access(globals);
-    await deps['@/app/user/server-admin-access'].refreshServerAdminAccess();
+    const navigation = deps['@/app/user/server-admin-access'].refreshServerAdminAccess();
     const view = sage(globals).default;
     const vm = { ...view.data(), ...view.methods, $refs: { 'sage-root': new HTMLElement() } };
     const loading = view.mounted.call(vm);
@@ -277,7 +338,7 @@ test('Sage recovers the environment before capturing a session, Live grants or l
     assert.deepEqual(requests, []);
     if (mode === 'left') vm.tornDown = true;
     finish();
-    await loading;
+    await Promise.all([loading, navigation]);
     assert.equal(vm.loadError, '');
     assert.equal(attempts, 2);
     assert.equal(captured, ['desktop', 'production'].includes(mode) ? mode : undefined);

@@ -19,7 +19,7 @@
 
 <script>
 import { AppEnv } from "@/app/env/app-env";
-import { getSageLiveAccess, refreshServerAdminAccess } from "@/app/user/server-admin-access";
+import { getSageLiveAccess } from "@/app/user/server-admin-access";
 import { createLiveSession } from "./live-session";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
@@ -163,11 +163,15 @@ export default {
     try {
       this.startupStage = "Loading Sage loader..."
       this.startupDetail = "Resolving the embedded zone editor module."
-      // Recover a failed route bootstrap before either the desktop bridge or
-      // Live captures the environment, permissions and current sign-in.
+      // Wait for the shared startup read before selecting a file source and
+      // capturing the session. A failed read must leave only the browser picker.
       if (typeof AppEnv.getEnv() === "undefined") {
-        await refreshServerAdminAccess()
+        await AppEnv.waitForStartup()
         if (!isCurrent()) return
+      }
+      if (AppEnv.isSpireInitialized() === false) {
+        AppEnv.routeCheckSpireInitialized(this.$route, this.$router)
+        return
       }
       const liveSession = createLiveSession()
       const [embed, liveAccess] = await Promise.all([

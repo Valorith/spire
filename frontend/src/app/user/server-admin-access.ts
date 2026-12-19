@@ -18,6 +18,7 @@ interface PermissionSnapshot {
 
 export const serverAdminAccess = Vue.observable<{ grants: PermissionSnapshot | null }>({ grants: null })
 let refreshVersion = 0
+let grantsUserId: number | undefined
 
 function isPermissionSnapshot (value: unknown): value is PermissionSnapshot {
   if (!value || typeof value !== 'object') return false
@@ -32,9 +33,10 @@ function isPermissionSnapshot (value: unknown): value is PermissionSnapshot {
 // stale entries in the sidebar, search, or a previously mounted admin layout.
 export async function refreshServerAdminAccess (): Promise<void> {
   const version = ++refreshVersion
-  const publish = (grants: PermissionSnapshot | null) => {
+  const publish = (grants: PermissionSnapshot | null, userId?: number) => {
     // A slower response from a previous navigation must not replace newer grants.
     if (version !== refreshVersion) return
+    grantsUserId = userId
     serverAdminAccess.grants = grants
     const ready = Boolean(grants && AppEnv.isSpireInitialized())
     setAchievementConnection(grants ? grants.connection_id : null,
@@ -42,7 +44,10 @@ export async function refreshServerAdminAccess (): Promise<void> {
       ready && canReadAdminApi('character-achievement-editor'))
   }
   try {
-    if (typeof AppEnv.getEnv() === 'undefined') await AppEnv.init()
+    if (typeof AppEnv.getEnv() === 'undefined' && !await AppEnv.init()) {
+      publish(null)
+      return
+    }
     if (!AppEnv.isLocalAuthEnabled() && !AppEnv.isGithubAuthEnabled()) {
       publish({ connection_id: 0, read_all: true, write_all: true, read: [], write: [] })
       return
@@ -53,7 +58,7 @@ export async function refreshServerAdminAccess (): Promise<void> {
       return
     }
     const { data } = await SpireApi.v1().get<unknown>('permissions/me')
-    publish(isPermissionSnapshot(data) ? data : null)
+    publish(isPermissionSnapshot(data) ? data : null, user.id)
   } catch {
     publish(null)
   }
@@ -63,6 +68,7 @@ export async function refreshServerAdminAccess (): Promise<void> {
 // Live grants even when the instance's Server Admin pages are unavailable.
 export async function getSageLiveAccess (loopback: boolean) {
   const denied = { view: false, manage: false }
+  if (typeof AppEnv.getEnv() === 'undefined' || AppEnv.isSpireInitialized() === false) return denied
   if (!AppEnv.isLocalAuthEnabled() && !AppEnv.isGithubAuthEnabled()) {
     const local = loopback && AppEnv.isAppLocal()
     return { view: local, manage: local }
@@ -71,9 +77,10 @@ export async function getSageLiveAccess (loopback: boolean) {
   try {
     const user = await UserContext.getUser()
     if (!user?.id) return denied
-    let grants = serverAdminAccess.grants
-    if (!AppEnv.isAppLocal() && !user.is_admin) {
-      // Keep this snapshot out of the shared Server Admin navigation state.
+    let grants = grantsUserId === user.id ? serverAdminAccess.grants : null
+    if (!grants || (!AppEnv.isAppLocal() && !user.is_admin)) {
+      // Route bootstrap can fail before the environment or grants arrive.
+      // Keep this recovery and hosted members out of shared admin navigation.
       const { data } = await SpireApi.v1().get<unknown>('permissions/me', { timeout: 12000 })
       grants = isPermissionSnapshot(data) ? data : null
     }
