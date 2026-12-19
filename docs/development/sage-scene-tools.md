@@ -31,7 +31,11 @@ The first visit converts missing models on the computer running the editor. A cr
 
 ### Hosted installations
 
-Serve Sage and its API on the same HTTPS origin, enable authentication and select the operator-managed Spire connection for this World. The server operator sets the following variables on the **Spire process**, then restarts it. The browser cannot choose a console, proxy or zone address.
+Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true. For GitHub sign-in, also verify `data.features.github_auth_enabled` and set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin.
+
+Select the operator-managed connection for this World. A member with only **Sage Live Positions** read access can use Live without write access or access to Edit’s zone, spawn, path, door and object data. Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
+
+Set the following variables on the **Spire process**, then restart it. The browser cannot choose a console, proxy or zone address.
 
 | Variable | Setting |
 | --- | --- |
@@ -61,6 +65,7 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 - Spire shares one WebSocket per watched instance. It requests positions every 200 ms locally or 230 ms through the forward, subject to response time. New viewers receive a snapshot. Existing viewers keep receiving changes over a streaming HTTP response. Hidden tabs release their subscriptions. Sampling ends when the last viewer leaves.
 - **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise Sage selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
 - Each stream renews after 105–120 seconds. Spire rechecks access on renewal and before every GM action. Viewing is limited to 16 simultaneous streams per account, 64 per instance and 256 per process. Each account can have two GM commands in flight, with 16 across Spire. A rate-limited command never reaches the zone.
+- Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen Sage to load the new account’s permissions. Already dispatched commands may still complete. Check the audit log before repeating an action.
 
 ### GM actions
 
@@ -76,6 +81,7 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 - **Teleport** and **Move corpse** preview the floor under the pointer. Click a valid surface to place the ring, select another point to adjust it, check the EQ coordinates and confirm. All moves stay in this instance.
 - **Heal** takes effect immediately. Other actions require confirmation. Looting locks corpse actions. XP restoration also checks for a pending resurrection and prevents a second claim.
 - If a target is replaced, the pending action closes. Spire records an attempt before dispatch and updates the event with the result. If the update fails, check the Spire service log for the event ID and result. A lost reply leaves the outcome uncertain. Check the game before trying again.
+- Spire stores the target, instance and any destination in the connection audit log. Ban reasons stay in the game account record. Configured connection and monitoring webhooks get the event ID, action and outcome alongside the usual connection and operator names. They receive no player names or coordinates from Live. Spire blocks deletion of the pinned connection. Archive the audit history before unpinning and deleting it, since ordinary connection deletion also removes its events.
 
 <details>
 <summary>Befallen on a local test server</summary>

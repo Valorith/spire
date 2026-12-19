@@ -22,8 +22,11 @@ test.use({
   launchOptions: { args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--enable-unsafe-swiftshader'] },
 })
 
-for (const operator of [true, false]) {
-  test(`hosted Sage loads local assets and streams a scoped ${operator ? 'operator' : 'viewer'} session over HTTPS`, async ({ page }) => {
+for (const scenario of ['operator', 'viewer', 'account change']) {
+  const operator = scenario !== 'viewer'
+  const title = scenario === 'account change' ? 'hosted Sage drops a pending command when another tab changes accounts'
+    : `hosted Sage loads local assets and streams a scoped ${scenario} session over HTTPS`
+  test(title, async ({ page }) => {
     test.skip(!selfsigned || !archives.every(name => fs.existsSync(path.join(client, name))),
       'requires the frontend dependencies and local Befallen and player archives')
     test.setTimeout(150000)
@@ -145,6 +148,33 @@ for (const operator of [true, false]) {
           .map((mesh: any) => mesh.material.name.toLowerCase())
       }), { timeout: 45000 }).toEqual(expect.arrayContaining(['hufhesk01', 'hufhnsk01', 'hufch0003']))
       expect(streams).toBe(1)
+      if (scenario === 'account change') {
+        await button('Kick').click()
+        await expect(page.locator('.live-confirm')).toBeVisible()
+        // A click can run before another tab's storage event is delivered.
+        await button('Kick').evaluate((button, session) => {
+          const key = 'spire-web-access-token-' + location.host
+          localStorage.setItem(key, 'replacement')
+          if (button instanceof HTMLButtonElement) button.click()
+          localStorage.setItem(key, session)
+        }, token)
+        await expect(page.locator('.sage-live-target [role="alert"]')).toContainText('permission')
+        const other = await page.context().newPage()
+        await other.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<title>Sign in</title>' }))
+        await other.goto(origin + '/login')
+        await other.evaluate(() => localStorage.setItem('spire-web-access-token-' + location.host, 'replacement'))
+        await other.close()
+        await expect(button('Exit Live')).toHaveCount(0)
+        await expect(button('Live')).toHaveCount(0)
+        await expect(page.locator('.live-confirm')).toHaveCount(0)
+        await expect.poll(() => streams).toBe(0)
+        expect(await page.evaluate(() => localStorage.getItem('spire-web-access-token-' + location.host))).toBe('replacement')
+        expect(requests.filter(step => step === 'stream')).toHaveLength(1)
+        expect(commands).toEqual([])
+        expect(violations).toEqual([])
+        expect(errors).toEqual([])
+        return
+      }
       if (operator) {
         await button('Heal').click()
         await expect(page.locator('.sage-live-notice')).toHaveText('Healed Mirae')

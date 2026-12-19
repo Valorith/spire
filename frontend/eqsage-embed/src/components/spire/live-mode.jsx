@@ -20,10 +20,25 @@ export function useLiveZone(Spire, zone, generation) {
     setAvailable(null);
     if (!target) return;
     let current = true;
-    Spire.SpireApi.v1().get(endpoint, { params: { ...target, action: 'check' }, timeout: liveIdleMs }).then(({data}) => {
+    const api = Spire.liveApi ?? Spire.SpireApi;
+    const checkSession = () => {
+      if (api.isCurrent?.() === false) {
+        current = false;
+        setAvailable(null);
+      }
+    };
+    checkSession();
+    if (!current) return;
+    window.addEventListener('storage', checkSession);
+    window.addEventListener('pageshow', checkSession);
+    api.v1().get(endpoint, { params: { ...target, action: 'check' }, timeout: liveIdleMs }).then(({data}) => {
       if (current && data.status === 'enabled') setAvailable(target);
     }).catch(() => {});
-    return () => { current = false; };
+    return () => {
+      current = false;
+      window.removeEventListener('storage', checkSession);
+      window.removeEventListener('pageshow', checkSession);
+    };
   }, [Spire, target]);
   return [available === target ? target : null, setAvailable];
 }
@@ -107,7 +122,8 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   }, [session]);
 
   useEffect(() => {
-    if (instance != null || hidden) return;
+    if (instance != null || hidden || expired) return;
+    if (api.isCurrent?.() === false) return disable();
     let current = true;
     api.v1().get(endpoint, { params: { ...target, action: 'instances' }, timeout: liveIdleMs }).then(({data}) => {
       if (!current) return;
@@ -118,11 +134,12 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       select(data.instances.includes(preferredInstance.current) ? preferredInstance.current : data.instances[0]);
     }).catch(error => {
       if (!current) return;
+      if (error.response?.status === 401) return setStatus('Session expired');
       if (error.response?.status === 403) return disable();
       setStatus('World unavailable');
     });
     return () => { current = false; };
-  }, [api, target, disable, instance, attempt, hidden]);
+  }, [api, target, disable, instance, attempt, hidden, expired]);
 
   useLayoutEffect(() => {
     setSelection(null);

@@ -8,7 +8,8 @@ const ts = require('typescript');
 // Run the actual Vue-side helpers without starting an API or a 3D renderer.
 function compile(source) {
   const filename = path.join(__dirname, '../src', source);
-  const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+  const code = fs.readFileSync(filename, 'utf8');
+  const { outputText } = ts.transpileModule(source.endsWith('.vue') ? code.match(/<script>([\s\S]*?)<\/script>/)[1] : code, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
   });
   const script = new vm.Script(outputText, { filename });
@@ -21,6 +22,10 @@ function compile(source) {
 
 const access = compile('app/user/server-admin-access.ts');
 const loader = compile('views/sage/eqsage-loader.ts');
+const spireApi = compile('app/api/spire-api.ts');
+const authCallback = compile('views/AuthCallback.vue');
+const sageSession = compile('views/sage/live-session.ts');
+const userContext = compile('app/user/UserContext.ts');
 const none = { view: false, manage: false };
 const viewer = { view: true, manage: false };
 const operator = { view: true, manage: true };
@@ -66,8 +71,122 @@ test('anonymous access requires a local installation and loopback', async () => 
   assert.deepEqual(await live({ user: null }), none);
 });
 
+test('Live sign-in from an older tab leaves the replacement session intact', () => {
+  let token = 'first', reloaded = 0;
+  const window = { location: { href: '/sage', reload() { reloaded++; } } };
+  const deps = {
+    '@/app/user/UserContext': {
+      getAccessToken: () => token, deleteAccessToken: () => { token = ''; }, reset() {},
+    },
+    '@/app/api/spire-api': { SpireApi: {
+      getAxiosConfig: () => ({ token }), newAxiosWithConfig: () => ({ token }), reloadAxios() {},
+    } },
+    '@/routes': { ROUTE: { LOGIN: '/login' } },
+  };
+  const { createLiveSession } = sageSession({ window, require: name => deps[name] });
+  const current = createLiveSession();
+  assert.equal(current.isCurrent(), true);
+  token = 'second';
+  assert.equal(current.isCurrent(), false);
+  assert.equal(current.getAxiosConfig().token, current.v1().token);
+  current.signIn();
+  assert.equal(reloaded, 1);
+  assert.equal(token, 'second');
+  assert.equal(window.location.href, '/sage');
+  createLiveSession().signIn();
+  assert.equal(token, '');
+  assert.equal(window.location.href, '/login');
+});
+
+test('user lookup uses the shared HTTP client and never publishes a previous account', async () => {
+  let token = 'first', reads = 0;
+  const client = {};
+  const deps = {
+    '@/app/mutex': { Mutex: class { async lock() { return () => {}; } } },
+    '../api/spire-api': { SpireApi: { cfg: () => [{}, '/api/v1', client], reloadAxios() {} } },
+    '@/app/api': { MeApi: class {
+      constructor(_, base, http) { assert.equal(http, client); }
+      async me() {
+        reads++;
+        const user = { id: token, is_admin: token === 'first' };
+        if (reads === 2) token = 'third';
+        return { status: 200, data: user };
+      }
+    } },
+  };
+  const UserContext = userContext({
+    location: { host: 'spire.example' }, Storage: {}, localStorage: { getItem: () => token },
+    require: name => deps[name],
+  }).default;
+  assert.equal((await UserContext.getUser()).id, 'first');
+  assert.equal(UserContext.isAdmin(), true);
+  await UserContext.getUser();
+  assert.equal(reads, 1);
+  token = 'second';
+  assert.equal(await UserContext.getUser(), null);
+  assert.equal(UserContext.isAdmin(), false);
+  assert.equal((await UserContext.getUser()).id, 'third');
+  assert.equal(reads, 3);
+});
+
+test('hosted login consumes and removes the callback token, including during a rolling upgrade', () => {
+  for (const [hash, query, expected] of [
+    ['#jwt=from-fragment', { jwt: 'old' }, 'from-fragment'],
+    ['', { jwt: 'from-query' }, 'from-query'],
+    ['', {}, null],
+    ['', { jwt: ['ambiguous', 'value'] }, null],
+  ]) {
+    const calls = [];
+    const window = {
+      location: { pathname: '/fe-auth-callback' },
+      history: { replaceState: (_, __, path) => calls.push(path) },
+      close: () => calls.push('close'),
+    };
+    const deps = {
+      '@/app/user/UserContext': { reset: () => calls.push('reset'), storeAccessToken: token => calls.push(token) },
+      '@/app/api/spire-api': { SpireApi: { reloadAxios: () => calls.push('reload') } },
+    };
+    const view = authCallback({ window, URLSearchParams, require: name => deps[name] }).default;
+    view.mounted.call({ $route: { hash, query } });
+    assert.deepEqual(calls, ['/fe-auth-callback', ...(expected ? ['reset', expected, 'reload', 'close'] : [])]);
+  }
+});
+
+test('expired sessions clear only the matching sign-in and preserve the HTTP rejection', async () => {
+  for (const [status, detail, sent, expired] of [
+    [401, 'Session expired', 'current', true],
+    [422, 'Code=401, message=invalid or expired jwt', 'current', true],
+    [401, 'Session expired', 'previous', false],
+    [401, 'Session expired', '', false],
+    [403, 'Forbidden', 'current', false],
+    [422, 'Invalid command', 'current', false],
+  ]) {
+    let rejected, cleared = false, reset = false;
+    const window = { location: { origin: 'https://spire.example', href: '/sage' } };
+    const deps = {
+      axios: { create: () => ({ interceptors: { request: { use() {} }, response: {
+        use(resolve, reject) { if (reject) rejected = reject; },
+      } } }) },
+      '@/app/user/UserContext': {
+        getAccessToken: () => 'current',
+        deleteAccessToken: () => { cleared = true; },
+        reset: () => { reset = true; },
+      },
+      '@/routes': { ROUTE: { LOGIN: '/login' } },
+    };
+    spireApi({ window, process: { env: { NODE_ENV: 'production' } }, require: name => deps[name] });
+    const error = { config: { headers: sent ? { Authorization: 'Bearer ' + sent } : {} }, response: { status, data: { error: detail } } };
+    await assert.rejects(rejected(error), failure => failure === error);
+    assert.equal(cleared, expired);
+    assert.equal(reset, expired);
+    assert.equal(window.location.href, expired ? '/login' : '/sage');
+  }
+});
+
 test('hosted connection members need both grants for GM actions', async () => {
   assert.deepEqual(await live(), operator);
+  assert.deepEqual(await live({ readOnly: true }), viewer);
+  assert.deepEqual(await live({ grants: { ...member, read_all: true, write_all: true }, readOnly: true }), viewer);
   assert.deepEqual(await live({ local: true }), operator);
   assert.deepEqual(await live({ grants: { ...member, write: null } }), viewer);
   assert.deepEqual(await live({ grants: { ...member, read: null } }), none);
@@ -88,14 +207,15 @@ test('hosted sessions need a named connection and only local administrators may 
 });
 
 test('only local Sage sends a path to the file bridge', async () => {
-  for (const [host, backend, local] of [
+  for (const [host, backend, local, localInstallation = true] of [
     ['spire.example', '', false], ['192.168.1.7', '', false],
     ['localhost', 'https://api.example', false], ['127.0.0.1', '', true], ['[::1]', '', true],
+    ['127.0.0.1', '', false, false], ['localhost', '', false, false], ['[::1]', '', false, false],
   ]) {
     const window = { location: new URL(`https://${host}/sage?sageEqDir=C:/EQ`) };
     const requests = [];
     const api = loader({
-      window, URL, URLSearchParams, require: () => ({}),
+      window, URL, URLSearchParams, require: () => ({ AppEnv: { isAppLocal: () => localInstallation } }),
       process: { env: { VUE_APP_BACKEND_BASE_URL: backend } },
       document: { scripts: [], getElementById() {}, createElement: () => ({}), head: { appendChild() {} } },
       localStorage: { setItem() {} },

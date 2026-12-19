@@ -11,6 +11,7 @@ let mutex = new Mutex();
 export default class UserContext {
   private static user: any          = {};
   private static loaded: boolean;
+  private static loadedToken = "";
   private static permissions: any   = {};
   private static _is_admin: boolean = false;
 
@@ -26,49 +27,31 @@ export default class UserContext {
    * Get user data
    */
   static async getUser() {
-    const unlock = await mutex.lock();
-    if (this.loaded) {
-      unlock();
-      return this.user;
-    }
-
+    const unlock = await mutex.lock()
     try {
-      // @ts-ignore
-      const result = await ((new MeApi({
-          accessToken: undefined,
-          apiKey: undefined,
-          basePath: SpireApi.getBaseV1Path(),
-          // @ts-ignore
-          formDataCtor: undefined,
-          password: "",
-          username: "",
-          isJsonMime(mime: string): boolean {
-            return false;
-          },
-          baseOptions: SpireApi.getAxiosConfig()
-        })
-      ).me())
+      const token = this.getAccessToken()
+      if (this.loaded && token === this.loadedToken) return this.user
 
-      // @ts-ignore
-      if (result.status === 200 && !result.data.error) {
-        // @ts-ignore
-        this.user   = result.data
-        this.loaded = true
+      // A different tab may have changed account since this page loaded.
+      // Keep the identity, REST client and permissions on the same session.
+      this.reset()
+      SpireApi.reloadAxios()
+      const result = await new MeApi(...SpireApi.cfg()).me()
+      // The generated schema describes an array. The endpoint returns one user.
+      const user: any = result.data
+      if (token !== this.getAccessToken() || result.status !== 200 || !user || user.error) return null
 
-        if (this.user.is_admin) {
-          this.setIsAdmin(true)
-        }
-
-        unlock();
-        return this.user
-      }
-    } catch (e) {
-      // squash
-      unlock();
+      this.user = user
+      this.loadedToken = token
+      this.loaded = true
+      this.setIsAdmin(!!user.is_admin)
+      return this.user
+    } catch {
+      // The shared HTTP client handles expired credentials.
+      return null
+    } finally {
+      unlock()
     }
-
-    unlock();
-    return null
   }
 
   /**
@@ -77,6 +60,7 @@ export default class UserContext {
   static reset() {
     this.user        = {};
     this.loaded      = false;
+    this.loadedToken = "";
     this.permissions = {};
     this._is_admin   = false
   }

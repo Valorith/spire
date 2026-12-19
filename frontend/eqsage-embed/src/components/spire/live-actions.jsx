@@ -130,6 +130,8 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
 
   async function run(action) {
     if (pending || sending.current || !layer.current(actor) || !(allowed() & action.bit)) return;
+    // The storage event from a second tab may still be queued.
+    if (api.isCurrent?.() === false) return setError(messages.denied);
     const body = { id: actor.id, token: actor.token, kind: actor.kind, name: actor.name, action: action.key };
     if (action.key === 'ban') body.reason = reason.trim();
     if (moving) body.position = destination();

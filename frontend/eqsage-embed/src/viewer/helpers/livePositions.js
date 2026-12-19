@@ -190,6 +190,7 @@ export const liveIdleMs = 12000;
 
 export async function readPositions(api, params, signal, receive) {
   if (signal.aborted) return 'offline';
+  if (api.isCurrent?.() === false) return 'disabled';
   // Fetch streams incrementally. Use the same base URL and bearer headers
   // as the REST client without putting credentials in a socket URL.
   const { baseURL, headers } = api.getAxiosConfig();

@@ -19,8 +19,7 @@
 
 <script>
 import { getSageLiveAccess } from "@/app/user/server-admin-access";
-import UserContext from "@/app/user/UserContext";
-import { ROUTE } from "@/routes";
+import { createLiveSession } from "./live-session";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
 import { SpireApi } from "../../app/api/spire-api";
@@ -81,7 +80,7 @@ export default {
   },
 
   methods: {
-    getSpireBridge(liveAccess) {
+    getSpireBridge(liveAccess, liveSession) {
       return {
         previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
         dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
@@ -91,12 +90,10 @@ export default {
             if (this.canLeaveEditor === guard) this.canLeaveEditor = null
           }
         },
-        mayViewLivePositions: () => liveAccess.view,
+        mayViewLivePositions: () => liveAccess.view && liveSession.isCurrent(),
         mayManageLiveEntities: () => liveAccess.manage,
-        signIn: () => {
-          UserContext.deleteAccessToken()
-          window.location.href = ROUTE.LOGIN
-        },
+        liveApi: liveSession,
+        signIn: liveSession.signIn,
         SpireApi,
         SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
@@ -165,6 +162,7 @@ export default {
     try {
       this.startupStage = "Loading Sage loader..."
       this.startupDetail = "Resolving the embedded zone editor module."
+      const liveSession = createLiveSession()
       const [embed, liveAccess] = await Promise.all([
         loadEqSageEmbed(isCurrent),
         getSageLiveAccess(isLoopbackSageHost()),
@@ -183,7 +181,7 @@ export default {
       this.startupDetail = "Creating the embedded zone editor shell."
       this.unmount = () => unmountSpireZoneEditor(container)
       await mountSpireZoneEditor(container, {
-        spireBridge: this.getSpireBridge(liveAccess),
+        spireBridge: this.getSpireBridge(liveAccess, liveSession),
         onStageChange: this.handleSageStage,
       })
       if (!isCurrent()) {

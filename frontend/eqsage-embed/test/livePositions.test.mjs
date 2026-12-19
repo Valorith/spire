@@ -436,6 +436,17 @@ function streamClock(t) {
 const liveApi = { getAxiosConfig: () => ({ baseURL: 'https://example.invalid/api/v1' }) };
 const streamHeaders = { 'content-type': 'application/x-ndjson' };
 
+test('a different sign-in cannot renew an existing Live session', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{"status":"renew"}\n', { headers: streamHeaders }));
+  const signal = new AbortController().signal;
+  let current = true;
+  const api = { ...liveApi, isCurrent: () => current };
+  assert.equal(await readPositions(api, {}, signal, assert.fail), 'renew');
+  current = false;
+  assert.equal(await readPositions(api, {}, signal, assert.fail), 'disabled');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('Live recognizes expired sessions and revoked access without parsing a frame or retrying', async t => {
   const replies = [401, 403];
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('Access denied', { status: replies.shift() }));
