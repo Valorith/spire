@@ -7,6 +7,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/env"
 	"github.com/EQEmuTools/spire/internal/eqemuserverconfig"
 	"github.com/EQEmuTools/spire/internal/filepathcheck"
+	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/http/routes"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/EQEmuTools/spire/internal/release"
@@ -19,9 +20,7 @@ import (
 	gocache "github.com/patrickmn/go-cache"
 	"hash/fnv"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -434,8 +433,8 @@ func (d *Controller) sageFsSelectDirectoryWithPicker(
 	c echo.Context,
 	picker func() (string, error),
 ) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	root, err := picker()
@@ -462,8 +461,8 @@ func (d *Controller) sageFsSelectDirectoryWithPicker(
 }
 
 func (d *Controller) sageFsValidate(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	var request sageFsValidateRequest
@@ -484,8 +483,8 @@ func (d *Controller) sageFsValidate(c echo.Context) error {
 }
 
 func (d *Controller) sageFsReadDir(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	_, target, err := resolveSageFsPath(c, false)
@@ -530,8 +529,8 @@ func (d *Controller) sageFsReadDir(c echo.Context) error {
 }
 
 func (d *Controller) sageFsReadFile(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	_, target, err := resolveSageFsPath(c, false)
@@ -572,8 +571,8 @@ func (d *Controller) sageFsReadFile(c echo.Context) error {
 }
 
 func (d *Controller) sageFsMkdir(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	_, target, err := resolveSageFsPath(c, true)
@@ -595,8 +594,8 @@ func (d *Controller) sageFsMkdir(c echo.Context) error {
 }
 
 func (d *Controller) sageFsWriteFile(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	_, target, err := resolveSageFsPath(c, true)
@@ -637,8 +636,8 @@ func (d *Controller) sageFsWriteFile(c echo.Context) error {
 }
 
 func (d *Controller) sageFsDeleteFile(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	_, target, err := resolveSageFsPath(c, true)
@@ -659,8 +658,8 @@ func (d *Controller) sageFsDeleteFile(c echo.Context) error {
 }
 
 func (d *Controller) sageFsDeleteFolder(c echo.Context) error {
-	if err := d.requireLocalSageFsRequest(c); err != nil {
-		return err
+	if !localSageFsRequest(c.Request()) {
+		return denySageFsRequest(c)
 	}
 
 	_, target, err := resolveSageFsPath(c, true)
@@ -678,26 +677,12 @@ func (d *Controller) sageFsDeleteFolder(c echo.Context) error {
 	return c.JSON(http.StatusOK, echo.Map{"ok": true})
 }
 
-func (d *Controller) requireLocalSageFsRequest(c echo.Context) error {
-	if !env.IsAppEnvLocal() {
-		return c.JSON(http.StatusForbidden, echo.Map{"error": "Sage filesystem bridge is only available in local mode"})
-	}
+func denySageFsRequest(c echo.Context) error {
+	return c.JSON(http.StatusForbidden, echo.Map{"error": "The Sage filesystem bridge requires a direct local connection"})
+}
 
-	if !isLoopbackRemoteAddr(c.Request().RemoteAddr) {
-		return c.JSON(http.StatusForbidden, echo.Map{"error": "Sage filesystem bridge only accepts local requests"})
-	}
-
-	origin := c.Request().Header.Get("Origin")
-	if origin == "" {
-		return nil
-	}
-
-	originUrl, err := url.Parse(origin)
-	if err != nil || !isLoopbackHost(originUrl.Hostname()) {
-		return c.JSON(http.StatusForbidden, echo.Map{"error": "Sage filesystem bridge only accepts local browser origins"})
-	}
-
-	return nil
+func localSageFsRequest(r *http.Request) bool {
+	return env.IsAppEnvLocal() && request.DirectLoopback(r)
 }
 
 func resolveSageFsPath(c echo.Context, cacheOnly bool) (string, string, error) {
@@ -799,30 +784,6 @@ func isEverQuestClientDirectory(root string) bool {
 	}
 
 	return false
-}
-
-func isLoopbackHost(host string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return host == "localhost" ||
-		host == "[::1]" ||
-		host == "host.docker.internal"
-}
-
-func isLoopbackRemoteAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	host = strings.Trim(host, "[]")
-
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-
-	return isLoopbackHost(host)
 }
 
 func statusCodeForSageFsError(err error) int {

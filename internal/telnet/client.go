@@ -5,6 +5,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/env"
 	"github.com/EQEmuTools/spire/internal/logger"
 	"github.com/ziutek/telnet"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ type Client struct {
 	debugging bool
 	t         *telnet.Conn
 	logger    *logger.AppLogger
+	dial      func() (net.Conn, error)
 	mu        sync.Mutex
 }
 
@@ -32,6 +34,14 @@ func NewClientWithAddress(logger *logger.AppLogger, address string) *Client {
 		debugging: env.GetInt("TELNET_DEBUG", "0") >= 3,
 		logger:    logger,
 	}
+}
+
+// NewClientWithDial lets a Live request supply a context-bound connection,
+// including a private tunnel. Normal launcher probes keep their short timeout.
+func NewClientWithDial(logger *logger.AppLogger, dial func() (net.Conn, error)) *Client {
+	client := NewClientWithAddress(logger, "")
+	client.dial = dial
+	return client
 }
 
 const (
@@ -51,11 +61,22 @@ func (c *Client) Connect() error {
 	}
 
 	d := 2 * time.Second // Increased timeout for stability
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && c.dial == nil {
 		d = 100 * time.Millisecond
 	}
 
-	c.t, err = telnet.DialTimeout("tcp", c.address, d)
+	if c.dial != nil {
+		raw, dialErr := c.dial()
+		if dialErr != nil {
+			return dialErr
+		}
+		c.t, err = telnet.NewConn(raw)
+		if err != nil {
+			raw.Close()
+		}
+	} else {
+		c.t, err = telnet.DialTimeout("tcp", c.address, d)
+	}
 	if err != nil {
 		return err
 	}

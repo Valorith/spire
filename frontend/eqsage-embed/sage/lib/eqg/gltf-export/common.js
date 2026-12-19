@@ -9,7 +9,6 @@ import { triangleIndices } from './triangle-indices';
 import { appendSkinWeights } from '../../util/character-geometry';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
-const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // Some copied material records point at another model or zone. Prefer
 // the matching image from the same archive when it is available.
@@ -263,8 +262,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
 
   for (const p of mod.geometry.polys) {
     processedPolygons++;
-    if (processedPolygons % 5000 === 0) {
-      await yieldToBrowser();
+    if (processedPolygons % 512 === 0) {
+      await this.yieldIfBusy();
     }
     if (p.material === -1) {
       continue;
@@ -395,8 +394,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     for (const [name, ani] of Object.entries(this.animations)) {
       // Global guild banners are exported together but have distinct rigs.
       if (/^g0[0-4]$/.test(modelFile) && !name.endsWith(`_${modelFile}.ani`)) continue;
-      animWriter.applyAnimation(ani, name);
-      await yieldToBrowser();
+      animWriter.applyAnimation(ani, name, destination === 'models');
+      await this.yieldIfBusy();
     }
 
     const skin = document.createSkin('mesh-skeleton');
@@ -433,6 +432,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     node.setMesh(gltfMesh);
   }
 
+  await this.yieldIfBusy();
   const bytes = await io.writeBinary(document);
   await this.assetWriter.write(destination, diskFileName, bytes.buffer);
 }

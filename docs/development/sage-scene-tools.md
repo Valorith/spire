@@ -4,6 +4,108 @@ Open **Scene tools** in the toolbar in Edit or Play. To try a layout without sav
 
 The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit** to return to the editor camera. In Play, click the runner to adjust speed. **Esc** dismisses the active tool first. Open **SAGE → Spawns** or an NPC’s **Spawn settings → Spawn editor** for the full encounter controls. Switching zones ends Play.
 
+## Watch a running zone
+
+**Live** shows the positions and headings of players, NPCs, pets and corpses with race models from your EverQuest installation. Cyan rings mark players, gold rings mark NPCs, purple rings mark pets and coral rings mark corpses. Nearby NPCs use Edit’s nameplates and level badges with their current name and level.
+
+Moving players, NPCs and pets turn toward their path and use their model’s walk cycle. If a model has no usable walk, Sage tries its run or swim cycle, then keeps its standing pose. Turns in place, vertical lifts and corpse moves do not trigger walking. Large jumps snap to the reported position. A repop or illusion uses the new model’s animations.
+
+Choose the base zone or a running instance. Click a model, marker or nameplate to open its panel. **Follow** tracks the selected entity. **Free camera** stops tracking. The **Clients** list shows visible players in this instance. Click a name to move the camera to the player once. Collapse the list from its header or search by name when more than eight players are present.
+
+You can start **Play** while watching **Live**, or open **Live** from Play. In Play, going to a player or following a target temporarily moves the camera while your model stays put. Close the panel to return to your character. **Play ×** returns to free camera in the same instance. Clicking **Live** again stops watching and keeps you in Play.
+
+**Esc** backs out of the current action or selection, then exits Play and Live on successive presses. **Edit** restores the original spawns immediately. Watching and moving live entities leave the editor’s spawn records alone.
+
+Live replaces the visible spawn layer while you watch. Actors with matching race, gender and skin share a model and GPU animation data. Equipment is omitted. A directional marker appears during loading or when a model is unavailable. A repop, recycled ID or illusion updates the body, nameplate and available actions. An active confirmation cannot transfer to a replacement.
+
+The first visit converts missing models on the computer running the editor. A crowd with many different appearances can take tens of seconds to finish loading. Before a busy event, open **Live** on the computer you plan to use and let the models load. Reopening Live in the same scene also reuses compatible walk cycles.
+
+### Enable Live
+
+1. Install the matching [Valorith/Server change](https://github.com/Valorith/Server/pull/192). Spire needs the World console and the zone WebSocket API. Keep both private. The browser connects only to Spire.
+2. Persist `Zone:EnableSpireLivePositions` on the intended ruleset and reload rules in the affected zones. Reopen the scene. A missing or false rule hides **Live**. Spire checks the saved zone ruleset before contacting World or the zone. The running zone checks its own rules with every request.
+3. For a read-only view, leave `Zone:EnableSpireLiveActions` off. Enable it on the same ruleset to allow GM actions. Both rules default to false.
+4. Give viewers **Sage Live Positions** read access to the selected connection. Give operators both that grant and **Sage Live GM Actions** write access. Connection owners have both. A Spire administrator using someone else’s connection also needs the corresponding grants.
+
+**Desktop or local installation** — With all three hosted settings unset, Spire uses the local server configuration and a loopback World console. Anonymous access requires a direct loopback connection, including a local Host and browser origin. Keep unauthenticated Spire private. With authentication, the default connection requires a Spire administrator. A selected connection must belong to a Spire administrator and match the configured game and content databases. If content is in a separate database, select a saved connection with both databases configured.
+
+### Hosted installations
+
+Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true.
+
+For GitHub sign-in, verify `data.features.github_auth_enabled`. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. The popup can then complete sign-in with an older cached editor. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
+
+Select the operator-managed connection for this World. A member with only **Sage Live Positions** read access can use Live without write access or access to Edit’s zone, spawn, path, door and object data. Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
+
+Set the following variables on the **Spire process**, then restart it. The browser cannot choose a console, proxy or zone address.
+
+| Variable | Setting |
+| --- | --- |
+| `SPIRE_LIVE_CONNECTION_ID` | Positive ID of the trusted connection in `spire_server_database_connections`. Required for hosting. Use the connection ID, distinct from the ID of a user’s membership. |
+| `SPIRE_LIVE_WORLD_PORT` | World’s console port on the game host. Defaults to `9000`. |
+| `SPIRE_LIVE_SOCKS5_PORT` | Port of a private SOCKS5 listener on Spire’s `127.0.0.1`. Leave unset when World and the zones are on Spire’s loopback network. |
+
+A missing pin in hosted mode, a partial configuration, or a different active connection leaves Live disabled. Use one World per Spire process. World and its zones must be reachable on the same game-host loopback interface. A fleet spread across different zone hosts is unsupported.
+
+**Separate Spire and game hosts** — Run a supervised [SSH dynamic forward](https://man.openbsd.org/ssh.1) from the Spire host to the game host. For example, after verifying and provisioning the host key, run the following under a dedicated service account and set `SPIRE_LIVE_SOCKS5_PORT=1088`.
+
+```sh
+ssh -NT -D 127.0.0.1:1088 -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+  spire-live@game.example.com
+```
+
+Limit that SSH account to local forwarding and use [PermitOpen](https://man.openbsd.org/sshd_config.5) to allow only the World console and the exact configured zone API destinations on `127.0.0.1`. Disable shell and other session access. The local SOCKS listener has no client authentication. Isolate it with Spire in a private network namespace or on a host reserved for trusted services. The forward carries Live console and WebSocket traffic. Configure Spire’s database access separately. A failed forward never falls back to a local game server.
+
+**Reverse proxy** — Preserve the bearer header, Host, HTTPS scheme and client forwarding headers. Stream `/api/v1/eqemuserver/live-positions` without response buffering or caching. Spire sends `X-Accel-Buffering: no`. For [nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), set `proxy_buffering off` on that route and allow responses lasting two minutes. Keep `/api/v1/eqemuserver/live-action` out of automatic proxy retries.
+
+**Game assets** — Use a browser that supports the [directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker) in a secure context. Select the EverQuest directory on the machine running the browser. Hosted Sage uses browser file handles and local asset conversion. It ignores saved server paths and does not use Spire’s local filesystem bridge.
+
+### Connections and recovery
+
+- Sage lists running instances of the open zone version. The base zone uses version 0. Spire checks nonzero IDs against `instance_list`. Hidden players are omitted.
+- Spire shares one WebSocket per watched instance. It requests positions every 200 ms locally or 230 ms through the forward, subject to response time. New viewers receive a snapshot. Existing viewers keep receiving changes over a streaming HTTP response. Hidden tabs release their subscriptions. Sampling ends when the last viewer leaves.
+- **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise Sage selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
+- Each stream renews after 105–120 seconds. Spire rechecks access on renewal and before every GM action. Viewing is limited to 16 simultaneous streams per account, 64 per instance and 256 per process. Each account can have two GM commands in flight, with 16 across Spire. A rate-limited command never reaches the zone.
+- Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen Sage to load the new account’s permissions. Already dispatched commands may still complete. Check the audit log before repeating an action.
+
+### GM actions
+
+| Target | Available controls |
+| --- | --- |
+| Player | **Teleport**, **Heal**, **Kick**, **Kill**, **Ban account** and, in Play, **Summon** from Clients. The permanent ban requires a reason and covers every character on the account. Staff and GM clients are view-only. |
+| NPC | **Teleport**, **Heal**, **Depop** or **Kill**. Depop starts the normal respawn timer. Kill uses the zone’s death and quest rules and may leave a corpse. |
+| Pet | **Teleport** or **Heal**. |
+| NPC corpse | **Move corpse** or **Remove corpse**. Removal destroys its remaining loot. |
+| Player corpse | **Move corpse**, **Return to owner** or **Restore XP**. A saved corpse keeps its new location. Recovery requires the owner to be online, visible and alive in this instance. This includes staff. A player corpse cannot be deleted here. |
+
+- To **Summon** a player, enter **Play** and walk to the destination. Choose **Summon** beside the player’s name in **Clients**, check the name, then confirm. The player arrives at your Play character’s feet at the moment you confirm, even in first person. Leaving Play cancels an unconfirmed summon. No in-game GM character is required.
+- **Teleport** and **Move corpse** preview the floor under the pointer. Click a valid surface to place the ring, select another point to adjust it, check the EQ coordinates and confirm. All moves stay in this instance.
+- **Heal** takes effect immediately. Other actions require confirmation. Looting locks corpse actions. XP restoration also checks for a pending resurrection and prevents a second claim.
+- If a target is replaced, the pending action closes. Spire records an attempt before dispatch and updates the event with the result. If the update fails, check the Spire service log for the event ID and result. A lost reply leaves the outcome uncertain. Check the game before trying again.
+- Spire stores the target, instance and any destination in the connection audit log. Ban reasons stay in the game account record. Configured connection and monitoring webhooks get the event ID, action and outcome alongside the usual connection and operator names. They receive no player names or coordinates from Live. Spire blocks deletion of the pinned connection. Archive the audit history before unpinning and deleting it, since ordinary connection deletion also removes its events.
+
+<details>
+<summary>Befallen on a local test server</summary>
+
+| Rule disabled | Live base zone |
+| --- | --- |
+| ![Edit and Play without Live](images/sage/live-disabled.png) | ![NPCs in Befallen](images/sage/live-zone.png) |
+| **Following a headless test player in instance 31** | **Same player after a race change** |
+| ![A Human and a Dark Elf](images/sage/live-players.png) | ![The same player as a troll](images/sage/live-illusion.png) |
+| **Level 7 necro neophyte at spawn 7024** | **Level 5 cracked skeleton at 7024 after a repop** |
+| ![A necro neophyte](images/sage/live-before-repop.png) | ![A cracked skeleton](images/sage/live-after-repop.png) |
+| **Clients and player actions** | **Saved player corpse** |
+| ![Going to a headless test player](images/sage/live-clients.png) | ![Returning a corpse and restoring XP](images/sage/live-player-corpse.png) |
+| **Summon from Play** | **After stepping aside** |
+| ![Confirming Wylin’s summon beside the Play model](images/sage/live-summon.png) | ![Wylin at the Play model’s original position](images/sage/live-summoned.png) |
+| **Player walking** | **NPC walking** |
+| ![Wylin taking a step](images/sage/live-walk-player.png) | ![A plague rat moving down the corridor](images/sage/live-walk-npc.png) |
+| **Live NPC** | **The same NPC’s corpse** |
+| ![A plague rat](images/sage/live-npc-actions.png) | ![Moving or removing an NPC corpse](images/sage/live-npc-corpse.png) |
+
+</details>
+
 ## Edit an encounter
 
 In Edit or Play, click an NPC or its nameplate to open the encounter panels. In Play, **F8** selects a nearby NPC with compact target controls. Choose **Add** to browse assets or **SAGE** for the zone drawers, settings and export commands.

@@ -15,6 +15,7 @@ import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
+import { LiveMode, useLiveFeedback, useLiveZone } from './live-mode';
 import { DoorKeyPicker } from './door-key-picker';
 import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
@@ -162,6 +163,15 @@ export const SpireOverlay = ({ inZone }) => {
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
   const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
+  const [liveZone, setLiveZone] = useLiveZone(Spire, selectedZone, inZone && !loadingRecords ? recordLoad.generation : null);
+  const [watching, setWatching] = useState(null);
+  const feedback = useLiveFeedback();
+  const live = !!liveZone && watching === liveZone;
+  const exitLive = useCallback(() => setWatching(null), []);
+  const disableLive = useCallback(() => {
+    setWatching(null);
+    setLiveZone(null);
+  }, [setLiveZone]);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
@@ -192,7 +202,7 @@ export const SpireOverlay = ({ inZone }) => {
 
   useEffect(() => {
     const zone = window.gameController?.ZoneController;
-    if (!zone || !inZone || dialogState.doors) {
+    if (!zone || !inZone || live || dialogState.doors) {
       return;
     }
     const openDoor = (mesh) => {
@@ -204,7 +214,7 @@ export const SpireOverlay = ({ inZone }) => {
     };
     zone.addClickCallback(openDoor);
     return () => zone.removeClickCallback(openDoor);
-  }, [inZone, dialogState.doors, toggleDialog]);
+  }, [inZone, live, dialogState.doors, toggleDialog]);
 
   const panelOpen = useZonePanel(inZone, session, dialogState, rightDrawerOpen);
 
@@ -279,14 +289,24 @@ export const SpireOverlay = ({ inZone }) => {
       }
     },
   };
+  if (live) return <LiveMode api={Spire.liveApi ?? Spire.SpireApi} target={liveZone} title={ribbon.zone}
+    canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
+    exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
   const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
+  const enterLive = launch && liveZone ? async () => {
+    if (await leaveEditor() && !play.isStarting() && (window.gameController?.CameraController?.play ?? null) === session) {
+      setWatching(liveZone);
+      session?.controller.canvas.focus({ preventScroll: true });
+    }
+  } : null;
   return (
     <>
+      {feedback.notice}
       {editing && !session && <SageRibbon {...ribbon}>
-        {launch && <PlayLauncher key={recordLoad.generation} start={play.start} />}
+        {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
       </SageRibbon>}
-      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} />}
+      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} onLive={enterLive} />}
       {inZone && session && inspecting == null && <Suspense fallback={null}><Compass playing /></Suspense>}
       {((!session && !editing) || navigation) && <>
       <img

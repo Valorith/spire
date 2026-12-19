@@ -1,6 +1,9 @@
 import { quat, vec3 } from 'gl-matrix';
+import { writeAnimationChannels } from '../../util/animation-channels';
 
 export class EQGAnimationWriter {
+  #characterOutputs = new Map();
+
   /** @type {import('@gltf-transform/core').Document} **/
   document = null;
 
@@ -83,12 +86,14 @@ export class EQGAnimationWriter {
    *
    * @param {import('../model/model').Animation} animation
    * @param {string} name
+   * @param {boolean} character Share matching tracks in this character's document.
    */
-  applyAnimation(animation, name) {
+  applyAnimation(animation, name, character = false) {
     if (!animation.boneAnimations.length) {
       return;
     }
     const samplers = new Map();
+    const q = quat.create();
 
     const gltfAnimation = this.document.createAnimation(`${name}-nooffset`);
     for (const ani of animation.boneAnimations) {
@@ -98,99 +103,21 @@ export class EQGAnimationWriter {
         console.log(`No skeleton target for animation node ${ani.boneName}`);
         continue;
       }
-      // ANI transforms are local to each bone. The node hierarchy already
-      // composes them with the parents. Adding parent quaternions produces
-      // invalid rotations and stretches a second copy of every clip.
+      // ANI transforms are local. The node hierarchy composes the parents.
+      let track = samplers.get(node);
       for (const frame of ani.animationFrames) {
-        const scaleVector = vec3.fromValues(
-          frame.scaleX,
-          frame.scaleZ,
-          frame.scaleY
-        );
-        const rotationQuaternion = quat.fromValues(
-          frame.rotX,
-          frame.rotZ,
-          frame.rotY,
-          frame.rotW
-        );
-        quat.normalize(rotationQuaternion, rotationQuaternion);
-        const translationVector = [frame.x, frame.z, frame.y];
-
-        const timeDelta = frame.ms / 1000;
-        if (!samplers.get(node)) {
-          samplers.set(node, {
-            input      : [timeDelta],
-            scale      : [...scaleVector],
-            rotation   : [...rotationQuaternion],
-            translation: [...translationVector],
-          });
-        } else {
-          samplers.get(node).input.push(timeDelta);
-          samplers.get(node).scale.push(...scaleVector);
-          samplers.get(node).rotation.push(...rotationQuaternion);
-          samplers.get(node).translation.push(...translationVector);
+        if (!track) {
+          track = { input: [], scale: [], rotation: [], translation: [] };
+          samplers.set(node, track);
         }
+        quat.set(q, frame.rotX, frame.rotZ, frame.rotY, frame.rotW);
+        quat.normalize(q, q);
+        track.input.push(frame.ms / 1000);
+        track.scale.push(frame.scaleX, frame.scaleZ, frame.scaleY);
+        track.rotation.push(q[0], q[1], q[2], q[3]);
+        track.translation.push(frame.x, frame.z, frame.y);
       }
     }
-    for (const [
-      node,
-      { scale, rotation, translation, input },
-    ] of samplers.entries()) {
-      const inputAccessor = this.document
-        .createAccessor('time')
-        .setArray(new Float32Array(input))
-        .setType('SCALAR');
-
-      const samplerScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('scale')
-            .setArray(new Float32Array(scale))
-            .setType('VEC3')
-        );
-      const rotationScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('rotation')
-            .setArray(new Float32Array(rotation))
-            .setType('VEC4')
-        );
-      const translationSampler = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('translation')
-            .setArray(new Float32Array(translation))
-            .setType('VEC3')
-        );
-      const channelScale = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('scale')
-        .setSampler(samplerScale);
-      const channelRotation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('rotation')
-        .setSampler(rotationScale);
-      const channelTranslation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('translation')
-        .setSampler(translationSampler);
-
-      gltfAnimation.addSampler(channelScale.getSampler());
-      gltfAnimation.addSampler(channelRotation.getSampler());
-      gltfAnimation.addSampler(channelTranslation.getSampler());
-      gltfAnimation
-        .addChannel(channelScale)
-        .addChannel(channelRotation)
-        .addChannel(channelTranslation);
-    }
+    writeAnimationChannels(this.document, gltfAnimation, samplers, character ? this.#characterOutputs : null);
   }
 }

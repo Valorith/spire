@@ -151,6 +151,16 @@ func first(str string) string {
 }
 
 func errorHandler(err error, c echo.Context) {
+	// An expired session is rejected by middleware before Live can respond.
+	// Preserve that signal on renewal without exposing token parser details.
+	switch c.Path() {
+	case "/api/v1/eqemuserver/live-positions", "/api/v1/eqemuserver/live-action":
+		var failure *echo.HTTPError
+		if errors.As(err, &failure) && failure.Code == http.StatusUnauthorized {
+			_ = c.JSON(http.StatusUnauthorized, echo.Map{"error": "Session expired"})
+			return
+		}
+	}
 	_ = c.JSON(http.StatusUnprocessableEntity, echo.Map{"error": first(err.Error())})
 }
 

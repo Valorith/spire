@@ -361,37 +361,98 @@ export const selectPreferredVisualAnimationGroup = (
   );
 };
 
+// Classic models use D05. Native EQG files call the collapse CRMP.
+export const isDeathClip = name => /^(?:d05|crmp_.*\.ani-nooffset|death|dying)$/i.test(normalizeVisualAnimationName(name));
+
+// Classic archives call walking L01. Prefer an unmounted native EQG
+// cycle, with a run (e.g. spiders) or swim for rigs without a walk.
+function travelRank(value) {
+  const name = normalizeVisualAnimationName(value);
+  if (name === 'l01' || /^walk(?:_ba_|$)/.test(name)) return 1;
+  if (/^walk_/.test(name) && !name.startsWith('walk_mt_')) return 2;
+  if (name === 'l02' || /^runn?(?:_ba_|$)/.test(name)) return 3;
+  if (name === 'l09' || /^swim(?:_ba_|$)/.test(name)) return 4;
+  return 0;
+}
+
+export function liveWalkClips(groups) {
+  return groups.filter(group => travelRank(group.name) && group.to > group.from &&
+    inspectAnimationGroupVitality(group).dynamicTargetCount)
+    .sort((a, b) => travelRank(a.name) - travelRank(b.name));
+}
+
+// Live bakes poses once per appearance. Skip decoding combat and
+// emote tracks before Babylon allocates their keyframes.
+// Keep the pose, idle and fallback candidates used by zoneSpawnCloneOptions.
+// Return true only if the loader will have to verify a reduced set.
+export function retainLivePoseClips({ json }) {
+  const clips = json.animations;
+  if (!clips?.length) return false;
+  const classic = clips.some(clip => /^o01$/i.test(clip.name)) &&
+    clips.some(clip => POSE_ANIMATION_PATTERN.test(clip.name));
+  const eqg = clips.some(clip => /^idle_.*\.ani-nooffset$/i.test(clip.name)) &&
+    clips.some(clip => /^stnd_.*\.ani-nooffset$/i.test(clip.name));
+  if (!classic && !eqg) return false;
+  const fallback = clips.find(clip => /^p04$/i.test(clip.name)) ??
+    clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
+  json.animations = clips.filter(clip =>
+    clip === fallback || POSE_ANIMATION_PATTERN.test(clip.name) ||
+    isNeutralIdleAnimationName(clip.name) || isDeathClip(clip.name) || travelRank(clip.name) || /^p01$/i.test(clip.name)
+  );
+  return json.animations.length < clips.length;
+}
+
+export async function loadLivePoseContainer(load, isStale) {
+  let reduced = false;
+  const container = await load(data => { reduced = retainLivePoseClips(data); });
+  if (!reduced) return container;
+
+  // Only a moving idle is guaranteed to outrank every omitted clip in
+  // selectPreferredVisualAnimationGroup. Some rigs have static IDLE/STND
+  // tracks. Reuse the original GLB bytes for those rigs' full selection.
+  if (container.animationGroups.some(group =>
+    isNeutralIdleAnimationName(group.name) &&
+    inspectAnimationGroupVitality(group).dynamicTargetCount > 0
+  )) return container;
+  container.dispose();
+  return isStale() ? null : load();
+}
+
 // A zone instance only plays its chosen idle. Clone that clip, the authored
 // pose and the neutral fallback used by applyNeutralSkeletonPose. Keep all
 // idle candidates for the animation checks. The source container stays intact
 // for model review, animation donors and selection-time promotion.
-const zoneCloneOptions = new WeakMap();
+// Edit, corpses and moving bodies retain different clips. Weak keys let the
+// predicates and their animation groups go with the source zone or archive.
+const zoneCloneOptions = Array.from({ length: 4 }, () => new WeakMap());
 
-export function zoneSpawnCloneOptions(container) {
+export function zoneSpawnCloneOptions(container, corpse = false, walk = false) {
   const groups = container.animationGroups;
   if (!groups?.length || container.__spirePreviewAnimationDonor?.donorContainer) {
     return undefined;
   }
-  if (zoneCloneOptions.has(groups)) {
-    return zoneCloneOptions.get(groups);
-  }
+  const cache = zoneCloneOptions[(corpse ? 1 : 0) | (walk ? 2 : 0)];
+  if (cache.has(groups)) return cache.get(groups);
   const preferred = selectPreferredVisualAnimationGroup(groups);
   if (!preferred) {
     // Leave unfamiliar or pose-only rigs to the existing full pose checks.
-    zoneCloneOptions.set(groups, undefined);
+    cache.set(groups, undefined);
     return undefined;
   }
   const playable = groups.filter((group) =>
     !POSE_ANIMATION_PATTERN.test(group.name) && group.targetedAnimations?.length
   );
   const fallback = playable.find((group) => normalizeVisualAnimationName(group.name) === 'p04') ?? playable[0];
+  // A dynamic walk can still have invalid bounds when sampled. Keep the
+  // other travel clips on this temporary rig until a cycle succeeds.
   const omitted = new Set(playable.filter((group) =>
-    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name)
+    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name) &&
+    !(walk && travelRank(group.name)) && !(corpse && isDeathClip(group.name))
   ));
   // Babylon applies this predicate to meshes and skeletons too. Exclude
   // only animation group objects from this exact asset.
   const options = omitted.size ? { predicate: (asset) => !omitted.has(asset) } : undefined;
-  zoneCloneOptions.set(groups, options);
+  cache.set(groups, options);
   return options;
 }
 

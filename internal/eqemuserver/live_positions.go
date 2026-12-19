@@ -1,0 +1,357 @@
+package eqemuserver
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/EQEmuTools/spire/internal/env"
+	"github.com/EQEmuTools/spire/internal/http/request"
+	"github.com/EQEmuTools/spire/internal/models"
+	"github.com/labstack/echo/v4"
+	"gorm.io/gorm"
+)
+
+const liveRule = "Zone:EnableSpireLivePositions"
+const liveActionRule = "Zone:EnableSpireLiveActions"
+
+type liveZone struct {
+	Zone     uint32 `json:"zone"`
+	Version  uint32 `json:"version"`
+	Instance uint32 `json:"instance"`
+}
+
+func parseLiveZone(c echo.Context) (liveZone, error) {
+	zone, zerr := strconv.ParseUint(c.QueryParam("zone"), 10, 32)
+	version, verr := strconv.ParseUint(c.QueryParam("version"), 10, 8)
+	instance, ierr := strconv.ParseUint(c.QueryParam("instance"), 10, 32)
+	if zerr != nil || zone == 0 || verr != nil || ierr != nil {
+		return liveZone{}, echo.NewHTTPError(http.StatusBadRequest, "Invalid live zone")
+	}
+	return liveZone{uint32(zone), uint32(version), uint32(instance)}, nil
+}
+
+// Resolve the zone's persisted override before contacting World. An absent
+// rule (including servers predating the feature) is always off. The zone's
+// in-memory rule is authoritative and may still refuse after a rule change.
+func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (observe, manage bool) {
+	if content == nil || rules == nil {
+		return false, false
+	}
+	var set uint
+	if err := content.WithContext(ctx).Table("zone").Select("ruleset").
+		Where("zoneidnumber = ? AND version = ?", zone.Zone, zone.Version).Row().Scan(&set); err != nil {
+		return false, false
+	}
+	var values []struct{ RuleName, RuleValue string }
+	err := rules.WithContext(ctx).Table("rule_values AS v").
+		Select("v.rule_name, v.rule_value").Joins("JOIN rule_sets AS s ON s.ruleset_id = v.ruleset_id").
+		Where(`v.rule_name IN ? AND (s.name = 'default' OR s.ruleset_id = COALESCE(
+			(SELECT ruleset_id FROM rule_sets WHERE ruleset_id = ?),
+			(SELECT r.ruleset_id FROM rule_sets r JOIN variables g ON g.value = r.name WHERE g.varname = 'RuleSet' LIMIT 1)
+		))`, []string{liveRule, liveActionRule}, set).
+		Order("CASE WHEN s.name = 'default' THEN 0 ELSE 1 END").Find(&values).Error
+	if err != nil {
+		return false, false
+	}
+	// Read each default first, then override only the rules set by this zone.
+	for _, v := range values {
+		switch v.RuleName {
+		case liveRule:
+			observe = liveRuleOn(v.RuleValue)
+		case liveActionRule:
+			manage = liveRuleOn(v.RuleValue)
+		}
+	}
+	// Live commands act through World, outside the database middleware.
+	// A named connection can still address the protected game server.
+	return observe, observe && manage && !env.IsHostedReadOnlyModeEnabled()
+}
+
+func liveRuleOn(value string) bool {
+	// EQEmu saves lowercase booleans and Strings::ToBool is case-sensitive.
+	// Require a complete word so malformed values like "not enabled" fail closed.
+	switch strings.TrimSpace(value) {
+	case "true", "yes", "y", "on", "enable", "enabled":
+		return true
+	}
+	// EQEmu's numeric path accepts nonzero decimal ints without spaces or '+'.
+	if strings.HasPrefix(value, "+") {
+		return false
+	}
+	n, err := strconv.ParseInt(value, 10, 32)
+	return err == nil && n != 0
+}
+
+// Bind discovery, streams and writes to the same authorized game installation.
+func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm.DB, bool) {
+	user := request.GetUser(c)
+	if c.QueryParam("jwt") != "" || !liveRequestOrigin(c) || (user.ID == 0 && !env.IsAppEnvLocal()) {
+		return liveRoute{}, nil, false
+	}
+	var conn models.UserServerDatabaseConnection
+	canWrite := true
+	if user.ID != 0 {
+		conn = a.db.GetUserConnection(user)
+		id, ok := request.AuthorizedConnectionID(c)
+		if !ok || id != conn.ServerDatabaseConnectionId || (id == 0 && !user.IsAdmin) {
+			return liveRoute{}, nil, false
+		}
+	}
+	route, hosted := hostedLiveRoute(user.ID, conn.ServerDatabaseConnectionId)
+	if hosted {
+		if route.world == "" {
+			return liveRoute{}, nil, false
+		}
+	} else if !env.IsAppEnvLocal() || a.serverconfig == nil || !a.serverconfig.Exists() {
+		return liveRoute{}, nil, false
+	} else {
+		route.world = a.localLiveWorld(conn)
+		if route.world == "" {
+			return liveRoute{}, nil, false
+		}
+	}
+	if user.ID != 0 {
+		read, write := liveGrants(c.Request().Context(), a.db.GetSpireDb(), user.ID, conn, hosted)
+		if !read {
+			return liveRoute{}, nil, false
+		}
+		canWrite = write
+	}
+	content := a.db.BoundDatabase(models.Zone{}, user, conn)
+	game := a.db.BoundDatabase(models.RuleValue{}, user, conn)
+	if conn.ServerDatabaseConnectionId != 0 && !matchesLivePools(game, content, conn) {
+		return liveRoute{}, nil, false
+	}
+	observe, manage := liveRules(c.Request().Context(), content, game, zone)
+	if !observe {
+		return liveRoute{}, nil, false
+	}
+
+	request.BindConnection(c, conn)
+	return route, game, manage && canWrite
+}
+
+func (a *Controller) localLiveWorld(conn models.UserServerDatabaseConnection) string {
+	cfg, err := a.serverconfig.Get()
+	if err != nil || cfg.Server.Database == nil {
+		return ""
+	}
+	if cfg.WebAdmin != nil && cfg.WebAdmin.Launcher != nil {
+		switch cfg.WebAdmin.Launcher.DistributedNodeType {
+		case LauncherNodeTypeRoot, LauncherNodeTypeLeaf:
+			return ""
+		}
+	}
+	if !a.matchesLiveDatabases(cfg.Server.Database, cfg.Server.ContentDatabase, conn) {
+		return ""
+	}
+	console := cfg.Server.World.Telnet
+	return liveAddress(console.IP, console.Port)
+}
+
+func liveAddress(host, port string) string {
+	switch strings.ToLower(host) {
+	case "", "localhost", "0.0.0.0":
+		host = "127.0.0.1"
+	default:
+		ip := net.ParseIP(host)
+		if ip == nil || ip.To4() == nil || !ip.IsLoopback() {
+			return ""
+		}
+		host = ip.To4().String()
+	}
+	if port == "" {
+		port = "9000"
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// World reports running instance IDs without versions. Check nonzero IDs
+// in one query at discovery or stream open, never on position frames.
+func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) (map[uint32]int, error) {
+	ports := make(map[uint32]int)
+	candidates := make(map[uint32]int)
+	var ids []uint32
+	for _, s := range list.Data {
+		if s.BootingUp || s.ZoneID != int(zone.Zone) || s.InstanceID < 0 || s.InstanceID > 65535 ||
+			s.ClientPort < 1 || s.ClientPort > 65535 {
+			continue
+		}
+		id := uint32(s.InstanceID)
+		if stream && id != zone.Instance {
+			continue
+		}
+		if id == 0 {
+			// EQEmu's Zone constructor uses Database::GetInstanceVersion(0),
+			// which returns zero regardless of whether the zone is static.
+			if zone.Version == 0 {
+				ports[0] = s.ClientPort
+			}
+			continue
+		}
+		candidates[id] = s.ClientPort
+		ids = append(ids, id)
+	}
+	if len(ids) > 0 {
+		var matches []uint32
+		if err := db.Table("instance_list").Where("zone = ? AND version = ? AND id IN ?", zone.Zone, zone.Version, ids).
+			Pluck("id", &matches).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range matches {
+			ports[id] = candidates[id]
+		}
+	}
+	return ports, nil
+}
+
+func (a *Controller) livePositions(c echo.Context) error {
+	return liveResponse(c, a.serveLive(c, nil))
+}
+
+// Spire's global error handler otherwise rewrites 400/409/503 to 422.
+func liveResponse(c echo.Context, err error) error {
+	if rejection, ok := err.(*echo.HTTPError); ok && !c.Response().Committed {
+		return c.JSON(rejection.Code, echo.Map{"error": rejection.Message})
+	}
+	return err
+}
+
+func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error {
+	c.Response().Header().Set("Cache-Control", "no-store, no-transform")
+	zone, err := parseLiveZone(c)
+	if err != nil {
+		return err
+	}
+	action := c.QueryParam("action")
+	if command != nil {
+		action = "command"
+	} else if action != "check" && action != "instances" && action != "stream" {
+		return echo.NewHTTPError(http.StatusBadRequest, "Invalid live action")
+	}
+	release, ok := a.liveLimits.acquire(request.GetUser(c).ID, action)
+	if !ok {
+		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live request limit reached"})
+	}
+	defer release()
+	route, game, manage := a.liveAccess(c, zone)
+	if route.world == "" || (command != nil && !manage) {
+		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
+	}
+	if action == "check" {
+		return c.JSON(http.StatusOK, echo.Map{"status": "enabled"})
+	}
+	ctx := c.Request().Context()
+	if command != nil {
+		source, active := a.live.source(route, zone)
+		if !active {
+			return c.JSON(http.StatusOK, echo.Map{"status": "stale"})
+		}
+		if zone.Instance != 0 {
+			var id uint32
+			if err := game.WithContext(ctx).Table("instance_list").Select("id").
+				Where("zone = ? AND version = ? AND id = ?", zone.Zone, zone.Version, zone.Instance).
+				Row().Scan(&id); err != nil || id != zone.Instance {
+				return c.JSON(http.StatusOK, echo.Map{"status": "stale"})
+			}
+		}
+		command.liveZone = zone
+		return a.dispatchLiveAction(c, source, *command)
+	}
+	list, err := a.discoverLive(ctx, route)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
+	}
+	ports, err := liveInstances(game.WithContext(ctx), list, zone, action == "stream")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Instance list unavailable")
+	}
+	if action == "instances" {
+		ids := make([]uint32, 0, len(ports))
+		for id := range ports {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		return c.JSON(http.StatusOK, echo.Map{"status": "ok", "instances": ids, "actions": manage})
+	}
+	port := ports[zone.Instance]
+	if port == 0 {
+		return echo.NewHTTPError(http.StatusConflict, "Zone unavailable")
+	}
+
+	// Stream the shared frames on the authenticated HTTP request. No browser
+	// access to server credentials, zone ports, or JWTs in logged URLs.
+	host, _, err := net.SplitHostPort(route.world)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
+	}
+	source := liveSource{liveZone: zone, address: net.JoinHostPort(host, strconv.Itoa(port)), liveRoute: route}
+	frames, leave := a.live.join(source, streamLiveZone)
+	if frames == nil {
+		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live viewer limit reached"})
+	}
+	defer leave()
+	res := c.Response()
+	res.Header().Set("Content-Type", "application/x-ndjson")
+	res.Header().Set("X-Accel-Buffering", "no")
+	// Permissions belong to the viewer, not the shared stream.
+	res.Header().Set("X-Spire-Live-Actions", strconv.FormatBool(manage))
+	res.Header().Add("Access-Control-Expose-Headers", "X-Spire-Live-Actions")
+	if err := flushLive(res, nil); err != nil {
+		return err
+	}
+	// Bound the lifetime of a permission check, even on an idle map.
+	lease := time.NewTimer(2*time.Minute - rand.N(15*time.Second))
+	defer lease.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-lease.C:
+			return renewLive(res, leave, release)
+		case data, ok := <-frames:
+			if !ok {
+				return nil
+			}
+			if err := flushLive(res, data); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func renewLive(res *echo.Response, leave, release func()) error {
+	// The browser can reconnect as soon as it sees the renewal frame,
+	// before the handler returns. Both deferred cleanups are idempotent.
+	leave()
+	release()
+	return flushLive(res, []byte("{\"status\":\"renew\"}\n"))
+}
+
+// Only bound active writes. An armed HTTP/2 deadline can otherwise reset
+// a healthy stream between frames while a remote zone handles a command.
+func flushLive(res *echo.Response, frame []byte) error {
+	writer := http.NewResponseController(res.Writer)
+	if err := writer.SetWriteDeadline(time.Now().Add(4 * time.Second)); err == nil {
+		defer writer.SetWriteDeadline(time.Time{})
+	} else if !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	if frame == nil {
+		res.WriteHeader(http.StatusOK)
+	} else if _, err := res.Write(frame); err != nil {
+		return err
+	}
+	return writer.Flush()
+}

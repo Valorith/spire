@@ -4,7 +4,8 @@ const POSE_ANIMATION_NAME = 'pos';
 // Luclin player rigs reuse the same names with different bone layouts.
 const sharedPlayerRigs = new Set(['elm', 'elf', 'dwm', 'dwf', 'ogf', 'ikm']);
 const sharedCreatureRigs = {
-  cpm: 'erudnext', dml: 'charasis', faf: 'airplane', fro: 'cabeast',
+  cpm: 'erudnext', dml: 'charasis', faf: 'airplane',
+  frm: 'globalpcfroglok', fro: 'cabeast',
   fsg: 'greatdivide', gar: 'befallen', gnn: 'blackburrow', gob: 'butcher',
   rat: 'befallen', rhi: 'eastwastes', sca: 'global2', spe: 'global4',
   srw: 'burningwood', vrm: 'charasis', wer: 'global',

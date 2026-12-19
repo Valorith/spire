@@ -244,9 +244,12 @@ func (cc *ConnectionsController) delete(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err})
 	}
+	if connectionId == 0 {
+		return c.JSON(http.StatusBadRequest, echo.Map{"error": "The default connection cannot be deleted."})
+	}
 
 	// local setups - prevent from deleting main connection
-	if cc.spireInit.IsAuthEnabled() && connectionId == 1 {
+	if connectionId == 1 && cc.spireInit.IsAuthEnabled() {
 		return c.JSON(
 			http.StatusInternalServerError,
 			echo.Map{"error": "Cannot delete this connection, it is tied to your server configuration"},
@@ -258,6 +261,11 @@ func (cc *ConnectionsController) delete(c echo.Context) error {
 	_ = cc.db.GetSpireDb().Where("created_by = ? and id = ?", user.ID, connectionId).First(&conn).Error
 	if uint64(conn.ID) != connectionId {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": "Invoking user does not own this connection"})
+	}
+
+	// Removing a pinned connection would also erase its GM action history.
+	if pinned, _ := env.LiveConnectionID(); pinned != 0 && pinned == connectionId {
+		return c.JSON(http.StatusConflict, echo.Map{"error": "Unpin this Sage Live connection and restart Spire before deleting it."})
 	}
 
 	// delete users associated to connection
@@ -585,11 +593,17 @@ func (cc *ConnectionsController) auditLog(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, echo.Map{"error": err})
 	}
 
-	// Validate: Invoking user is owner of connection
-	var conn models.ServerDatabaseConnection
-	_ = cc.db.GetSpireDb().Where("created_by = ? and id = ?", ctx.ID, connectionId).First(&conn).Error
-	if uint64(conn.ID) != connectionId {
-		return c.JSON(http.StatusInternalServerError, echo.Map{"error": "Invoking user does not own this connection"})
+	// The default connection has no owner row. Its audit entries include
+	// local GM actions, so a zero-valued lookup cannot establish ownership.
+	if connectionId == 0 {
+		if !ctx.IsAdmin && !(ctx.ID == 0 && env.IsAppEnvLocal() && request.DirectLoopback(c.Request()) && !cc.spireInit.IsAuthEnabled()) {
+			return c.JSON(http.StatusForbidden, echo.Map{"error": "Administrator access required"})
+		}
+	} else {
+		var conn models.ServerDatabaseConnection
+		if err := cc.db.GetSpireDb().Where("created_by = ? and id = ?", ctx.ID, connectionId).First(&conn).Error; err != nil {
+			return c.JSON(http.StatusForbidden, echo.Map{"error": "Invoking user does not own this connection"})
+		}
 	}
 
 	// paging

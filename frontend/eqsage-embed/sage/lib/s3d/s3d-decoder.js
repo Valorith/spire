@@ -21,6 +21,7 @@ import {
 import { fragmentNameCleaner } from '../util/util';
 import { characterMaterialGroups, characterMeshes } from '../util/character-geometry';
 import { S3DAnimationWriter, animationMap } from '../util/animation-helper';
+import { sharedCharacterAnimations } from './animation/animation';
 import { EQGDecoder } from '../eqg/eqg-decoder';
 import { PFSArchive } from '../pfs/pfs';
 import { Sound } from './sound/sound';
@@ -37,6 +38,7 @@ import {
   sharedAnimationArchive,
   STATIC_POSE_ONLY_CHARACTER_MODELS,
 } from '../util/character-animation-policy';
+import { archiveYield } from '../util/archive-yield';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 
@@ -105,8 +107,8 @@ const loadSharedTracks = async (root, name) => {
     if (!track.isNameParsed) track.parseTrackData();
     rigs.get(track.modelName)?.addTrackData(track);
   }
-  // Keep the track data without retaining the entire world and meshes.
-  return new Map([...rigs].map(([key, rig]) => [key, rig.serializeAnimations()]));
+  // Keep the shared clips independent of the world, meshes and file reader.
+  return new Map([...rigs].map(([key, rig]) => [key, sharedCharacterAnimations(rig.animations)]));
 };
 
 const getSharedAnimations = async (source, boneCount) => {
@@ -638,6 +640,9 @@ export class S3DDecoder {
       }
 
       if (!secondary) {
+        // A single playable rig can have 70+ clips. Let the editor render
+        // between them without dropping tracks from the cached model.
+        const yieldIfBusy = isCharacterAnimation && isSpirePreview() && archiveYield(this.assetWriter);
         for (const animationKey of Object.keys(skeleton.animations)) {
           animWriter.applyAnimationToSkeleton(
             skeleton,
@@ -646,6 +651,7 @@ export class S3DDecoder {
             false,
             skeletonNodes
           );
+          if (yieldIfBusy) await yieldIfBusy();
         }
       }
 

@@ -1,0 +1,325 @@
+package eqemuserver
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"sync"
+	"time"
+
+	"golang.org/x/net/websocket"
+)
+
+const (
+	liveCloseGrace   = 150 * time.Millisecond
+	liveZoneViewers  = 64
+	liveTotalViewers = 256
+	// Frames are shared across viewers. Absorb short network pauses (1.6 s
+	// at 5 Hz) without ever dropping an individual movement or removal.
+	liveViewerQueue = 8
+)
+
+type liveSource struct {
+	liveZone
+	liveRoute
+	address string
+}
+
+type liveHub struct {
+	mu      sync.Mutex
+	feeds   map[liveSource]*liveFeed
+	viewers int
+}
+
+type liveFeed struct {
+	cancel   context.CancelFunc
+	viewers  map[chan []byte]*liveViewer
+	commands chan liveCommand
+	done     <-chan struct{}
+}
+
+type liveViewer struct {
+	waiting bool // no baseline delivered yet
+	sizes   [liveViewerQueue]int
+}
+
+// One publisher writes to each FIFO, so its pending entries are precisely
+// the last len(ch) frames. Cap their total size as well as the frame count.
+func (v *liveViewer) enqueue(ch chan []byte, data []byte) bool {
+	queued := len(data)
+	for _, size := range v.sizes[:len(ch)] {
+		queued += size
+	}
+	if queued > liveFrameLimit {
+		return false
+	}
+	select {
+	case ch <- data:
+		v.waiting = false
+		copy(v.sizes[1:], v.sizes[:])
+		v.sizes[0] = len(data)
+		return true
+	default:
+		return false
+	}
+}
+
+type liveProducer func(context.Context, liveSource, func() bool, func([]byte, []byte), <-chan liveCommand)
+
+// Serialize only membership and non-blocking sends. A dropped delta would
+// leave ghost actors, so terminate lagging streams rather than queue history.
+func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f := h.feeds[source]
+	if h.viewers >= liveTotalViewers || (f != nil && len(f.viewers) >= liveZoneViewers) {
+		return nil, nil
+	}
+	if h.feeds == nil {
+		h.feeds = make(map[liveSource]*liveFeed)
+	}
+	if f == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		f = &liveFeed{cancel: cancel, viewers: make(map[chan []byte]*liveViewer), commands: make(chan liveCommand), done: ctx.Done()}
+		h.feeds[source] = f
+		needsSnapshot := func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			for _, viewer := range f.viewers {
+				if viewer.waiting {
+					return true
+				}
+			}
+			return false
+		}
+		publish := func(frame, snapshot []byte) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			for ch, viewer := range f.viewers {
+				data := frame
+				if viewer.waiting {
+					data = snapshot
+				}
+				if data == nil {
+					continue // A join raced the producer. Never send a delta first.
+				}
+				if !viewer.enqueue(ch, data) {
+					delete(f.viewers, ch)
+					h.viewers--
+					close(ch)
+					// A disconnected viewer must not play back stale positions.
+					for range ch {
+					}
+				}
+			}
+			if len(f.viewers) == 0 {
+				// A replacement viewer must never inherit a cancelled producer,
+				// even while the old socket is still closing.
+				if h.feeds[source] == f {
+					delete(h.feeds, source)
+				}
+				cancel()
+			}
+		}
+		go func() {
+			defer cancel()
+			run(ctx, source, needsSnapshot, publish, f.commands)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.feeds[source] == f {
+				delete(h.feeds, source)
+			}
+			h.viewers -= len(f.viewers)
+			for ch := range f.viewers {
+				close(ch)
+			}
+			clear(f.viewers)
+		}()
+	}
+	ch := make(chan []byte, liveViewerQueue)
+	f.viewers[ch] = &liveViewer{waiting: true}
+	h.viewers++
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if _, ok := f.viewers[ch]; !ok {
+			return
+		}
+		delete(f.viewers, ch)
+		h.viewers--
+		if len(f.viewers) == 0 && h.feeds[source] == f {
+			delete(h.feeds, source)
+			f.cancel()
+		}
+	}
+}
+
+type liveFrame struct {
+	Status  string          `json:"status"`
+	Seq     uint32          `json:"seq"`
+	Full    bool            `json:"full"`
+	Rows    string          `json:"rows,omitempty"`
+	Changes json.RawMessage `json:"changes,omitempty"`
+	Removed json.RawMessage `json:"removed"`
+}
+
+func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func() bool, publish func([]byte, []byte), commands <-chan liveCommand) {
+	addr := source.address
+	config, err := websocket.NewConfig("ws://"+addr+"/", "http://"+addr)
+	if err != nil {
+		return
+	}
+	config.Header.Set("X-Spire-Live", "1")
+	socket, err := dialLive(ctx, addr, source.tunnel)
+	if err != nil {
+		return
+	}
+	defer socket.Close()
+	if socket.SetDeadline(time.Now().Add(2*time.Second)) != nil {
+		return
+	}
+	// The last viewer can leave while a remote zone is still upgrading.
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		socket.SetDeadline(time.Now())
+		close(interrupted)
+	})
+	conn, err := websocket.NewClient(config, socket)
+	if err != nil {
+		stop()
+		return
+	}
+	defer func() {
+		if !stop() {
+			<-interrupted
+		}
+		// Conn.Close tears down TCP immediately, cancelling EQEmu's close
+		// acknowledgement. Give the peer a bounded chance to reply.
+		if socket.SetDeadline(time.Now().Add(liveCloseGrace)) == nil && conn.WriteClose(1000) == nil {
+			io.Copy(io.Discard, conn)
+		}
+	}()
+	conn.MaxPayloadBytes = liveFrameLimit
+
+	call := func(method string, params any) (liveFrame, bool) {
+		var reply struct {
+			Data  liveFrame `json:"data"`
+			Error string    `json:"error"`
+		}
+		req := struct {
+			Method string `json:"method"`
+			Params any    `json:"params"`
+		}{method, params}
+		if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil || ctx.Err() != nil ||
+			websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil {
+			return liveFrame{}, false
+		}
+		// A complete method error consumes the reply. The next positions
+		// request is still safe on this socket, even if a GM action failed.
+		if reply.Error != "" {
+			return liveFrame{Status: "failed"}, true
+		}
+		return reply.Data, true
+	}
+	if login, ok := call("login", []string{"admin", ""}); !ok || login.Status != "Ok" {
+		return
+	}
+
+	req := struct {
+		liveZone
+		Since uint32 `json:"since"`
+	}{liveZone: source.liveZone}
+	var lastSent time.Time
+	var snapshot liveSnapshot
+	interval := 200 * time.Millisecond
+	if source.tunnel != "" {
+		// Tunnel jitter can deliver successive requests inside the zone's
+		// 180 ms guard. Leave more headroom to avoid missing a whole sample.
+		interval = 230 * time.Millisecond
+	}
+	for ctx.Err() == nil {
+		waiting := needsSnapshot()
+		// Count the round trip toward this sample's budget. Start a
+		// fresh interval on every request so a slow zone never builds up
+		// missed ticks to replay. The zone also enforces its 180 ms limit.
+		next := time.After(interval)
+		frame, ok := call("get_live_positions", req)
+		if !ok {
+			return
+		}
+		switch frame.Status {
+		case "disabled":
+			end := []byte("{\"status\":\"disabled\"}\n")
+			publish(end, end)
+			return
+		case "busy":
+			// A recently closed connection may have used this sample slot.
+		case "ok":
+			// EQEmu packs rows once to avoid building a large JSON tree on
+			// the game loop. Marshal validates the array before relaying it.
+			frame.Changes = json.RawMessage(frame.Rows)
+			frame.Rows = ""
+			if frame.Seq == 0 || (!frame.Full && (req.Since == 0 || frame.Seq != req.Since+1)) ||
+				len(frame.Changes) == 0 || frame.Changes[0] != '[' || len(frame.Removed) == 0 || frame.Removed[0] != '[' {
+				return
+			}
+			req.Since = frame.Seq
+			// An idle join still needs a baseline, but other viewers need
+			// only a periodic heartbeat to detect disconnects.
+			quiet := !frame.Full && string(frame.Changes) == "[]" && string(frame.Removed) == "[]" && time.Since(lastSent) < 2*time.Second
+			if quiet && !waiting {
+				break
+			}
+			var data, fresh []byte
+			if !quiet {
+				data, err = encodeLiveFrame(frame)
+				if err != nil || !snapshot.apply(frame) {
+					return
+				}
+				lastSent = time.Now()
+			}
+			if frame.Full {
+				fresh = data
+			} else if waiting {
+				fresh, err = snapshot.full(frame.Seq)
+				if err != nil {
+					return
+				}
+			}
+			publish(data, fresh)
+		default:
+			return
+		}
+		// The producer owns the socket. Service at most one explicit GM
+		// request between samples, without starting another stream or
+		// pushing back the next sample for a quick action. If this sample
+		// exhausted the interval, a queued command must still get a turn.
+		var cmd liveCommand
+		select {
+		case cmd = <-commands:
+		default:
+			select {
+			case <-ctx.Done():
+				return
+			case <-next:
+				continue
+			case cmd = <-commands:
+			}
+		}
+		if cmd.ctx.Err() == nil && ctx.Err() == nil {
+			reply, ok := call("live_action", cmd.request)
+			if !ok {
+				// A dropped response can mean the action already ran.
+				// Do not retry it or read the next frame on this socket.
+				cmd.reply <- "unknown"
+				return
+			}
+			cmd.reply <- reply.Status
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-next:
+		}
+	}
+}

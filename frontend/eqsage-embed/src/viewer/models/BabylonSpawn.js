@@ -24,7 +24,8 @@ import {
 } from '../common/raceModelResolution';
 import raceModelMetadata from '../common/raceModelMetadata.json';
 import { evaluateNameplatePlacement } from '../helpers/nameplateValidation';
-import { createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
+import { NAMEPLATE_HEAD_CLEARANCE } from '../helpers/spawnNameplateLayout';
+import { cleanNameplateName, createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
 import {
   defaultSkinSlot,
   isCharacterAppearanceMaterialName,
@@ -75,7 +76,6 @@ const HEAD_MATERIAL_PATTERN = /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const HEAD_BONE_PATTERN = /^(?:he|ne|fa|head_point|hair_point)/i;
 const BODY_VARIANT_CLOTHING_PREFIX_PATTERN = /(?:ch|fa|ua|lg|ft)$/i;
 const POSE_ANIMATION_PATTERN = /^(?:Clone of )?pos$/i;
-const NAMEPLATE_HEAD_CLEARANCE = 0.12;
 const ZONE_GROUND_SNAP_MAX_DROP = 14;
 const ZONE_GROUND_RAY_START_OFFSET = 1.5;
 const ZONE_GROUND_RAY_LENGTH = 64;
@@ -136,7 +136,10 @@ const getPendingAppearanceMaterials = (scene) => {
   return pending;
 };
 
-const getAppearanceTextureData = async (fileName, attempts = 3) => {
+// The converter writes lowercase PNGs. WLD material names retain their
+// original case, which matters on browser storage and case-sensitive disks.
+const getAppearanceTextureData = async (name, attempts = 3) => {
+  const fileName = name.toLowerCase();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const textureData = await getEQFile('textures', fileName).catch(() => false);
     if ((textureData?.byteLength ?? 0) > 0) {
@@ -322,7 +325,8 @@ const isCharacterHeadMaterial = (material) =>
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
 
-const getCachedTextureExists = async (fileName) => {
+const getCachedTextureExists = async (name) => {
+  const fileName = name.toLowerCase();
   const revision = getEQFileDirectoryRevision('textures');
   const cached = textureExistsCache.get(fileName);
   if (cached?.revision === revision) {
@@ -355,7 +359,8 @@ const getCachedTextureExists = async (fileName) => {
   return exists;
 };
 
-const getCachedTransparentSentinelTexture = async (fileName) => {
+const getCachedTransparentSentinelTexture = async (name) => {
+  const fileName = name.toLowerCase();
   const revision = getEQFileDirectoryRevision('textures');
   const cached = transparentSentinelTextureCache.get(fileName);
   if (cached?.revision === revision) {
@@ -1444,14 +1449,6 @@ export class BabylonSpawn {
     };
   }
 
-  getCleanNameplateName(name) {
-    return `${name ?? ''}`
-      .replace(/^#+/, '')
-      .replace(/_/g, ' ')
-      .replace(/\d+$/, '')
-      .trim();
-  }
-
   getNameplateLines() {
     const entries = Array.isArray(this.spawnEntry.spawnentries)
       ? this.spawnEntry.spawnentries
@@ -1461,7 +1458,7 @@ export class BabylonSpawn {
       return ['No Associated Spawns'];
     }
 
-    return [this.getCleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
+    return [cleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
   }
 
   getVisibleModelMeshes() {
@@ -2422,7 +2419,7 @@ export class BabylonSpawn {
   /**
    * @returns {boolean}
    */
-  async loadSpawnModel(zoneCrowd) {
+  async loadSpawnModel(zoneCrowd, livePose = false) {
     const guide = window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[this.modelName];
     this.isInvisibleGuide = !!guide;
     const baseModel = guide || this.modelName;
@@ -2442,7 +2439,7 @@ export class BabylonSpawn {
         await window.gameController.SpawnController.getAssetContainer(
           modelVariation,
           false,
-          { optional: true, generateIfMissing: true }
+          { optional: true, generateIfMissing: true, livePose }
         );
       if (assetContainer) {
         this.loadedModelVariation = modelVariation;
@@ -2451,7 +2448,7 @@ export class BabylonSpawn {
     if (!assetContainer) {
       assetContainer =
         await window.gameController.SpawnController.getAssetContainer(
-          baseModel
+          baseModel, false, { livePose }
         );
       if (assetContainer) {
         this.loadedModelVariation = baseModel;
@@ -2465,7 +2462,7 @@ export class BabylonSpawn {
     // EQG layouts index skins directly, independently of the classic WLD
     // tens digit convention. Cache the resulting model by mesh AND skin.
     const skin = await window.gameController.SpawnController.getEqgSkin(
-      assetContainer, this.spawnEntry.texture
+      assetContainer, this.spawnEntry.texture, livePose
     );
     if (skin) {
       assetContainer = skin.container;
@@ -2480,7 +2477,8 @@ export class BabylonSpawn {
     }
     this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
     const cloneOptions = zoneCrowd
-      ? zoneSpawnCloneOptions(assetContainer) : undefined;
+      ? zoneSpawnCloneOptions(assetContainer, livePose === 'corpse', livePose === true) : undefined;
+    if (livePose === true) this.liveSkeleton = assetContainer.skeletons?.[0];
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
         this.loadedModelVariation ?? this.modelName, assetContainer, undefined, cloneOptions
@@ -2596,8 +2594,8 @@ export class BabylonSpawn {
 
   // Also used by Play Mode. Build the dressed rig without registering a
   // selectable NPC, a nameplate, a glow target or an idle animation.
-  async initializeCharacter(zoneCrowd, hidden = false) {
-    if (!await this.loadSpawnModel(zoneCrowd)) {
+  async initializeCharacter(zoneCrowd, hidden = false, { livePose = false } = {}) {
+    if (!await this.loadSpawnModel(zoneCrowd, livePose)) {
       return false;
     }
     if (hidden) this.rootNode.setEnabled(false);

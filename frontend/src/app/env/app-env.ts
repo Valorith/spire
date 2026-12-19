@@ -155,10 +155,28 @@ export class AppEnv {
   private static _settings;
   private static _is_spire_initialized;
   private static _is_hosted_read_only_mode_enabled;
+  private static startupRequest?: Promise<boolean>;
 
-  static async init() {
+  static init(): Promise<boolean> {
+    // The router and both app lifecycle hooks start together on a cold visit.
+    // Share one read and one retry. Later settings reloads are independent.
+    if (typeof this.getEnv() !== "undefined") return this.loadEnvironment()
+    if (!this.startupRequest) {
+      const read = () => this.loadEnvironment().catch(() => false)
+      this.startupRequest = read()
+        .then(loaded => loaded || read())
+        .finally(() => { this.startupRequest = undefined })
+    }
+    return this.startupRequest
+  }
+
+  static async waitForStartup() {
+    await this.startupRequest
+  }
+
+  private static async loadEnvironment() {
     const r = await SpireApi.v1().get("/app/env")
-    if (r.data && r.data.data) {
+    if (r.data?.data?.env) {
       const data = r.data.data
       this.setOS(data.os)
       this.setEnv(data.env)
@@ -187,10 +205,8 @@ export class AppEnv {
   }
 
   static routeCheckSpireInitialized(to: Route, router: VueRouter) {
-    // @ts-ignore
-    if (!AppEnv.isSpireInitialized() && to.fullPath !== ROUTE.SPIRE_INITIALIZE) {
-      console.log("hello")
-      // re-route to spire setup if not setup yet
+    // An unavailable environment is not evidence that setup is required.
+    if (AppEnv.isSpireInitialized() === false && to.fullPath !== ROUTE.SPIRE_INITIALIZE) {
       router.push(ROUTE.SPIRE_INITIALIZE).catch((e) => {
       })
     } else if (AppEnv.isSpireInitialized() && to.fullPath === ROUTE.SPIRE_INITIALIZE) {

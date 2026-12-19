@@ -1,18 +1,25 @@
 package auth
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
 	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/http/routes"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/EQEmuTools/spire/internal/user"
 	"github.com/danilopolani/gocialite"
+	"github.com/danilopolani/gocialite/structs"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 	gocache "github.com/patrickmn/go-cache"
-	"net/http"
-	"os"
-	"time"
 )
 
 type Controller struct {
@@ -72,8 +79,6 @@ func (a *Controller) githubRedirectHandler(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, err.Error())
 	}
 
-	fmt.Println(authURL)
-
 	return c.Redirect(http.StatusFound, authURL) // Redirect with 302 HTTP code
 }
 
@@ -93,14 +98,21 @@ func (a *Controller) githubCallbackHandler(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, err.Error())
 	}
 
-	//spew.Dump(github)
-	//spew.Dump(token)
+	return a.completeGithubLogin(c, github)
+}
 
+func (a *Controller) completeGithubLogin(c echo.Context, github *structs.User) error {
+	if github == nil || strings.TrimSpace(github.Username) == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "Missing GitHub identity")
+	}
 	var u models.User
-	a.db.GetSpireDb().Where("user_name = ? and provider = ?", github.Username, user.LoginProviderGithub).First(&u)
-
+	if err := a.db.GetSpireDb().Where("user_name = ? and provider = ?", github.Username, user.LoginProviderGithub).
+		Limit(1).Find(&u).Error; err != nil {
+		return err
+	}
 	if u.ID == 0 {
-		u := models.User{
+		var err error
+		u, err = a.user.CreateUser(models.User{
 			UserName:  github.Username,
 			FullName:  github.FullName,
 			FirstName: github.FirstName,
@@ -108,29 +120,65 @@ func (a *Controller) githubCallbackHandler(c echo.Context) error {
 			Email:     github.Email,
 			Avatar:    github.Avatar,
 			Provider:  user.LoginProviderGithub,
-		}
-
-		// new github
-		newUser, err := a.user.CreateUser(u)
+		})
 		if err != nil {
 			return err
 		}
-
-		if newUser.ID > 0 {
-			u.ID = newUser.ID
-		}
 	}
 
-	newToken, _ := createJwtToken(fmt.Sprintf("%v", u.ID))
-	callbackUrl := fmt.Sprintf("%s/fe-auth-callback?jwt=%s", os.Getenv("VUE_APP_FRONTEND_BASE_URL"), newToken)
+	if u.ID == 0 {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Unable to load the signed-in user")
+	}
+	newToken, err := createJwtToken(fmt.Sprint(u.ID))
+	if err != nil {
+		return err
+	}
+	a.cache.Delete(fmt.Sprintf("user-%v", u.ID))
+	return finishGithubPopup(c, newToken)
+}
 
-	// clear users cache on logging in if exists
-	userKey := fmt.Sprintf("user-%v", u.ID)
-	a.cache.Delete(userKey)
+// Login.vue (including older, cached versions) waits for the popup to close
+// and reads the key used by UserContext. Complete the login on the callback
+// origin without loading another app bundle or putting the session in a URL.
+const githubPopupScript = `history.replaceState(null, "", location.pathname);
+localStorage.setItem("spire-web-access-token-" + location.host, document.currentScript.dataset.token);
+document.currentScript.remove();
+window.close();`
 
-	fmt.Println(callbackUrl)
+func sameGithubOrigin(frontend, callback string) bool {
+	ui, err := url.Parse(frontend)
+	if err != nil || ui.Hostname() == "" || (ui.Scheme != "http" && ui.Scheme != "https") {
+		return false
+	}
+	api, err := url.Parse(callback)
+	if err != nil || ui.Scheme != api.Scheme || !strings.EqualFold(ui.Hostname(), api.Hostname()) {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if u.Port() != "" {
+			return u.Port()
+		}
+		if u.Scheme == "https" {
+			return "443"
+		}
+		return "80"
+	}
+	return port(ui) == port(api)
+}
 
-	return c.Redirect(http.StatusMovedPermanently, callbackUrl)
+func finishGithubPopup(c echo.Context, token string) error {
+	headers := c.Response().Header()
+	headers.Set("Cache-Control", "no-store")
+	headers.Set("Referrer-Policy", "no-referrer")
+	base := strings.TrimRight(os.Getenv("VUE_APP_FRONTEND_BASE_URL"), "/")
+	if base != "" && !sameGithubOrigin(base, os.Getenv("GITHUB_REDIRECT_CALLBACK")) {
+		// A separate development UI must set storage on its own origin.
+		return c.Redirect(http.StatusFound, base+"/fe-auth-callback#jwt="+token)
+	}
+	digest := sha256.Sum256([]byte(githubPopupScript))
+	headers.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'")
+	return c.HTML(http.StatusOK, `<!doctype html><meta charset="utf-8"><title>Spire</title><script data-token="`+
+		html.EscapeString(token)+`">`+githubPopupScript+`</script>`)
 }
 
 type LoginRequest struct {

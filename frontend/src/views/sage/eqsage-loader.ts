@@ -1,3 +1,5 @@
+import { AppEnv } from '@/app/env/app-env'
+
 type EqSageEmbedModule = {
   mountSpireZoneEditor: (
     container: HTMLElement,
@@ -55,6 +57,10 @@ const getBackendBaseUrl = () =>
       ? process.env.VUE_APP_BACKEND_BASE_URL
       : window.location.origin
   )
+
+export const isLoopbackSageHost = () =>
+  loopbackHosts.has(window.location.hostname) &&
+  loopbackHosts.has(new URL(getBackendBaseUrl(), window.location.origin).hostname)
 
 const getSageFsApiBase = () => `${getBackendBaseUrl()}/api/v1/app/sage-fs`
 
@@ -227,7 +233,7 @@ const sageFsUrl = (operation: string, root: string, filePath?: string) => {
 
 const validateSageFsRoot = async (
   root: string
-): Promise<{ root: string | null; bridgeAvailable: boolean; error?: string }> => {
+): Promise<{ root: string | null; error?: string }> => {
   try {
     const response = await fetch(`${getSageFsApiBase()}/validate`, {
       body: JSON.stringify({ root }),
@@ -236,11 +242,6 @@ const validateSageFsRoot = async (
       },
       method: 'POST',
     })
-    const bridgeAvailable =
-      response.status >= 200 &&
-      response.status < 500 &&
-      response.status !== 403 &&
-      response.status !== 404
     if (!response.ok) {
       let error = `Selected EverQuest directory was rejected (${response.status})`
       try {
@@ -251,16 +252,15 @@ const validateSageFsRoot = async (
       } catch {
         // Keep the generic status message when the response is not JSON.
       }
-      return { root: null, bridgeAvailable, error }
+      return { root: null, error }
     }
 
     const payload = await response.json()
     return {
       root: typeof payload.root === 'string' ? payload.root : null,
-      bridgeAvailable,
     }
   } catch {
-    return { root: null, bridgeAvailable: false }
+    return { root: null }
   }
 }
 
@@ -299,20 +299,20 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     detachFileBridge = null
   }
 
+  // A private forward can make a production site look like localhost.
+  // Only a local Spire process can serve the desktop filesystem bridge.
+  if (!AppEnv.isAppLocal() || !isLoopbackSageHost()) return
+
   // Converting assets can write to this directory. A rejected selection
   // must lead back to the picker, even if another installation is valid.
   const selected = params.get('sageEqDir') ?? params.get('sagePreviewEqDir')
     ?? localStorage.getItem('eqdir') ?? (process.env.VUE_APP_EQSAGE_EQ_DIR || defaultEqDir)
   const resolved = selected.trim()
     ? await validateSageFsRoot(selected.trim())
-    : { root: null, bridgeAvailable: false }
+    : { root: null }
   // An earlier visit can finish validating after a new one has connected.
   if (!isCurrent()) return
 
-  const isLocalPreviewHost = loopbackHosts.has(window.location.hostname)
-  if (!resolved.root && !resolved.bridgeAvailable && !isLocalPreviewHost) {
-    return
-  }
   let activeRoot = resolved.root
   if (activeRoot) {
     localStorage.setItem('eqdir', activeRoot)

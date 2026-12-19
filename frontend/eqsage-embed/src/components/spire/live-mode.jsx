@@ -1,0 +1,275 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { colors, liveKinds, liveMarkers } from '../../viewer/helpers/liveMarkers';
+import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/helpers/livePositions';
+import { LiveActions, liveActorName } from './live-actions';
+import { LiveClients } from './live-clients';
+import { PlayCameraButton } from './play-controls';
+import './live-mode.scss';
+
+const endpoint = 'eqemuserver/live-positions';
+const noSession = () => () => {};
+
+// One preflight per loaded scene. A disabled or older server receives
+// neither discovery calls nor background retries.
+export function useLiveZone(Spire, zone, generation) {
+  const [available, setAvailable] = useState(null);
+  const target = useMemo(() => generation != null && zone?.zoneidnumber && Spire?.mayViewLivePositions?.()
+    ? { zone: zone.zoneidnumber, version: zone.version ?? 0, instance: 0 } : null,
+  [Spire, zone, generation]);
+  useEffect(() => {
+    setAvailable(null);
+    if (!target) return;
+    let current = true;
+    const api = Spire.liveApi ?? Spire.SpireApi;
+    const checkSession = () => {
+      if (api.isCurrent?.() === false) {
+        current = false;
+        setAvailable(null);
+      }
+    };
+    checkSession();
+    if (!current) return;
+    window.addEventListener('storage', checkSession);
+    window.addEventListener('pageshow', checkSession);
+    api.v1().get(endpoint, { params: { ...target, action: 'check' }, timeout: liveIdleMs }).then(({data}) => {
+      if (current && data.status === 'enabled') setAvailable(target);
+    }).catch(() => {});
+    return () => {
+      current = false;
+      window.removeEventListener('storage', checkSession);
+      window.removeEventListener('pageshow', checkSession);
+    };
+  }, [Spire, target]);
+  return [available === target ? target : null, setAvailable];
+}
+
+// The editor outlives a Live layer. An already dispatched action can finish
+// after an instance switch, a hidden tab or even a return to Edit.
+export function useLiveFeedback() {
+  const [pending, setPending] = useState(false);
+  const [notice, notify] = useState(null);
+  useEffect(() => {
+    if (!notice) return;
+    let timer;
+    const resume = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(() => notify(null), notice.error ? 6500 : 3000);
+    };
+    resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [notice]);
+  return {
+    pending, setPending, notify,
+    notice: notice && <div className="sage-leather sage-live-notice" role={notice.error ? 'alert' : 'status'}>{notice.text}</div>,
+  };
+}
+
+export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play }) {
+  const starting = !!play.dialog;
+  const [instances, setInstances] = useState([]);
+  const [instance, select] = useState(null);
+  const [status, setStatus] = useState('Connecting…');
+  const expired = status === 'Session expired';
+  const [attempt, setAttempt] = useState(0);
+  const preferredInstance = useRef(null);
+  const [roster, setRoster] = useState({ actors: [] });
+  const [visible, setVisible] = useState(() => liveKinds.map(() => true));
+  const [following, setFollowing] = useState(0);
+  const [manage, setManage] = useState(false);
+  const [selection, setSelection] = useState(null);
+  const selected = selection?.actor;
+  // Go to borrows Play's camera even when the target walks out of view.
+  // Keep Play camera selectable while the target panel is off screen.
+  const paused = useSyncExternalStore(session?.subscribePause ?? noSession, () => !!session?.paused);
+  const viewing = paused && selected && !following;
+  const header = useRef(null);
+  const [hidden, setHidden] = useState(document.hidden);
+  const layer = useRef(null);
+  const filters = useRef(visible);
+  const { clients, counts, options } = useMemo(() => {
+    const clients = [], counts = liveKinds.map(() => 0), options = [];
+    for (const a of roster.actors) {
+      counts[a.category]++;
+      if (a.kind === LiveKind.Player) clients.push(a);
+      if (visible[a.category]) options.push(
+        <option key={a.id} value={a.id}>{liveActorName(a)}{isLiveCorpse(a.kind) && '’s corpse'} · #{a.id}</option>
+      );
+    }
+    return { clients, counts, options };
+  }, [roster.actors, visible]);
+  useEffect(() => {
+    const visibility = () => setHidden(document.hidden);
+    const escape = e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !session && !starting) exit();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [exit, session, starting]);
+
+  // Keep the current instance and socket. A camera or confirmation from
+  // the previous mode must never take control of a new Play session.
+  useLayoutEffect(() => {
+    layer.current?.follow(0, true);
+    setFollowing(0);
+  }, [session]);
+
+  useEffect(() => {
+    if (instance != null || hidden || expired) return;
+    if (api.isCurrent?.() === false) return disable();
+    let current = true;
+    api.v1().get(endpoint, { params: { ...target, action: 'instances' }, timeout: liveIdleMs }).then(({data}) => {
+      if (!current) return;
+      if (data.status === 'disabled') return disable();
+      if (!data.instances?.length) return setStatus('Zone offline');
+      setManage(data.actions === true);
+      setInstances(data.instances);
+      select(data.instances.includes(preferredInstance.current) ? preferredInstance.current : data.instances[0]);
+    }).catch(error => {
+      if (!current) return;
+      if (error.response?.status === 401) return setStatus('Session expired');
+      if (error.response?.status === 403) return disable();
+      setStatus('World unavailable');
+    });
+    return () => { current = false; };
+  }, [api, target, disable, instance, attempt, hidden, expired]);
+
+  useLayoutEffect(() => {
+    setSelection(null);
+    if (instance == null) return;
+    const markers = liveMarkers(window.gameController, (actors, id) => {
+      // Re-render permissions and levels immediately, while reusing the
+      // sorted options when the same actors only changed in place.
+      setRoster({ actors });
+      setFollowing(id ?? 0);
+    }, (actor, summon, id) => {
+      setFollowing(id ?? 0);
+      setSelection(actor ? { actor, summon } : null);
+    });
+    layer.current = markers;
+    filters.current.forEach((enabled, i) => markers.filter(i, enabled));
+    return () => {
+      markers.dispose();
+      layer.current = null;
+    };
+  }, [target, instance]);
+
+  useLayoutEffect(() => {
+    const markers = layer.current;
+    if (!markers || expired) return;
+    setStatus('Connecting…');
+    setRoster({ actors: [] });
+    setFollowing(0);
+    if (hidden) return markers.suspend();
+    const cancel = new AbortController();
+    const { signal } = cancel;
+    async function connect() {
+      let result;
+      try {
+        do {
+          result = await readPositions(api, { ...target, instance }, signal, (frame, actions) => {
+            if (signal.aborted) return;
+            markers.apply(frame);
+            if (frame.full) {
+              if (actions != null) setManage(actions === 'true');
+              setStatus('');
+            }
+          });
+        } while (!signal.aborted && result === 'renew');
+      } catch {
+        result = 'offline';
+      }
+      if (!signal.aborted) {
+        if (result === 'disabled') return disable();
+        markers.apply({ full: true, changes: [], removed: [] });
+        if (result === 'expired') {
+          setInstances([]);
+          setStatus('Session expired');
+        } else setStatus('Stream ended');
+      }
+    }
+    connect();
+    return () => cancel.abort();
+  }, [api, target, instance, hidden, disable, expired]);
+
+  const follow = (id, choose = false) => {
+    layer.current?.follow(id, choose);
+    setFollowing(id);
+    if (!id) session?.controller.canvas.focus({ preventScroll: true });
+  };
+  const toggle = kind => {
+    const next = visible.slice();
+    next[kind] = !next[kind];
+    filters.current = next;
+    setVisible(next);
+    layer.current?.filter(kind, next[kind]);
+    if (roster.actors.some(a => a.id === following && a.category === kind)) follow(0);
+  };
+  const onClient = (actor, summon) => {
+    if (!layer.current?.contains(actor)) return;
+    if (!visible[LiveKind.Player]) toggle(LiveKind.Player);
+    if (summon) {
+      if (feedback.pending || !session || session.controller.play !== session) return;
+      layer.current.follow(0);
+      layer.current.select(actor, true);
+    } else {
+      layer.current.follow(actor.id, true, true);
+    }
+    session?.controller.canvas.focus({ preventScroll: true });
+    setFollowing(0);
+  };
+  return <>
+    <header ref={header} className="sage-leather sage-live">
+      <button type="button" onClick={() => { session?.exit(); exit(); }}>Edit</button>
+      {session ? <button type="button" className="active-mode" aria-label="Exit Play" title="Exit Play (Esc)"
+        onClick={() => session.exit()}>Play ×</button> :
+        play.start && <button type="button" onClick={() => play.start()}>Play</button>}
+      <button type="button" className="live-toggle" data-connected={!status} aria-label="Exit Live" title="Exit Live"
+        onClick={exit}>Live</button>
+      {session && <PlayCameraButton session={session} onSwitch={() => follow(0, true)} />}
+      <span className="live-zone">{title}</span>
+      {!!instances.length && <select aria-label="Zone instance" value={instance ?? ''}
+        onChange={e => select(Number(e.target.value))}>
+        {instances.map(id => <option key={id} value={id}>{id ? 'Instance ' + id : 'Base zone'}</option>)}
+      </select>}
+      {status ? <>
+        <span role="status">{status}</span>
+        {expired ? <button type="button" onClick={signIn}>Sign in</button> : status !== 'Connecting…' && <button type="button" onClick={() => {
+          if (instance != null) preferredInstance.current = instance;
+          select(null);
+          setInstances([]);
+          setManage(false);
+          setStatus('Connecting…');
+          setAttempt(n => n + 1);
+        }}>Reconnect</button>}
+      </> : <>
+        {!!clients.length && !hidden && <LiveClients key={instance} clients={clients} selected={selected}
+          canSummon={!!session && canManage && manage} pending={feedback.pending} onClient={onClient} />}
+        <div className="live-filters">
+          {liveKinds.map((kind, i) => <button key={kind} type="button" aria-pressed={visible[i]}
+            onClick={() => toggle(i)} style={{ '--marker': colors[i] }}>
+            {kind} {counts[i]}
+          </button>)}
+        </div>
+        <select aria-label="Follow entity" value={viewing ? -1 : following} onChange={e => follow(Number(e.target.value), true)}>
+          <option value={0}>{session ? 'Play camera' : 'Free camera'}</option>
+          {viewing && <option value={-1} disabled>Viewing {liveActorName(selected)}</option>}
+          {options}
+        </select>
+      </>}
+    </header>
+    {selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
+      actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
+      manage={canManage && manage} summon={selection.summon} following={following === selected.id} follow={follow}
+      feedback={feedback} session={session} />}
+    {feedback.notice}
+    {play.dialog}
+  </>;
+}

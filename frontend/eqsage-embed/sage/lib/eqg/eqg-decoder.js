@@ -8,6 +8,7 @@ import { characterMod, readSkinLayout, skinModels } from "./model/skin-layout";
 import { Eco } from "./eco/eco";
 import { PFSArchive } from "../pfs/pfs";
 import { createAssetWriter, getEQRootDir } from "../util/fileHandler";
+import { archiveYield } from "../util/archive-yield";
 
 const getImageProcessor = async () => {
   if (typeof window !== 'undefined' && window.imageProcessor) {
@@ -16,8 +17,6 @@ const getImageProcessor = async () => {
   const { imageProcessor } = await import('../../../src/util/image/image-processor');
   return imageProcessor;
 };
-
-const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // Read just the referenced bitmaps when an archive depends on another
 // character or zone. Do not export the neighbor's models or terrain.
@@ -76,6 +75,7 @@ export class EQGDecoder {
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
     this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
+    this.yieldIfBusy = archiveYield(this.assetWriter);
     this.#options = options;
   }
 
@@ -138,11 +138,15 @@ export class EQGDecoder {
       await imageProcessor.parseImages(images, { writer: this.assetWriter, forceWrite: this.#options.forceWrite });
       return;
     }
-    let processedFiles = 0;
-    for (const [fileName, data] of this.pfsArchive.files.entries()) {
-      processedFiles++;
-      if (processedFiles % 10 === 0) {
-        await yieldToBrowser();
+    const reuseTextures = skipImages && this.#options.eqgSkinModel && !this.#options.rawImageWrite;
+    for (const fileName of this.pfsArchive.files.keys()) {
+      await this.yieldIfBusy();
+      if (reuseTextures && /\.(?:bmp|dds|png)$/.test(fileName)) {
+        // A deferred MDS body uses textures written by the base export.
+        // LAY only tests membership. Keep the same scoped material aliases.
+        this.files[fileName] = true;
+        imageName(fileName);
+        continue;
       }
       this.files[fileName] = this.pfsArchive.getFile(fileName);
       if (fileName.endsWith(".lit")) {
@@ -153,8 +157,6 @@ export class EQGDecoder {
         );
         this.lits[lit.name] = lit;
 
-      }
-      if (import.meta.env.VITE_LOCAL_DEV === "true") {
       }
       if (fileName.endsWith(".zon")) {
         this.zone = Zone.Factory(
@@ -368,7 +370,7 @@ export class EQGDecoder {
                   const dir = getEQRootDir();
                   const fh = await dir.getFileHandle(line).then(f => f.getFile());
                   await this.processEQG(fh);
-                  await yieldToBrowser();
+                  await this.yieldIfBusy();
                 } catch(e) {
                   console.log(`Error loading dependent asset`, e);
                 }

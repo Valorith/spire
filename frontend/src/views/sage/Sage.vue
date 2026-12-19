@@ -18,6 +18,9 @@
 </template>
 
 <script>
+import { AppEnv } from "@/app/env/app-env";
+import { getSageLiveAccess } from "@/app/user/server-admin-access";
+import { createLiveSession } from "./live-session";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
 import { SpireApi } from "../../app/api/spire-api";
@@ -27,7 +30,7 @@ import { Zones } from "../../app/zones";
 import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
-import { loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
+import { isLoopbackSageHost, loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
 import SageItemTooltip from "./SageItemTooltip.vue";
 
 export default {
@@ -78,7 +81,7 @@ export default {
   },
 
   methods: {
-    getSpireBridge() {
+    getSpireBridge(liveAccess, liveSession) {
       return {
         previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
         dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
@@ -88,6 +91,10 @@ export default {
             if (this.canLeaveEditor === guard) this.canLeaveEditor = null
           }
         },
+        mayViewLivePositions: () => liveAccess.view && liveSession.isCurrent(),
+        mayManageLiveEntities: () => liveAccess.manage,
+        liveApi: liveSession,
+        signIn: liveSession.signIn,
         SpireApi,
         SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
@@ -156,7 +163,21 @@ export default {
     try {
       this.startupStage = "Loading Sage loader..."
       this.startupDetail = "Resolving the embedded zone editor module."
-      const embed = await loadEqSageEmbed(isCurrent)
+      // Wait for the shared startup read before selecting a file source and
+      // capturing the session. A failed read must leave only the browser picker.
+      if (typeof AppEnv.getEnv() === "undefined") {
+        await AppEnv.waitForStartup()
+        if (!isCurrent()) return
+      }
+      if (AppEnv.isSpireInitialized() === false) {
+        AppEnv.routeCheckSpireInitialized(this.$route, this.$router)
+        return
+      }
+      const liveSession = createLiveSession()
+      const [embed, liveAccess] = await Promise.all([
+        loadEqSageEmbed(isCurrent),
+        getSageLiveAccess(isLoopbackSageHost()),
+      ])
       if (!isCurrent() || !embed) {
         return
       }
@@ -171,7 +192,7 @@ export default {
       this.startupDetail = "Creating the embedded zone editor shell."
       this.unmount = () => unmountSpireZoneEditor(container)
       await mountSpireZoneEditor(container, {
-        spireBridge: this.getSpireBridge(),
+        spireBridge: this.getSpireBridge(liveAccess, liveSession),
         onStageChange: this.handleSageStage,
       })
       if (!isCurrent()) {

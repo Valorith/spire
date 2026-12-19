@@ -88,7 +88,7 @@ export function usePlayStart(onChange, generation) {
     <Button onClick={cancel} color="inherit">Cancel</Button>
   </Dialog>;
   // Both the toolbar and terrain menu must wait for any door-only retry.
-  return { start: generation === null ? null : start, dialog };
+  return { start: generation === null ? null : start, dialog, isStarting: () => !!pending.current };
 }
 
 export function SageRibbon({ zone, headerText, navigation, onMenu, onZone, playing, children }) {
@@ -123,7 +123,7 @@ function SceneButtons() {
   </>;
 }
 
-export function PlayLauncher({ start }) {
+export function PlayLauncher({ start, onLive }) {
   const [armed, setArmed] = useState(false);
   const cancel = useRef(null);
   const marker = useRef(null);
@@ -216,6 +216,7 @@ export function PlayLauncher({ start }) {
     <div className="sage-play-controls">
       <span className="sage-active-mode">Edit</span>
       <button type="button" aria-label="Play" title="Play" onClick={() => start()}><PlayArrow />Play</button>
+      {onLive && <button type="button" className="sage-live-launch" onClick={onLive}>Live</button>}
       <button type="button" aria-label="Drop player" title="Drop player" aria-pressed={armed}
         onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
         <AccessibilityNew />
@@ -226,7 +227,15 @@ export function PlayLauncher({ start }) {
   </>;
 }
 
-export function PlayToolbar({ session, ribbon }) {
+export function PlayCameraButton({ session, onSwitch }) {
+  return <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
+    onSwitch?.();
+    session.zoom(session.distance >= 3 ? -session.distance : 14);
+    session.controller.canvas.focus({ preventScroll: true });
+  }}><SwitchCamera /></button>;
+}
+
+export function PlayToolbar({ session, ribbon, onLive }) {
   const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
   const [adjusting, setAdjusting] = useState(false);
   const [speed, setSpeed] = useState(session.player.runSpeed);
@@ -267,6 +276,7 @@ export function PlayToolbar({ session, ribbon }) {
     <div className="sage-play-controls playing">
       <span className="sage-active-mode">Play</span>
       <button type="button" aria-label="Exit Play" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Edit</button>
+      {onLive && <button type="button" className="sage-live-launch" onClick={onLive}>Live</button>}
       <button type="button" ref={speedButton} className="sage-run-speed" aria-label="Run speed" aria-expanded={adjusting}
         title={'Run speed · ' + speed + '×'} onClick={event => {
           setAdjusting(open => !open);
@@ -287,10 +297,7 @@ export function PlayToolbar({ session, ribbon }) {
         </button>
       </div>}
       <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
-      <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
-        session.zoom(session.distance >= 3 ? -session.distance : 14);
-        focusScene();
-      }}><SwitchCamera /></button>
+      <PlayCameraButton session={session} />
       <SceneButtons />
     </div>
   </SageRibbon>;

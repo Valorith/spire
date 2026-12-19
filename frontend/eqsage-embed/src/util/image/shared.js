@@ -34,7 +34,77 @@ const shaderAlpha = (shader, r, g, b) =>
 export const normalizeTextureName = (name) =>
   name.toLowerCase().replace(/\.\w+$/, '.png');
 
-export async function parseTexture(name, shaderType, data) {
+const pngCrc = Uint32Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit++) {
+    crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return crc;
+});
+
+function writePngChunk(png, offset, type, payload) {
+  const view = new DataView(png.buffer, offset);
+  view.setUint32(0, payload.length);
+  view.setUint32(4, type);
+  png.set(payload, offset + 8);
+  let crc = -1;
+  for (let i = offset + 4; i < offset + 8 + payload.length; i++) {
+    crc = pngCrc[(crc ^ png[i]) & 255] ^ (crc >>> 8);
+  }
+  view.setUint32(8 + payload.length, ~crc);
+}
+
+// Encode straight RGBA directly. A canvas round trip premultiplies alpha,
+// losing color under masks and rounding translucent pixels.
+async function previewPng({ data, width, height }) {
+  const stride = width * 4;
+  const rows = new Uint8Array(data.length + height);
+  rows.set(data.subarray(0, stride), 1); // First row uses filter 0 (None).
+  for (let y = 1; y < height; y++) {
+    const start = y * stride;
+    let out = start + y;
+    rows[out++] = 2; // PNG Up stores the difference from the row above.
+    for (let i = start; i < start + stride; i++) {
+      rows[out++] = data[i] - data[i - stride];
+    }
+  }
+
+  const stream = new CompressionStream('deflate');
+  const writer = stream.writable.getWriter();
+  // Drain while writing so a full readable queue cannot block close().
+  const [compressed] = await Promise.all([
+    new Response(stream.readable).arrayBuffer(), writer.write(rows), writer.close(),
+  ]);
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  header[8] = 8; // bits per channel
+  header[9] = 6; // RGBA
+  const png = new Uint8Array(57 + compressed.byteLength);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  writePngChunk(png, 8, 0x49484452, header); // IHDR
+  writePngChunk(png, 33, 0x49444154, new Uint8Array(compressed)); // IDAT
+  writePngChunk(png, 45 + compressed.byteLength, 0x49454e44, []); // IEND
+  return png;
+}
+
+async function texturePng(image, mime, preview) {
+  const { width, height, data } = image.bitmap;
+  // Limit transient scanline storage to 4 MiB of pixels per preview job.
+  if (preview === true && typeof CompressionStream === 'function' && typeof Response === 'function' &&
+      Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 &&
+      width * height <= 1024 * 1024 && data.length === width * height * 4) {
+    try {
+      return await previewPng(image.bitmap);
+    } catch {
+      // Some webviews expose the stream APIs without supporting deflate.
+    }
+  }
+  return image.getBufferAsync(mime);
+}
+
+export async function parseTexture(name, shaderType, data, preview = false) {
   name = name.toLowerCase().replace(/\.\w+$/, '');
   // An archive entry named .bmp can be a PNG, including classic skeleton
   // replacements. Preserve its pixels and transparency without re-encoding.
@@ -91,7 +161,7 @@ export async function parseTexture(name, shaderType, data) {
         pixels[idx + 3] = alpha;
       }
 
-      return await img.getBufferAsync(Jimp.MIME_PNG);
+      return await texturePng(img, Jimp.MIME_PNG, preview);
     } catch (e) {
       console.warn('Error processing BMP:', e, name);
       return null;
@@ -149,5 +219,5 @@ export async function parseTexture(name, shaderType, data) {
     }
   }
 
-  return await bmp.getBufferAsync(Jimp.MIME_PNG);
+  return await texturePng(bmp, Jimp.MIME_PNG, preview);
 }

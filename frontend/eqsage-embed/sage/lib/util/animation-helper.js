@@ -1,7 +1,8 @@
 import { SkeletonHierarchy } from "../s3d/animation/skeleton"; // eslint-disable-line
 import { Animation } from '../s3d/animation/animation';
-import { quat, vec3 } from 'gl-matrix';
+import { quat } from 'gl-matrix';
 import { needsHipScaleRepair } from './character-geometry.js';
+import { writeAnimationChannels } from './animation-channels.js';
 
 export const animationMap = {
   hum: 'elm',
@@ -178,6 +179,8 @@ export class S3DAnimationWriter {
   document = null;
 
   samplers = new Map();
+  #characterOutputs = new Map();
+  #rotation = quat.create();
 
   constructor(doc) {
     this.document = doc;
@@ -245,45 +248,29 @@ export class S3DAnimationWriter {
     staticPose,
     gltfAnimation
   ) {
-    // Assuming boneTransform properties are in camelCase
-    const scaleVector = vec3.fromValues(
-      boneTransform.scale,
-      boneTransform.scale,
-      boneTransform.scale
-    );
-
-    // Convert Euler angles (degrees) to a quaternion. Note the conversion to radians and inversion of axes if needed.
+    // Tens of thousands of bone frames per rig. Reuse the quaternion
+    // while keeping gl-matrix's rounding before normalization.
+    const q = this.#rotation;
     const r = boneTransform.rotation;
-    const rotationQuaternion = quat.fromValues(
+    quat.set(q,
       (r[0] * -1 * Math.PI) / 180,
       (r[2] * Math.PI) / 180,
       (r[1] * Math.PI) / 180,
       (r[3] * Math.PI) / 180
     );
-    quat.normalize(rotationQuaternion, rotationQuaternion);
+    quat.normalize(q, q);
 
-    const translationVector = [
-      boneTransform.translation[0],
-      boneTransform.translation[2],
-      boneTransform.translation[1],
-    ];
-
-    translationVector[2] *= -1;
-    translationVector[0] *= -1;
-    const timeDelta = timeMs / 1000;
-    if (!this.samplers.get(node)) {
-      this.samplers.set(node, {
-        input      : [timeDelta],
-        scale      : [...scaleVector],
-        rotation   : [...rotationQuaternion],
-        translation: [...translationVector],
-      });
-    } else {
-      this.samplers.get(node).input.push(timeDelta);
-      this.samplers.get(node).scale.push(...scaleVector);
-      this.samplers.get(node).rotation.push(...rotationQuaternion);
-      this.samplers.get(node).translation.push(...translationVector);
+    let track = this.samplers.get(node);
+    if (!track) {
+      track = { input: [], scale: [], rotation: [], translation: [] };
+      this.samplers.set(node, track);
     }
+    const scale = boneTransform.scale;
+    const t = boneTransform.translation;
+    track.input.push(timeMs / 1000);
+    track.scale.push(scale, scale, scale);
+    track.rotation.push(q[0], q[1], q[2], q[3]);
+    track.translation.push(-t[0], t[2], -t[1]);
   }
 
   /**
@@ -345,11 +332,10 @@ export class S3DAnimationWriter {
           continue;
         }
 
-        const poseTransform = poseArray[boneName].trackDefFragment.frames[0];
+        const poseTransform = poseArray[boneName].trackDefFragment.frames.at(0);
         if (poseTransform === null) {
           continue;
         }
-        // poseTransform.Translation = new vec3(poseTransform.Translation.x * -1, poseTransform.Translation.y, poseTransform.Translation.z);
         this.applyBoneTransformation(
           skeletonNodes[i],
           poseTransform,
@@ -382,9 +368,9 @@ export class S3DAnimationWriter {
       }
 
       let totalTimeForBone = 0;
-      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.[0]?.scale;
+      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.at(0)?.scale;
       const frameTransform = (index) => {
-        const transform = trackArray[boneName].trackDefFragment.frames[index];
+        const transform = trackArray[boneName].trackDefFragment.frames.at(index);
         return isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
           ? { ...transform, scale: poseScale }
           : transform;
@@ -444,66 +430,8 @@ export class S3DAnimationWriter {
       }
     }
 
-    for (const [
-      node,
-      { scale, rotation, translation, input },
-    ] of this.samplers.entries()) {
-      const inputAccessor = this.document
-        .createAccessor('time')
-        .setArray(new Float32Array(input))
-        .setType('SCALAR');
-
-      const samplerScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('scale')
-            .setArray(new Float32Array(scale))
-            .setType('VEC3')
-        );
-      const rotationScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('rotation')
-            .setArray(new Float32Array(rotation))
-            .setType('VEC4')
-        );
-      const translationSampler = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('translation')
-            .setArray(new Float32Array(translation))
-            .setType('VEC3')
-        );
-      const channelScale = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('scale')
-        .setSampler(samplerScale);
-      const channelRotation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('rotation')
-        .setSampler(rotationScale);
-      const channelTranslation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('translation')
-        .setSampler(translationSampler);
-
-      gltfAnimation.addSampler(channelScale.getSampler());
-      gltfAnimation.addSampler(channelRotation.getSampler());
-      gltfAnimation.addSampler(channelTranslation.getSampler());
-      gltfAnimation
-        .addChannel(channelScale)
-        .addChannel(channelRotation)
-        .addChannel(channelTranslation);
-    }
+    writeAnimationChannels(this.document, gltfAnimation, this.samplers,
+      isCharacterAnimation ? this.#characterOutputs : null);
     this.samplers.clear();
   }
 }
