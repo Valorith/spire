@@ -27,8 +27,9 @@ test('character clips share exact samples only, preserving per-bone channels aft
     scene.addChild(node);
     return [node, values];
   }));
+  const outputs = new Map();
   for (const name of ['walk', 'death']) {
-    writeAnimationChannels(doc, doc.createAnimation(name), tracks, true);
+    writeAnimationChannels(doc, doc.createAnimation(name), tracks, outputs);
   }
   const io = new WebIO();
   const restored = await io.readBinary(await io.writeBinary(doc));
@@ -37,7 +38,7 @@ test('character clips share exact samples only, preserving per-bone channels aft
   const inputs = new Set();
   for (const clip of clips) {
     assert.equal(clip.listChannels().length, 15);
-    assert.equal(clip.listSamplers().length, 14);
+    assert.equal(clip.listSamplers().length, 11);
     const scales = {};
     for (const channel of clip.listChannels()) {
       const name = channel.getTargetNode().getName();
@@ -55,6 +56,26 @@ test('character clips share exact samples only, preserving per-bone channels aft
     assert.notEqual(scales.c.getInput(), scales.d.getInput());
   }
   assert.equal(inputs.size, 6);
+  const first = clips[0].listChannels()[0].getSampler();
+  const second = clips[1].listChannels()[0].getSampler();
+  assert.notEqual(first, second);
+  assert.equal(first.getOutput(), second.getOutput());
+});
+
+test('matching leading vectors cannot mask different final samples or signed zero', () => {
+  const doc = new Document();
+  const outputs = new Map();
+  const write = (x) => {
+    const data = track([0, .25]);
+    data.translation[3] = x;
+    const clip = doc.createAnimation();
+    writeAnimationChannels(doc, clip, new Map([[doc.createNode(), data]]), outputs);
+    return clip.listChannels().find(c => c.getTargetPath() === 'translation').getSampler().getOutput();
+  };
+  const a = write(1);
+  assert.equal(write(1), a);
+  assert.notEqual(write(2), a);
+  assert.notEqual(write(-0), write(+0));
 });
 
 test('object animations retain independent timestamps and scale samplers', () => {
@@ -63,7 +84,7 @@ test('object animations retain independent timestamps and scale samplers', () =>
   writeAnimationChannels(doc, animation, new Map([
     [doc.createNode('left'), track([0])],
     [doc.createNode('right'), track([0])],
-  ]), false);
+  ]));
   assert.equal(animation.listSamplers().length, 6);
   assert.equal(new Set(animation.listSamplers().map(s => s.getInput())).size, 2);
 });

@@ -38,6 +38,7 @@ import {
   sharedAnimationArchive,
   STATIC_POSE_ONLY_CHARACTER_MODELS,
 } from '../util/character-animation-policy';
+import { archiveYield } from '../util/archive-yield';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 
@@ -639,6 +640,9 @@ export class S3DDecoder {
       }
 
       if (!secondary) {
+        // A single playable rig can have 70+ clips. Let the editor render
+        // between them without dropping tracks from the cached model.
+        const yieldIfBusy = isCharacterAnimation && isSpirePreview() && archiveYield(this.assetWriter);
         for (const animationKey of Object.keys(skeleton.animations)) {
           animWriter.applyAnimationToSkeleton(
             skeleton,
@@ -647,6 +651,7 @@ export class S3DDecoder {
             false,
             skeletonNodes
           );
+          if (yieldIfBusy) await yieldIfBusy();
         }
       }
 

@@ -1,6 +1,6 @@
 import { SkeletonHierarchy } from "../s3d/animation/skeleton"; // eslint-disable-line
 import { Animation } from '../s3d/animation/animation';
-import { quat, vec3 } from 'gl-matrix';
+import { quat } from 'gl-matrix';
 import { needsHipScaleRepair } from './character-geometry.js';
 import { writeAnimationChannels } from './animation-channels.js';
 
@@ -179,6 +179,8 @@ export class S3DAnimationWriter {
   document = null;
 
   samplers = new Map();
+  #characterOutputs = new Map();
+  #rotation = quat.create();
 
   constructor(doc) {
     this.document = doc;
@@ -246,45 +248,29 @@ export class S3DAnimationWriter {
     staticPose,
     gltfAnimation
   ) {
-    // Assuming boneTransform properties are in camelCase
-    const scaleVector = vec3.fromValues(
-      boneTransform.scale,
-      boneTransform.scale,
-      boneTransform.scale
-    );
-
-    // Convert Euler angles (degrees) to a quaternion. Note the conversion to radians and inversion of axes if needed.
+    // Tens of thousands of bone frames per rig. Reuse the quaternion
+    // while keeping gl-matrix's rounding before normalization.
+    const q = this.#rotation;
     const r = boneTransform.rotation;
-    const rotationQuaternion = quat.fromValues(
+    quat.set(q,
       (r[0] * -1 * Math.PI) / 180,
       (r[2] * Math.PI) / 180,
       (r[1] * Math.PI) / 180,
       (r[3] * Math.PI) / 180
     );
-    quat.normalize(rotationQuaternion, rotationQuaternion);
+    quat.normalize(q, q);
 
-    const translationVector = [
-      boneTransform.translation[0],
-      boneTransform.translation[2],
-      boneTransform.translation[1],
-    ];
-
-    translationVector[2] *= -1;
-    translationVector[0] *= -1;
-    const timeDelta = timeMs / 1000;
-    if (!this.samplers.get(node)) {
-      this.samplers.set(node, {
-        input      : [timeDelta],
-        scale      : [...scaleVector],
-        rotation   : [...rotationQuaternion],
-        translation: [...translationVector],
-      });
-    } else {
-      this.samplers.get(node).input.push(timeDelta);
-      this.samplers.get(node).scale.push(...scaleVector);
-      this.samplers.get(node).rotation.push(...rotationQuaternion);
-      this.samplers.get(node).translation.push(...translationVector);
+    let track = this.samplers.get(node);
+    if (!track) {
+      track = { input: [], scale: [], rotation: [], translation: [] };
+      this.samplers.set(node, track);
     }
+    const scale = boneTransform.scale;
+    const t = boneTransform.translation;
+    track.input.push(timeMs / 1000);
+    track.scale.push(scale, scale, scale);
+    track.rotation.push(q[0], q[1], q[2], q[3]);
+    track.translation.push(-t[0], t[2], -t[1]);
   }
 
   /**
@@ -350,7 +336,6 @@ export class S3DAnimationWriter {
         if (poseTransform === null) {
           continue;
         }
-        // poseTransform.Translation = new vec3(poseTransform.Translation.x * -1, poseTransform.Translation.y, poseTransform.Translation.z);
         this.applyBoneTransformation(
           skeletonNodes[i],
           poseTransform,
@@ -445,7 +430,8 @@ export class S3DAnimationWriter {
       }
     }
 
-    writeAnimationChannels(this.document, gltfAnimation, this.samplers, isCharacterAnimation);
+    writeAnimationChannels(this.document, gltfAnimation, this.samplers,
+      isCharacterAnimation ? this.#characterOutputs : null);
     this.samplers.clear();
   }
 }

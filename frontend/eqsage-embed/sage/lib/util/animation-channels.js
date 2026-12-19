@@ -6,34 +6,47 @@ function sameValues(a, b) {
   return true;
 }
 
-// WLD character clips typically repeat the same timestamps and uniform
-// scales across dozens of bones. Keep one candidate per track length for
-// this clip only. Equal length alone does not imply equal timing.
-export function writeAnimationChannels(doc, animation, tracks, isCharacter) {
-  const byLength = isCharacter ? new Map() : null;
+// WLD rigs repeat whole bone tracks, especially for bones held at rest.
+// Accessors belong to the document. Samplers and channels belong to one
+// animation, so only the writer's output accessors survive between clips.
+export function writeAnimationChannels(doc, animation, tracks, outputs) {
+  const times = new Map();
+  const samplers = new Map();
   const accessor = (name, values, type) => doc.createAccessor(name)
-    .setArray(new Float32Array(values)).setType(type);
-  const sampler = (time, name, values, type) => {
-    const result = doc.createAnimationSampler()
-      .setInput(time).setOutput(accessor(name, values, type));
-    animation.addSampler(result);
+    .setArray(values).setType(type);
+  const output = (path, values, type) => {
+    const samples = new Float32Array(values);
+    if (!outputs) return accessor(path, samples, type);
+    // The first vector narrows the search. Always check all stored values,
+    // including the sign of zero, before reusing an existing accessor.
+    const key = `${path}/${samples.length}/${samples[0]}/${samples[1]}/${samples[2]}`;
+    const candidate = outputs.get(key);
+    if (candidate && sameValues(candidate.getArray(), samples)) return candidate;
+    const result = accessor(path, samples, type);
+    outputs.set(key, result);
     return result;
   };
 
-  for (const [node, { input, scale, rotation, translation }] of tracks) {
-    const previous = byLength?.get(input.length);
-    const sameTime = previous && sameValues(previous.input, input);
-    const time = sameTime ? previous.time : accessor('time', input, 'SCALAR');
-    const scaleSampler = sameTime && sameValues(previous.scale, scale)
-      ? previous.scaleSampler
-      : sampler(time, 'scale', scale, 'VEC3');
-    byLength?.set(input.length, { input, time, scale, scaleSampler });
+  for (const [node, track] of tracks) {
+    const input = track.input;
+    const previous = times.get(input.length);
+    const time = previous && sameValues(previous.input, input)
+      ? previous.time : accessor('time', new Float32Array(input), 'SCALAR');
+    if (outputs) times.set(input.length, { input, time });
 
-    // Channels still target individual nodes, even for a shared sampler.
-    const channel = (path, source) => animation.addChannel(doc.createAnimationChannel()
-      .setTargetNode(node).setTargetPath(path).setSampler(source));
-    channel('scale', scaleSampler);
-    channel('rotation', sampler(time, 'rotation', rotation, 'VEC4'));
-    channel('translation', sampler(time, 'translation', translation, 'VEC3'));
+    const channel = (path, type) => {
+      const samples = output(path, track[path], type);
+      let sampler = samplers.get(samples);
+      if (!sampler || sampler.getInput() !== time) {
+        sampler = doc.createAnimationSampler().setInput(time).setOutput(samples);
+        animation.addSampler(sampler);
+        if (outputs) samplers.set(samples, sampler);
+      }
+      animation.addChannel(doc.createAnimationChannel()
+        .setTargetNode(node).setTargetPath(path).setSampler(sampler));
+    };
+    channel('scale', 'VEC3');
+    channel('rotation', 'VEC4');
+    channel('translation', 'VEC3');
   }
 }
