@@ -11,6 +11,8 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+const liveCloseGrace = 150 * time.Millisecond
+
 type liveSource struct {
 	liveZone
 	address string
@@ -142,7 +144,7 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 		}
 		// Conn.Close tears down TCP immediately, cancelling EQEmu's close
 		// acknowledgement. Give the loopback peer a bounded chance to reply.
-		if socket.SetDeadline(time.Now().Add(150*time.Millisecond)) == nil && conn.WriteClose(1000) == nil {
+		if socket.SetDeadline(time.Now().Add(liveCloseGrace)) == nil && conn.WriteClose(1000) == nil {
 			io.Copy(io.Discard, conn)
 		}
 	}()
@@ -158,8 +160,13 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 			Params any    `json:"params"`
 		}{method, params}
 		if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil || ctx.Err() != nil ||
-			websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil || reply.Error != "" {
+			websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil {
 			return liveFrame{}, false
+		}
+		// A complete method error consumes the reply. The next positions
+		// request is still safe on this socket, even if a GM action failed.
+		if reply.Error != "" {
+			return liveFrame{Status: "failed"}, true
 		}
 		return reply.Data, true
 	}

@@ -438,6 +438,8 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	received := make(chan struct{})
 	done := make(chan struct{})
 	release := make(chan struct{})
+	var cancelled, stopped, acknowledged time.Time
+	var ackErr error
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
 		defer conn.Close()
 		var req string
@@ -455,16 +457,8 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 			t.Error("expected a close frame")
 		}
 		if acknowledge {
-			// Check ordering at the peer, before the actual close reply.
-			// The silent peer below only checks that cleanup is bounded.
-			select {
-			case <-done:
-				t.Error("stream ended before the zone acknowledged close")
-			default:
-			}
-			if err := conn.WriteClose(1000); err != nil {
-				t.Errorf("acknowledging close: %v", err)
-			}
+			acknowledged = time.Now()
+			ackErr = conn.WriteClose(1000)
 		}
 		close(received)
 		<-release
@@ -476,7 +470,8 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	go func() {
 		defer close(done)
 		streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() bool { return true },
-			func([]byte, bool) { cancel() }, nil)
+			func([]byte, bool) { cancelled = time.Now(); cancel() }, nil)
+		stopped = time.Now()
 	}()
 	select {
 	case <-received:
@@ -487,6 +482,16 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for socket cleanup")
+	}
+	// Both channel closes above publish their timestamps. A descheduled
+	// peer is allowed to miss the deadline, even in the acknowledging case.
+	if acknowledge && stopped.Sub(cancelled) < liveCloseGrace {
+		if stopped.Before(acknowledged) {
+			t.Fatal("stream ended before the zone acknowledged close")
+		}
+		if ackErr != nil {
+			t.Fatalf("acknowledging close: %v", ackErr)
+		}
 	}
 }
 

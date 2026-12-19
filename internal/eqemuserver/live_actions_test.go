@@ -2,6 +2,7 @@ package eqemuserver
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,8 +72,9 @@ func TestLiveWriteBoundary(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "http://localhost/", strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:4450"
 		r.Header.Set("Content-Type", "application/json")
-		if err := (&Controller{}).liveAction(e.NewContext(r, httptest.NewRecorder())); err == nil {
-			t.Errorf("invalid request accepted %s", body)
+		w := httptest.NewRecorder()
+		if err := (&Controller{}).liveAction(e.NewContext(r, w)); err != nil || w.Code != http.StatusBadRequest {
+			t.Errorf("invalid request %s returned %d (%v)", body, w.Code, err)
 		}
 	}
 }
@@ -98,10 +100,14 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 				if req.Params.ID != 3 || req.Params.Instance != 7 || req.Params.Action != "heal" {
 					t.Errorf("wrong action: %+v", req.Params)
 				}
-				if calls.Add(1) > 1 {
-					return
-				} // Lost reply must never be retried.
-				websocket.Message.Send(conn, `{"data":{"status":"ok"}}`)
+				switch calls.Add(1) {
+				case 1:
+					websocket.Message.Send(conn, `{"type":"method","error":"action rejected"}`)
+				case 2:
+					websocket.Message.Send(conn, `{"data":{"status":"ok"}}`)
+				default:
+					return // Lost reply must never be retried.
+				}
 			default:
 				t.Errorf("unexpected call %s", req.Method)
 				return
@@ -122,12 +128,27 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 	feed := hub.feeds[source]
 	hub.mu.Unlock()
 	cmd := liveActionRequest{liveZone: source.liveZone, ID: 3, Token: 1, Name: "Scout", Action: "heal"}
+	other, leaveOther := hub.join(source, streamLiveZone)
+	defer leaveOther()
+	if got := feed.act(context.Background(), cmd); got != "failed" {
+		t.Fatalf("method error returned %q", got)
+	}
+	for _, viewer := range []<-chan []byte{frames, other} {
+		select {
+		case _, ok := <-viewer:
+			if !ok {
+				t.Fatal("method error disconnected a viewer")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no frame after method error")
+		}
+	}
 	for _, want := range []string{"ok", "unknown", "stale"} {
 		if got := feed.act(context.Background(), cmd); got != want {
 			t.Fatalf("got %s, want %s", got, want)
 		}
 	}
-	if calls.Load() != 2 {
+	if calls.Load() != 3 {
 		t.Fatal("commands replayed", calls.Load())
 	}
 }
@@ -153,9 +174,10 @@ func checkLiveAudit(t *testing.T, db *gorm.DB) {
 	})
 	defer leave()
 	action := liveActionRequest{liveZone: src.liveZone, ID: 5, Kind: 0, Token: 9, Name: "Scout", Action: "ban", Reason: "private reason"}
+	var connection models.UserServerDatabaseConnection
 	post := func() error {
 		c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
-		request.BindConnection(c, models.UserServerDatabaseConnection{})
+		request.BindConnection(c, connection)
 		return a.dispatchLiveAction(c, src, action)
 	}
 	if err := db.Exec("CREATE TEMPORARY TABLE spire_user_event_log (id INT)").Error; err != nil {
@@ -176,5 +198,54 @@ func checkLiveAudit(t *testing.T, db *gorm.DB) {
 	var data string
 	if err := db.Raw("SELECT data FROM spire_user_event_log WHERE event_name='SAGE_LIVE_ACTION'").Row().Scan(&data); err != nil || !strings.Contains(data, `"status":"ok"`) || strings.Contains(data, "private reason") {
 		t.Fatal(err, data)
+	}
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
+	request.BindConnection(c, connection)
+	id, err := a.userevent.LogEditorEvent(c, "OTHER_EDITOR", "unchanged")
+	if err != nil || id == 0 {
+		t.Fatal("ordinary editor event was not recorded", err)
+	}
+	request.BindConnection(c, models.UserServerDatabaseConnection{ServerDatabaseConnectionId: 8})
+	if err := a.userevent.FinishEditorAction(c, id, "wrong connection"); err == nil {
+		t.Fatal("overwrote an event from a different connection")
+	}
+
+	// A slow connection webhook must not delay dispatch or its HTTP reply.
+	// Both optional notifications receive the sanitized final outcome.
+	messages := make(chan string, 2)
+	release := make(chan struct{})
+	hooks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		messages <- r.URL.Path + " " + string(body)
+		<-release
+	}))
+	defer hooks.Close()
+	t.Setenv("DISCORD_MONITOR_URL", hooks.URL+"/monitor")
+	connection.ServerDatabaseConnectionId = 9
+	connection.ServerDatabaseConnection = models.ServerDatabaseConnection{
+		ID: 9, Name: "Test", DiscordWebhookUrl: hooks.URL + "/connection",
+	}
+	result := make(chan error, 1)
+	go func() { result <- post() }()
+	select {
+	case err := <-result:
+		close(release)
+		if err != nil || calls.Load() != 2 {
+			t.Fatal(err, calls.Load())
+		}
+	case <-time.After(3 * time.Second):
+		close(release)
+		<-result
+		t.Fatal("action waited on a webhook")
+	}
+	for _, path := range []string{"/connection", "/monitor"} {
+		select {
+		case msg := <-messages:
+			if !strings.HasPrefix(msg, path+" ") || !strings.Contains(msg, `\"status\":\"ok\"`) || strings.Contains(msg, "private reason") {
+				t.Fatalf("incorrect webhook %s", msg)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing %s notification", path)
+		}
 	}
 }

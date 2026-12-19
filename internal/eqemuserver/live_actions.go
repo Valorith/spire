@@ -14,7 +14,6 @@ import (
 	"unicode"
 
 	"github.com/EQEmuTools/spire/internal/http/request"
-	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 )
 
@@ -94,6 +93,16 @@ func liveWriteOrigin(c echo.Context) bool {
 }
 
 func (a *Controller) liveAction(c echo.Context) error {
+	// Spire's global error handler maps all returned errors to 422. Preserve
+	// explicit pre-dispatch rejections for the operator who sent the action.
+	err := a.handleLiveAction(c)
+	if rejection, ok := err.(*echo.HTTPError); ok && !c.Response().Committed {
+		return c.JSON(rejection.Code, echo.Map{"error": rejection.Message})
+	}
+	return err
+}
+
+func (a *Controller) handleLiveAction(c echo.Context) error {
 	if !liveWriteOrigin(c) {
 		return echo.NewHTTPError(http.StatusForbidden, "GM actions require a local session or sign-in")
 	}
@@ -134,13 +143,13 @@ func (a *Controller) dispatchLiveAction(c echo.Context, source liveSource, cmd l
 	if err != nil || a.userevent == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Action audit unavailable")
 	}
-	id, err := a.userevent.LogEditorEvent(c, "SAGE_LIVE_ACTION", string(payload))
+	id, err := a.userevent.BeginEditorAction(c, "SAGE_LIVE_ACTION", string(payload))
 	if err != nil || id == 0 {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Action audit unavailable")
 	}
 	event.Status = feed.act(c.Request().Context(), cmd)
 	payload, _ = json.Marshal(event)
-	if err := a.db.GetSpireDb().Model(&models.UserEventLog{}).Where("id = ?", id).Update("data", string(payload)).Error; err != nil {
+	if err := a.userevent.FinishEditorAction(c, id, string(payload)); err != nil {
 		c.Logger().Errorf("Could not record result for live action %d: %v", id, err)
 	}
 	return c.JSON(http.StatusOK, echo.Map{"status": event.Status})
