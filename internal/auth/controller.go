@@ -7,11 +7,13 @@ import (
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/EQEmuTools/spire/internal/user"
 	"github.com/danilopolani/gocialite"
+	"github.com/danilopolani/gocialite/structs"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 	gocache "github.com/patrickmn/go-cache"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -72,8 +74,6 @@ func (a *Controller) githubRedirectHandler(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, err.Error())
 	}
 
-	fmt.Println(authURL)
-
 	return c.Redirect(http.StatusFound, authURL) // Redirect with 302 HTTP code
 }
 
@@ -93,14 +93,21 @@ func (a *Controller) githubCallbackHandler(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, err.Error())
 	}
 
-	//spew.Dump(github)
-	//spew.Dump(token)
+	return a.completeGithubLogin(c, github)
+}
 
+func (a *Controller) completeGithubLogin(c echo.Context, github *structs.User) error {
+	if github == nil || strings.TrimSpace(github.Username) == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "Missing GitHub identity")
+	}
 	var u models.User
-	a.db.GetSpireDb().Where("user_name = ? and provider = ?", github.Username, user.LoginProviderGithub).First(&u)
-
+	if err := a.db.GetSpireDb().Where("user_name = ? and provider = ?", github.Username, user.LoginProviderGithub).
+		Limit(1).Find(&u).Error; err != nil {
+		return err
+	}
 	if u.ID == 0 {
-		u := models.User{
+		var err error
+		u, err = a.user.CreateUser(models.User{
 			UserName:  github.Username,
 			FullName:  github.FullName,
 			FirstName: github.FirstName,
@@ -108,29 +115,25 @@ func (a *Controller) githubCallbackHandler(c echo.Context) error {
 			Email:     github.Email,
 			Avatar:    github.Avatar,
 			Provider:  user.LoginProviderGithub,
-		}
-
-		// new github
-		newUser, err := a.user.CreateUser(u)
+		})
 		if err != nil {
 			return err
 		}
-
-		if newUser.ID > 0 {
-			u.ID = newUser.ID
-		}
 	}
 
-	newToken, _ := createJwtToken(fmt.Sprintf("%v", u.ID))
-	callbackUrl := fmt.Sprintf("%s/fe-auth-callback?jwt=%s", os.Getenv("VUE_APP_FRONTEND_BASE_URL"), newToken)
+	if u.ID == 0 {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Unable to load the signed-in user")
+	}
+	newToken, err := createJwtToken(fmt.Sprint(u.ID))
+	if err != nil {
+		return err
+	}
+	a.cache.Delete(fmt.Sprintf("user-%v", u.ID))
 
-	// clear users cache on logging in if exists
-	userKey := fmt.Sprintf("user-%v", u.ID)
-	a.cache.Delete(userKey)
-
-	fmt.Println(callbackUrl)
-
-	return c.Redirect(http.StatusMovedPermanently, callbackUrl)
+	// Keep the session out of HTTP request lines, proxy logs and cached redirects.
+	base := strings.TrimRight(os.Getenv("VUE_APP_FRONTEND_BASE_URL"), "/")
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.Redirect(http.StatusFound, base+"/fe-auth-callback#jwt="+newToken)
 }
 
 type LoginRequest struct {
