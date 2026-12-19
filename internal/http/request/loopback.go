@@ -10,7 +10,8 @@ import (
 // DirectLoopback checks the socket, host and browser origin. A loopback
 // reverse proxy must not grant a remote browser local-only access.
 func DirectLoopback(r *http.Request) bool {
-	if !isLoopbackRemoteAddr(r.RemoteAddr) || !isLoopbackHost((&url.URL{Host: r.Host}).Hostname()) {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+		!isLoopbackRemoteAddr(r.RemoteAddr) || !isLoopbackHost((&url.URL{Host: r.Host}).Hostname()) {
 		return false
 	}
 	for name := range r.Header {
@@ -26,7 +27,7 @@ func DirectLoopback(r *http.Request) bool {
 
 	origins := r.Header.Values("Origin")
 	if len(origins) == 0 {
-		return r.Header.Get("Sec-Fetch-Site") != "cross-site"
+		return true
 	}
 	if len(origins) != 1 {
 		return false

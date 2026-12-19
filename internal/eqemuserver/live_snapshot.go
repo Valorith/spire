@@ -3,6 +3,7 @@ package eqemuserver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strconv"
 )
 
@@ -30,7 +31,19 @@ func encodeLiveFrame(frame liveFrame) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(data)+1 > liveFrameLimit {
+		return nil, errors.New("live frame exceeds byte limit")
+	}
 	return append(data, '\n'), nil
+}
+
+func (s *liveSnapshot) fits(seq uint32) bool {
+	// Count the full NDJSON envelope, the current cursor and one comma
+	// between adjacent rows. Even an idle sample can add a cursor digit.
+	const envelope = len(`{"status":"ok","seq":0,"full":true,"changes":[],"removed":[]}`+"\n") - 1
+	var digits [10]byte
+	n := len(strconv.AppendUint(digits[:0], uint64(seq), 10))
+	return envelope+n+s.size+max(len(s.actors)-1, 0) <= liveFrameLimit
 }
 
 // Called after json.Marshal validates the JSON. Both the snapshot and
@@ -90,11 +103,23 @@ func (s *liveSnapshot) apply(frame liveFrame) bool {
 			}
 			// A small replacement must never pin an entire repop frame.
 			// Limit the position slice so appending cannot overwrite metadata.
-			data := bytes.Clone(rows[:n])
+			data := rows[:n]
+			// The zone emits compact rows. Only HTML-sensitive characters
+			// and Unicode line separators in names expand in encoding/json.
+			if bytes.IndexAny(data, "<>&") >= 0 || bytes.Contains(data, []byte("\u2028")) || bytes.Contains(data, []byte("\u2029")) {
+				var err error
+				data, err = json.Marshal(json.RawMessage(data))
+				if err != nil {
+					return false
+				}
+				_, start, end, _ = splitLiveRow(data)
+			} else {
+				data = bytes.Clone(data)
+			}
 			*row = liveRow{data[:start], data[start:end:end], data[end:]}
 			s.size += row.size()
 		}
-		if s.size+len(s.actors) > liveFrameLimit {
+		if s.size > liveFrameLimit {
 			return false
 		}
 		rows = bytes.TrimSpace(rows[n:])
@@ -102,7 +127,7 @@ func (s *liveSnapshot) apply(frame liveFrame) bool {
 			rows = rows[1:] // separator
 		}
 	}
-	return true
+	return s.fits(frame.Seq)
 }
 
 // The zone emits flat arrays with five or seventeen fields. The only

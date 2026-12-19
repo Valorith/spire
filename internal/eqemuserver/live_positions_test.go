@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/logger"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/EQEmuTools/spire/internal/pathmgmt"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/labstack/echo/v4"
 	"golang.org/x/net/websocket"
 	"gorm.io/driver/mysql"
@@ -72,7 +74,7 @@ func TestLiveLocalContent(t *testing.T) {
 	paths := pathmgmt.NewPathManagement(log)
 	paths.SetServerPath(root)
 	a := Controller{serverconfig: eqemuserverconfig.NewConfig(log, paths)}
-	config := `{"server":{"database":{"db":"game"},"content_database":{"db":"content"}}}`
+	config := `{"server":{"database":{"host":"gamehost","port":"3306","db":"game"},"content_database":{"host":"contenthost","port":"3307","db":"content"}}}`
 	if err := os.WriteFile(filepath.Join(root, "eqemu_config.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,8 @@ func TestLiveLocalContent(t *testing.T) {
 	}
 	conn.ServerDatabaseConnectionId = 42
 	conn.ServerDatabaseConnection = models.ServerDatabaseConnection{
-		ID: 42, DbName: "game", ContentDbName: "content", ContentDbUsername: "spire",
+		ID: 42, DbHost: "gamehost", DbPort: "3306", DbName: "game",
+		ContentDbHost: "contenthost", ContentDbPort: "3307", ContentDbName: "content", ContentDbUsername: "spire",
 	}
 	if a.localLiveWorld(conn) != "127.0.0.1:9000" {
 		t.Fatal("matching named connection rejected")
@@ -132,6 +135,51 @@ func TestLiveHTTPResponse(t *testing.T) {
 }
 
 // Temporary tables shadow any tables with the same name, only on this connection.
+func TestLiveRenewalAtCapacity(t *testing.T) {
+	var hub liveHub
+	var limits liveLimits
+	source := liveSource{liveZone: liveZone{Zone: 4}}
+	run := func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, []byte), _ <-chan liveCommand) {
+		<-ctx.Done()
+	}
+	join := func(user uint, at time.Time) (leave, release func()) {
+		t.Helper()
+		release = admitLiveAt(t, &limits, at, user, "stream", true)
+		t.Cleanup(release)
+		_, leave = hub.join(source, run)
+		if leave == nil {
+			t.Fatal("viewer rejected at the zone limit")
+		}
+		t.Cleanup(leave)
+		return leave, release
+	}
+	start := time.Unix(1, 0)
+	leave, release := join(1, start)
+	for i := 1; i < liveZoneViewers; i++ {
+		join(uint(1+i/liveBudgets[liveStreams].account.concurrent), start)
+	}
+	renewal := start.Add(2 * time.Minute)
+	assertFull := func() {
+		t.Helper()
+		admitLiveAt(t, &limits, renewal, 1, "stream", false)
+		if _, extra := hub.join(source, run); extra != nil {
+			extra()
+			t.Fatal("unexpected spare zone slot")
+		}
+	}
+	assertFull()
+	w := httptest.NewRecorder()
+	res := echo.NewResponse(w, echo.New())
+	// Echo runs After during Write, before the flush and deferred cleanup.
+	res.After(func() { join(1, renewal) })
+	if err := renewLive(res, leave, release); err != nil || !w.Flushed || w.Body.String() != "{\"status\":\"renew\"}\n" {
+		t.Fatal(err, w.Body.String())
+	}
+	leave()
+	release()
+	assertFull()
+}
+
 func TestLivePersistedRule(t *testing.T) {
 	dsn := os.Getenv("SPIRE_LIVE_TEST_DSN")
 	if dsn == "" {
@@ -172,8 +220,22 @@ func TestLivePersistedRule(t *testing.T) {
 	defer world.Close()
 	root := t.TempDir()
 	port := strconv.Itoa(world.Addr().(*net.TCPAddr).Port)
-	config := `{"server":{"database":{"db":"test"},"world":{"telnet":{"port":"` + port + `"}}}}`
-	if err := os.WriteFile(filepath.Join(root, "eqemu_config.json"), []byte(config), 0600); err != nil {
+	dbTarget, err := mysqldriver.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, dbPort, err := net.SplitHostPort(dbTarget.Addr)
+	if err != nil {
+		t.Fatal("SPIRE_LIVE_TEST_DSN must use a TCP database address")
+	}
+	var cfg eqemuserverconfig.EQEmuConfigJson
+	cfg.Server.Database = &eqemuserverconfig.DatabaseConfig{Host: host, Port: dbPort, Db: dbTarget.DBName}
+	cfg.Server.World.Telnet.Port = port
+	config, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "eqemu_config.json"), config, 0600); err != nil {
 		t.Fatal(err)
 	}
 	log := logger.NewAppLogger()
@@ -228,8 +290,8 @@ func TestLivePersistedRule(t *testing.T) {
 	client.Timeout = 5 * time.Second
 	// World doesn't report versions. Include the base zone, two other
 	// versions, a reassigned instance (7) and an expired one (12).
-	// All the adjacent discoveries and opens share a single World request.
-	serveLiveTestWorldOnce(t, listener, zonePort)
+	// A slow run can span multiple World cache lifetimes.
+	serveLiveTestWorld(t, listener, zonePort)
 	instances := func(version int, want ...uint32) {
 		t.Helper()
 		res, err := client.Get(fmt.Sprintf("%s/?zone=4&version=%d&instance=0&action=instances", web.URL, version))
@@ -290,15 +352,12 @@ func TestLivePersistedRule(t *testing.T) {
 	}
 }
 
-func serveLiveTestWorldOnce(t *testing.T, listener *net.TCPListener, zonePort int) {
+func serveLiveTestWorld(t *testing.T, listener *net.TCPListener, zonePort int) {
 	t.Helper()
-	listener.SetDeadline(time.Now().Add(3 * time.Second))
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			t.Error(err)
-			return
-		}
+	if err := listener.SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(conn net.Conn) {
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(3 * time.Second))
 		fmt.Fprint(conn, "assuming admin\n\r> ")
@@ -318,7 +377,40 @@ func serveLiveTestWorldOnce(t *testing.T, listener *net.TCPListener, zonePort in
 			}
 			fmt.Fprint(conn, "> ")
 		}
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		listener.Close()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Error(err)
+				}
+				return
+			}
+			reply(conn)
+		}
 	}()
+}
+
+func TestLiveWorldAfterCacheExpiry(t *testing.T) {
+	world := liveTestListener(t)
+	serveLiveTestWorld(t, world, 7001)
+	a := Controller{logger: logger.NewAppLogger()}
+	for range 2 {
+		list, err := a.discoverLive(context.Background(), liveRoute{world: world.Addr().String()})
+		if err != nil || len(list.Data) != 6 || list.Data[0].ClientPort != 7001 {
+			t.Fatal("World lookup failed", list, err)
+		}
+		a.liveWorld.mu.Lock()
+		a.liveWorld.expires = time.Time{}
+		a.liveWorld.mu.Unlock()
+	}
 }
 
 func TestLiveLoopback(t *testing.T) {
@@ -518,8 +610,7 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	received := make(chan struct{})
 	done := make(chan struct{})
 	release := make(chan struct{})
-	var cancelled, stopped, acknowledged time.Time
-	var ackErr error
+	var cancelled, stopped time.Time
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
 		defer conn.Close()
 		var req string
@@ -533,12 +624,33 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 			return
 		}
 		websocket.Message.Send(conn, `{"data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
-		if websocket.Message.Receive(conn, &req) != io.EOF {
-			t.Error("expected a close frame")
+		conn.SetDeadline(time.Now().Add(time.Second))
+		frame, err := conn.NewFrameReader()
+		if err != nil || frame.PayloadType() != websocket.CloseFrame {
+			t.Errorf("expected a close frame: %v", err)
+			return
 		}
+		io.Copy(io.Discard, frame)
 		if acknowledge {
-			acknowledged = time.Now()
-			ackErr = conn.WriteClose(1000)
+			// A successful WriteClose can just mean the kernel buffered it.
+			// Require a pong before replying to prove Spire is still reading.
+			conn.PayloadType = websocket.PingFrame
+			if _, err := conn.Write([]byte("closing")); err != nil {
+				t.Errorf("probing the closing socket: %v", err)
+				return
+			}
+			pong, err := conn.NewFrameReader()
+			if err != nil || pong.PayloadType() != websocket.PongFrame {
+				t.Errorf("client did not wait for the close reply: %v", err)
+				return
+			}
+			if payload, err := io.ReadAll(pong); err != nil || string(payload) != "closing" {
+				t.Errorf("unexpected pong %q: %v", payload, err)
+				return
+			}
+			if err := conn.WriteClose(1000); err != nil {
+				t.Errorf("acknowledging close: %v", err)
+			}
 		}
 		close(received)
 		<-release
@@ -563,15 +675,8 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for socket cleanup")
 	}
-	// Both channel closes above publish their timestamps. A descheduled
-	// peer is allowed to miss the deadline, even in the acknowledging case.
-	if acknowledge && stopped.Sub(cancelled) < liveCloseGrace {
-		if stopped.Before(acknowledged) {
-			t.Fatal("stream ended before the zone acknowledged close")
-		}
-		if ackErr != nil {
-			t.Fatalf("acknowledging close: %v", ackErr)
-		}
+	if !acknowledge && stopped.Sub(cancelled) < liveCloseGrace {
+		t.Fatalf("closed early while waiting for a silent zone after %v", stopped.Sub(cancelled))
 	}
 }
 

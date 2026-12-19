@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/EQEmuTools/spire/internal/env"
-	"github.com/EQEmuTools/spire/internal/eqemuserverconfig"
 	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
@@ -88,10 +87,6 @@ func liveRuleOn(value string) bool {
 	return err == nil && n != 0
 }
 
-func sameLiveDB(db *eqemuserverconfig.DatabaseConfig, host, port, name string) bool {
-	return db != nil && name != "" && db.Db == name && strings.EqualFold(db.Host, host) && db.Port == port
-}
-
 // Bind discovery, streams and writes to the same authorized game installation.
 func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm.DB, bool) {
 	user := request.GetUser(c)
@@ -129,6 +124,9 @@ func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm
 	}
 	content := a.db.BoundDatabase(models.Zone{}, user, conn)
 	game := a.db.BoundDatabase(models.RuleValue{}, user, conn)
+	if conn.ServerDatabaseConnectionId != 0 && !matchesLivePools(game, content, conn) {
+		return liveRoute{}, nil, false
+	}
 	observe, manage := liveRules(c.Request().Context(), content, game, zone)
 	if !observe {
 		return liveRoute{}, nil, false
@@ -150,25 +148,8 @@ func (a *Controller) localLiveWorld(conn models.UserServerDatabaseConnection) st
 			return ""
 		}
 	}
-	if conn.ServerDatabaseConnectionId == 0 {
-		// The default pool reads both zone.ruleset and rule_values from
-		// the game database. A separate content DB needs a named connection.
-		if content := cfg.Server.ContentDatabase; content != nil && content.Db != "" &&
-			!sameLiveDB(cfg.Server.Database, content.Host, content.Port, content.Db) {
-			return ""
-		}
-	} else {
-		db := conn.ServerDatabaseConnection
-		if !sameLiveDB(cfg.Server.Database, db.DbHost, db.DbPort, db.DbName) {
-			return ""
-		}
-		if content := cfg.Server.ContentDatabase; content != nil && content.Db != "" {
-			if db.ContentDbUsername == "" || !sameLiveDB(content, db.ContentDbHost, db.ContentDbPort, db.ContentDbName) {
-				return ""
-			}
-		} else if db.ContentDbUsername != "" {
-			return ""
-		}
+	if !a.matchesLiveDatabases(cfg.Server.Database, cfg.Server.ContentDatabase, conn) {
+		return ""
 	}
 	console := cfg.Server.World.Telnet
 	return liveAddress(console.IP, console.Port)
@@ -333,27 +314,28 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 	lease := time.NewTimer(2*time.Minute - rand.N(15*time.Second))
 	defer lease.Stop()
 	for {
-		var frame []byte
-		renew := false
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-lease.C:
-			frame = []byte("{\"status\":\"renew\"}\n")
-			renew = true
+			return renewLive(res, leave, release)
 		case data, ok := <-frames:
 			if !ok {
 				return nil
 			}
-			frame = data
-		}
-		if err := flushLive(res, frame); err != nil {
-			return err
-		}
-		if renew {
-			return nil
+			if err := flushLive(res, data); err != nil {
+				return err
+			}
 		}
 	}
+}
+
+func renewLive(res *echo.Response, leave, release func()) error {
+	// The browser can reconnect as soon as it sees the renewal frame,
+	// before the handler returns. Both deferred cleanups are idempotent.
+	leave()
+	release()
+	return flushLive(res, []byte("{\"status\":\"renew\"}\n"))
 }
 
 // Only bound active writes. An armed HTTP/2 deadline can otherwise reset

@@ -151,8 +151,12 @@ func TestLocalSageFsRequest(t *testing.T) {
 	if localSageFsRequest(req) {
 		t.Error("accepted cross-site request without an origin")
 	}
+	req.Header.Set("Origin", "http://127.0.0.1:8080")
+	if localSageFsRequest(req) {
+		t.Error("accepted cross-site request with a loopback origin")
+	}
 	req.Header.Del("Sec-Fetch-Site")
-	req.Header.Add("Origin", "http://localhost")
+	req.Header.Set("Origin", "http://localhost")
 	req.Header.Add("Origin", "https://example.com")
 	if localSageFsRequest(req) {
 		t.Error("accepted ambiguous origins")

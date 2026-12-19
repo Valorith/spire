@@ -42,6 +42,38 @@ func TestLiveSnapshotReplacement(t *testing.T) {
 	}
 }
 
+func TestLiveSnapshotFrameLimit(t *testing.T) {
+	// Size the fixture from the encoder, independently of snapshot accounting.
+	// Two rows exercise the separator and the first name expands in JSON.
+	const rows = `[[1,1,0,0,0,0,"A&B",55,66,36,2,1,6,3.75,9,10,3],[2,1,0,0,0,0,"",55,66,36,2,1,6,3.75,9,10,3]]`
+	frame := liveFrame{Status: "ok", Seq: 9, Full: true, Changes: json.RawMessage(rows), Removed: json.RawMessage("[]")}
+	base, err := encodeLiveFrame(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := strings.Repeat("x", liveFrameLimit-len(base)-1)
+	frame.Changes = json.RawMessage(strings.Replace(rows, `""`, `"`+padding+`"`, 1))
+	var s liveSnapshot
+	if !s.apply(frame) {
+		t.Fatal("rejected a baseline one byte below the limit")
+	}
+	if !s.apply(liveFrame{Seq: 9, Changes: json.RawMessage("[[1,10,0,0,0]]")}) {
+		t.Fatal("rejected a baseline exactly at the limit")
+	}
+	if data, err := s.full(9); err != nil || len(data) != liveFrameLimit || data[len(data)-1] != '\n' {
+		t.Fatalf("expected a complete %d-byte baseline, got %d: %v", liveFrameLimit, len(data), err)
+	}
+	if s.apply(liveFrame{Seq: 10, Changes: json.RawMessage("[]")}) {
+		t.Fatal("ignored the extra sequence digit on a heartbeat")
+	}
+	if _, err := s.full(10); err == nil {
+		t.Fatal("emitted a baseline one byte above the limit")
+	}
+	if s.apply(liveFrame{Seq: 9, Changes: json.RawMessage("[[1,100,0,0,0]]")}) {
+		t.Fatal("accepted a movement that made the baseline too large")
+	}
+}
+
 func TestLiveSnapshotSubscriptionLimits(t *testing.T) {
 	var hub liveHub
 	run := func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, []byte), _ <-chan liveCommand) {
@@ -247,7 +279,14 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 		t.Fatal(got)
 	}
 	for _, stream := range []<-chan []byte{first, second, third} {
-		if got := read(stream); got.Status != "disabled" {
+		got := read(stream)
+		// A scheduling pause can make the idle third sample a heartbeat.
+		// Existing viewers may get that empty delta, never a full snapshot.
+		if stream != third && got.Status == "ok" && got.Seq == 3 && !got.Full &&
+			string(got.Changes) == "[]" && string(got.Removed) == "[]" {
+			got = read(stream)
+		}
+		if got.Status != "disabled" {
 			t.Fatalf("unexpected rebroadcast: %+v", got)
 		}
 	}
@@ -258,7 +297,7 @@ func BenchmarkLiveSnapshot(b *testing.B) {
 		b.Run(fmt.Sprintf("%d-%d-moving", size.total, size.moving), func(b *testing.B) {
 			var all, moving []string
 			for id := 1; id <= size.total; id++ {
-				all = append(all, fmt.Sprintf(`[%d,1,19.5,-235,3.75,256,"guard_%04d",55,66,54,2,1,6,3.75,9,10,3]`, id, id))
+				all = append(all, fmt.Sprintf(`[%d,1,19.5,-235,3.75,256,"guard %04d",55,66,54,2,1,6,3.75,9,10,3]`, id, id))
 				if id <= size.moving {
 					moving = append(moving, fmt.Sprintf("[%d,31.5,-235.55,12.75,133.25]", id))
 				}
