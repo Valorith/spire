@@ -11007,11 +11007,11 @@ test.describe('Sage preview UI', () => {
       data: { ...entry, npc_id: other.id, chance: 30 },
     })
     expect(created.ok()).toBeTruthy()
-    const liveMember = (npc: any, token: number) => [
-      8, 1, first.x, first.y, first.z, 0, npc.name, npc.id, first.id,
+    const liveMember = (npc: any, token: number, name: string) => [
+      8, 1, first.x, first.y, first.z, 0, name, npc.id, first.id,
       npc.race, npc.gender, npc.texture, 6, 3.75, npc.level, token, 0,
     ]
-    await mockLiveFeed(page, [liveMember(npc_type, 101)])
+    await mockLiveFeed(page, [liveMember(npc_type, 101, '#an_Erudite_acolyte00')])
     const errors = await openBefallen(page)
     const requests: string[] = []
     page.on('request', (request) => {
@@ -11022,7 +11022,7 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('button', { name: 'Live', exact: true }).click()
     await page.getByLabel('Follow entity').selectOption('8')
     const liveTarget = page.getByRole('complementary', { name: 'Live target' })
-    await expect(liveTarget).toContainText(npc_type.name)
+    await expect(liveTarget).toContainText('an Erudite acolyte')
     const liveState = () => page.evaluate(() => {
       const meshes = (window as any).gameController.currentScene.meshes
       const plates = meshes.filter((m: any) => m.metadata?.nameplate && m.parent?.name === 'live-npc-8')
@@ -11032,11 +11032,12 @@ test.describe('Sage preview UI', () => {
       }
     })
     await expect.poll(liveState).toEqual({
-      models: ['live-body-erf-0'], labels: [[npc_type.name, npc_type.level, true, null]],
+      models: ['live-body-erf-0'], labels: [['an Erudite acolyte', npc_type.level, true, null]],
     })
-    await page.evaluate(row => (window as any).liveFrame({ changes: [row], removed: [] }), liveMember(other, 102))
+    await page.evaluate(row => (window as any).liveFrame({ changes: [row], removed: [] }),
+      liveMember(other, 102, 'a_Dark_Elf_guard02'))
     await expect.poll(liveState).toEqual({
-      models: ['live-body-dam-0'], labels: [[other.name, other.level, true, null]],
+      models: ['live-body-dam-0'], labels: [['a Dark Elf guard', other.level, true, null]],
     })
     await expect(liveTarget).toHaveCount(0)
     await page.getByRole('button', { name: 'Edit', exact: true }).click()
