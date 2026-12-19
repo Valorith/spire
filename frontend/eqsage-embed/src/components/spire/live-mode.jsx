@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { colors, liveKinds, liveMarkers } from '../../viewer/helpers/liveMarkers';
+import { cleanNameplateName } from '../../viewer/helpers/spawnNameplate';
 import { readPositions } from '../../viewer/helpers/livePositions';
 import './live-mode.scss';
 
@@ -127,7 +128,7 @@ export function LiveMode({ api, target, title, exit, disable }) {
       <select aria-label="Follow entity" value={following} onChange={e => follow(Number(e.target.value))}>
         <option value={0}>Free camera</option>
         {roster.filter(a => visible[a.kind]).map(a =>
-          <option key={a.id} value={a.id}>{a.name.replaceAll('_', ' ')} · #{a.id}</option>)}
+          <option key={a.id} value={a.id}>{cleanNameplateName(a.name) || a.name} · #{a.id}</option>)}
       </select>
     </>}
   </header>;

@@ -4401,6 +4401,7 @@ test.describe('Sage preview UI', () => {
       return hidden && actors.spawns[id].nameplateMesh.metadata.stackOffset > 0
     }, extraId)
     expect(initiallyHidden).toBe(true)
+    await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
     await page.getByRole('button', { name: 'Spawns', exact: true }).click()
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
     await expect(page.getByRole('complementary', { name: 'Spawn editor' })).toBeVisible()
@@ -4437,6 +4438,7 @@ test.describe('Sage preview UI', () => {
     expect(before.onCanvas).toBe(true)
     await page.mouse.click(before.x, before.y)
     await expect(page.getByRole('heading', { name: 'Spawn #' + extraId })).toBeVisible()
+    await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
     await page.getByLabel('Spawn X', { exact: true }).fill('49')
     await expect.poll(async () => (await label()).pickable).toEqual([false, false])
     expect((await label()).offset).toBe(0)
@@ -6361,7 +6363,7 @@ test.describe('Sage preview UI', () => {
             w.liveFrame = (frame: object) => controller.enqueue(new TextEncoder().encode(JSON.stringify({status: 'ok', ...frame}) + '\n'))
             w.liveFrame({full: true, removed: [], changes: [
               [7, 0, 10, 20, 30, 512, 'Scout', 0, 0, 1, 0, 0, 6, 3.75],
-              [8, 1, 0, 1, 2, 0, 'a_rat', 123, 4, 36, 2, 0, 3, 1],
+              [8, 1, 0, 1, 2, 0, '#a_rat001', 123, 4, 36, 2, 0, 3, 1, 5],
             ]})
             init?.signal?.addEventListener('abort', () => {
               w.connections.push('stop-' + instance)
@@ -6385,6 +6387,8 @@ test.describe('Sage preview UI', () => {
         spawns: gc.SpawnController.zoneSpawnsNode.isEnabled(),
         player: player?._thinInstanceDataStorage.matrixData && Array.from(player._thinInstanceDataStorage.matrixData.slice(12, 15)),
         bodies,
+        labels: scene.meshes.filter((m: any) => m.metadata?.nameplate && m.parent?.name.startsWith('live-npc-'))
+          .map((m: any) => [m.metadata.textLines[0], m.metadata.level, !!m.metadata.levelU, m.metadata.spawn]),
         npcs: scene.getMeshByName('live-ring-NPCs')?.isEnabled(),
         connections: w.connections,
       }
@@ -6392,8 +6396,14 @@ test.describe('Sage preview UI', () => {
     const live = page.getByRole('button', {name: 'Live', exact: true})
     await live.click()
     await expect.poll(state, {timeout: 15000}).toMatchObject({spawns: false, npcs: true, player: [20, 26.25, 10], connections: ['start-0']})
+    await page.getByLabel('Follow entity').selectOption('8')
+    await expect.poll(state).toMatchObject({labels: [['a rat', 5, true, null]]})
+    await page.evaluate(() => (window as any).liveFrame({changes: [
+      [8, 1, 0, 1, 2, 0, '#a_rat001', 123, 4, 36, 2, 0, 3, 1, 7],
+    ], removed: []}))
+    await expect.poll(state).toMatchObject({labels: [['a rat', 7, true, null]]})
     await page.getByRole('button', {name: 'NPCs 1'}).click()
-    await expect.poll(state).toMatchObject({npcs: false})
+    await expect.poll(state).toMatchObject({npcs: false, labels: []})
     await page.getByLabel('Follow entity').selectOption('7')
     await page.evaluate(() => (window as any).liveFrame({changes: [[7, 12, 23, 32, 0]], removed: [8]}))
     await expect(page.getByRole('button', {name: 'NPCs 0'})).toBeVisible()
@@ -6412,6 +6422,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(state).toMatchObject({spawns: true, connections: ['start-0', 'stop-0', 'start-31', 'stop-31']})
     expect((await state()).player).toBeUndefined()
     expect((await state()).bodies).toEqual([])
+    expect((await state()).labels).toEqual([])
     await live.click()
     await expect(page.getByRole('button', {name: 'Players 1'})).toBeVisible()
     await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))

@@ -41,13 +41,17 @@ export class LivePositions {
       const yaw = spawnYaw(heading);
       if (!motion) {
         const kind = row[1];
-        const [name, npc, spawn, race, gender, texture, size, offset] = row.slice(6);
+        const [name, npc, spawn, race, gender, texture, size, offset, level] = row.slice(6);
         if (![0, 1, 2].includes(kind) || typeof name !== 'string') continue;
         if (!old || old.name !== name || old.kind !== kind || old.npc !== npc || old.spawn !== spawn) {
           this.actors.set(id, { id, kind, name, npc, spawn, x, y, z, yaw, end: 0,
-            race, gender, texture, size, offset, moved: true });
+            race, gender, texture, size, offset, level, moved: true });
           rosterChanged = true;
           continue;
+        }
+        if (old.level !== level) {
+          old.level = level;
+          rosterChanged = true;
         }
         // An illusion can change the mesh without changing identity. Keep the
         // follow target, but detach its previous body before the next render.

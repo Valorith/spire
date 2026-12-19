@@ -51,8 +51,11 @@ async function pose(controller, scene, group, stale) {
     actor.rootNode.setEnabled(true);
     actor.hideInvisibleBoundaryMeshes();
     actor.normalizeToSpawnGround(0, { snapToZone: false });
+    group.top = 0;
     for (const part of actor.getVisibleModelMeshes()) {
-      group.parts.push(posedPart(scene, part, `live-body-${model}-${group.parts.length}`));
+      const mesh = posedPart(scene, part, `live-body-${model}-${group.parts.length}`);
+      group.parts.push(mesh);
+      group.top = Math.max(group.top, mesh.getBoundingInfo().boundingBox.maximum.y);
     }
   } finally {
     actor.dispose();
@@ -116,6 +119,7 @@ export function liveModels(controller, scene, positions) {
         group = { members: [], example: { race: actor.race, gender: actor.gender, texture: actor.texture }, started: false, parts: [], buffer: null };
         groups.set(key, group);
       }
+      actor.scale = actor.race === 49 || actor.race === 158 ? 1 : getSpawnScale(actor.size);
       group.members.push(actor);
       actor.model = group;
       group.dirty = true;
@@ -137,8 +141,7 @@ export function liveModels(controller, scene, positions) {
       let count = 0;
       for (const a of group.members) {
         if (!visible[a.kind]) continue;
-        const scale = a.race === 49 || a.race === 158 ? 1 : getSpawnScale(a.size);
-        putTransform(group.buffer, count++, a, scale, a.groundY);
+        putTransform(group.buffer, count++, a, a.scale, a.groundY);
       }
       for (const part of group.parts) {
         if (grow) part.thinInstanceSetBuffer('matrix', group.buffer, 16, false);

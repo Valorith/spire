@@ -69,6 +69,19 @@ test('motion keeps appearance, illusions keep focus, repops replace the actor', 
   assert.throws(() => positions.apply(sample([[7, 13, 20, 6, 32]]), 900), /Unknown actor/);
 });
 
+test('level changes reach stationary NPC labels and survive movement', () => {
+  const positions = new LivePositions();
+  const npc = [8, 1, 0, 1, 2, 0, 'a_rat001', 123, 4, 36, 2, 0, 3, 1];
+  positions.apply(sample([[...npc, 5]], true), 0);
+  const rat = positions.actors.get(8);
+  assert.equal(rat.level, 5);
+  assert.equal(positions.apply(sample([[...npc, 7]]), 200), true);
+  assert.equal(positions.actors.get(8), rat);
+  assert.equal(rat.level, 7);
+  positions.apply(sample([[8, 1, 2, 3, 0]]), 400);
+  assert.equal(rat.level, 7);
+});
+
 test('a fresh snapshot prunes stale entities and stationary frames skip redraws', () => {
   const positions = new LivePositions();
   const actors = Array.from({length: 1000}, (_, i) => [i + 1, 1, 1, 2, 3, 4, 'Guard', 7, 8]);

@@ -3,6 +3,7 @@ import '@babylonjs/core/Meshes/thinInstanceMesh.js';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js';
 import { Color3 } from '@babylonjs/core/Maths/math.color.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+import { liveNameplates } from './liveNameplates';
 import { liveModels, putTransform } from './liveModels';
 import { liveGroundY, LivePositions } from './livePositions.js';
 
@@ -45,6 +46,8 @@ export function liveMarkers(controller, onRoster) {
   const groups = [false, true].flatMap(ring => liveKinds.map((_, kind) => batch(scene, kind, ring)));
   const positions = new LivePositions();
   const models = liveModels(controller, scene, positions);
+  const plates = liveNameplates(scene, spawns);
+  let lastView, lastProjection;
   const visible = [true, true, true];
   const previous = new Vector3(Infinity, 0, 0);
   const tracked = new Vector3();
@@ -59,7 +62,12 @@ export function liveMarkers(controller, onRoster) {
       restore = hidden?.isEnabled(false);
     }
     if (hidden?.isEnabled(false)) hidden.setEnabled(false);
-    if (!positions.step(performance.now()) && previous.equals(eye)) return;
+    const view = scene.activeCamera.getViewMatrix().updateFlag;
+    const projection = scene.activeCamera.getProjectionMatrix().updateFlag;
+    if (!positions.step(performance.now()) && previous.equals(eye) &&
+        view === lastView && projection === lastProjection) return;
+    lastView = view;
+    lastProjection = projection;
     if (following) {
       eye.addInPlaceFromFloats(following.y - tracked.x, following.z - tracked.y, following.x - tracked.z);
       tracked.set(following.y, following.z, following.x);
@@ -83,10 +91,12 @@ export function liveMarkers(controller, onRoster) {
         group.mesh.thinInstanceSetBuffer('matrix', next, 16, false);
       }
       const distance = Math.hypot(eye.x - a.y, eye.y - a.z, eye.z - a.x);
+      plates.place(a, distance);
       const radius = ready ? Math.max(1, a.size * .31, distance * .005) : Math.max(.8, distance * .006);
       putTransform(group.buffer, group.count - 1, a, radius * (following === a ? 1.4 : 1),
         ready ? a.groundY + .12 : a.z);
     }
+    plates.layout(scene.activeCamera);
     models.draw(visible);
     for (const { mesh, count } of groups) {
       if (mesh.isEnabled(false) !== !!count) mesh.setEnabled(!!count);
@@ -130,6 +140,7 @@ export function liveMarkers(controller, onRoster) {
     },
     dispose() {
       scene.unregisterBeforeRender(render);
+      plates.dispose();
       models.dispose();
       for (const {mesh, material} of groups) {
         mesh.dispose();

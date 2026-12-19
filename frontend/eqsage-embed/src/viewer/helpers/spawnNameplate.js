@@ -107,7 +107,15 @@ const drawLabel = (scene, measure, line, group, level) => {
   };
 };
 
-export const createSpawnNameplate = (root, spawn, textLines) => {
+export function cleanNameplateName(name) {
+  return `${name ?? ''}`
+    .replace(/^#+/, '')
+    .replace(/_/g, ' ')
+    .replace(/\d+$/, '')
+    .trim();
+}
+
+export const createSpawnNameplate = (root, spawn, textLines, live = null) => {
   const scene = root.getScene();
   if (!scenes.has(scene)) {
     const measure = document.createElement('canvas').getContext('2d');
@@ -116,7 +124,7 @@ export const createSpawnNameplate = (root, spawn, textLines) => {
   }
   const { measure, labels } = scenes.get(scene);
   const group = spawn.spawnentries?.filter(entry => entry?.npc_type).length > 1;
-  const value = spawnPreviewEntry(spawn.spawnentries, spawn.npcTypeId)?.npc_type?.level;
+  const value = live ? live.level : spawnPreviewEntry(spawn.spawnentries, spawn.npcTypeId)?.npc_type?.level;
   const level = Number.isInteger(value) ? value : null;
   const key = JSON.stringify([textLines, group, level]);
   if (!labels.has(key)) {
@@ -133,7 +141,8 @@ export const createSpawnNameplate = (root, spawn, textLines) => {
   plane.parent = root;
   plane.material = label.material;
   plane.metadata = {
-    nameplate: true, spawn, textLines, level, planeHeight: PLANE_HEIGHT,
+    // Live labels share the artwork but must never be picked as editable spawns.
+    nameplate: true, spawn: live ? null : spawn, textLines, level, planeHeight: PLANE_HEIGHT,
     textWidth: label.textWidth, nameWidth: label.nameWidth, groupU: label.groupU, levelU: label.levelU,
   };
 

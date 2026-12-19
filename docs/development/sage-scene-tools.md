@@ -6,7 +6,7 @@ The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit
 
 ## Watch a running zone
 
-**Live** shows the current positions and headings of players, NPCs and pets using the race models from your EverQuest installation. Cyan rings mark players, gold rings mark NPCs and purple rings mark pets. Choose the base zone or a running instance, toggle each group, or select an entity to follow it. Choose **Free camera** to stop following. **Edit** or **Esc** restores the editable spawns. Live positions never change spawn records.
+**Live** shows the current positions and headings of players, NPCs and pets using the race models from your EverQuest installation. Nearby NPCs use the same nameplates and level badges as Edit, with the running zone's current name and level. Cyan rings mark players, gold rings mark NPCs and purple rings mark pets. Choose the base zone or a running instance, toggle each group, or select an entity to follow it. Choose **Free camera** to stop following. **Edit** or **Esc** restores the editable spawns. Live positions never change spawn records.
 
 - Run local Spire, World and the zone processes on the same host. Spire needs the configured local World console and the zone WebSocket API from [Valorith/Server #192](https://github.com/Valorith/Server/pull/192). Distributed launchers and remote database targets are unsupported.
 - With authentication enabled, the default connection requires a Spire administrator. For a selected connection, its owner or users with read access to **Sage Live Positions** can watch, including administrators who have that grant. On a local installation without authentication, anyone with access to Spire can view enabled zones. Keep access limited to trusted users.
@@ -24,9 +24,9 @@ Spire shares one zone WebSocket across viewers of the same instance. It requests
 | --- | --- |
 | ![Edit and Play without Live](images/sage/live-disabled.png) | ![NPCs in Befallen](images/sage/live-zone.png) |
 | **Following a headless test player in instance 31** | **Same player after a race change** |
-| ![Player and pet models](images/sage/live-players.png) | ![The same player as a troll](images/sage/live-illusion.png) |
-| **Gnome before a repop** | **Orc at the same spawn after a repop** |
-| ![Gnome at spawn 6953](images/sage/live-gnome.png) | ![Orc replacing the gnome](images/sage/live-orc.png) |
+| ![A Human and a Dark Elf](images/sage/live-players.png) | ![The same player as a troll](images/sage/live-illusion.png) |
+| **Level 7 necro neophyte at spawn 7024** | **Level 5 cracked skeleton at 7024 after a repop** |
+| ![A necro neophyte](images/sage/live-before-repop.png) | ![A cracked skeleton](images/sage/live-after-repop.png) |
 
 </details>
 

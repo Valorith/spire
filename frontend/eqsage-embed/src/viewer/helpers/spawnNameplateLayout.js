@@ -1,6 +1,7 @@
 export const FONT_SIZE = 44;
 export const HEIGHT = 64;
 export const PLANE_HEIGHT = 0.46;
+export const NAMEPLATE_HEAD_CLEARANCE = 0.12;
 export const LABEL_DISTANCE = 160;
 
 // Keep a readable minimum at distance. Close up, use the projected height

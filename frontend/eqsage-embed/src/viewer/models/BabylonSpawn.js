@@ -24,7 +24,8 @@ import {
 } from '../common/raceModelResolution';
 import raceModelMetadata from '../common/raceModelMetadata.json';
 import { evaluateNameplatePlacement } from '../helpers/nameplateValidation';
-import { createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
+import { NAMEPLATE_HEAD_CLEARANCE } from '../helpers/spawnNameplateLayout';
+import { cleanNameplateName, createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
 import {
   defaultSkinSlot,
   isCharacterAppearanceMaterialName,
@@ -75,7 +76,6 @@ const HEAD_MATERIAL_PATTERN = /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const HEAD_BONE_PATTERN = /^(?:he|ne|fa|head_point|hair_point)/i;
 const BODY_VARIANT_CLOTHING_PREFIX_PATTERN = /(?:ch|fa|ua|lg|ft)$/i;
 const POSE_ANIMATION_PATTERN = /^(?:Clone of )?pos$/i;
-const NAMEPLATE_HEAD_CLEARANCE = 0.12;
 const ZONE_GROUND_SNAP_MAX_DROP = 14;
 const ZONE_GROUND_RAY_START_OFFSET = 1.5;
 const ZONE_GROUND_RAY_LENGTH = 64;
@@ -1444,14 +1444,6 @@ export class BabylonSpawn {
     };
   }
 
-  getCleanNameplateName(name) {
-    return `${name ?? ''}`
-      .replace(/^#+/, '')
-      .replace(/_/g, ' ')
-      .replace(/\d+$/, '')
-      .trim();
-  }
-
   getNameplateLines() {
     const entries = Array.isArray(this.spawnEntry.spawnentries)
       ? this.spawnEntry.spawnentries
@@ -1461,7 +1453,7 @@ export class BabylonSpawn {
       return ['No Associated Spawns'];
     }
 
-    return [this.getCleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
+    return [cleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
   }
 
   getVisibleModelMeshes() {
