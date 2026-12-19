@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,11 +113,41 @@ func TestLiveWriteBoundary(t *testing.T) {
 }
 
 func TestLiveCommandCancelledBeforeDispatch(t *testing.T) {
-	feed := &liveFeed{commands: make(chan liveCommand), done: make(chan struct{})}
+	feed := &liveFeed{commands: make(chan liveCommand, 1), done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := feed.act(ctx, liveActionRequest{}); got != "queue_busy" {
+	if got := feed.act(ctx, liveActionRequest{}); got != "queue_busy" || len(feed.commands) != 0 {
 		t.Fatalf("before dispatch got %q", got)
+	}
+}
+
+func TestLiveCommandReplyAfterQueueDeadline(t *testing.T) {
+	feed := &liveFeed{commands: make(chan liveCommand)}
+	result := make(chan string, 1)
+	go func() { result <- feed.act(context.Background(), liveActionRequest{}) }()
+	select {
+	case cmd := <-feed.commands:
+		// The producer accepted the command. Make its reply cross the
+		// actual queue deadline without depending on scheduler timing.
+		select {
+		case <-cmd.ctx.Done():
+			if !errors.Is(cmd.ctx.Err(), context.DeadlineExceeded) {
+				t.Fatal(cmd.ctx.Err())
+			}
+			cmd.reply <- "ok"
+		case <-time.After(2 * time.Second):
+			t.Fatal("queue did not reserve time for the zone reply")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("command not accepted")
+	}
+	select {
+	case got := <-result:
+		if got != "ok" {
+			t.Fatalf("accepted command returned %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing result")
 	}
 }
 
@@ -132,11 +163,11 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 		if websocket.JSON.Receive(conn, &login) != nil {
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		for websocket.JSON.Receive(conn, &req) == nil {
 			switch req.Method {
 			case "get_live_positions":
-				websocket.Message.Send(conn, `{"data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+				websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
 			case "live_action":
 				if req.Params.ID != 3 || req.Params.Instance != 7 || req.Params.Action != "heal" {
 					t.Errorf("wrong action: %+v", req.Params)
@@ -145,7 +176,7 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 				case 1:
 					websocket.Message.Send(conn, `{"type":"method","error":"action rejected"}`)
 				case 2:
-					websocket.Message.Send(conn, `{"data":{"status":"ok"}}`)
+					websocket.Message.Send(conn, `{"method":"live_action","data":{"status":"ok"}}`)
 				default:
 					return // Lost reply must never be retried.
 				}
@@ -169,6 +200,24 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 	feed := hub.feeds[source]
 	hub.mu.Unlock()
 	cmd := liveActionRequest{liveZone: source.liveZone, ID: 3, Token: 1, Name: "Scout", Action: "heal"}
+	// Cancellation can also race the channel handoff. Report that the
+	// command was never sent and leave the socket usable.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reply := make(chan string, 1)
+	select {
+	case feed.commands <- liveCommand{ctx: ctx, request: cmd, reply: reply}:
+	case <-time.After(3 * time.Second):
+		t.Fatal("command was not handed off")
+	}
+	select {
+	case got := <-reply:
+		if got != "queue_busy" || calls.Load() != 0 {
+			t.Fatalf("cancelled command returned %q, zone calls %d", got, calls.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no result for an unsent command")
+	}
 	other, leaveOther := hub.join(source, streamLiveZone)
 	defer leaveOther()
 	if got := feed.act(context.Background(), cmd); got != "failed" {
@@ -198,11 +247,11 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 // passes to each write without requiring a database or a wall-clock delay.
 type liveAuditPool struct {
 	gorm.ConnPool
-	write func(context.Context, string) (sql.Result, error)
+	write func(context.Context, string, ...any) (sql.Result, error)
 }
 
-func (p liveAuditPool) ExecContext(ctx context.Context, query string, _ ...any) (sql.Result, error) {
-	return p.write(ctx, query)
+func (p liveAuditPool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return p.write(ctx, query, args...)
 }
 
 type liveAuditInsert struct{}
@@ -210,10 +259,151 @@ type liveAuditInsert struct{}
 func (liveAuditInsert) LastInsertId() (int64, error) { return 41, nil }
 func (liveAuditInsert) RowsAffected() (int64, error) { return 1, nil }
 
+func newLiveAuditController(t *testing.T, pool liveAuditPool) *Controller {
+	t.Helper()
+	db, err := gorm.Open(mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true}),
+		&gorm.Config{DisableAutomaticPing: true, SkipDefaultTransaction: true, Logger: gormlog.Default.LogMode(gormlog.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := database.NewResolver(database.NewConnections(db, nil, nil), nil, nil, nil)
+	return &Controller{db: r, userevent: auditlog.NewUserEvent(r, nil)}
+}
+
+func TestLiveActionInFlight(t *testing.T) {
+	const success = `{"method":"live_action","data":{"status":"ok"}}`
+	for _, tc := range []struct {
+		name           string
+		renew, cancel  bool
+		response, want string
+	}{
+		{"renew", true, false, success, "ok"},
+		{"cancel POST", false, true, success, "ok"},
+		{"lost reply", false, false, "", "unknown"},
+		{"empty reply", false, false, `{"method":"live_action","data":{}}`, "unknown"},
+		{"missing method", false, false, `{"data":{"status":"ok"}}`, "unknown"},
+		{"wrong method", false, false, `{"method":"get_live_positions","data":{"status":"ok"}}`, "unknown"},
+		{"silent zone", true, false, "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var updates []string
+			a := newLiveAuditController(t, liveAuditPool{write: func(_ context.Context, query string, args ...any) (sql.Result, error) {
+				if strings.HasPrefix(query, "UPDATE") {
+					data, _ := args[0].(string)
+					updates = append(updates, data)
+				}
+				return liveAuditInsert{}, nil
+			}})
+			received := make(chan struct{})
+			release := make(chan struct{})
+			reply := sync.OnceFunc(func() { close(release) })
+			closed := make(chan struct{})
+			var calls atomic.Int32
+			zone := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+				defer close(closed)
+				defer conn.Close()
+				var req struct{ Method string }
+				for websocket.JSON.Receive(conn, &req) == nil {
+					switch req.Method {
+					case "login":
+						websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
+					case "get_live_positions":
+						websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+					case "live_action":
+						if calls.Add(1) != 1 {
+							t.Error("command replayed")
+							return
+						}
+						close(received)
+						<-release
+						if tc.response != "" {
+							if err := websocket.Message.Send(conn, tc.response); err != nil {
+								t.Error(err)
+								return
+							}
+						}
+						if tc.renew {
+							// No more polling after the last viewer leaves, even if
+							// the zone stays silent until the command deadline.
+							conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+							if frame, err := conn.NewFrameReader(); err != nil || frame.PayloadType() != websocket.CloseFrame {
+								t.Errorf("expected a close frame after the action: %v", err)
+							}
+							return
+						}
+						if tc.response == "" {
+							return
+						}
+					}
+				}
+			}))
+			defer zone.Close()
+			defer reply()
+			src := liveSource{liveZone: liveZone{4, 1, 9}, address: zone.Listener.Addr().String()}
+			frames, leave := a.live.join(src, streamLiveZone)
+			defer leave()
+			select {
+			case _, ok := <-frames:
+				if !ok {
+					t.Fatal("stream closed before baseline")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no baseline")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w := httptest.NewRecorder()
+			e := echo.New()
+			c := e.NewContext(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), w)
+			request.BindConnection(c, models.UserServerDatabaseConnection{})
+			done := make(chan error, 1)
+			go func() {
+				done <- a.dispatchLiveAction(c, src, liveActionRequest{liveZone: src.liveZone, ID: 5, Token: 9, Name: "Scout", Action: "heal"})
+			}()
+			select {
+			case <-received:
+			case err := <-done:
+				t.Fatalf("completed before dispatch: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("zone did not receive command")
+			}
+			if tc.renew {
+				if err := renewLive(echo.NewResponse(httptest.NewRecorder(), e), leave, func() {}); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := a.live.source(src.liveRoute, src.liveZone); ok {
+					t.Fatal("viewerless feed still accepting commands")
+				}
+			}
+			if tc.cancel {
+				cancel()
+			}
+			reply()
+			select {
+			case err := <-done:
+				if err != nil || strings.TrimSpace(w.Body.String()) != `{"status":"`+tc.want+`"}` {
+					t.Errorf("response %s, want %s (%v)", w.Body.String(), tc.want, err)
+				}
+				if len(updates) != 1 || !strings.Contains(updates[0], `"status":"`+tc.want+`"`) {
+					t.Errorf("audit %q, want %s", updates, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no bounded result")
+			}
+			leave()
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+				t.Fatal("socket did not close after command")
+			}
+		})
+	}
+}
+
 func TestLiveActionAuditDeadlines(t *testing.T) {
 	var cancel context.CancelFunc
 	var inserts, updates int
-	pool := liveAuditPool{write: func(ctx context.Context, query string) (sql.Result, error) {
+	pool := liveAuditPool{write: func(ctx context.Context, query string, _ ...any) (sql.Result, error) {
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Second {
 			t.Fatal("missing or excessive audit deadline")
 		}
@@ -238,15 +428,9 @@ func TestLiveActionAuditDeadlines(t *testing.T) {
 		}
 		return nil, context.DeadlineExceeded
 	}}
-	db, err := gorm.Open(mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true}),
-		&gorm.Config{DisableAutomaticPing: true, SkipDefaultTransaction: true, Logger: gormlog.Default.LogMode(gormlog.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := database.NewResolver(database.NewConnections(db, nil, nil), nil, nil, nil)
-	a := Controller{db: r, userevent: auditlog.NewUserEvent(r, nil)}
+	a := newLiveAuditController(t, pool)
 	src := liveSource{liveZone: liveZone{4, 1, 9}, address: "local"}
-	calls := attachLiveAuditFeed(t, &a, src)
+	calls := attachLiveAuditFeed(t, a, src)
 	var logs bytes.Buffer
 	e := echo.New()
 	e.Logger.SetOutput(&logs)

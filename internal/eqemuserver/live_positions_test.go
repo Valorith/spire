@@ -543,7 +543,8 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 	var h liveHub
 	source := liveSource{liveZone: liveZone{4, 0, 0}, address: "127.0.0.1:7111"}
 	closing := make(chan struct{})
-	release := make(chan struct{})
+	release := make(chan struct{}, 1)
+	retired := make(chan struct{})
 	defer close(release)
 	_, leave := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, []byte), _ <-chan liveCommand) {
 		// Overflow the queue, then hold the producer in socket teardown.
@@ -553,6 +554,8 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 		<-ctx.Done()
 		close(closing)
 		<-release
+		publish(nil, nil)
+		close(retired)
 	})
 	defer leave()
 	select {
@@ -560,8 +563,9 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("slow viewer did not shut down producer")
 	}
-	frames, leaveNext := h.join(source, func(_ context.Context, _ liveSource, _ func() bool, publish func([]byte, []byte), _ <-chan liveCommand) {
+	frames, leaveNext := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, []byte), _ <-chan liveCommand) {
 		publish([]byte("fresh"), []byte("fresh"))
+		<-ctx.Done()
 	})
 	defer leaveNext()
 	select {
@@ -570,6 +574,72 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 			t.Fatalf("attached to old feed: %s", data)
 		}
 	case <-time.After(time.Second):
+		t.Fatal("replacement feed did not start")
+	}
+	release <- struct{}{}
+	select {
+	case <-retired:
+	case <-time.After(time.Second):
+		t.Fatal("old producer did not finish")
+	}
+	if got, ok := h.source(source.liveRoute, source.liveZone); !ok || got != source {
+		t.Fatal("old producer removed its replacement")
+	}
+}
+
+func TestLiveRejoinWhileFailedZoneCloses(t *testing.T) {
+	closing := make(chan struct{})
+	release := make(chan struct{})
+	var connections atomic.Int32
+	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		defer conn.Close()
+		first := connections.Add(1) == 1
+		var req struct{ Method string }
+		if websocket.JSON.Receive(conn, &req) != nil || req.Method != "login" {
+			return
+		}
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
+		for websocket.JSON.Receive(conn, &req) == nil && req.Method == "get_live_positions" {
+			if first {
+				websocket.Message.Send(conn, `{"error":"zone unavailable"}`)
+				if frame, err := conn.NewFrameReader(); err == nil && frame.PayloadType() == websocket.CloseFrame {
+					close(closing)
+					<-release
+				}
+				return
+			}
+			websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	var hub liveHub
+	src := liveSource{liveZone: liveZone{Zone: 4}, address: server.Listener.Addr().String()}
+	old, leave := hub.join(src, streamLiveZone)
+	defer leave()
+	select {
+	case <-closing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("failed upstream did not start a graceful close")
+	}
+	select {
+	case _, open := <-old:
+		if open {
+			t.Error("received a frame from the failed zone")
+		}
+	default:
+		t.Error("failed feed still attached during socket close")
+	}
+	frames, leaveNext := hub.join(src, streamLiveZone)
+	defer leaveNext()
+	leave() // Cleanup from the old viewer must not affect the replacement.
+	select {
+	case data, open := <-frames:
+		var frame liveFrame
+		if !open || json.Unmarshal(data, &frame) != nil || !frame.Full || frame.Seq != 1 {
+			t.Fatalf("replacement did not receive a baseline: %s (connections %d)", data, connections.Load())
+		}
+	case <-time.After(3 * time.Second):
 		t.Fatal("replacement feed did not start")
 	}
 }
@@ -584,10 +654,10 @@ func serveLiveTestZone(t *testing.T, target liveZone) int {
 			t.Error("missing login")
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		for _, reply := range []string{
-			`{"data":{"status":"ok","full":true,"seq":1,"rows":"[[7,1,10,20,30,45,\"Rat\",55,66,36,2,0,4,2.5,9,10,3]]","removed":[]}}`,
-			`{"data":{"status":"disabled"}}`,
+			`{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[[7,1,10,20,30,45,\"Rat\",55,66,36,2,0,4,2.5,9,10,3]]","removed":[]}}`,
+			`{"method":"get_live_positions","data":{"status":"disabled"}}`,
 		} {
 			var req struct {
 				Method string
@@ -629,12 +699,12 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 			t.Error("missing login")
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		if websocket.Message.Receive(conn, &req) != nil {
 			t.Error("missing snapshot request")
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+		websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
 		conn.SetDeadline(time.Now().Add(time.Second))
 		frame, err := conn.NewFrameReader()
 		if err != nil || frame.PayloadType() != websocket.CloseFrame {

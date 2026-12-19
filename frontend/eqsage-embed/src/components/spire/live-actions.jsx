@@ -52,7 +52,7 @@ const messages = {
   prevented: 'The zone prevented this death.',
   already: 'This corpse was already resurrected.',
   no_exp: 'There is no XP to restore.',
-  unconfirmed: 'XP awarded. The character save is unconfirmed.',
+  unconfirmed: 'XP awarded. The character save is unconfirmed. Verify the saved XP.',
   failed: 'The zone could not complete this action.',
   invalid: 'The zone rejected this action.',
   unknown: 'No confirmation received. Check the target before trying again.',
@@ -70,17 +70,18 @@ function rejection(response) {
   return 'unknown';
 }
 
-export function LiveActions({ actor, layer, header, api, zone, manage, following, follow, feedback, summon, session }) {
+export function LiveActions({ actor, layer, header, api, zone, manage, revoke, following, follow, feedback, summon, session }) {
   const panel = useRef(null);
   const sending = useRef(false);
   const { pending, setPending, notify } = feedback;
   const [choice, choose] = useState(summon ? summonPlayer : null);
   const [point, setPoint] = useState(null);
   const [reason, setReason] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(null);
   const allowed = () => manage && actor.token ? actor.actions & ~(actor.xpClaimed ? restoreXP : 0) : 0;
   const mask = allowed();
   const name = liveActorName(actor);
+  const label = action => action.key === 'move' && isLiveCorpse(actor.kind) ? 'Move corpse' : action.label;
   const moving = choice?.key === 'move';
   const picking = moving && !point;
   // Keep the floor fixed if an illusion changes the target's height.
@@ -94,7 +95,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
     choose(null);
     setPoint(null);
     setReason('');
-    setError('');
+    setError(null);
   }
 
   useEffect(() => {
@@ -122,7 +123,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
     layer.placement(p => {
       if (sending.current) return false;
       setPoint(p);
-      setError(p ? '' : 'Select a floor or walkable surface.');
+      setError(p ? null : 'Select a floor or walkable surface.');
       return true;
     });
     return () => layer.placement(null);
@@ -149,7 +150,8 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
     }
     sending.current = true;
     setPending(true);
-    setError('');
+    notify(null);
+    setError(null);
     let status;
     try {
       const { data } = await api.v1().post('eqemuserver/live-action', body, { params: zone, timeout: 10000 });
@@ -158,7 +160,11 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
       status = rejection(err.response);
     }
     sending.current = false;
-    const success = status === 'ok' || status === 'restored';
+    if (status === 'denied' || status === 'disabled') revoke();
+    const success = status === 'ok' || (status === 'restored' && action.key === 'restore');
+    if (!success && (!Object.hasOwn(messages, status) || (status === 'unconfirmed' && action.key !== 'restore'))) {
+      status = 'unknown';
+    }
     // A failed character save still consumed the corpse's XP. Keep the
     // claim on this incarnation across reselection and delayed frames.
     if (action.key === 'restore' && (success || status === 'unconfirmed' || status === 'already')) {
@@ -166,18 +172,15 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
     }
     setPending(false);
     const current = panel.current && layer.current(actor);
-    const message = success ? `${action.done} ${name}` : messages[status] || messages.unknown;
-    if (success || summon || !current) {
-      const outcome = success ? message : `${action.label} · ${name} — ${message}`;
-      const source = zone.instance ? `Instance ${zone.instance}` : 'Base zone';
-      notify({ text: current ? outcome : `${outcome} · ${source}`, error: !success });
-    }
-    if (!current) return;
-    cancel();
-    if (!success) setError(message);
+    const message = success ? `${action.done} ${name}` : messages[status];
+    const outcome = success ? message : `${label(action)} · ${name} — ${message}`;
+    // The next frame may remove the target. Keep command outcomes in the
+    // editor and reserve the panel for validation while filling out a form.
+    if (current) cancel();
+    const source = zone.instance ? `Instance ${zone.instance}` : 'Base zone';
+    notify({ text: current && success ? outcome : `${outcome} · ${source}`, error: !success });
   }
 
-  const label = action => action.key === 'move' && isLiveCorpse(actor.kind) ? 'Move corpse' : action.label;
   return <aside ref={panel} aria-label="Live target" className={`sage-leather sage-live-target${picking ? ' picking' : summon ? ' summoning' : ''}`}>
     <div className="live-identity">
       <div>
@@ -193,7 +196,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
       {actions.filter(action => (mask & action.bit) && (action.kind == null || actor.kind === action.kind)).map(action =>
         <button type="button" key={action.key} className={action.danger ? 'danger' : ''} disabled={pending}
           onClick={() => {
-            setError('');
+            setError(null);
             if (action.key === 'heal') run(action);
             else choose(action);
           }}><action.icon />{label(action)}</button>)}

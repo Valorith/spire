@@ -71,6 +71,25 @@ function upload(group) {
   group.grew = false;
 }
 
+// Edit stays hidden for the entire Live session, even when discovery has
+// no instance to draw. A late spawn load can replace or re-enable the root.
+export function hideEditSpawns({ ZoneController: { scene }, SpawnController: spawns }) {
+  let root, enabled;
+  const hide = () => {
+    if (root !== spawns.zoneSpawnsNode) {
+      root = spawns.zoneSpawnsNode;
+      enabled = root?.isEnabled(false);
+    }
+    if (root?.isEnabled(false)) root.setEnabled(false);
+  };
+  hide();
+  scene.registerBeforeRender(hide);
+  return () => {
+    scene.unregisterBeforeRender(hide);
+    if (root && !root.isDisposed()) root.setEnabled(enabled);
+  };
+}
+
 export function liveMarkers(controller, onRoster, onSelect) {
   const { ZoneController: zone, SpawnController: spawns, CameraController: camera } = controller;
   const scene = zone.scene;
@@ -97,8 +116,6 @@ export function liveMarkers(controller, onRoster, onSelect) {
   let pointerMoved = false;
   let preview = null;
   let highlight;
-  let hidden = null;
-  let restore = false;
   const ground = actor => liveGroundY(actor, actor.spawn ? spawns.spawns[actor.spawn]?.rootNode : null);
 
   function select(actor, summon = false) {
@@ -168,11 +185,6 @@ export function liveMarkers(controller, onRoster, onSelect) {
 
   function render() {
     const eye = scene.activeCamera.position;
-    if (spawns.zoneSpawnsNode !== hidden) {
-      hidden = spawns.zoneSpawnsNode;
-      restore = hidden?.isEnabled(false);
-    }
-    if (hidden?.isEnabled(false)) hidden.setEnabled(false);
     const now = performance.now();
     const stepped = positions.step(now);
     if (stepped && following) {
@@ -355,7 +367,6 @@ export function liveMarkers(controller, onRoster, onSelect) {
         mesh.dispose();
         material.dispose();
       }
-      if (hidden && !hidden.isDisposed()) hidden.setEnabled(restore);
     },
   };
 }

@@ -4,12 +4,14 @@ import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { Ray } from '@babylonjs/core/Culling/ray.core.js';
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
+import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { Mesh } from '@babylonjs/core/Meshes/mesh.js';
 import '@babylonjs/core/Meshes/thinInstanceMesh.js';
 import { Scene } from '@babylonjs/core/scene.js';
 import { zoneSpawnCloneOptions } from '../src/viewer/helpers/animationValidation.js';
 import { LivePositions } from '../src/viewer/helpers/livePositions.js';
+import { pickLiveActor } from '../src/viewer/helpers/liveSelection.js';
 import { bakeLiveWalk, liveWalkHit, stepLiveWalk, updateLiveWalk } from '../src/viewer/helpers/liveWalk.js';
 
 // Replace only the browser's character loader. Exercise the real queue,
@@ -387,6 +389,45 @@ test('Live keeps per-actor phases through growth and filtering and skips unchang
   assert.deepEqual(settings().slice(0, 4), [0, 0, 0, 0]);
   assert.equal(group.walk.active, false);
   assert.equal(upload.mock.callCount(), 2);
+});
+
+test('Live compares label, posed triangle and wall depths without skinning distant bodies', t => {
+  const part = makePart(t);
+  part.material = new StandardMaterial('body', part.getScene());
+  part.setVerticesData('position', [-1, 0, 0, 1, 0, 0, 0, 2, 0]);
+  part.setVerticesData('matricesIndices', new Float32Array(12));
+  part.setVerticesData('matricesWeights', [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+  part.setIndices([0, 1, 2]);
+  const buffer = Matrix.Scaling(2, 2, 2).setTranslationFromFloats(0, 0, 10).m;
+  const model = { parts: [part], buffer, top: 2, radius: 1 };
+  const body = { id: 1, category: 0, x: 10, y: 0, groundY: 0, scale: 2, drawIndex: 0, model };
+  const label = { id: 2, category: 0 };
+  const actors = new Map([[1, body], [2, label]]);
+  const canvas = { getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  const scene = {
+    getEngine: () => ({ getRenderingCanvas: () => canvas }),
+    createPickingRay: x => new Ray(new Vector3(x, 2, 0), Vector3.Forward()),
+  };
+  const pick = (text, wall = Infinity, x = 0) => {
+    const zone = { scene, getSurfaceMeshes: () => [], pickVisibleSurface: () => ({ distance: wall }) };
+    const plates = { pick: (_, limit) => text < limit && { actor: label, distance: text } };
+    return pickLiveActor(zone, { clientX: x, clientY: 0 }, actors, [true], plates)?.id;
+  };
+  assert.equal(pick(10.5), body.id);
+  assert.equal(pick(9.5), label.id);
+  assert.equal(pick(10.5, 9.5), undefined);
+  // A step moves the scaled triangle from depth 10 to 9, ahead of the text.
+  const matrices = new Float32Array(32);
+  Matrix.Translation(0, 0, -.5).copyToArray(matrices, 16);
+  model.walk = { matrices, settings: [1, 1, 0, 1], stride: 16, count: 1, index: 0 };
+  assert.equal(pick(9.5), body.id);
+  assert.equal(pick(8.5), label.id);
+  assert.equal(pick(9.5, 8.5), undefined);
+  assert.equal(pick(9.5, Infinity, 1.5), label.id); // Inside the sphere, outside the triangle.
+  const skin = t.mock.method(part, 'getVerticesData');
+  assert.equal(pick(3), label.id);
+  assert.equal(pick(9.5, 3), undefined);
+  assert.equal(skin.mock.callCount(), 0);
 });
 
 test('Live picks the weighted triangle at the displayed stride and returns world distance', t => {

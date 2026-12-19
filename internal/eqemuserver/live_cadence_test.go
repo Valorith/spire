@@ -50,16 +50,16 @@ func TestLiveSampleCadence(t *testing.T) {
 		if websocket.JSON.Receive(conn, &req) != nil || req.Method != "login" {
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		for _, delay := range latency {
 			if websocket.JSON.Receive(conn, &req) != nil || req.Method != "get_live_positions" {
 				return
 			}
 			time.Sleep(delay)
-			websocket.Message.Send(conn, `{"data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+			websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
 		}
 		if websocket.JSON.Receive(conn, &req) == nil {
-			websocket.Message.Send(conn, `{"data":{"status":"disabled"}}`)
+			websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"disabled"}}`)
 		}
 	}))
 	defer server.Close()

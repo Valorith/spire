@@ -166,20 +166,20 @@ func TestLiveCommandOnDelayedSamples(t *testing.T) {
 		if !read("login") {
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		for i := 0; i < count; i++ {
 			if !read("get_live_positions") {
 				return
 			}
 			time.Sleep(230 * time.Millisecond) // command and sample timer are both ready
-			websocket.Message.Send(conn, `{"data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+			websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
 			if !read("live_action") {
 				return
 			}
-			websocket.Message.Send(conn, `{"data":{"status":"ok"}}`)
+			websocket.Message.Send(conn, `{"method":"live_action","data":{"status":"ok"}}`)
 		}
 		if read("get_live_positions") {
-			websocket.Message.Send(conn, `{"data":{"status":"disabled"}}`)
+			websocket.Message.Send(conn, `{"method":"get_live_positions","data":{"status":"disabled"}}`)
 		}
 	}))
 	defer server.Close()
@@ -209,7 +209,7 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 		if websocket.JSON.Receive(conn, &login) != nil {
 			return
 		}
-		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		for i, rows := range []string{"[" + actor + "]", "[[8,7,6,5,4]]", "[]", "[]"} {
 			var request struct{ Params struct{ Since int } }
 			if websocket.JSON.Receive(conn, &request) != nil {
@@ -222,7 +222,7 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 			if i == 3 {
 				status = "disabled"
 			}
-			websocket.JSON.Send(conn, map[string]any{"data": liveFrame{Status: status, Full: i == 0, Seq: uint32(i + 1), Rows: rows, Removed: json.RawMessage("[]")}})
+			websocket.JSON.Send(conn, map[string]any{"method": "get_live_positions", "data": liveFrame{Status: status, Full: i == 0, Seq: uint32(i + 1), Rows: rows, Removed: json.RawMessage("[]")}})
 		}
 	}))
 	defer server.Close()

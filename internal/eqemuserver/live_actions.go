@@ -37,10 +37,14 @@ type liveActionRequest struct {
 }
 
 type liveCommand struct {
-	ctx     context.Context
+	ctx     context.Context // cancellation applies only until dispatch
 	request liveActionRequest
 	reply   chan string
 }
+
+// Reserve a complete socket round trip within the four seconds budgeted
+// for queueing and execution. The two audit writes have separate deadlines.
+const liveCommandBudget = 4 * time.Second
 
 func validLivePoint(point map[string]*float64) bool {
 	for _, axis := range []string{"x", "y", "z"} {
@@ -162,8 +166,12 @@ func (a *Controller) dispatchLiveAction(c echo.Context, source liveSource, cmd l
 }
 
 func (f *liveFeed) act(ctx context.Context, request liveActionRequest) string {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	deadline := time.Now().Add(liveCommandBudget)
+	ctx, cancel := context.WithDeadline(ctx, deadline.Add(-liveZoneCallTimeout))
 	defer cancel()
+	if ctx.Err() != nil {
+		return "queue_busy"
+	}
 	cmd := liveCommand{ctx, request, make(chan string, 1)}
 	select {
 	case <-ctx.Done():
@@ -172,12 +180,18 @@ func (f *liveFeed) act(ctx context.Context, request liveActionRequest) string {
 		return "stale"
 	case f.commands <- cmd:
 	}
+	// The socket owner now owes exactly one result, even if the POST or
+	// the last viewer goes away. Never replay an unacknowledged action.
 	select {
 	case status := <-cmd.reply:
 		return status
-	case <-ctx.Done():
-		return "unknown"
-	case <-f.done:
-		return "unknown"
+	case <-time.After(time.Until(deadline)):
+		// Prefer an already delivered result if both became ready.
+		select {
+		case status := <-cmd.reply:
+			return status
+		default:
+			return "unknown"
+		}
 	}
 }

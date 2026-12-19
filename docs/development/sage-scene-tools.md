@@ -33,7 +33,7 @@ The first visit converts missing models on the computer running the editor. A cr
 
 Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true.
 
-For GitHub sign-in, verify `data.features.github_auth_enabled`. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. The popup can then complete sign-in with an older cached editor. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
+Standalone production skips local authentication settings. Configure GitHub sign-in with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, then verify `data.features.github_auth_enabled` in the environment response. Sage hides hosted Live if no authentication provider is advertised. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
 
 Select the operator-managed connection for this World. A member with only **Sage Live Positions** read access can use Live without write access or access to Edit’s zone, spawn, path, door and object data. Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
 
@@ -45,7 +45,7 @@ Set the following variables on the **Spire process**, then restart it. The brows
 | `SPIRE_LIVE_WORLD_PORT` | World’s console port on the game host. Defaults to `9000`. |
 | `SPIRE_LIVE_SOCKS5_PORT` | Port of a private SOCKS5 listener on Spire’s `127.0.0.1`. Leave unset when World and the zones are on Spire’s loopback network. |
 
-A missing pin in hosted mode, a partial configuration, or a different active connection leaves Live disabled. Use one World per Spire process. World and its zones must be reachable on the same game-host loopback interface. A fleet spread across different zone hosts is unsupported.
+Hosted Live requires a complete configuration and exactly one active membership for the signed-in user. That membership must match the pin. If two tabs select connections at once, reselect the intended connection and reconnect. Use one World per Spire process. World and its zones must be reachable on the same game-host loopback interface. A fleet spread across different zone hosts is unsupported.
 
 **Separate Spire and game hosts** — Run a supervised [SSH dynamic forward](https://man.openbsd.org/ssh.1) from the Spire host to the game host. For example, after verifying and provisioning the host key, run the following under a dedicated service account and set `SPIRE_LIVE_SOCKS5_PORT=1088`.
 
@@ -67,7 +67,7 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 - Spire shares one WebSocket per watched instance. It requests positions every 200 ms locally or 230 ms through the forward, subject to response time. New viewers receive a snapshot. Existing viewers keep receiving changes over a streaming HTTP response. Hidden tabs release their subscriptions. Sampling ends when the last viewer leaves.
 - **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise Sage selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
 - Each stream renews after 105–120 seconds. Spire rechecks access on renewal and before every GM action. Viewing is limited to 16 simultaneous streams per account, 64 per instance and 256 per process. Each account can have two GM commands in flight, with 16 across Spire. A rate-limited command never reaches the zone.
-- Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen Sage to load the new account’s permissions. Already dispatched commands may still complete. Check the audit log before repeating an action.
+- Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen Sage to load the new account’s permissions. If Spire denies an action after a permissions change, the GM controls disappear. Camera navigation remains available while you can view the stream. Reconnect after access is restored.
 
 ### GM actions
 
@@ -82,7 +82,8 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 - To **Summon** a player, enter **Play** and walk to the destination. Choose **Summon** beside the player’s name in **Clients**, check the name, then confirm. The player arrives at your Play character’s feet at the moment you confirm, even in first person. Leaving Play cancels an unconfirmed summon. No in-game GM character is required.
 - **Teleport** and **Move corpse** preview the floor under the pointer. Click a valid surface to place the ring, select another point to adjust it, check the EQ coordinates and confirm. All moves stay in this instance.
 - **Heal** takes effect immediately. Other actions require confirmation. Looting locks corpse actions. XP restoration also checks for a pending resurrection and prevents a second claim.
-- If a target is replaced, the pending action closes. Spire records an attempt before dispatch and updates the event with the result. If the update fails, check the Spire service log for the event ID and result. A lost reply leaves the outcome uncertain. Check the game before trying again.
+- If a target is replaced, the pending action closes. A dispatched action can still complete after you leave Live. Spire records an attempt before dispatch and waits for the zone’s reply even if you close the panel. If the audit update fails, check the Spire service log for the event ID and result. Spire never retries a command automatically.
+- For an unknown result, check the game and audit log before trying again. If **Restore XP** reports an unconfirmed character save, the player already received the XP in memory. Verify the saved balance before taking further action.
 - Spire stores the target, instance and any destination in the connection audit log. Ban reasons stay in the game account record. Configured connection and monitoring webhooks get the event ID, action and outcome alongside the usual connection and operator names. They receive no player names or coordinates from Live. Spire blocks deletion of the pinned connection. Archive the audit history before unpinning and deleting it, since ordinary connection deletion also removes its events.
 
 <details>

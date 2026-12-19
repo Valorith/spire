@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	liveCloseGrace   = 150 * time.Millisecond
-	liveZoneViewers  = 64
-	liveTotalViewers = 256
+	liveZoneCallTimeout = 3 * time.Second
+	liveCloseGrace      = 150 * time.Millisecond
+	liveZoneViewers     = 64
+	liveTotalViewers    = 256
 	// Frames are shared across viewers. Absorb short network pauses (1.6 s
 	// at 5 Hz) without ever dropping an individual movement or removal.
 	liveViewerQueue = 8
@@ -64,7 +65,21 @@ func (v *liveViewer) enqueue(ch chan []byte, data []byte) bool {
 	}
 }
 
+// Publishing two nil frames ends the feed before any socket close handshake.
 type liveProducer func(context.Context, liveSource, func() bool, func([]byte, []byte), <-chan liveCommand)
+
+func (h *liveHub) retireLocked(source liveSource, f *liveFeed) {
+	if h.feeds[source] != f {
+		return // A new producer may already own this source.
+	}
+	delete(h.feeds, source)
+	f.cancel()
+	h.viewers -= len(f.viewers)
+	for ch := range f.viewers {
+		close(ch)
+	}
+	clear(f.viewers)
+}
 
 // Serialize only membership and non-blocking sends. A dropped delta would
 // leave ghost actors, so terminate lagging streams rather than queue history.
@@ -95,6 +110,10 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 		publish := func(frame, snapshot []byte) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if frame == nil && snapshot == nil {
+				h.retireLocked(source, f)
+				return
+			}
 			for ch, viewer := range f.viewers {
 				data := frame
 				if viewer.waiting {
@@ -113,27 +132,12 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 				}
 			}
 			if len(f.viewers) == 0 {
-				// A replacement viewer must never inherit a cancelled producer,
-				// even while the old socket is still closing.
-				if h.feeds[source] == f {
-					delete(h.feeds, source)
-				}
-				cancel()
+				h.retireLocked(source, f)
 			}
 		}
 		go func() {
-			defer cancel()
+			defer publish(nil, nil) // Covers failures before the WebSocket upgrade.
 			run(ctx, source, needsSnapshot, publish, f.commands)
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if h.feeds[source] == f {
-				delete(h.feeds, source)
-			}
-			h.viewers -= len(f.viewers)
-			for ch := range f.viewers {
-				close(ch)
-			}
-			clear(f.viewers)
 		}()
 	}
 	ch := make(chan []byte, liveViewerQueue)
@@ -147,9 +151,8 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 		}
 		delete(f.viewers, ch)
 		h.viewers--
-		if len(f.viewers) == 0 && h.feeds[source] == f {
-			delete(h.feeds, source)
-			f.cancel()
+		if len(f.viewers) == 0 {
+			h.retireLocked(source, f)
 		}
 	}
 }
@@ -180,10 +183,11 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 	}
 	// The last viewer can leave while a remote zone is still upgrading.
 	interrupted := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
+	interrupt := func() {
 		socket.SetDeadline(time.Now())
 		close(interrupted)
-	})
+	}
+	stop := context.AfterFunc(ctx, interrupt)
 	conn, err := websocket.NewClient(config, socket)
 	if err != nil {
 		stop()
@@ -192,6 +196,9 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 	defer func() {
 		if !stop() {
 			<-interrupted
+		}
+		if publish != nil && ctx.Err() == nil {
+			publish(nil, nil)
 		}
 		// Conn.Close tears down TCP immediately, cancelling EQEmu's close
 		// acknowledgement. Give the peer a bounded chance to reply.
@@ -203,21 +210,27 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 
 	call := func(method string, params any) (liveFrame, bool) {
 		var reply struct {
-			Data  liveFrame `json:"data"`
-			Error string    `json:"error"`
+			Data   liveFrame `json:"data"`
+			Error  string    `json:"error"`
+			Method string    `json:"method"`
 		}
 		req := struct {
 			Method string `json:"method"`
 			Params any    `json:"params"`
 		}{method, params}
-		if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil || ctx.Err() != nil ||
-			websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil {
-			return liveFrame{}, false
+		if conn.SetDeadline(time.Now().Add(liveZoneCallTimeout)) != nil || ctx.Err() != nil {
+			return liveFrame{Status: "stale"}, false
 		}
-		// A complete method error consumes the reply. The next positions
-		// request is still safe on this socket, even if a GM action failed.
-		if reply.Error != "" {
+		if websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil {
+			return liveFrame{Status: "unknown"}, false
+		}
+		// EQEmu omits the method on exceptions. Successful replies echo
+		// it, so a positions frame can never acknowledge a GM command.
+		if reply.Error != "" && (reply.Method == "" || reply.Method == method) {
 			return liveFrame{Status: "failed"}, true
+		}
+		if reply.Method != method || reply.Data.Status == "" {
+			return liveFrame{Status: "unknown"}, false
 		}
 		return reply.Data, true
 	}
@@ -306,15 +319,23 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 			case cmd = <-commands:
 			}
 		}
-		if cmd.ctx.Err() == nil && ctx.Err() == nil {
+		if cmd.ctx.Err() != nil {
+			cmd.reply <- "queue_busy"
+		} else if !stop() {
+			cmd.reply <- "stale"
+			return
+		} else {
+			// Keep the socket deadline, but a departing viewer must not
+			// interrupt an action once it has been sent. The final context
+			// check inside call still prevents dispatch to a retired feed.
 			reply, ok := call("live_action", cmd.request)
+			stop = context.AfterFunc(ctx, interrupt)
+			cmd.reply <- reply.Status
 			if !ok {
 				// A dropped response can mean the action already ran.
 				// Do not retry it or read the next frame on this socket.
-				cmd.reply <- "unknown"
 				return
 			}
-			cmd.reply <- reply.Status
 		}
 		select {
 		case <-ctx.Done():

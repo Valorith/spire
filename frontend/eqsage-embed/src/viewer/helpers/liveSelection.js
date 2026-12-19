@@ -1,4 +1,4 @@
-import { liveWalkHit } from './liveWalk';
+import { liveWalkHit } from './liveWalk.js';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { Ray } from '@babylonjs/core/Culling/ray.core.js';
 
@@ -10,11 +10,13 @@ export function pickLiveActor(zone, event, actors, visible, plates) {
   const rect = scene.getEngine().getRenderingCanvas().getBoundingClientRect();
   const ray = scene.createPickingRay(event.clientX - rect.left, event.clientY - rect.top, null, scene.activeCamera);
   let limit = zone.pickVisibleSurface(ray, zone.getSurfaceMeshes())?.distance ?? Infinity;
-  const label = plates.pick(ray, limit);
-  if (label && actors.get(label.id) === label && visible[label.category]) return label;
+  // Text can be behind a nearer body. Use its world distance to prune
+  // farther instances, then compare the remaining triangles on this ray.
+  const label = plates.pick(ray, limit, actors, visible);
+  let closest = label?.actor;
+  if (label) limit = label.distance;
   const center = new Vector3();
   const world = new Matrix(), inverse = new Matrix();
-  let closest;
   for (const a of actors.values()) {
     if (!visible[a.category] || !Number.isFinite(a.groundY)) continue;
     const group = a.model;

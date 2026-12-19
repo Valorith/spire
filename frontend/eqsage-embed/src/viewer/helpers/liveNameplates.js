@@ -75,18 +75,18 @@ export function liveNameplates(scene) {
 
   return {
     place, prune, layout,
-    pick(ray, limit) {
+    pick(ray, limit, actors, visible) {
       let closest;
       for (const { actor, label } of plates.values()) {
-        if (!label.isEnabled() || !label.isVisible ||
+        if (!visible[actor.category] || !label.isEnabled() || !label.isVisible ||
           Vector3.DistanceSquared(ray.origin, label.getAbsolutePosition()) > LABEL_DISTANCE ** 2) continue;
         const hit = ray.intersectsMesh(label);
-        if (hit.hit && hit.distance < limit && hitText(hit)) {
+        if (hit.hit && hit.distance < limit && actors.get(actor.id) === actor && hitText(hit)) {
           limit = hit.distance;
           closest = actor;
         }
       }
-      return closest;
+      return closest && { actor: closest, distance: limit };
     },
     dispose() {
       for (const plate of plates.values()) plate.root.dispose();

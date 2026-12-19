@@ -6396,10 +6396,74 @@ test.describe('Sage preview UI', () => {
           },
           cancel() { stop(false) },
         })
-        return new Response(stream, {headers: {'Content-Type': 'application/x-ndjson', 'X-Spire-Live-Actions': String(w.liveActions)}})
+        const headers = new Headers({'Content-Type': 'application/x-ndjson'})
+        if (w.liveActions != null) headers.set('X-Spire-Live-Actions', String(w.liveActions))
+        return new Response(stream, {headers})
       }
     }, { changes, heartbeats, actions })
   }
+
+  test('Live hides Edit spawns during discovery, failure and an offline reconnect', async ({ page }) => {
+    await mockLiveFeed(page, [[7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75]])
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    const spawns = () => page.evaluate(() => {
+      const { SpawnController: actors, settings } = (window as any).gameController
+      const root = actors.zoneSpawnsNode
+      return { enabled: root.isEnabled(), children: root.getChildren().length, show: settings.showSpawns }
+    })
+    const edit = await spawns()
+    expect(edit.children).toBeGreaterThan(0)
+    expect(edit).toMatchObject({enabled: true, show: true})
+    const hidden = { ...edit, enabled: false }
+    await expect(button('Live')).toBeVisible()
+    let fail!: () => void
+    const discovery = new Promise<void>(resolve => { fail = resolve })
+    await page.route('**/eqemuserver/live-positions?*', async route => {
+      await discovery
+      await route.fulfill({status: 503, json: {status: 'offline'}})
+    }, {times: 1})
+    try {
+      await button('Live').click()
+      await expect(page.getByText('Connecting…', {exact: true})).toBeVisible()
+      expect(await spawns()).toEqual(hidden)
+    } finally {
+      fail()
+    }
+    await expect(page.getByText('World unavailable', {exact: true})).toBeVisible()
+    expect(await spawns()).toEqual(hidden)
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    expect(await spawns()).toEqual(hidden)
+    await button('Reconnect').click()
+    await expect(button('Go to Mirae')).toBeVisible()
+    expect(await spawns()).toEqual(hidden)
+    await page.evaluate(() => (window as any).liveFrame({status: 'offline'}))
+    await page.route('**/eqemuserver/live-positions?*', route =>
+      route.fulfill({json: {status: 'ok', instances: [], actions: false}}))
+    await button('Reconnect').click()
+    await expect(page.getByText('Zone offline', {exact: true})).toBeVisible()
+    expect(await spawns()).toEqual(hidden)
+    await button('Exit Live').click()
+    await expect(button('Exit Play')).toBeVisible()
+    await expect.poll(spawns).toEqual(edit)
+    await button('Exit Play').click()
+
+    // A second Live session must preserve an operator's hidden Edit layer.
+    await button('Sage menu').click()
+    await button('Settings').click()
+    const settings = page.getByRole('dialog', {name: 'Settings'})
+    await settings.getByRole('checkbox', {name: 'Show Spawns'}).click()
+    await settings.getByRole('button', {name: 'Done'}).click()
+    const disabled = { ...hidden, show: false }
+    await expect.poll(spawns).toEqual(disabled)
+    await button('Live').click()
+    await expect(page.getByText('Zone offline', {exact: true})).toBeVisible()
+    await button('Edit').click()
+    await expect(button('Live')).toBeVisible()
+    expect(await spawns()).toEqual(disabled)
+    expect(errors).toEqual([])
+  })
 
   test('Live clears the client list, target and scene when a renewed stream stalls', async ({ page }) => {
     const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
@@ -6457,6 +6521,7 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('button', {name: 'Reconnect'}).click()
     await expect(page.getByText('Zone offline', {exact: true})).toBeVisible()
     await expect(selector).toHaveCount(0)
+    expect(await page.evaluate(() => (window as any).gameController.SpawnController.zoneSpawnsNode.isEnabled())).toBe(false)
     expect((await connections()).at(-1)).toBe('stop-42')
     await expect(panel).toHaveCount(0)
     expect(actions).toBe(0)
@@ -6614,6 +6679,18 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  async function moveLivePlayerBehindCamera(page: Page, id: number) {
+    await page.mouse.move(0, 0)
+    await page.evaluate(id => {
+      const w = window as any
+      const camera = w.gameController.ZoneController.scene.activeCamera
+      const view = camera.getViewMatrix().m
+      const {x, y, z} = camera.position
+      // Go behind the camera regardless of the wall-aware approach angle.
+      w.liveFrame({changes: [[id, z - 150 * view[10], x - 150 * view[2], y - 150 * view[6], 0]], removed: []})
+    }, id)
+  }
+
   test('Live clients navigate without a command and summon only to the current Play model', async ({ page }) => {
     const players = ['Mirae', 'Wylin', 'Delsa', 'Fenrie', 'Guard', 'Berrin', 'Tal', 'Iryn', 'Quell'].map((name, i) =>
       [20 + i, 0, i * 20, -81, 3.75, 256, name, 0, 0, 1, 1, 0, 6, 3.75, 25, 400 + i, i === 4 ? 0 : 119])
@@ -6657,15 +6734,7 @@ test.describe('Sage preview UI', () => {
     const view = page.getByLabel('Follow entity')
     await expect(view).toHaveValue('-1')
     await expect(view.locator('option:checked')).toHaveText('Viewing Wylin')
-    await page.mouse.move(0, 0)
-    await page.evaluate(() => {
-      const camera = (window as any).gameController.ZoneController.scene.activeCamera
-      const position = camera.position
-      const view = camera.getViewMatrix().m
-      // Send the player behind the camera regardless of the wall-aware approach angle.
-      const row = [21, position.z - 120 * view[10], position.x - 120 * view[2], position.y - 120 * view[6], 0]
-      ;(window as any).liveFrame({changes: [row], removed: []})
-    })
+    await moveLivePlayerBehindCamera(page, 21)
     await expect(page.locator('.sage-live-target')).toHaveCSS('visibility', 'hidden')
     await view.selectOption('0')
     await expect(page.locator('.sage-live-target')).toHaveCount(0)
@@ -6796,6 +6865,46 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Live selects a nearer player even when a nameplate lies behind the body', async ({ page }) => {
+    const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
+    await mockLiveFeed(page, [player], true)
+    await page.setViewportSize({width: 1440, height: 840})
+    const errors = await openBefallen(page)
+    await page.getByRole('button', {name: 'Live', exact: true}).click()
+    await page.getByLabel('Follow entity').selectOption('7')
+    const target = page.getByRole('complementary', {name: 'Live target'})
+    const close = () => target.getByRole('button', {name: 'Close target'}).click()
+    await page.waitForFunction(() => (window as any).gameController.ZoneController.scene.getMeshByName('live-body-huf-0')?.isEnabled())
+    await close()
+    await page.mouse.click(720, 420)
+    await expect(target).toContainText('Mirae')
+    await close()
+    await page.evaluate(row => {
+      const w = window as any, scene = w.gameController.ZoneController.scene
+      const plane = scene.meshes.find((m: any) => m.metadata?.nameplate && m.parent?.name === 'live-player-7')
+      const ray = scene.createPickingRay(720, 420, null, scene.activeCamera)
+      const distance = ray.origin.subtract(plane.parent.position).length() + 2
+      const pt = ray.origin.add(ray.direction.scale(distance))
+      // Put Burt's text on the same ray, accounting for the fixed clearance above each head.
+      const size = 6 * (pt.y - .35) / (plane.position.y - .35)
+      const offset = 3.75 * size / 6
+      w.liveFrame({changes: [[8, 0, pt.z, pt.x, offset, 256, 'Burt', ...row.slice(7, 12), size, offset, 25, 103, 55]], removed: []})
+    }, player)
+    await page.waitForFunction(() => {
+      const scene = (window as any).gameController.ZoneController.scene
+      const plane = scene.meshes.find((m: any) => m.metadata?.nameplate && m.parent?.name === 'live-player-8')
+      return plane && scene.createPickingRay(720, 420, null, scene.activeCamera).intersectsMesh(plane).hit
+    })
+    await page.mouse.click(720, 420)
+    await expect(target).toContainText('Mirae')
+    // Removing the foreground player exposes the very same clickable text.
+    await page.evaluate(() => (window as any).liveFrame({changes: [], removed: [7]}))
+    await expect(target).toHaveCount(0)
+    await page.mouse.click(720, 420)
+    await expect(target).toContainText('Burt')
+    expect(errors).toEqual([])
+  })
+
   test('Live selects bodies and nameplates and gates actions on the current player', async ({ page }) => {
     const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
     await mockLiveFeed(page, [player], true)
@@ -6832,14 +6941,7 @@ test.describe('Sage preview UI', () => {
     await expect(button('Ban account')).toBeDisabled()
     await target.getByLabel('Ban reason').fill('Test reason')
     await expect(button('Ban account')).toBeEnabled()
-    await page.mouse.move(0, 0)
-    await page.evaluate(() => {
-      const w = window as any
-      const camera = w.gameController.ZoneController.scene.activeCamera
-      const view = camera.getViewMatrix().m
-      const {x, y, z} = camera.position
-      w.liveFrame({changes: [[7, z - 150 * view[10], x - 150 * view[2], y - 150 * view[6], 0]], removed: []})
-    })
+    await moveLivePlayerBehindCamera(page, 7)
     await page.setViewportSize({width: 930, height: 580})
     await expect(target.getByLabel('Ban reason')).toBeInViewport()
     await expect(target.getByLabel('Ban reason')).toHaveValue('Test reason')
@@ -6871,10 +6973,181 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Live shows one warning when a player leaves the camera during Ban confirmation', async ({ page }) => {
+    const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
+    await mockLiveFeed(page, [player], true)
+    const requests: any[] = []
+    await page.route('**/eqemuserver/live-action?*', route => {
+      requests.push(route.request().postDataJSON())
+      return route.fulfill({json: {status: requests.length === 1 ? 'unknown' : 'failed'}})
+    })
+    await page.setViewportSize({width: 1440, height: 840})
+    const errors = await openBefallen(page)
+    await page.getByRole('button', {name: 'Live', exact: true}).click()
+    await page.getByRole('button', {name: 'Go to Mirae'}).click()
+    await expect(page.getByLabel('Follow entity')).toHaveValue('0')
+    const target = page.getByRole('complementary', {name: 'Live target'})
+    const ban = target.getByRole('button', {name: 'Ban account'})
+    const reason = target.getByLabel('Ban reason')
+    await ban.click()
+    await reason.fill('Test reason')
+    await moveLivePlayerBehindCamera(page, 7)
+    await page.setViewportSize({width: 930, height: 580})
+    await expect(reason).toBeInViewport()
+    await expect(reason).toHaveValue('Test reason')
+    await expect(target.getByRole('button', {name: 'Cancel'})).toBeInViewport()
+    await ban.click()
+    await page.mouse.move(0, 0)
+    const alert = page.getByRole('alert')
+    await expect(page.locator('.sage-live-target')).toHaveCSS('visibility', 'hidden')
+    await expect(alert).toContainText('No confirmation received')
+    await expect(alert).toContainText('Ban account')
+    await expect(alert).toContainText('Mirae')
+    await expect(alert).toBeInViewport()
+    await expect(page.getByText(/No confirmation received/)).toHaveCount(1)
+    expect(requests).toEqual([{id: 7, token: 102, kind: 0, name: 'Mirae', action: 'ban', reason: 'Test reason'}])
+
+    await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}), player)
+    await expect(target).toBeVisible()
+    await expect(target.getByRole('alert')).toHaveCount(0)
+    await expect(alert).toContainText('No confirmation received')
+    await target.getByRole('button', {name: 'Heal'}).click()
+    await expect(alert).toContainText('The zone could not complete this action.')
+    await expect(target.getByRole('alert')).toHaveCount(0)
+    await moveLivePlayerBehindCamera(page, 7)
+    await expect(page.locator('.sage-live-target')).toHaveCSS('visibility', 'hidden')
+    await expect(alert).toContainText('Heal')
+    await expect(alert).toContainText('Mirae')
+    await expect(alert).toContainText('The zone could not complete this action.')
+    await expect(alert).toBeInViewport()
+    await expect(page.getByText(/The zone could not complete this action/)).toHaveCount(1)
+    expect(requests).toHaveLength(2)
+    expect(errors).toEqual([])
+  })
+
+  for (const [event, status, message] of [
+    ['the target despawns', 'unknown', 'No confirmation received. Check the target before trying again.'],
+    ['the stream closes', 'unknown', 'No confirmation received. Check the target before trying again.'],
+    ['the target moves offscreen', 'unknown', 'No confirmation received. Check the target before trying again.'],
+    ['the target despawns', 'stale', 'Target changed. Select it again.'],
+    ['the stream closes', 'failed', 'The zone could not complete this action.'],
+  ]) {
+    test(`Live keeps one warning when ${event} after the ${status} response`, async ({ page }) => {
+      const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
+      await mockLiveFeed(page, [player], true)
+      let sent = 0
+      await page.route('**/eqemuserver/live-action?*', route => {
+        sent++
+        return route.fulfill({json: {status}})
+      })
+      const errors = await openBefallen(page)
+      await page.getByRole('button', {name: 'Live', exact: true}).click()
+      await page.getByRole('button', {name: 'Go to Mirae'}).click()
+      const target = page.getByRole('complementary', {name: 'Live target'})
+      const alert = page.locator('[role="alert"]')
+      await target.getByRole('button', {name: 'Heal'}).click()
+      // The response must arrive while the target is still selected and on screen.
+      await expect(alert).toContainText(message)
+      await expect(target).toBeInViewport()
+      if (event === 'the target moves offscreen') {
+        await moveLivePlayerBehindCamera(page, 7)
+        await expect(page.locator('.sage-live-target')).toHaveCSS('visibility', 'hidden')
+      } else {
+        const frame = event === 'the target despawns' ? {changes: [], removed: [7]} : {status: 'offline'}
+        await page.evaluate(frame => (window as any).liveFrame(frame), frame)
+        await expect(page.locator('.sage-live-target')).toHaveCount(0)
+      }
+      const notice = page.locator('.sage-live-notice[role="alert"]')
+      await expect(notice).toContainText(`Heal · Mirae — ${message}`)
+      await expect(notice).toBeInViewport()
+      await expect(alert).toHaveCount(1)
+      expect(sent).toBe(1)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('Live revokes GM actions only for the denied stream and keeps navigation available', async ({ page }) => {
+    const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 119]
+    await mockLiveFeed(page, [player], true)
+    let sent = 0
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/eqemuserver/live-action?*', async route => {
+      switch (++sent) {
+        case 1: return route.fulfill({json: {status: 'protected'}})
+        case 3: return route.fulfill({json: {status: 'disabled'}})
+        case 4: await pending
+      }
+      return route.fulfill({status: 403, json: {error: 'Permission denied'}})
+    })
+    await page.setViewportSize({width: 1440, height: 840})
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    const target = page.getByRole('complementary', {name: 'Live target'})
+    const heal = button('Heal')
+    const summon = button('Summon Mirae')
+    const renew = (actions: boolean | null) => page.evaluate(actions => {
+      const w = window as any
+      w.liveActions = actions
+      w.liveFrame({status: 'renew'})
+    }, actions)
+    const snapshot = () => page.evaluate(row => (window as any).liveFrame({full: true, changes: [row], removed: []}),
+      [...player.slice(0, 14), 26, 102, 119])
+    await button('Live').click()
+    await button('Play').click()
+    await expect(summon).toBeVisible()
+    await button('Go to Mirae').click()
+    await heal.click()
+    await expect(page.getByRole('alert')).toContainText('protected')
+    await expect(summon).toBeEnabled()
+    await heal.click()
+    await expect(page.getByRole('alert')).toContainText('permission')
+    await expect(heal).toHaveCount(0)
+    await expect(summon).toHaveCount(0)
+    await expect(target.getByRole('button')).toHaveCount(2)
+    await button('Follow').click()
+    await expect(page.getByLabel('Follow entity')).toHaveValue('7')
+    // Another full snapshot still carries the original HTTP response header.
+    await snapshot()
+    await expect(target).toContainText('Lv. 26')
+    await expect(heal).toHaveCount(0)
+    await expect(summon).toHaveCount(0)
+    await renew(null)
+    await expect(target).toContainText('Lv. 25')
+    await expect(heal).toHaveCount(0)
+    await button('Go to Mirae').click()
+    await expect(button('Follow')).toBeVisible()
+    await renew(true)
+    await summon.click()
+    await target.getByRole('button', {name: 'Summon', exact: true}).click()
+    await expect(page.getByRole('alert')).toContainText('Summon · Mirae — Live GM actions are disabled.')
+    await expect(summon).toHaveCount(0)
+    await button('Go to Mirae').click()
+    await expect(button('Follow')).toBeVisible()
+    await expect(heal).toHaveCount(0)
+    await renew(true)
+    await heal.click()
+    await expect.poll(() => sent).toBe(4)
+    try {
+      // Renew in place with the same actor, instance, marker layer and action mask.
+      await snapshot()
+      await expect(target).toContainText('Lv. 26')
+      await renew(true)
+      await expect(target).toContainText('Lv. 25')
+      await expect(heal).toBeDisabled()
+    } finally {
+      release()
+    }
+    await expect(heal).toBeEnabled()
+    await expect(summon).toBeEnabled()
+    expect(sent).toBe(4)
+    expect(errors).toEqual([])
+  })
+
   test('Live distinguishes rejected actions and keeps delayed results across view changes', async ({ page }) => {
     const player = [7, 0, 8, -78, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 55]
     await mockLiveFeed(page, [player], true)
-    let release: () => void
+    let release!: (status: string) => void
     let sent = 0
     await page.route('**/eqemuserver/live-action?*', async route => {
       switch (++sent) {
@@ -6882,9 +7155,10 @@ test.describe('Sage preview UI', () => {
         case 2: return route.fulfill({status: 503, json: {error: 'Action audit unavailable'}})
         case 3: return route.abort()
         case 4: return route.fulfill({status: 429, json: {error: 'Too many requests'}})
-        default:
-          await new Promise<void>(resolve => { release = resolve })
-          return route.fulfill({json: {status: 'ok'}})
+        default: {
+          const status = await new Promise<string>(resolve => { release = resolve })
+          return route.fulfill({json: {status}})
+        }
       }
     })
     const errors = await openBefallen(page)
@@ -6893,21 +7167,41 @@ test.describe('Sage preview UI', () => {
     await follow.selectOption('7')
     const target = page.getByRole('complementary', {name: 'Live target'})
     const heal = target.getByRole('button', {name: 'Heal', exact: true})
-    for (const message of ['Spire rejected', 'Action log unavailable', 'No confirmation received', 'Too many requests. Command was not sent.']) {
+    const inline = target.getByRole('alert')
+    const notice = page.locator('.sage-live-notice[role="alert"]')
+    for (const message of [
+      'Spire rejected',
+      'Action log unavailable',
+      'No confirmation received',
+      'Too many requests. Command was not sent.',
+    ]) {
       await heal.click()
-      await expect(target.getByRole('alert')).toContainText(message)
+      await expect(notice).toContainText(message)
+      await expect(page.locator('[role="alert"]')).toHaveCount(1)
     }
     await heal.click()
     await expect.poll(() => sent).toBe(5)
     await page.getByLabel('Zone instance').selectOption('31')
     await follow.selectOption('7')
     await expect(heal).toBeDisabled()
-    release!()
+    release('ok')
     await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Base zone')
     await expect(heal).toBeEnabled()
-    await expect(target.getByRole('alert')).toHaveCount(0)
+    await expect(inline).toHaveCount(0)
+    await expect(notice).toHaveCount(0)
     await heal.click()
     await expect.poll(() => sent).toBe(6)
+    await page.getByLabel('Zone instance').selectOption('0')
+    await follow.selectOption('7')
+    await expect(heal).toBeDisabled()
+    release('unknown')
+    await expect(notice).toContainText('Heal · Mirae — No confirmation received')
+    await expect(notice).toContainText('Instance 31')
+    await expect(inline).toHaveCount(0)
+    await page.getByLabel('Zone instance').selectOption('31')
+    await follow.selectOption('7')
+    await heal.click()
+    await expect.poll(() => sent).toBe(7)
     await page.waitForFunction(() => {
       const w = window as any
       w.loadedBody = w.gameController.ZoneController.scene.getMeshByName('live-body-huf-0')
@@ -6920,7 +7214,7 @@ test.describe('Sage preview UI', () => {
     await hide(true)
     await expect(target).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => (window as any).loadedBody.isEnabled())).toBe(false)
-    release!()
+    release('ok')
     await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Instance 31')
     await hide(false)
     await expect(follow).toBeVisible()
@@ -6928,7 +7222,7 @@ test.describe('Sage preview UI', () => {
     await expect(target).toHaveCount(0)
     await page.getByRole('button', {name: 'Edit', exact: true}).click()
     await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Instance 31')
-    expect(sent).toBe(6)
+    expect(sent).toBe(7)
     expect(errors).toEqual([])
   })
 
@@ -6948,7 +7242,10 @@ test.describe('Sage preview UI', () => {
     const restore = target.getByRole('button', {name: 'Restore XP'})
     await restore.click()
     await restore.click()
-    await expect(target.getByRole('alert')).toContainText('XP awarded')
+    const warning = page.locator('.sage-live-notice[role="alert"]')
+    await expect(warning).toContainText('Restore XP · Delsa — XP awarded')
+    await expect(warning).toContainText('save is unconfirmed')
+    await expect(target.locator('[role="alert"]')).toHaveCount(0)
     await expect(restore).toHaveCount(0)
     await target.getByRole('button', {name: 'Close target'}).click()
     await follow.selectOption('0')
@@ -6958,6 +7255,8 @@ test.describe('Sage preview UI', () => {
     await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}),
       [...saved.slice(0, -2), 106, 193])
     await expect(target).toHaveCount(0)
+    await expect(warning).toBeInViewport()
+    await expect(page.locator('[role="alert"]')).toHaveCount(1)
     await follow.selectOption('10')
     await expect(restore).toBeVisible()
     expect(sent).toBe(1)

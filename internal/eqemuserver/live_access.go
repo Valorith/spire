@@ -102,16 +102,26 @@ func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserS
 	if db == nil || userID == 0 {
 		return false, false
 	}
-	q := db.WithContext(ctx).Model(&models.User{}).Where("spire_users.id = ?", userID).
-		Joins(`LEFT JOIN spire_user_server_database_connections AS m
-			ON m.user_id = spire_users.id AND m.active = 1 AND m.deleted_at IS NULL`)
+	q := db.WithContext(ctx).Model(&models.User{}).Where("spire_users.id = ?", userID)
 	if conn.ServerDatabaseConnectionId == 0 {
 		// A cached default connection must never override a new selection.
 		var count int64
-		err := q.Where("spire_users.is_admin = 1 AND m.id IS NULL").Count(&count).Error
+		err := q.Where(`spire_users.is_admin = 1 AND NOT EXISTS (
+			SELECT 1 FROM spire_user_server_database_connections
+			WHERE user_id = spire_users.id AND active = 1 AND deleted_at IS NULL
+		)`).Count(&count).Error
 		admin := err == nil && count == 1
 		return admin, admin
 	}
+
+	// Concurrent switches can briefly leave multiple active memberships.
+	// Check uniqueness before filtering by the cached ID, in the same query.
+	q = q.Joins(`JOIN (
+		SELECT user_id, MIN(id) AS id, MIN(server_database_connection_id) AS server_database_connection_id
+		FROM spire_user_server_database_connections
+		WHERE user_id = ? AND active = 1 AND deleted_at IS NULL
+		GROUP BY user_id HAVING COUNT(*) = 1
+	) AS m ON m.user_id = spire_users.id`, userID)
 
 	// An existing connection can be repointed. Its cached database targets
 	// must still match the active row, even on a case-insensitive collation.

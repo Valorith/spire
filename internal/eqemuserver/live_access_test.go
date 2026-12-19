@@ -200,6 +200,15 @@ func checkLiveAccessRevocation(t *testing.T, db *gorm.DB) {
 	check(false, false) // local admin needs grants on a selected connection
 	exec("INSERT INTO spire_user_server_resource_permissions VALUES (1,7,'ALL',1,1),(2,8,'ALL',1,1),(2,7,'SAGE_LIVE_POSITIONS',1,0),(2,7,'SAGE_LIVE_GM_ACTIONS',0,1)")
 	check(true, true)
+	// Concurrent switches may leave two active memberships. Never use a
+	// cached selection until only one remains, even if it is pinned.
+	exec("INSERT INTO spire_user_server_database_connections VALUES (100,2,8,1,NULL),(101,1,7,1,NULL)")
+	check(false, false)
+	if read, write := liveGrants(context.Background(), db, 2, conn, true); read || write {
+		t.Fatal("ambiguous selection retained pinned access")
+	}
+	exec("UPDATE spire_user_server_database_connections SET deleted_at = NOW() WHERE id = 100")
+	check(true, true)
 	exec("DELETE FROM spire_user_server_resource_permissions WHERE resource_name = 'SAGE_LIVE_GM_ACTIONS'")
 	check(true, false)
 	exec("UPDATE spire_server_database_connections SET created_by = 2")

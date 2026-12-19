@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { colors, liveKinds, liveMarkers } from '../../viewer/helpers/liveMarkers';
+import { colors, hideEditSpawns, liveKinds, liveMarkers } from '../../viewer/helpers/liveMarkers';
 import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/helpers/livePositions';
 import { LiveActions, liveActorName } from './live-actions';
 import { LiveClients } from './live-clients';
@@ -79,7 +79,11 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const [roster, setRoster] = useState({ actors: [] });
   const [visible, setVisible] = useState(() => liveKinds.map(() => true));
   const [following, setFollowing] = useState(0);
-  const [manage, setManage] = useState(false);
+  const [grant, setGrant] = useState(null);
+  const manage = canManage && grant !== null;
+  // A late rejection belongs to the lease that dispatched the command,
+  // even when a renewal keeps the same instance, layer and target.
+  const revoke = () => setGrant(active => active === grant ? null : active);
   const [selection, setSelection] = useState(null);
   const selected = selection?.actor;
   // Go to borrows Play's camera even when the target walks out of view.
@@ -114,6 +118,8 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     };
   }, [exit, session, starting]);
 
+  useLayoutEffect(() => hideEditSpawns(window.gameController), [target]);
+
   // Keep the current instance and socket. A camera or confirmation from
   // the previous mode must never take control of a new Play session.
   useLayoutEffect(() => {
@@ -129,7 +135,6 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       if (!current) return;
       if (data.status === 'disabled') return disable();
       if (!data.instances?.length) return setStatus('Zone offline');
-      setManage(data.actions === true);
       setInstances(data.instances);
       select(data.instances.includes(preferredInstance.current) ? preferredInstance.current : data.instances[0]);
     }).catch(error => {
@@ -163,6 +168,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
 
   useLayoutEffect(() => {
     const markers = layer.current;
+    setGrant(null);
     if (!markers || expired) return;
     setStatus('Connecting…');
     setRoster({ actors: [] });
@@ -174,11 +180,15 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       let result;
       try {
         do {
+          // The header is fixed for this HTTP response. A later full
+          // snapshot cannot undo a denial received during the same lease.
+          let first = true;
           result = await readPositions(api, { ...target, instance }, signal, (frame, actions) => {
             if (signal.aborted) return;
             markers.apply(frame);
-            if (frame.full) {
-              if (actions != null) setManage(actions === 'true');
+            if (frame.full && first) {
+              first = false;
+              setGrant(actions === 'true' ? Symbol() : null);
               setStatus('');
             }
           });
@@ -188,6 +198,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       }
       if (!signal.aborted) {
         if (result === 'disabled') return disable();
+        setGrant(null);
         markers.apply({ full: true, changes: [], removed: [] });
         if (result === 'expired') {
           setInstances([]);
@@ -245,13 +256,12 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
           if (instance != null) preferredInstance.current = instance;
           select(null);
           setInstances([]);
-          setManage(false);
           setStatus('Connecting…');
           setAttempt(n => n + 1);
         }}>Reconnect</button>}
       </> : <>
         {!!clients.length && !hidden && <LiveClients key={instance} clients={clients} selected={selected}
-          canSummon={!!session && canManage && manage} pending={feedback.pending} onClient={onClient} />}
+          canSummon={!!session && manage} pending={feedback.pending} onClient={onClient} />}
         <div className="live-filters">
           {liveKinds.map((kind, i) => <button key={kind} type="button" aria-pressed={visible[i]}
             onClick={() => toggle(i)} style={{ '--marker': colors[i] }}>
@@ -267,7 +277,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     </header>
     {selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
-      manage={canManage && manage} summon={selection.summon} following={following === selected.id} follow={follow}
+      manage={manage} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}
       feedback={feedback} session={session} />}
     {feedback.notice}
     {play.dialog}
