@@ -1,9 +1,25 @@
-import { spawnYaw } from './spawnPlacement.js';
+import { spawnHeadingForDirection, spawnYaw } from './spawnPlacement.js';
 
-const duration = 200;
+const localInterval = 200;
+// The feed is sparse. Bridge a late 5 Hz sample without walking forever
+// when a stationary actor stops producing deltas.
+const walkGrace = 70;
+const turnDuration = 80;
 const teleport = 80;
-export const isLiveCorpse = kind => kind === 3 || kind === 4;
-export const liveCategory = kind => kind === 4 ? 3 : kind;
+// Spire::Kind in zone/live_positions.h. Both corpse kinds share one filter.
+export const LiveKind = Object.freeze({ Player: 0, NPC: 1, Pet: 2, NPCCorpse: 3, PlayerCorpse: 4 });
+export const isLiveCorpse = kind => kind === LiveKind.NPCCorpse || kind === LiveKind.PlayerCorpse;
+export const liveCategory = kind => kind === LiveKind.PlayerCorpse ? LiveKind.NPCCorpse : kind;
+
+function interpolate(actor, now, x, y, z, facing, walking, duration = localInterval) {
+  const turn = facing - actor.yaw;
+  Object.assign(actor, {
+    fromX: actor.x, fromY: actor.y, fromZ: actor.z, fromYaw: actor.yaw,
+    dx: x - actor.x, dy: y - actor.y, dz: z - actor.z,
+    turn: Math.atan2(Math.sin(turn), Math.cos(turn)), arrivalYaw: null,
+    duration, end: now + duration, walking, walkUntil: now + duration + walkGrace,
+  });
+}
 
 // A spawn can repop as a taller race without changing its stored Z. Reuse
 // the editor's measured floor only at that spawn, never while roaming or
@@ -11,7 +27,7 @@ export const liveCategory = kind => kind === 4 ? 3 : kind;
 export function liveGroundY(actor, spawn) {
   const feet = actor.z - (actor.offset ?? 0);
   const floor = spawn?.metadata?.zoneGroundY;
-  if (actor.kind === 1 && actor.spawn && Number.isFinite(floor) &&
+  if (actor.kind === LiveKind.NPC && actor.spawn && Number.isFinite(floor) &&
       Math.abs(spawn.position.x - actor.y) < .05 && Math.abs(spawn.position.z - actor.x) < .05 &&
       floor > feet && floor <= actor.z + .25) return floor;
   return feet;
@@ -22,10 +38,20 @@ export function liveGroundY(actor, spawn) {
 export class LivePositions {
   actors = new Map();
   dirty = true;
+  nextStop = Infinity;
   haveSnapshot = false;
+  interval = localInterval;
 
   apply(frame, now) {
     if (!frame.full && !this.haveSnapshot) throw new Error('Missing live snapshot');
+    // Follow the stream cadence, ignoring coalesced packets and idle
+    // heartbeats. A late frame must never prolong a walk indefinitely.
+    const elapsed = now - this.previousFrame;
+    this.previousFrame = now;
+    if (!frame.full && elapsed >= 150 && elapsed <= 330) {
+      this.interval += (elapsed - this.interval) * .25;
+    }
+    const stride = this.interval > 205 ? Math.round(this.interval) : localInterval;
     let rosterChanged = false;
     const seen = frame.full ? new Set() : null;
     for (const id of frame.removed) {
@@ -44,9 +70,9 @@ export class LivePositions {
       if (!motion) {
         const kind = row[1];
         const [name, npc, spawn, race, gender, texture, size, offset, level, token, actions = 0] = row.slice(6);
-        if (![0, 1, 2, 3, 4].includes(kind) || typeof name !== 'string') continue;
+        if (!Number.isInteger(kind) || kind < LiveKind.Player || kind > LiveKind.PlayerCorpse || typeof name !== 'string') continue;
         if (!old || old.token !== token || old.name !== name || old.kind !== kind || old.npc !== npc || old.spawn !== spawn) {
-          this.actors.set(id, { id, kind, category: liveCategory(kind), token, actions, name, npc, spawn, x, y, z, yaw, end: 0,
+          this.actors.set(id, { id, kind, category: liveCategory(kind), token, actions, name, npc, spawn, x, y, z, yaw, heading, end: 0, walking: false,
             race, gender, texture, size, offset, level, moved: true });
           rosterChanged = true;
           continue;
@@ -66,17 +92,28 @@ export class LivePositions {
       }
       // Detect discontinuities in the server samples, even when several
       // updates land in one browser frame.
-      const distance = Math.hypot(x - (old.targetX ?? old.x), y - (old.targetY ?? old.y), z - (old.targetZ ?? old.z));
+      const sx = x - (old.targetX ?? old.x), sy = y - (old.targetY ?? old.y), sz = z - (old.targetZ ?? old.z);
+      const turned = old.heading !== heading;
+      // Periodic full snapshots and action-mask changes aren't movement.
+      if (!sx && !sy && !sz && !turned) continue;
+      old.heading = heading;
       old.targetX = x;
       old.targetY = y;
       old.targetZ = z;
-      if (distance > teleport) {
-        Object.assign(old, { x, y, z, yaw, end: 0, moved: true });
+      if (Math.hypot(sx, sy, sz) > teleport) {
+        Object.assign(old, { x, y, z, yaw, end: 0, moved: true, walking: false, arrivalYaw: null });
+      } else if (!sx && !sy && old.walking && old.end) {
+        // Multiple samples can arrive in the same read. A heading or
+        // height correction cannot cancel the unfinished horizontal step.
+        old.dz = z - old.fromZ;
+        if (turned) old.arrivalYaw = yaw;
       } else {
-        const turn = yaw - old.yaw;
-        Object.assign(old, { fromX: old.x, fromY: old.y, fromZ: old.z, fromYaw: old.yaw,
-          dx: x - old.x, dy: y - old.y, dz: z - old.z, turn: Math.atan2(Math.sin(turn), Math.cos(turn)),
-          end: now + duration });
+        const dx = x - old.x, dy = y - old.y;
+        const walking = !isLiveCorpse(old.kind) && Math.hypot(sx, sy) > .01 && Math.hypot(dx, dy) > .01;
+        // Heading can lag a path turn. Use the actual interpolated path
+        // while travelling and honor explicit turns in place when idle.
+        const facing = walking ? spawnYaw(spawnHeadingForDirection(dx, dy)) : turned ? yaw : old.yaw;
+        interpolate(old, now, x, y, z, facing, walking, walking ? stride : localInterval);
       }
     }
     if (seen) {
@@ -93,50 +130,87 @@ export class LivePositions {
   }
 
   step(now) {
-    if (!this.dirty) return false;
+    if (!this.dirty && now < this.nextStop) return false;
     this.dirty = false;
+    this.nextStop = Infinity;
     for (const a of this.actors.values()) {
+      if (a.walking) {
+        if (now >= a.walkUntil) {
+          a.walking = false;
+          a.moved = true;
+        } else this.nextStop = Math.min(this.nextStop, a.walkUntil);
+      }
       if (!a.end) continue;
       a.moved = true;
-      const t = Math.min(1, Math.max(0, 1 - (a.end - now) / duration));
+      const t = Math.min(1, Math.max(0, 1 - (a.end - now) / a.duration));
       a.x = a.fromX + a.dx * t;
       a.y = a.fromY + a.dy * t;
       a.z = a.fromZ + a.dz * t;
-      a.yaw = a.fromYaw + a.turn * t;
-      if (t === 1) a.end = 0;
-      else this.dirty = true;
+      a.yaw = a.fromYaw + a.turn * (a.walking ? Math.min(1, t * a.duration / turnDuration) : t);
+      if (t < 1) this.dirty = true;
+      else if (a.arrivalYaw != null) {
+        interpolate(a, now, a.x, a.y, a.z, a.arrivalYaw, false);
+        this.dirty = true;
+      } else a.end = 0;
     }
     return true;
   }
 }
 
+// An idle zone still sends a heartbeat every two seconds.
+export const liveIdleMs = 12000;
+
 export async function readPositions(api, params, signal, receive) {
+  if (signal.aborted) return 'offline';
   // Fetch streams incrementally. Use the same base URL and bearer headers
   // as the REST client without putting credentials in a socket URL.
   const { baseURL, headers } = api.getAxiosConfig();
   const query = new URLSearchParams({ ...params, action: 'stream' });
-  const response = await fetch(baseURL + '/eqemuserver/live-positions?' + query, { headers, signal, cache: 'no-store' });
-  if (!response.ok || !response.body) throw new Error('Zone unavailable');
-  if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
-    return (await response.json()).status;
-  }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let pending = '';
+  // A stalled connection must end the Live layer, including on lease
+  // renewal. Leave the caller's signal intact so it can clear the scene.
+  const request = new AbortController();
+  const cancel = () => request.abort(signal.reason);
+  let deadline = performance.now() + liveIdleMs;
+  const check = () => {
+    const remaining = deadline - performance.now();
+    if (remaining > 0) timer = setTimeout(check, Math.ceil(remaining));
+    else request.abort();
+  };
+  let timer = setTimeout(check, liveIdleMs);
+  signal.addEventListener('abort', cancel, { once: true });
+  let reader;
   try {
-    while (!signal.aborted) {
+    const response = await fetch(baseURL + '/eqemuserver/live-positions?' + query,
+      { headers, signal: request.signal, cache: 'no-store' });
+    if (response.status === 401) return 'expired';
+    if (response.status === 403) return 'disabled';
+    if (!response.ok || !response.body) throw new Error('Zone unavailable');
+    if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+      return (await response.json()).status;
+    }
+    // Access is specific to this viewer and can change at lease renewal.
+    const actions = response.headers.get('X-Spire-Live-Actions');
+    reader = response.body.pipeThrough(new TextDecoderStream(), { signal: request.signal }).getReader();
+    let pending = '';
+    while (!request.signal.aborted) {
       const { done, value } = await reader.read();
-      if (done || signal.aborted) break;
+      if (done || request.signal.aborted) break;
       pending += value;
       let end;
-      while ((end = pending.indexOf('\n')) >= 0) {
+      while (!request.signal.aborted && (end = pending.indexOf('\n')) >= 0) {
         const frame = JSON.parse(pending.slice(0, end));
         pending = pending.slice(end + 1);
         if (frame.status !== 'ok') return frame.status;
-        receive(frame);
+        receive(frame, actions);
+        deadline = performance.now() + liveIdleMs;
       }
     }
+  } catch (error) {
+    if (!request.signal.aborted) throw error;
   } finally {
-    await reader.cancel().catch(() => {});
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+    reader?.cancel().catch(() => {});
   }
   return 'offline';
 }

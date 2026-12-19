@@ -136,7 +136,10 @@ const getPendingAppearanceMaterials = (scene) => {
   return pending;
 };
 
-const getAppearanceTextureData = async (fileName, attempts = 3) => {
+// The converter writes lowercase PNGs. WLD material names retain their
+// original case, which matters on browser storage and case-sensitive disks.
+const getAppearanceTextureData = async (name, attempts = 3) => {
+  const fileName = name.toLowerCase();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const textureData = await getEQFile('textures', fileName).catch(() => false);
     if ((textureData?.byteLength ?? 0) > 0) {
@@ -322,7 +325,8 @@ const isCharacterHeadMaterial = (material) =>
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
 
-const getCachedTextureExists = async (fileName) => {
+const getCachedTextureExists = async (name) => {
+  const fileName = name.toLowerCase();
   const revision = getEQFileDirectoryRevision('textures');
   const cached = textureExistsCache.get(fileName);
   if (cached?.revision === revision) {
@@ -355,7 +359,8 @@ const getCachedTextureExists = async (fileName) => {
   return exists;
 };
 
-const getCachedTransparentSentinelTexture = async (fileName) => {
+const getCachedTransparentSentinelTexture = async (name) => {
+  const fileName = name.toLowerCase();
   const revision = getEQFileDirectoryRevision('textures');
   const cached = transparentSentinelTextureCache.get(fileName);
   if (cached?.revision === revision) {
@@ -2472,7 +2477,8 @@ export class BabylonSpawn {
     }
     this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
     const cloneOptions = zoneCrowd
-      ? zoneSpawnCloneOptions(assetContainer, livePose === 'corpse') : undefined;
+      ? zoneSpawnCloneOptions(assetContainer, livePose === 'corpse', livePose === true) : undefined;
+    if (livePose === true) this.liveSkeleton = assetContainer.skeletons?.[0];
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
         this.loadedModelVariation ?? this.modelName, assetContainer, undefined, cloneOptions

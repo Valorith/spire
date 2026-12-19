@@ -18,9 +18,9 @@
 </template>
 
 <script>
-import { AppEnv } from "@/app/env/app-env";
-import { canReadAdminApi, canWriteAdminApi, serverAdminAccess } from "@/app/user/server-admin-access";
+import { getSageLiveAccess } from "@/app/user/server-admin-access";
 import UserContext from "@/app/user/UserContext";
+import { ROUTE } from "@/routes";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
 import { SpireApi } from "../../app/api/spire-api";
@@ -30,7 +30,7 @@ import { Zones } from "../../app/zones";
 import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
-import { loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
+import { isLoopbackSageHost, loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
 import SageItemTooltip from "./SageItemTooltip.vue";
 
 export default {
@@ -81,7 +81,7 @@ export default {
   },
 
   methods: {
-    getSpireBridge() {
+    getSpireBridge(liveAccess) {
       return {
         previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
         dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
@@ -91,14 +91,12 @@ export default {
             if (this.canLeaveEditor === guard) this.canLeaveEditor = null
           }
         },
-        mayViewLivePositions: () => AppEnv.isAppLocal() && (
-          !AppEnv.isLocalAuthEnabled() || canReadAdminApi("eqemuserver/live-positions") ||
-          (serverAdminAccess.grants?.connection_id === 0 && UserContext.isAdmin())
-        ),
-        mayManageLiveEntities: () => AppEnv.isAppLocal() && (
-          !AppEnv.isLocalAuthEnabled() || canWriteAdminApi("eqemuserver/live-action") ||
-          (serverAdminAccess.grants?.connection_id === 0 && UserContext.isAdmin())
-        ),
+        mayViewLivePositions: () => liveAccess.view,
+        mayManageLiveEntities: () => liveAccess.manage,
+        signIn: () => {
+          UserContext.deleteAccessToken()
+          window.location.href = ROUTE.LOGIN
+        },
         SpireApi,
         SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
@@ -167,7 +165,10 @@ export default {
     try {
       this.startupStage = "Loading Sage loader..."
       this.startupDetail = "Resolving the embedded zone editor module."
-      const embed = await loadEqSageEmbed(isCurrent)
+      const [embed, liveAccess] = await Promise.all([
+        loadEqSageEmbed(isCurrent),
+        getSageLiveAccess(isLoopbackSageHost()),
+      ])
       if (!isCurrent() || !embed) {
         return
       }
@@ -182,7 +183,7 @@ export default {
       this.startupDetail = "Creating the embedded zone editor shell."
       this.unmount = () => unmountSpireZoneEditor(container)
       await mountSpireZoneEditor(container, {
-        spireBridge: this.getSpireBridge(),
+        spireBridge: this.getSpireBridge(liveAccess),
         onStageChange: this.handleSageStage,
       })
       if (!isCurrent()) {

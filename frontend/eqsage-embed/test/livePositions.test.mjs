@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   loadLivePoseContainer,
+  liveWalkClip,
   retainLivePoseClips,
   selectPreferredVisualAnimationGroup,
   zoneSpawnCloneOptions,
@@ -111,7 +112,118 @@ test('Live drops a reduced rig without reimporting after scene teardown', async 
   assert.equal(result, null);
 });
 
-test('live movement interpolates across north and snaps teleports and reused ids', () => {
+test('Live keeps real walk clips separate from Edit, idle and corpse clones', async () => {
+  for (const [walk, run, idle] of [
+    ['l01', 'l02', 'o01'],
+    ['walk_ba_1_dkm.ani-nooffset', 'runn_ba_1_dkm.ani-nooffset', 'idle_ba_1_dkm.ani-nooffset'],
+  ]) {
+    const { result } = await importLiveRig(['pos', 'p04', 'c01', 'stnd_ba_1_dkm.ani-nooffset', idle, run, walk], idle);
+    const group = name => result.animationGroups.find(g => g.name === name);
+    const animate = clip => Object.assign(clip, { from: 0, to: 60, targetedAnimations: group(idle).targetedAnimations });
+    assert.equal(liveWalkClip(result.animationGroups), undefined);
+    assert.equal(liveWalkClip([animate(group(run)), group(walk)]), group(run));
+    assert.equal(liveWalkClip([group(run), animate(group(walk))]), group(walk));
+    const edit = zoneSpawnCloneOptions(result);
+    const moving = zoneSpawnCloneOptions(result, false, true);
+    assert.equal(moving.predicate(group(run)), false);
+    assert.equal(moving.predicate(group(walk)), true);
+    assert.equal(zoneSpawnCloneOptions(result, true).predicate(group(walk)), false);
+    assert.equal(zoneSpawnCloneOptions(result), edit);
+    assert.equal(edit.predicate(group(walk)), false);
+  }
+});
+
+test('turning in place interpolates across north without walking', () => {
+  const positions = new LivePositions();
+  positions.apply(sample([actor(0, 511)], true), 0);
+  const guard = positions.actors.get(7);
+  positions.apply(sample([actor(0, 1)]), 0);
+  positions.step(100);
+  assert.ok(Math.abs(Math.cos(guard.yaw) - 1) < .001);
+  assert.equal(guard.walking, false);
+});
+
+test('Live faces the path through turns, bridges late samples and stops without another packet', () => {
+  for (const kind of [0, 1, 2]) {
+    const positions = new LivePositions();
+    const row = [7, kind, 0, 0, 0, 123, 'Bryn', 0, 0];
+    positions.apply(sample([row], true), 0);
+    const a = positions.actors.get(7);
+    let now = 0;
+    for (const [dx, dy] of [[1, 0], [0, -1], [0, 1], [-1, 0], [3, 4]]) {
+      row[2] += dx;
+      row[3] += dy;
+      positions.apply(sample([[7, row[2], row[3], 0, 123]]), now);
+      positions.step(now + 90);
+      const length = Math.hypot(dx, dy);
+      assert.ok(Math.abs(Math.sin(a.yaw) - dx / length) < 1e-5);
+      assert.ok(Math.abs(-Math.cos(a.yaw) - dy / length) < 1e-5);
+      positions.apply(sample([row], true), now + 150);
+      positions.step(now + 200);
+      assert.deepEqual([a.x, a.y], row.slice(2, 4));
+      assert.equal(positions.step(now + 230), false);
+      assert.equal(a.walking, true);
+      now += 235;
+    }
+    assert.equal(positions.step(now + 50), true);
+    assert.equal(a.walking, false);
+    assert.equal(positions.step(now + 60), false);
+    positions.apply(sample([[7, a.x, a.y, 7, 123]]), now + 70);
+    assert.equal(a.walking, false);
+  }
+});
+
+test('Live smooths slower network samples without extending motion across heartbeats', () => {
+  const positions = new LivePositions();
+  positions.apply(sample([[7, 0, 0, 0, 0, 0, 'Bryn', 0, 0]], true), 0);
+  const actor = positions.actors.get(7);
+  for (let i = 1; i <= 18; i++) {
+    const now = i * 230;
+    positions.apply(sample([[7, i, 0, 0, 0]]), now);
+    positions.step(now + 210);
+    if (i > 10) assert.ok(actor.x < i && actor.x > i - .15);
+    positions.step(now + 230);
+    assert.equal(actor.x, i);
+    assert.equal(actor.walking, true);
+  }
+  positions.apply(sample([]), 7000);
+  positions.step(7000);
+  assert.equal(actor.walking, false);
+  positions.apply(sample([[7, 19, 0, 0, 0]]), 9000);
+  positions.step(9301);
+  assert.equal(actor.walking, false);
+  assert.equal(actor.x, 19);
+});
+
+test('a batched turn and vertical correction leave the walk intact until arrival', () => {
+  const positions = new LivePositions();
+  positions.apply(sample([actor(0)], true), 0);
+  const guard = positions.actors.get(7);
+  positions.apply(sample([[7, 5, 30, 0, 0]]), 0);
+  positions.apply(sample([[7, 5, 30, 0, 256]]), 1);
+  positions.apply(sample([[7, 5, 30, 2, 256]]), 2);
+  positions.step(100);
+  assert.equal(guard.x, 2.5);
+  assert.equal(guard.walking, true);
+  assert.ok(Math.abs(Math.sin(guard.yaw) - 1) < 1e-5);
+  positions.step(200);
+  assert.deepEqual([guard.x, guard.z, guard.walking], [5, 2, false]);
+  positions.step(400);
+  assert.ok(Math.abs(Math.cos(guard.yaw) + 1) < 1e-5);
+  assert.equal(positions.step(401), false);
+});
+
+test('Live moves corpses and filters tiny position corrections without walking', () => {
+  for (const kind of [0, 3, 4]) {
+    const positions = new LivePositions();
+    positions.apply(sample([[7, kind, 0, 0, 0, 123, 'Bryn', 0, 0]], true), 0);
+    positions.apply(sample([[7, kind || .001, 0, 0, 123]]), 1);
+    positions.step(101);
+    assert.equal(positions.actors.get(7).walking, false);
+  }
+});
+
+test('live movement interpolates and snaps teleports and reused ids', () => {
   const positions = new LivePositions();
   assert.throws(() => positions.apply(sample([]), 0));
   positions.apply(sample([actor(0, 511)], true), 0);
@@ -119,14 +231,17 @@ test('live movement interpolates across north and snaps teleports and reused ids
   assert.equal(positions.apply(sample([actor(10, 1)]), 0), false);
   assert.equal(positions.step(100), true);
   assert.equal(guard.x, 5);
-  assert.ok(Math.abs(Math.cos(guard.yaw) - 1) < .001);
+  assert.equal(guard.walking, true);
   positions.step(200);
   assert.equal(guard.x, 10);
   assert.equal(positions.step(250), false);
   positions.apply(sample([actor(990)]), 300);
   assert.equal(guard.x, 990);
+  assert.equal(guard.walking, false);
+  assert.equal(Math.abs(guard.yaw), 0);
   assert.equal(positions.apply(sample([actor(995, 0, 'Replacement')]), 350), true);
   assert.notEqual(positions.actors.get(7), guard);
+  assert.equal(positions.actors.get(7).walking, false);
   assert.equal(positions.apply(sample([], false, [7]), 400), true);
   assert.equal(positions.actors.size, 0);
 });
@@ -242,4 +357,95 @@ test('partial frames, multiple frames and terminal disable over authenticated HT
   const status = await readPositions(api, {zone: 7}, new AbortController().signal, frame => frames.push(frame));
   assert.equal(status, 'disabled');
   assert.deepEqual(frames, [{status: 'ok', name: 'É'}, {status: 'ok'}]);
+});
+
+function streamClock(t) {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  return (ms) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  };
+}
+
+const liveApi = { getAxiosConfig: () => ({ baseURL: 'https://example.invalid/api/v1' }) };
+const streamHeaders = { 'content-type': 'application/x-ndjson' };
+
+test('Live recognizes expired sessions and revoked access without parsing a frame or retrying', async t => {
+  const replies = [401, 403];
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('Access denied', { status: replies.shift() }));
+  const scene = new AbortController();
+  assert.equal(await readPositions(liveApi, {}, scene.signal, assert.fail), 'expired');
+  assert.equal(await readPositions(liveApi, {}, scene.signal, assert.fail), 'disabled');
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('Live expires stalled renewal headers without cancelling the scene or retrying', async t => {
+  const tick = streamClock(t);
+  const scene = new AbortController();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    requests.push(signal);
+    if (requests.length === 1) return new Response('{"status":"renew"}\n', { headers: streamHeaders });
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  });
+  const connect = () => readPositions(liveApi, {}, scene.signal, assert.fail);
+  assert.equal(await connect(), 'renew');
+  const next = connect();
+  tick(12000);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].aborted, false);
+  assert.equal(requests[1].aborted, true);
+  assert.equal(await next, 'offline');
+  assert.equal(scene.signal.aborted, false);
+  scene.abort();
+  assert.equal(requests[0].aborted, false);
+});
+
+test('Live heartbeats extend the deadline, partial data does not', async t => {
+  const tick = streamClock(t);
+  const scene = new AbortController();
+  let source, request, cancelled = false;
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    request = signal;
+    return new Response(new ReadableStream({
+      start(controller) { source = controller; },
+      cancel() { cancelled = true; },
+    }), { headers: streamHeaders });
+  });
+  const heartbeat = Promise.withResolvers();
+  const result = readPositions(liveApi, {}, scene.signal, heartbeat.resolve);
+  tick(9000);
+  const wire = new TextEncoder();
+  source.enqueue(wire.encode('{"status":"ok","changes":[],"removed":[]}\n'));
+  assert.deepEqual(await heartbeat.promise, { status: 'ok', changes: [], removed: [] });
+  tick(10000);
+  assert.equal(request.aborted, false);
+  source.enqueue(wire.encode('{"status":"ok"'));
+  await new Promise(resolve => setImmediate(resolve));
+  tick(2000);
+  assert.equal(request.aborted, true);
+  assert.equal(await result, 'offline');
+  assert.equal(cancelled, true);
+  assert.equal(scene.signal.aborted, false);
+});
+
+test('Live propagates scene cancellation and drops buffered frames immediately', async t => {
+  const scene = new AbortController();
+  let request;
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    request = signal;
+    return new Response('{"status":"ok"}\n{"status":"ok"}\n', { headers: streamHeaders });
+  });
+  let frames = 0;
+  const status = await readPositions(liveApi, {}, scene.signal, () => {
+    frames++;
+    scene.abort();
+  });
+  assert.equal(status, 'offline');
+  assert.equal(request.reason, scene.signal.reason);
+  assert.equal(frames, 1);
+  assert.equal(await readPositions(liveApi, {}, scene.signal, assert.fail), 'offline');
+  assert.equal(fetch.mock.callCount(), 1);
 });

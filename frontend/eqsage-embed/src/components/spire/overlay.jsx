@@ -166,7 +166,7 @@ export const SpireOverlay = ({ inZone }) => {
   const [liveZone, setLiveZone] = useLiveZone(Spire, selectedZone, inZone && !loadingRecords ? recordLoad.generation : null);
   const [watching, setWatching] = useState(null);
   const feedback = useLiveFeedback();
-  const live = !session && !!liveZone && watching === liveZone;
+  const live = !!liveZone && watching === liveZone;
   const exitLive = useCallback(() => setWatching(null), []);
   const disableLive = useCallback(() => {
     setWatching(null);
@@ -290,22 +290,23 @@ export const SpireOverlay = ({ inZone }) => {
     },
   };
   if (live) return <LiveMode api={Spire.SpireApi} target={liveZone} title={ribbon.zone}
-    canManage={Spire.mayManageLiveEntities?.() === true}
-    exit={exitLive} disable={disableLive} feedback={feedback} />;
+    canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
+    exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
   const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
+  const enterLive = launch && liveZone ? async () => {
+    if (await leaveEditor() && !play.isStarting() && (window.gameController?.CameraController?.play ?? null) === session) {
+      setWatching(liveZone);
+      session?.controller.canvas.focus({ preventScroll: true });
+    }
+  } : null;
   return (
     <>
       {feedback.notice}
       {editing && !session && <SageRibbon {...ribbon}>
-        {launch && <PlayLauncher key={recordLoad.generation} start={play.start}
-          onLive={liveZone ? async () => {
-            if (await leaveEditor() && !play.isStarting() && !window.gameController?.CameraController?.play) {
-              setWatching(liveZone);
-            }
-          } : null} />}
+        {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
       </SageRibbon>}
-      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} />}
+      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} onLive={enterLive} />}
       {inZone && session && inspecting == null && <Suspense fallback={null}><Compass playing /></Suspense>}
       {((!session && !editing) || navigation) && <>
       <img

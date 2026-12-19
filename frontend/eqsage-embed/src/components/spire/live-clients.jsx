@@ -7,7 +7,7 @@ import { canSummonPlayer, liveActorName } from './live-actions';
 
 const narrow = () => window.matchMedia('(max-width: 850px)').matches;
 
-export function LiveClients({ clients, selected, manage, onClient }) {
+export function LiveClients({ clients, selected, canSummon, pending, onClient }) {
   const [open, setOpen] = useState(() => !narrow());
   const [search, setSearch] = useState('');
   const searchable = clients.length > 8;
@@ -42,7 +42,7 @@ export function LiveClients({ clients, selected, manage, onClient }) {
               <b>{name}</b>
               <MyLocationOutlined />
             </button>
-            {manage && canSummonPlayer(actor) && <button type="button" className="live-summon"
+            {canSummon && canSummonPlayer(actor) && <button type="button" className="live-summon" disabled={pending}
               aria-label={`Summon ${name}`} onClick={() => choose(actor, true)}>Summon</button>}
           </li>;
         })}

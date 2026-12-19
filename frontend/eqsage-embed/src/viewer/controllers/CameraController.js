@@ -681,8 +681,8 @@ class CameraController extends GameControllerChild {
         }
         // A visible actor or billboard need not be pickable by Babylon.
         // Own ordinary clicks here, even if no POINTERDOWN observer ran.
+        if (event.button === 0 && this.liveClick) return this.liveClick(event);
         if (!this.play && event.button === 0) {
-          if (this.liveClick) return this.liveClick(event);
           this.SpawnController.pickSpawnAt?.(event);
           return;
         }

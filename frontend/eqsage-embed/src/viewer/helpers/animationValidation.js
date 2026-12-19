@@ -364,7 +364,30 @@ export const selectPreferredVisualAnimationGroup = (
 // Classic models use D05. Native EQG files call the collapse CRMP.
 export const isDeathClip = name => /^(?:d05|crmp_.*\.ani-nooffset|death|dying)$/i.test(normalizeVisualAnimationName(name));
 
-// Live bakes one pose per body. Skip decoding combat, movement and
+// Classic archives call walking L01. Prefer an unmounted native EQG
+// cycle, with a run (e.g. spiders) or swim for rigs without a walk.
+function travelRank(value) {
+  const name = normalizeVisualAnimationName(value);
+  if (name === 'l01' || /^walk(?:_ba_|$)/.test(name)) return 1;
+  if (/^walk_/.test(name) && !name.startsWith('walk_mt_')) return 2;
+  if (name === 'l02' || /^runn?(?:_ba_|$)/.test(name)) return 3;
+  if (name === 'l09' || /^swim(?:_ba_|$)/.test(name)) return 4;
+  return 0;
+}
+
+export function liveWalkClip(groups) {
+  let best, rank = Infinity;
+  for (const group of groups) {
+    const next = travelRank(group.name);
+    if (next && next < rank && group.to > group.from && inspectAnimationGroupVitality(group).dynamicTargetCount) {
+      best = group;
+      rank = next;
+    }
+  }
+  return best;
+}
+
+// Live bakes poses once per appearance. Skip decoding combat and
 // emote tracks before Babylon allocates their keyframes.
 // Keep the pose, idle and fallback candidates used by zoneSpawnCloneOptions.
 // Return true only if the loader will have to verify a reduced set.
@@ -380,7 +403,7 @@ export function retainLivePoseClips({ json }) {
     clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
   json.animations = clips.filter(clip =>
     clip === fallback || POSE_ANIMATION_PATTERN.test(clip.name) ||
-    isNeutralIdleAnimationName(clip.name) || isDeathClip(clip.name) || /^p01$/i.test(clip.name)
+    isNeutralIdleAnimationName(clip.name) || isDeathClip(clip.name) || travelRank(clip.name) || /^p01$/i.test(clip.name)
   );
   return json.animations.length < clips.length;
 }
@@ -405,34 +428,36 @@ export async function loadLivePoseContainer(load, isStale) {
 // pose and the neutral fallback used by applyNeutralSkeletonPose. Keep all
 // idle candidates for the animation checks. The source container stays intact
 // for model review, animation donors and selection-time promotion.
-const zoneCloneOptions = new WeakMap();
+// Edit, corpses and moving bodies retain different clips. Weak keys let the
+// predicates and their animation groups go with the source zone or archive.
+const zoneCloneOptions = Array.from({ length: 4 }, () => new WeakMap());
 
-export function zoneSpawnCloneOptions(container, corpse = false) {
+export function zoneSpawnCloneOptions(container, corpse = false, walk = false) {
   const groups = container.animationGroups;
   if (!groups?.length || container.__spirePreviewAnimationDonor?.donorContainer) {
     return undefined;
   }
-  if (!corpse && zoneCloneOptions.has(groups)) {
-    return zoneCloneOptions.get(groups);
-  }
+  const cache = zoneCloneOptions[(corpse ? 1 : 0) | (walk ? 2 : 0)];
+  if (cache.has(groups)) return cache.get(groups);
   const preferred = selectPreferredVisualAnimationGroup(groups);
   if (!preferred) {
     // Leave unfamiliar or pose-only rigs to the existing full pose checks.
-    zoneCloneOptions.set(groups, undefined);
+    cache.set(groups, undefined);
     return undefined;
   }
   const playable = groups.filter((group) =>
     !POSE_ANIMATION_PATTERN.test(group.name) && group.targetedAnimations?.length
   );
   const fallback = playable.find((group) => normalizeVisualAnimationName(group.name) === 'p04') ?? playable[0];
+  const gait = walk && liveWalkClip(playable);
   const omitted = new Set(playable.filter((group) =>
-    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name) &&
+    group !== preferred && group !== fallback && group !== gait && !isNeutralIdleAnimationName(group.name) &&
     !(corpse && isDeathClip(group.name))
   ));
   // Babylon applies this predicate to meshes and skeletons too. Exclude
   // only animation group objects from this exact asset.
   const options = omitted.size ? { predicate: (asset) => !omitted.has(asset) } : undefined;
-  if (!corpse) zoneCloneOptions.set(groups, options);
+  cache.set(groups, options);
   return options;
 }
 

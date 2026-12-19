@@ -12,18 +12,18 @@ import Restore from '@mui/icons-material/Restore';
 import VisibilityOffOutlined from '@mui/icons-material/VisibilityOffOutlined';
 import { cleanNameplateName } from '../../viewer/helpers/spawnNameplate';
 import { anchorLivePanel } from '../../viewer/helpers/liveSelection';
-import { isLiveCorpse } from '../../viewer/helpers/livePositions';
+import { isLiveCorpse, LiveKind } from '../../viewer/helpers/livePositions';
 
 const types = ['Player', 'NPC', 'Pet', 'NPC corpse', 'Player corpse'];
 const restoreXP = 128;
-const summonPlayer = { key: 'summon', bit: 64, label: 'Summon', done: 'Summoned' };
-export const canSummonPlayer = actor => actor.kind === 0 && !!actor.token && !!(actor.actions & summonPlayer.bit);
+const summonPlayer = { key: 'summon', bit: 64, label: 'Summon', done: 'Summoned', confirm: 'Summon to your character?' };
+export const canSummonPlayer = actor => actor.kind === LiveKind.Player && !!actor.token && !!(actor.actions & summonPlayer.bit);
 // Capability bits are supplied by the zone for this incarnation of the actor.
 // An older server, read-only user or disabled ruleset gets only Follow.
 const actions = [
   { key: 'move', bit: 1, icon: NearMeOutlined, label: 'Teleport', done: 'Moved' },
   { key: 'heal', bit: 2, icon: FavoriteBorder, label: 'Heal', done: 'Healed' },
-  { key: 'summon', bit: 64, kind: 4, icon: PersonPinCircleOutlined, label: 'Return to owner', done: 'Returned corpse to',
+  { key: 'summon', bit: 64, kind: LiveKind.PlayerCorpse, icon: PersonPinCircleOutlined, label: 'Return to owner', done: 'Returned corpse to',
     confirm: 'Move the corpse to its owner in this instance?' },
   { key: 'restore', bit: restoreXP, icon: Restore, label: 'Restore XP', done: 'Restored XP to',
     confirm: 'Restore the lost XP and mark this corpse as resurrected?' },
@@ -41,13 +41,14 @@ const actions = [
 const messages = {
   denied: 'You don’t have permission to use Live GM actions.',
   rejected: 'Spire rejected this request before sending it.',
-  unavailable: 'Spire could not send this action to the zone.',
   audit: 'Action log unavailable. Command was not sent.',
   stale: 'Target changed. Select it again.',
   disabled: 'Live GM actions are disabled.',
   offline: 'The owner must be online, visible and alive in this instance.',
   protected: 'This target is protected or no longer eligible.',
   busy: 'Target is busy. Try again when looting or resurrection finishes.',
+  queue_busy: 'Zone busy. Command was not sent.',
+  rate_limited: 'Too many requests. Command was not sent.',
   prevented: 'The zone prevented this death.',
   already: 'This corpse was already resurrected.',
   no_exp: 'There is no XP to restore.',
@@ -63,12 +64,13 @@ function rejection(response) {
   const code = response?.status;
   if (code === 401 || code === 403) return 'denied';
   if (code === 409) return 'stale';
-  if (code === 503) return response.data?.error === 'Action audit unavailable' ? 'audit' : 'unavailable';
+  if (code === 429) return 'rate_limited';
+  if (code === 503 && response.data?.error === 'Action audit unavailable') return 'audit';
   if ([400, 413, 415, 422].includes(code)) return 'rejected';
   return 'unknown';
 }
 
-export function LiveActions({ actor, layer, header, api, zone, manage, following, follow, feedback, summon }) {
+export function LiveActions({ actor, layer, header, api, zone, manage, following, follow, feedback, summon, session }) {
   const panel = useRef(null);
   const sending = useRef(false);
   const { pending, setPending, notify } = feedback;
@@ -79,8 +81,11 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
   const allowed = () => manage && actor.token ? actor.actions & ~(actor.xpClaimed ? restoreXP : 0) : 0;
   const mask = allowed();
   const name = liveActorName(actor);
-  const moving = choice?.key === 'move' || summon;
+  const moving = choice?.key === 'move';
   const picking = moving && !point;
+  // Keep the floor fixed if an illusion changes the target's height.
+  // Read its latest streamed offset for both the preview and the command.
+  const destination = () => ({ ...point, z: point.z + (actor.offset || 0) });
   const banning = choice?.key === 'ban';
   const bytes = banning ? new TextEncoder().encode(reason.trim()).length : 0;
 
@@ -108,9 +113,9 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
   }, [choice, mask]);
 
   useLayoutEffect(() => {
-    if (picking) return;
-    return anchorLivePanel(layer.scene, actor, panel.current, header.current, point);
-  }, [actor, layer, header, picking, point]);
+    if (picking || summon) return;
+    return anchorLivePanel(layer.scene, actor, panel.current, header.current, point, !!choice);
+  }, [actor, layer, header, picking, point, summon, choice]);
 
   useLayoutEffect(() => {
     if (!moving) return;
@@ -119,15 +124,27 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
       setPoint(p);
       setError(p ? '' : 'Select a floor or walkable surface.');
       return true;
-    }, summon);
+    });
     return () => layer.placement(null);
-  }, [layer, moving, summon]);
+  }, [layer, moving]);
 
   async function run(action) {
     if (pending || sending.current || !layer.current(actor) || !(allowed() & action.bit)) return;
     const body = { id: actor.id, token: actor.token, kind: actor.kind, name: actor.name, action: action.key };
     if (action.key === 'ban') body.reason = reason.trim();
-    if (moving) body.position = point;
+    if (moving) body.position = destination();
+    if (summon) {
+      // Read the simulation at confirmation, including in first person
+      // where the avatar mesh is hidden and its last transform can be stale.
+      const camera = window.gameController?.CameraController;
+      const feet = session?.player.feet;
+      if (!canSummonPlayer(actor) || document.hidden || !session || camera?.play !== session ||
+          session.paused || camera.currentScene !== layer.scene || layer.scene.isDisposed ||
+          !feet || ![feet.x, feet.y, feet.z].every(v => Number.isFinite(v) && Math.abs(v) <= 100000)) {
+        return setError('Play position unavailable.');
+      }
+      body.play_feet = { x: feet.z, y: feet.x, z: feet.y };
+    }
     sending.current = true;
     setPending(true);
     setError('');
@@ -159,7 +176,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
   }
 
   const label = action => action.key === 'move' && isLiveCorpse(actor.kind) ? 'Move corpse' : action.label;
-  return <aside ref={panel} aria-label="Live target" className={`sage-leather sage-live-target${picking ? ' picking' : ''}`}>
+  return <aside ref={panel} aria-label="Live target" className={`sage-leather sage-live-target${picking ? ' picking' : summon ? ' summoning' : ''}`}>
     <div className="live-identity">
       <div>
         <strong>{name}</strong>
@@ -180,7 +197,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, following
           }}><action.icon />{label(action)}</button>)}
     </div> : <form className="live-confirm" onSubmit={e => { e.preventDefault(); if (!picking) run(choice); }}>
       {moving ? picking ? <strong>Pick a destination</strong> : <div className="live-coords">
-        {['x', 'y', 'z'].map(axis => <span key={axis}>{axis.toUpperCase()} <b>{point[axis].toFixed(1)}</b></span>)}
+        {Object.entries(destination()).map(([axis, value]) => <span key={axis}>{axis.toUpperCase()} <b>{value.toFixed(1)}</b></span>)}
       </div> : <span>{choice.confirm}</span>}
       {banning && <input aria-label="Ban reason" placeholder="Ban reason" required autoFocus
         value={reason} onChange={e => setReason(e.target.value)} maxLength={200} disabled={pending} />}

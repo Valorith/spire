@@ -59,6 +59,37 @@ export async function refreshServerAdminAccess (): Promise<void> {
   }
 }
 
+// Resolve this once on entering Sage. A hosted connection member can have
+// Live grants even when the instance's Server Admin pages are unavailable.
+export async function getSageLiveAccess (loopback: boolean) {
+  const denied = { view: false, manage: false }
+  if (!AppEnv.isLocalAuthEnabled() && !AppEnv.isGithubAuthEnabled()) {
+    const local = loopback && AppEnv.isAppLocal()
+    return { view: local, manage: local }
+  }
+  if (!UserContext.getAccessToken()) return denied
+  try {
+    const user = await UserContext.getUser()
+    if (!user?.id) return denied
+    let grants = serverAdminAccess.grants
+    if (!AppEnv.isAppLocal() && !user.is_admin) {
+      // Keep this snapshot out of the shared Server Admin navigation state.
+      const { data } = await SpireApi.v1().get<unknown>('permissions/me', { timeout: 12000 })
+      grants = isPermissionSnapshot(data) ? data : null
+    }
+    if (!grants || !Number.isSafeInteger(grants.connection_id) || grants.connection_id < 0) return denied
+    if (grants.connection_id === 0) {
+      if (!AppEnv.isAppLocal() || !user.is_admin) return denied
+      return { view: true, manage: !AppEnv.isHostedReadOnlyModeEnabled() }
+    }
+    const view = grants.read_all || !!grants.read?.includes('eqemuserver/live-positions')
+    const manage = view && (grants.write_all || !!grants.write?.includes('eqemuserver/live-action'))
+    return { view, manage }
+  } catch {
+    return denied
+  }
+}
+
 function canAccessApi (path: string, write: boolean): boolean {
   const grants = serverAdminAccess.grants
   if (!grants) return false

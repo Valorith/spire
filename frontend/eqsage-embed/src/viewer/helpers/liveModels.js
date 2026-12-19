@@ -2,25 +2,46 @@ import { Mesh } from '@babylonjs/core/Meshes/mesh.js';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData.js';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import '@babylonjs/core/Meshes/thinInstanceMesh.js';
-import { getSpawnScale } from 'sage-core/util/character-geometry';
+import { getSpawnScale } from 'sage-core/util/character-geometry.js';
 import { BabylonSpawn } from '../models/BabylonSpawn';
-import { isDeathClip } from './animationValidation';
-import { isLiveCorpse } from './livePositions';
+import { bakeLiveWalk, stepLiveWalk, updateLiveWalk } from './liveWalk.js';
+import { isDeathClip } from './animationValidation.js';
+import { isLiveCorpse } from './livePositions.js';
 
-// A race can have many body parts and a skeleton. Pose it once using the
-// same head, textures and animation as the editor, then share its geometry
-// across the crowd. Never change vertex buffers owned by an editable spawn.
-function posedPart(scene, source, name) {
+// Upload one set of vertices, either the rig's bind data for GPU skinning
+// or the editor's dressed pose for corpses and bodies without a walk.
+function addPart(group, source, name, skeleton, standingWorld) {
+  const { walk } = group;
   const data = VertexData.ExtractFromMesh(source, true, true);
-  data.positions = source.getPositionData(true, true).slice();
-  if (data.normals) data.normals = source.getNormalsData(true, true).slice();
-  delete data.matricesIndices;
-  delete data.matricesIndicesExtra;
-  delete data.matricesWeights;
-  delete data.matricesWeightsExtra;
-  data.transform(source.computeWorldMatrix(true));
-  const mesh = new Mesh(name, scene);
+  if (walk) {
+    // Keep the original glTF winding correction. The shader already
+    // applies the full root transform to the bind positions and normals.
+    const winding = new VertexData();
+    winding.indices = data.indices;
+    winding.tangents = data.tangents;
+    winding.transform(standingWorld);
+  } else {
+    data.positions = source.getPositionData(true, true).slice();
+    if (data.normals) data.normals = source.getNormalsData(true, true).slice();
+    delete data.matricesIndices;
+    delete data.matricesIndicesExtra;
+    delete data.matricesWeights;
+    delete data.matricesWeightsExtra;
+    data.transform(source.computeWorldMatrix(true));
+  }
+  // Own the disabled mesh before the first upload so a malformed part
+  // can never escape the group's normal failure cleanup.
+  const mesh = new Mesh(name, source.getScene());
+  group.parts.push(mesh);
+  mesh.setEnabled(false);
   data.applyToMesh(mesh);
+  if (walk) {
+    // Classic rigid bindings need only one of glTF's four matrix reads.
+    const rigid = data.matricesWeights.every((w, j) => j % 4 === 0 || w === 0);
+    mesh.numBoneInfluencers = rigid ? 1 : source.numBoneInfluencers;
+    mesh.skeleton = skeleton;
+    mesh.bakedVertexAnimationManager = walk.manager;
+  }
   // glTF meshes can use the opposite winding from Babylon's default.
   mesh.sideOrientation = source.sideOrientation;
   mesh.material = source.material;
@@ -31,8 +52,6 @@ function posedPart(scene, source, name) {
   mesh.isPickable = false;
   mesh.alwaysSelectAsActiveMesh = true;
   mesh.doNotSyncBoundingInfo = true;
-  mesh.setEnabled(false);
-  return mesh;
 }
 
 function bounds(parts) {
@@ -64,7 +83,7 @@ async function pose(controller, scene, group, stale) {
   const model = await controller.SpawnController.resolveAvailableSpawnModel({ race, gender });
   if (!model || stale()) return;
   const actor = new BabylonSpawn({
-    race, gender, texture: texture === 255 ? 0 : texture, helmtexture: 0, size: 6,
+    race, gender, texture, helmtexture: 0, size: 6,
     name: model, x: 0, y: 0, z: 0, heading: 0,
   }, model, null);
   try {
@@ -83,11 +102,24 @@ async function pose(controller, scene, group, stale) {
     actor.rootNode.setEnabled(true);
     actor.hideInvisibleBoundaryMeshes();
     actor.normalizeToSpawnGround(0, { snapToZone: false });
-    for (const part of actor.getVisibleModelMeshes()) {
-      const mesh = posedPart(scene, part, `live-${corpse ? 'corpse' : 'body'}-${model}-${group.parts.length}`);
-      group.parts.push(mesh);
+    const sources = actor.getVisibleModelMeshes();
+    if (!sources.length) return;
+    let standingWorld;
+    if (!corpse) {
+      standingWorld = sources[0].computeWorldMatrix(true).clone();
+      try {
+        await bakeLiveWalk(actor, sources, group, stale);
+      } catch (error) {
+        // Failed sampling restores the standing rig for the static path.
+        if (group.walk) throw error;
+      }
+      if (stale()) return;
     }
-    if (!group.parts.length) return;
+    for (const part of sources) {
+      const name = `live-${corpse ? 'corpse' : 'body'}-${model}-${group.parts.length}`;
+      addPart(group, part, name, actor.liveSkeleton, standingWorld);
+    }
+    if (group.walk) return;
     if (corpse) groundCorpse(group.parts, death);
     const { min, max } = bounds(group.parts);
     group.top = max.y;
@@ -98,6 +130,9 @@ async function pose(controller, scene, group, stale) {
 }
 
 function release(group) {
+  group.walk?.manager.dispose(true);
+  group.walk = null;
+  group.buffer = null;
   for (const mesh of group.parts) mesh.dispose();
   group.parts.length = 0;
 }
@@ -119,55 +154,98 @@ export function putTransform(m, index, a, scale, height) {
 
 export function liveModels(controller, scene, positions) {
   const groups = new Map();
+  const pending = new Set();
+  const walkers = new Set();
   let active = 0;
   let disposed = false;
-  let priority;
+  let selected;
+
+  // Recheck distance only as a conversion slot opens. The camera or
+  // actors may have moved while the first models were loading.
+  function nextGroup() {
+    if (selected && positions.actors.get(selected.id) === selected && pending.has(selected.model)) {
+      return selected.model;
+    }
+    const eye = scene.activeCamera?.position;
+    let best, nearest = Infinity;
+    for (const group of pending) {
+      if (!eye) return group;
+      for (const a of group.members) {
+        const d = (a.y - eye.x) ** 2 + (a.z - eye.y) ** 2 + (a.x - eye.z) ** 2;
+        if (!best || d < nearest) {
+          nearest = d;
+          best = group;
+        }
+      }
+    }
+    return best;
+  }
 
   // Resolve at most two variants at a time. Check ownership after async
   // archive reads so switching instances cannot leave a model in the scene.
   function pump() {
-    if (disposed || active >= 2) return;
-    if (priority && !priority.started && priority.members.length) start(priority);
-    priority = null;
-    for (const group of groups.values()) {
-      if (active >= 2) break;
-      if (!group.started) start(group);
-    }
+    if (disposed || scene.isDisposed) return;
+    while (active < 2 && pending.size) start(nextGroup());
   }
 
   function start(group) {
-    group.started = true;
+    pending.delete(group);
     active++;
     const stale = () => disposed || scene.isDisposed || groups.get(group.key) !== group;
     pose(controller, scene, group, stale).catch(() => release(group)).finally(() => {
       active--;
       if (stale()) release(group);
-      else {
+      else if (group.parts.length) {
         group.dirty = true;
         positions.dirty = true;
       }
-      if (!disposed) requestAnimationFrame(pump);
+      if (!disposed && pending.size) requestAnimationFrame(pump);
     });
   }
 
-  function reconcile() {
-    for (const group of groups.values()) group.members.length = 0;
+  function reconcile(suspended = false) {
+    // Preserve each group's draw order. A level/action update or an
+    // unrelated repop should not re-upload a stationary crowd's buffers.
+    for (const group of groups.values()) group.count = 0;
     for (const actor of positions.actors.values()) {
       if (!actor.race) continue;
-      const corpse = isLiveCorpse(actor.kind);
-      const key = `${actor.race}/${actor.gender}/${actor.texture}/${corpse}`;
-      let group = groups.get(key);
+      // LivePositions detaches the model on any appearance or size change.
+      let group = actor.model;
       if (!group) {
-        group = { key, members: [], example: { race: actor.race, gender: actor.gender, texture: actor.texture, corpse }, started: false, parts: [], buffer: null };
-        groups.set(key, group);
+        const corpse = isLiveCorpse(actor.kind);
+        const { race, gender } = actor;
+        const texture = actor.texture === 255 ? 0 : actor.texture;
+        const key = `${race}/${gender}/${texture}/${corpse}`;
+        group = groups.get(key);
+        if (!group) {
+          group = { key, members: [], count: 0, example: { race, gender, texture, corpse }, parts: [], buffer: null };
+          groups.set(key, group);
+          pending.add(group);
+        }
+        actor.scale = race === 49 || race === 158 ? 1 : getSpawnScale(actor.size);
+        actor.drawIndex = null;
+        actor.model = group;
+        group.dirty = true;
       }
-      actor.scale = actor.race === 49 || actor.race === 158 ? 1 : getSpawnScale(actor.size);
-      group.members.push(actor);
-      actor.model = group;
-      group.dirty = true;
+      const index = group.count++;
+      if (group.members[index] !== actor) {
+        group.members[index] = actor;
+        group.dirty = true;
+      }
     }
     for (const [key, group] of groups) {
-      if (group.members.length) continue;
+      if (group.members.length !== group.count) {
+        group.members.length = group.count;
+        group.dirty = true;
+      }
+      if (group.count) continue;
+      pending.delete(group);
+      walkers.delete(group.walk);
+      if (suspended && group.parts.length) {
+        for (const mesh of group.parts) mesh.setEnabled(false);
+        group.dirty = false;
+        continue;
+      }
       release(group);
       groups.delete(key);
     }
@@ -179,12 +257,17 @@ export function liveModels(controller, scene, positions) {
       if (!group.parts.length || !group.dirty) continue;
       group.dirty = false;
       const grow = !group.buffer || group.buffer.length < group.members.length * 16;
-      if (grow) group.buffer = new Float32Array(group.members.length * 16);
+      if (grow) group.buffer = new Float32Array(Math.max(group.members.length * 16, (group.buffer?.length ?? 0) * 2));
       let count = 0;
       for (const a of group.members) {
         if (!visible[a.category]) continue;
         a.drawIndex = count;
         putTransform(group.buffer, count++, a, a.scale, a.groundY);
+      }
+      if (group.walk) {
+        updateLiveWalk(group, visible);
+        if (group.walk.active) walkers.add(group.walk);
+        else walkers.delete(group.walk);
       }
       for (const part of group.parts) {
         if (grow) part.thinInstanceSetBuffer('matrix', group.buffer, 16, false);
@@ -198,19 +281,25 @@ export function liveModels(controller, scene, positions) {
 
   return {
     reconcile, draw,
-    prioritize(actor) {
-      // Give the next free slot to the selected appearance. Never start
-      // another archive conversion while both slots are occupied.
-      priority = actor?.model;
-      if (priority && !priority.started) pump();
+    animate(now) {
+      for (const walk of walkers) stepLiveWalk(walk, now);
     },
-    refilter() {
-      for (const group of groups.values()) group.dirty = true;
+    prioritize(actor) {
+      selected = actor;
+      if (pending.has(actor?.model)) pump();
+    },
+    refilter(kind) {
+      for (const group of groups.values()) {
+        if (kind == null || group.members.some(a => a.category === kind)) group.dirty = true;
+      }
     },
     dispose() {
       disposed = true;
+      selected = null;
       for (const group of groups.values()) release(group);
       groups.clear();
+      pending.clear();
+      walkers.clear();
     },
   };
 }
