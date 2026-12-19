@@ -11,14 +11,14 @@ export const LiveKind = Object.freeze({ Player: 0, NPC: 1, Pet: 2, NPCCorpse: 3,
 export const isLiveCorpse = kind => kind === LiveKind.NPCCorpse || kind === LiveKind.PlayerCorpse;
 export const liveCategory = kind => kind === LiveKind.PlayerCorpse ? LiveKind.NPCCorpse : kind;
 
-function interpolate(actor, now, x, y, z, facing, walking, duration = localInterval) {
-  const turn = facing - actor.yaw;
-  Object.assign(actor, {
-    fromX: actor.x, fromY: actor.y, fromZ: actor.z, fromYaw: actor.yaw,
-    dx: x - actor.x, dy: y - actor.y, dz: z - actor.z,
-    turn: Math.atan2(Math.sin(turn), Math.cos(turn)), arrivalYaw: null,
-    duration, end: now + duration, walking, walkUntil: now + duration + walkGrace,
-  });
+const progress = (now, end, duration) => Math.min(1, Math.max(0, 1 - (end - now) / duration));
+
+function face(actor, now, yaw, duration) {
+  const angle = yaw - actor.yaw;
+  actor.fromYaw = actor.yaw;
+  actor.turn = Math.atan2(Math.sin(angle), Math.cos(angle));
+  actor.turnDuration = duration;
+  actor.turnEnd = Math.abs(actor.turn) > 1e-6 ? now + duration : 0;
 }
 
 // A spawn can repop as a taller race without changing its stored Z. Reuse
@@ -101,19 +101,33 @@ export class LivePositions {
       old.targetY = y;
       old.targetZ = z;
       if (Math.hypot(sx, sy, sz) > teleport) {
-        Object.assign(old, { x, y, z, yaw, end: 0, moved: true, walking: false, arrivalYaw: null });
-      } else if (!sx && !sy && old.walking && old.end) {
-        // Multiple samples can arrive in the same read. A heading or
-        // height correction cannot cancel the unfinished horizontal step.
-        old.dz = z - old.fromZ;
-        if (turned) old.arrivalYaw = yaw;
-      } else {
+        Object.assign(old, { x, y, z, yaw, end: 0, zEnd: 0, turnEnd: 0, moved: true, walking: false });
+        continue;
+      }
+      if (sx || sy) {
         const dx = x - old.x, dy = y - old.y;
         const walking = !isLiveCorpse(old.kind) && Math.hypot(sx, sy) > .01 && Math.hypot(dx, dy) > .01;
-        // Heading can lag a path turn. Use the actual interpolated path
-        // while travelling and honor explicit turns in place when idle.
-        const facing = walking ? spawnYaw(spawnHeadingForDirection(dx, dy)) : turned ? yaw : old.yaw;
-        interpolate(old, now, x, y, z, facing, walking, walking ? stride : localInterval);
+        old.fromX = old.x;
+        old.fromY = old.y;
+        old.dx = dx;
+        old.dy = dy;
+        old.duration = walking ? stride : localInterval;
+        old.end = now + old.duration;
+        if (walking) {
+          old.walkUntil = old.end + walkGrace;
+          face(old, now, spawnYaw(spawnHeadingForDirection(dx, dy)), turnDuration);
+        } else if (old.walking || turned) face(old, now, yaw, localInterval);
+        old.walking = walking;
+      } else if (turned && !old.walking) {
+        face(old, now, yaw, localInterval);
+      }
+      if (sz) {
+        // Rebase a correction at the displayed height. Meet the current
+        // horizontal deadline, or move independently if already there.
+        old.fromZ = old.z;
+        old.dz = z - old.z;
+        old.zEnd = old.end > now ? old.end : now + localInterval;
+        old.zDuration = old.zEnd - now;
       }
     }
     if (seen) {
@@ -134,24 +148,38 @@ export class LivePositions {
     this.dirty = false;
     this.nextStop = Infinity;
     for (const a of this.actors.values()) {
+      if (a.end) {
+        a.moved = true;
+        const t = progress(now, a.end, a.duration);
+        a.x = a.fromX + a.dx * t;
+        a.y = a.fromY + a.dy * t;
+        if (t < 1) this.dirty = true;
+        else a.end = 0;
+      }
+      if (a.zEnd) {
+        a.moved = true;
+        const t = progress(now, a.zEnd, a.zDuration);
+        a.z = a.fromZ + a.dz * t;
+        if (t < 1) this.dirty = true;
+        else a.zEnd = 0;
+      }
       if (a.walking) {
         if (now >= a.walkUntil) {
           a.walking = false;
           a.moved = true;
+          // Hold the path through late movement samples. Only after the
+          // grace period settle to the last heading, even without a packet.
+          if (a.turnEnd) a.yaw = a.fromYaw + a.turn;
+          face(a, a.walkUntil, spawnYaw(a.heading), turnDuration);
         } else this.nextStop = Math.min(this.nextStop, a.walkUntil);
       }
-      if (!a.end) continue;
-      a.moved = true;
-      const t = Math.min(1, Math.max(0, 1 - (a.end - now) / a.duration));
-      a.x = a.fromX + a.dx * t;
-      a.y = a.fromY + a.dy * t;
-      a.z = a.fromZ + a.dz * t;
-      a.yaw = a.fromYaw + a.turn * (a.walking ? Math.min(1, t * a.duration / turnDuration) : t);
-      if (t < 1) this.dirty = true;
-      else if (a.arrivalYaw != null) {
-        interpolate(a, now, a.x, a.y, a.z, a.arrivalYaw, false);
-        this.dirty = true;
-      } else a.end = 0;
+      if (a.turnEnd) {
+        a.moved = true;
+        const t = progress(now, a.turnEnd, a.turnDuration);
+        a.yaw = a.fromYaw + a.turn * t;
+        if (t < 1) this.dirty = true;
+        else a.turnEnd = 0;
+      }
     }
     return true;
   }

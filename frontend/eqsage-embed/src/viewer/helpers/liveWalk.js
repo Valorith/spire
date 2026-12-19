@@ -3,7 +3,7 @@ import { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture.js';
 import { Texture } from '@babylonjs/core/Materials/Textures/texture.js';
 import { Constants } from '@babylonjs/core/Engines/constants.js';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
-import { liveWalkClip } from './animationValidation.js';
+import { liveWalkClips } from './animationValidation.js';
 import { createPoseBoundsSampler } from './poseBounds.js';
 
 const attribute = 'bakedVertexAnimationSettingsInstanced';
@@ -19,20 +19,22 @@ export async function bakeLiveWalk(actor, sources, group, stale) {
   const world = first.computeWorldMatrix(true);
   if (!sources.every(s => s.skeleton === skeleton && s.useBones &&
       s.computeWorldMatrix(true).equalsWithEpsilon(world, .001))) return;
-  const clip = liveWalkClip(actor.animationGroups);
-  if (!clip) return;
+  const clips = liveWalkClips(actor.animationGroups);
+  if (!clips.length) return;
   const samplers = sources.map(createPoseBoundsSampler);
   if (samplers.some(s => !s)) return;
-  const standing = actor.captureAnimationTargetValues([clip]);
-  try {
-    await sampleWalk(actor, first, samplers, clip, group, stale);
-  } finally {
-    // A malformed clip can fail halfway through a stride. Restore the
-    // original pose before the caller builds its static fallback.
-    if (!group.walk && !stale()) {
-      actor.restoreAnimationTargetValues(standing);
-      actor.synchronizeSkeletonPose({ refreshBounds: false });
+  for (const clip of clips) {
+    const standing = actor.captureAnimationTargetValues([clip]);
+    try {
+      await sampleWalk(actor, first, samplers, clip, group, stale);
+    } catch (error) {
+      if (group.walk) throw error;
     }
+    if (group.walk || stale()) return;
+    // Rejected bounds and malformed samples can both leave a partial pose.
+    // The next cycle (or the static fallback) must start from standing.
+    actor.restoreAnimationTargetValues(standing);
+    actor.synchronizeSkeletonPose({ refreshBounds: false });
   }
 }
 
@@ -87,9 +89,10 @@ async function sampleWalk(actor, first, samplers, clip, group, stale) {
   const radius = Math.sqrt(Math.max(idleRadiusSquared, radiusSquared));
   if (!Number.isFinite(extent + floor + top + radius) || Math.abs(floor) > extent || Math.max(top, radius) > extent * 3) return;
   for (let i = stride + 13; i < matrices.length; i += 16) matrices[i] -= floor;
-  const manager = new BakedVertexAnimationManager(scene);
-  manager.texture = RawTexture.CreateRGBATexture(matrices, stride / 4, count + 1, scene,
+  const texture = RawTexture.CreateRGBATexture(matrices, stride / 4, count + 1, scene,
     false, false, Texture.NEAREST_SAMPLINGMODE, Constants.TEXTURETYPE_FLOAT);
+  const manager = new BakedVertexAnimationManager(scene);
+  manager.texture = texture;
   group.walk = { manager, matrices, count, stride, seconds, index: 0 };
   group.radius = radius;
   group.top = Math.max(idleTop, top - floor);

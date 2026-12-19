@@ -375,16 +375,10 @@ function travelRank(value) {
   return 0;
 }
 
-export function liveWalkClip(groups) {
-  let best, rank = Infinity;
-  for (const group of groups) {
-    const next = travelRank(group.name);
-    if (next && next < rank && group.to > group.from && inspectAnimationGroupVitality(group).dynamicTargetCount) {
-      best = group;
-      rank = next;
-    }
-  }
-  return best;
+export function liveWalkClips(groups) {
+  return groups.filter(group => travelRank(group.name) && group.to > group.from &&
+    inspectAnimationGroupVitality(group).dynamicTargetCount)
+    .sort((a, b) => travelRank(a.name) - travelRank(b.name));
 }
 
 // Live bakes poses once per appearance. Skip decoding combat and
@@ -449,10 +443,11 @@ export function zoneSpawnCloneOptions(container, corpse = false, walk = false) {
     !POSE_ANIMATION_PATTERN.test(group.name) && group.targetedAnimations?.length
   );
   const fallback = playable.find((group) => normalizeVisualAnimationName(group.name) === 'p04') ?? playable[0];
-  const gait = walk && liveWalkClip(playable);
+  // A dynamic walk can still have invalid bounds when sampled. Keep the
+  // other travel clips on this temporary rig until a cycle succeeds.
   const omitted = new Set(playable.filter((group) =>
-    group !== preferred && group !== fallback && group !== gait && !isNeutralIdleAnimationName(group.name) &&
-    !(corpse && isDeathClip(group.name))
+    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name) &&
+    !(walk && travelRank(group.name)) && !(corpse && isDeathClip(group.name))
   ));
   // Babylon applies this predicate to meshes and skeletons too. Exclude
   // only animation group objects from this exact asset.

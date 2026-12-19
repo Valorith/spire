@@ -192,7 +192,19 @@ export function liveModels(controller, scene, positions) {
     pending.delete(group);
     active++;
     const stale = () => disposed || scene.isDisposed || groups.get(group.key) !== group;
-    pose(controller, scene, group, stale).catch(() => release(group)).finally(() => {
+    pose(controller, scene, group, stale).catch(error => {
+      release(group);
+      if (stale()) return;
+      // A failed read or conversion should not leave an appearance missing
+      // for the whole session. Reuse the same two slots and retry once.
+      // Missing archives and invisible guides return normally and never retry.
+      if (!group.retried) {
+        group.retried = true;
+        pending.add(group);
+      } else {
+        console.warn('Live model could not be loaded', group.key, error);
+      }
+    }).finally(() => {
       active--;
       if (stale()) release(group);
       else if (group.parts.length) {

@@ -136,15 +136,14 @@ for (const operator of [true, false]) {
       await expect(page.getByRole('complementary', { name: 'Live target' })).toContainText('Mirae')
       // Browser storage is case-sensitive. A failed skin lookup can leave a
       // working nameplate and some body parts while hiding the face and hands.
-      await page.waitForFunction(() => {
+      await expect.poll(() => page.evaluate(() => {
         const scene = (window as any).gameController.ZoneController.scene
-        const parts = new Set(scene.meshes
+        return scene.meshes
           .filter((mesh: any) => mesh.name.startsWith('live-body-huf-') && mesh.isEnabled() &&
             mesh.thinInstanceCount === 1 && mesh.material?.alpha > 0 &&
             mesh.material.getActiveTextures().every((texture: any) => texture.isReady()))
-          .map((mesh: any) => mesh.material.name.toLowerCase()))
-        return ['hufhesk01', 'hufhnsk01', 'hufch0003'].every(part => parts.has(part))
-      }, null, { timeout: 45000 })
+          .map((mesh: any) => mesh.material.name.toLowerCase())
+      }), { timeout: 45000 }).toEqual(expect.arrayContaining(['hufhesk01', 'hufhnsk01', 'hufch0003']))
       expect(streams).toBe(1)
       if (operator) {
         await button('Heal').click()

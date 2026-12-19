@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   loadLivePoseContainer,
-  liveWalkClip,
+  liveWalkClips,
   retainLivePoseClips,
   selectPreferredVisualAnimationGroup,
   zoneSpawnCloneOptions,
@@ -120,13 +120,13 @@ test('Live keeps real walk clips separate from Edit, idle and corpse clones', as
     const { result } = await importLiveRig(['pos', 'p04', 'c01', 'stnd_ba_1_dkm.ani-nooffset', idle, run, walk], idle);
     const group = name => result.animationGroups.find(g => g.name === name);
     const animate = clip => Object.assign(clip, { from: 0, to: 60, targetedAnimations: group(idle).targetedAnimations });
-    assert.equal(liveWalkClip(result.animationGroups), undefined);
-    assert.equal(liveWalkClip([animate(group(run)), group(walk)]), group(run));
-    assert.equal(liveWalkClip([group(run), animate(group(walk))]), group(walk));
+    assert.deepEqual(liveWalkClips(result.animationGroups), []);
+    assert.deepEqual(liveWalkClips([animate(group(run)), group(walk)]), [group(run)]);
+    assert.deepEqual(liveWalkClips([group(run), animate(group(walk))]), [group(walk), group(run)]);
     const edit = zoneSpawnCloneOptions(result);
     const moving = zoneSpawnCloneOptions(result, false, true);
-    assert.equal(moving.predicate(group(run)), false);
-    assert.equal(moving.predicate(group(walk)), true);
+    assert.equal(moving?.predicate(group(run)) ?? true, true);
+    assert.equal(moving?.predicate(group(walk)) ?? true, true);
     assert.equal(zoneSpawnCloneOptions(result, true).predicate(group(walk)), false);
     assert.equal(zoneSpawnCloneOptions(result), edit);
     assert.equal(edit.predicate(group(walk)), false);
@@ -167,8 +167,10 @@ test('Live faces the path through turns, bridges late samples and stops without 
     }
     assert.equal(positions.step(now + 50), true);
     assert.equal(a.walking, false);
-    assert.equal(positions.step(now + 60), false);
-    positions.apply(sample([[7, a.x, a.y, 7, 123]]), now + 70);
+    positions.step(now + 120);
+    assert.ok(Math.abs(Math.cos(a.yaw + 123 * Math.PI / 256) - 1) < 1e-5);
+    assert.equal(positions.step(now + 130), false);
+    positions.apply(sample([[7, a.x, a.y, 7, 123]]), now + 140);
     assert.equal(a.walking, false);
   }
 });
@@ -207,10 +209,72 @@ test('a batched turn and vertical correction leave the walk intact until arrival
   assert.equal(guard.walking, true);
   assert.ok(Math.abs(Math.sin(guard.yaw) - 1) < 1e-5);
   positions.step(200);
-  assert.deepEqual([guard.x, guard.z, guard.walking], [5, 2, false]);
+  assert.deepEqual([guard.x, guard.z, guard.walking], [5, 2, true]);
+  assert.equal(positions.step(250), false);
+  positions.step(270);
+  assert.equal(guard.walking, false);
+  assert.ok(Math.abs(Math.sin(guard.yaw) - 1) < 1e-5);
   positions.step(400);
   assert.ok(Math.abs(Math.cos(guard.yaw) + 1) < 1e-5);
   assert.equal(positions.step(401), false);
+});
+
+test('height corrections start at the displayed height without delaying horizontal arrival', () => {
+  const positions = new LivePositions();
+  positions.apply(sample([actor(0)], true), 0);
+  const guard = positions.actors.get(7);
+  positions.apply(sample([[7, 10, 30, 2, 384]]), 0);
+  positions.step(100);
+  assert.deepEqual([guard.x, guard.z], [5, 1]);
+  positions.apply(sample([[7, 10, 30, 6, 384]]), 100);
+  positions.step(100);
+  assert.deepEqual([guard.x, guard.z], [5, 1]);
+  positions.step(150);
+  assert.deepEqual([guard.x, guard.z], [7.5, 3.5]);
+  positions.step(200);
+  assert.deepEqual([guard.x, guard.z], [10, 6]);
+  // A correction during the grace period must survive the end of the walk.
+  positions.apply(sample([[7, 10, 30, 8, 384]]), 225);
+  positions.step(225);
+  assert.deepEqual([guard.x, guard.z, guard.walking], [10, 6, true]);
+  positions.step(325);
+  assert.deepEqual([guard.x, guard.z, guard.walking], [10, 7, false]);
+  positions.step(425);
+  assert.equal(guard.z, 8);
+  assert.equal(positions.step(426), false);
+});
+
+test('Live holds path facing between samples and settles to the last movement heading on stop', () => {
+  const positions = new LivePositions();
+  const row = (x, level) => [...actor(x), 1, 0, 0, 6, 0, level, 123];
+  positions.apply(sample([row(0, 1)], true), 0);
+  const guard = positions.actors.get(7);
+  positions.apply(sample([[7, 10, 30, 0, 64]]), 0);
+  positions.step(200);
+  const path = guard.yaw;
+  assert.ok(Math.abs(Math.sin(path) - 1) < 1e-5);
+  positions.apply(sample([[7, 10, 30, 0, 256]]), 210);
+  positions.step(238);
+  assert.equal(guard.yaw, path);
+  positions.apply(sample([[7, 15, 30, 0, 0]]), 240);
+  positions.step(280);
+  assert.ok(Math.abs(guard.yaw - path) < 1e-5);
+  positions.step(440);
+  positions.apply(sample([row(15, 2)]), 460);
+  positions.step(470);
+  assert.ok(Math.abs(guard.yaw - path) < 1e-5);
+  assert.equal(positions.step(509), false);
+  positions.step(510);
+  assert.equal(guard.walking, false);
+  assert.ok(Math.abs(guard.yaw - path) < 1e-5);
+  positions.step(550);
+  assert.ok(Math.abs(Math.cos(guard.yaw) - Math.SQRT1_2) < 1e-5);
+  positions.step(590);
+  assert.ok(Math.abs(Math.cos(guard.yaw) - 1) < 1e-5);
+  assert.equal(positions.step(591), false);
+  positions.apply(sample([row(15, 3)]), 620);
+  positions.step(620);
+  assert.equal(positions.step(621), false);
 });
 
 test('Live moves corpses and filters tiny position corrections without walking', () => {

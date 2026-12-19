@@ -7015,6 +7015,13 @@ test.describe('Sage preview UI', () => {
     const hover = await ring()
     expect(hover[0]).toBeCloseTo(floor.y, 3)
     expect(hover[2]).toBeCloseTo(floor.x, 3)
+    // With no pointer event the same screen coordinate now hits the
+    // ceiling. Looking back must restore the preview before we click.
+    await look(-1.45)
+    await expect(page.locator('canvas[data-live-pick=invalid]')).toBeVisible()
+    await look(pitch)
+    await expect(page.locator('canvas[data-live-pick=floor]')).toBeVisible()
+    expect(await ring()).toEqual(hover)
     expect(requests).toHaveLength(0)
     await page.mouse.click(461, 571)
     await expect(page.locator('canvas[data-live-pick]')).toHaveCount(0)

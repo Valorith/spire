@@ -34,7 +34,7 @@ function makePart(t) {
 }
 
 test('Edit, moving and dead actors cache separate options for the exact animation set', () => {
-  const clips = ['o01', 'p04', 'l01', 'd05', 'c01'].map(name => ({
+  const clips = ['o01', 'p04', 'l01', 'd05', 'c01', 'l02', 'l09'].map(name => ({
     name, from: 0, to: 60,
     targetedAnimations: [{ animation: { getKeys: () => [{ value: 0 }, { value: 1 }] } }],
   }));
@@ -43,6 +43,9 @@ test('Edit, moving and dead actors cache separate options for the exact animatio
     const options = zoneSpawnCloneOptions(container, death, walk);
     assert.equal(options.predicate(clips[2]), walk);
     assert.equal(options.predicate(clips[3]), death);
+    assert.equal(options.predicate(clips[4]), false);
+    assert.equal(options.predicate(clips[5]), walk);
+    assert.equal(options.predicate(clips[6]), walk);
     assert.equal(zoneSpawnCloneOptions(container, death, walk), options);
     assert.notEqual(zoneSpawnCloneOptions({ animationGroups: [...clips] }, death, walk), options);
   }
@@ -92,6 +95,27 @@ test('Live prioritizes the nearest member, selection and camera changes with two
   assert.equal(started.length, 4);
 });
 
+test('Live retries a rejected appearance once and discards obsolete work', async t => {
+  const frames = [], attempts = [], warn = t.mock.method(console, 'warn', () => {});
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  const { apply } = roster(t, {}, async ({ race }) => {
+    attempts.push(race);
+    if (race !== 3) throw new Error('failed asset read');
+    return null; // missing archive
+  });
+  apply([row(1, 1, 0), row(2, 2, 0), row(3, 3, 0), row(4, 1, 0)]);
+  await nextTick();
+  apply([], [2]);
+  for (let i = 0; i < 4; i++) {
+    for (const callback of frames.splice(0)) callback();
+    await nextTick();
+  }
+  assert.deepEqual(attempts, [1, 2, 3, 1]);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.equal(frames.length, 0);
+});
+
 test('Live shares default textures and only re-uploads changed appearances', t => {
   const npc = makePart(t), player = new Mesh('player', npc.getScene());
   const { models, apply, actor } = roster(t, npc.getScene(), () => null);
@@ -122,7 +146,7 @@ test('Live shares default textures and only re-uploads changed appearances', t =
   assert.equal(playerUpload.mock.callCount(), 0);
 });
 
-async function sampleRig(t, fail = false) {
+async function sampleRig(t, fail = false, fallback = false) {
   const source = makePart(t), scene = source.getScene();
   Object.assign(scene.getEngine().getCaps(), { textureFloat: true, maxVertexTextureImageUnits: 4 });
   const vertices = [-1, 0, 0, 1, 0, 0, 0, 2, 0];
@@ -144,14 +168,16 @@ async function sampleRig(t, fail = false) {
   t.after(() => { delete globalThis.requestAnimationFrame; });
   t.mock.method(BabylonSpawn.prototype, 'initializeCharacter', function () {
     Object.assign(this, {
-      rootNode: source, liveSkeleton: source.skeleton, animationGroups: [clip],
+      rootNode: source, liveSkeleton: source.skeleton,
+      animationGroups: fallback ? [clip, { ...clip, name: 'l02' }] : [clip],
       getVisibleModelMeshes: () => [source], getPreferredVisualAnimationGroup: () => null,
       hideInvisibleBoundaryMeshes() {}, normalizeToSpawnGround() {}, synchronizeSkeletonPose() {},
       captureAnimationTargetValues: () => matrices.slice(),
       restoreAnimationTargetValues: saved => matrices.set(saved),
-      applyAnimationGroupFrame(_, frame) {
-        Matrix.Translation(0, 1 + frame / 5, 0).copyToArray(matrices);
-        if (fail && frame > 1) throw new Error('malformed frame');
+      applyAnimationGroupFrame(current, frame) {
+        const invalid = current === clip && frame > 1;
+        Matrix.Translation(0, invalid && fail === 'bounds' ? 999 : 1 + frame / 5, 0).copyToArray(matrices);
+        if (invalid && fail === true) throw new Error('malformed frame');
       },
     });
     return true;
@@ -190,6 +216,16 @@ test('Live restores the standing fallback after a failed walk sample', async t =
   assert.equal(group.top, 2);
   assert.deepEqual(Array.from(part.getVerticesData('position')), [1, 0, 0, -1, 0, 0, 0, 2, 0]);
 });
+
+for (const failure of ['bounds', true]) {
+  test(`Live restores the idle pose and tries the run after ${failure === true ? 'a sample error' : 'invalid walk bounds'}`, async t => {
+    const { group, skin } = await sampleRig(t, failure, true);
+    assert.equal(skin.mock.callCount(), 0);
+    assert.equal(group.top, 3);
+    assert.equal(group.walk.matrices[13], 0);
+    assert.equal(group.walk.matrices[group.walk.stride + 13], 0);
+  });
+}
 
 test('Live advances the authored cycle at frame centers and wraps without playing the idle row', () => {
   const walk = { count: 4, seconds: 2, manager: {} };

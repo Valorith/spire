@@ -94,6 +94,7 @@ export function liveMarkers(controller, onRoster, onSelect) {
   let destination = null;
   let place = null;
   let pointer = null;
+  let pointerMoved = false;
   let preview = null;
   let highlight;
   let hidden = null;
@@ -122,8 +123,10 @@ export function liveMarkers(controller, onRoster, onSelect) {
     return hit?.pickedPoint && hit.getNormal(true, false)?.y >= .5 ? hit.pickedPoint : null;
   }
 
-  function aim(event) {
-    if (!destination) pointer = event;
+  function aim({ clientX, clientY }) {
+    if (destination) return;
+    pointer = { clientX, clientY };
+    pointerMoved = true;
   }
 
   function leaveCanvas() {
@@ -184,9 +187,9 @@ export function liveMarkers(controller, onRoster, onSelect) {
     lastProjection = projection;
     // One ray at most per render, only while choosing a floor. Move the
     // existing highlight directly so hovering does not rebuild the crowd.
-    if (pointer && highlight) {
+    if (pointer && highlight && (pointerMoved || viewChanged)) {
       preview = floorPoint(pointer);
-      pointer = null;
+      pointerMoved = false;
       const cursor = preview ? 'floor' : 'invalid';
       if (canvas.dataset.livePick !== cursor) canvas.dataset.livePick = cursor;
       highlight.mesh.setEnabled(!!preview);
