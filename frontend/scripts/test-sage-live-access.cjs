@@ -22,6 +22,7 @@ function compile(source) {
 
 const access = compile('app/user/server-admin-access.ts');
 const loader = compile('views/sage/eqsage-loader.ts');
+const sage = compile('views/sage/Sage.vue');
 const spireApi = compile('app/api/spire-api.ts');
 const authCallback = compile('views/AuthCallback.vue');
 const sageSession = compile('views/sage/live-session.ts');
@@ -226,5 +227,63 @@ test('only local Sage sends a path to the file bridge', async () => {
     assert.equal(!!window.electronFS, local);
     api.releaseEqSageEmbed();
     assert.equal(window.electronFS, undefined);
+  }
+});
+
+test('Sage recovers the environment before capturing a session, Live grants or local files', async () => {
+  for (const mode of ['desktop', 'production', 'unavailable', 'left']) {
+    const window = { location: new URL('https://localhost/sage?sageEqDir=C:/EQ'), setTimeout() {} };
+    const requests = [];
+    let env, finish, captured, bridge, attempts = 0;
+    const ready = new Promise(resolve => { finish = resolve; });
+    const AppEnv = {
+      getEnv: () => env,
+      isAppLocal: () => env === 'desktop',
+      isLocalAuthEnabled: () => false,
+      isGithubAuthEnabled: () => false,
+      isSpireInitialized: () => true,
+      async init() {
+        if (!attempts++) throw Error('failed route bootstrap');
+        await ready;
+        if (mode === 'unavailable') throw Error('environment unavailable');
+        env = mode === 'left' ? 'desktop' : mode;
+      },
+    };
+    const deps = {
+      vue: { observable: obj => obj },
+      '@/app/env/app-env': { AppEnv },
+      '@/routes': { ROUTE: {} },
+      '@/app/achievement-schema': { setAchievementConnection() {} },
+      '../../app/navbar': { Navbar: { collapse() {} } },
+      './live-session': { createLiveSession() { captured = env; return { isCurrent: () => true }; } },
+    };
+    class HTMLElement {}
+    const globals = {
+      window, URL, URLSearchParams, HTMLElement, process: { env: {} },
+      require: name => deps[name] || (name.includes('/eqsage-embed.js') ? {
+        mountSpireZoneEditor: (_, options) => { bridge = options.spireBridge; },
+      } : {}),
+      document: { scripts: [], getElementById() {}, createElement: () => ({}), head: { appendChild() {} } },
+      localStorage: { setItem() {} },
+      fetch: async url => { requests.push(url); return { ok: true, json: async () => ({ root: 'C:/EQ' }) }; },
+    };
+    deps['./eqsage-loader'] = loader(globals);
+    deps['@/app/user/server-admin-access'] = access(globals);
+    await deps['@/app/user/server-admin-access'].refreshServerAdminAccess();
+    const view = sage(globals).default;
+    const vm = { ...view.data(), ...view.methods, $refs: { 'sage-root': new HTMLElement() } };
+    const loading = view.mounted.call(vm);
+    await Promise.resolve();
+    assert.deepEqual(requests, []);
+    if (mode === 'left') vm.tornDown = true;
+    finish();
+    await loading;
+    assert.equal(vm.loadError, '');
+    assert.equal(attempts, 2);
+    assert.equal(captured, ['desktop', 'production'].includes(mode) ? mode : undefined);
+    assert.equal(bridge?.mayViewLivePositions(), mode === 'left' ? undefined : mode === 'desktop');
+    assert.deepEqual(requests, mode === 'desktop' ? ['https://localhost/api/v1/app/sage-fs/validate'] : []);
+    assert.equal(!!window.electronFS, mode === 'desktop');
+    deps['./eqsage-loader'].releaseEqSageEmbed();
   }
 });

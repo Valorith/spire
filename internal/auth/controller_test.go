@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +50,7 @@ func TestHostedGithubSignIn(t *testing.T) {
 	const key = "spire-callback-test-only"
 	t.Setenv("JWT_SECRET_KEY", key)
 	t.Setenv("VUE_APP_FRONTEND_BASE_URL", "https://spire.test/")
+	t.Setenv("GITHUB_REDIRECT_CALLBACK", "https://spire.test/auth/github/callback")
 	log := logger.NewAppLogger()
 	cache := gocache.New(time.Minute, 0)
 	resolver := database.NewResolver(database.NewConnections(db, db, log), log, nil, cache)
@@ -62,30 +64,62 @@ func TestHostedGithubSignIn(t *testing.T) {
 			if err := controller.completeGithubLogin(c, profile); err != nil {
 				t.Fatal(err)
 			}
-			if rec.Code != http.StatusFound || rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatal("expected a non-cacheable temporary redirect")
-			}
-			dest, err := rec.Result().Location()
-			if err != nil || dest.Scheme != "https" || dest.Host != "spire.test" ||
-				dest.Path != "/fe-auth-callback" || dest.RawQuery != "" {
-				t.Fatal("unexpected callback URL or session exposed in the query string")
+			if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" ||
+				rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+				t.Fatal("the sign-in popup must finish without a cached response or redirect")
 			}
 			var users []models.User
 			if err := db.Find(&users).Error; err != nil || len(users) != 1 ||
 				users[0].ID == 0 || users[0].UserName != profile.Username || users[0].Provider != user.LoginProviderGithub {
 				t.Fatal("expected one persistent GitHub user")
 			}
-			values, err := url.ParseQuery(dest.Fragment)
-			if err != nil {
-				t.Fatal("unexpected callback fragment")
+			_, attr, ok := strings.Cut(rec.Body.String(), `data-token="`)
+			value, _, end := strings.Cut(attr, `"`)
+			if !ok || !end || value == "" {
+				t.Fatal("missing sign-in session")
 			}
-			token, err := jwt.Parse(values.Get("jwt"), func(*jwt.Token) (interface{}, error) {
+			token, err := jwt.Parse(value, func(*jwt.Token) (interface{}, error) {
 				return []byte(key), nil
 			}, jwt.WithValidMethods([]string{"HS256"}))
 			if err != nil || !token.Valid || token.Claims.(jwt.MapClaims)["userId"] != strconv.FormatUint(uint64(users[0].ID), 10) {
 				t.Fatal("session does not identify the saved user")
 			}
 		})
+	}
+}
+
+func TestGithubPopupCompatibility(t *testing.T) {
+	e := echo.New()
+	t.Setenv("VUE_APP_FRONTEND_BASE_URL", "https://spire.test/")
+	t.Setenv("GITHUB_REDIRECT_CALLBACK", "https://SPIRE.test:443/auth/github/callback")
+	render := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/auth/github/callback", nil), rec)
+		if err := finishGithubPopup(c, "test.session.value"); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	rec := render()
+	body := rec.Body.String()
+	policy := rec.Header().Get("Content-Security-Policy")
+	if rec.Code != http.StatusOK || !strings.Contains(policy, "script-src 'sha256-") ||
+		!strings.Contains(policy, "frame-ancestors 'none'") || strings.Contains(body, "src=") ||
+		!strings.Contains(body, `localStorage.setItem("spire-web-access-token-" + location.host`) ||
+		!strings.Contains(body, "window.close()") {
+		t.Fatal("popup must support the original login window without loading the frontend")
+	}
+	t.Setenv("GITHUB_REDIRECT_CALLBACK", "https://spire.test:8080/auth/github/callback")
+	rec = render()
+	dest, err := rec.Result().Location()
+	if rec.Code != http.StatusFound || rec.Header().Get("Cache-Control") != "no-store" ||
+		err != nil || dest.Scheme != "https" || dest.Host != "spire.test" ||
+		dest.Path != "/fe-auth-callback" || dest.RawQuery != "" {
+		t.Fatal("unexpected split-origin callback or session exposed in the query string")
+	}
+	values, err := url.ParseQuery(dest.Fragment)
+	if err != nil || values.Get("jwt") != "test.session.value" {
+		t.Fatal("unexpected callback fragment")
 	}
 }
 

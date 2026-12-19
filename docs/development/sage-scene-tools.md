@@ -31,7 +31,9 @@ The first visit converts missing models on the computer running the editor. A cr
 
 ### Hosted installations
 
-Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true. For GitHub sign-in, also verify `data.features.github_auth_enabled` and set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin.
+Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true.
+
+For GitHub sign-in, verify `data.features.github_auth_enabled`. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. The popup can then complete sign-in with an older cached editor. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
 
 Select the operator-managed connection for this World. A member with only **Sage Live Positions** read access can use Live without write access or access to Edit’s zone, spawn, path, door and object data. Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
 

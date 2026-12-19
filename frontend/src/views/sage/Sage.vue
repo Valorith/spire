@@ -18,7 +18,8 @@
 </template>
 
 <script>
-import { getSageLiveAccess } from "@/app/user/server-admin-access";
+import { AppEnv } from "@/app/env/app-env";
+import { getSageLiveAccess, refreshServerAdminAccess } from "@/app/user/server-admin-access";
 import { createLiveSession } from "./live-session";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
@@ -162,6 +163,12 @@ export default {
     try {
       this.startupStage = "Loading Sage loader..."
       this.startupDetail = "Resolving the embedded zone editor module."
+      // Recover a failed route bootstrap before either the desktop bridge or
+      // Live captures the environment, permissions and current sign-in.
+      if (typeof AppEnv.getEnv() === "undefined") {
+        await refreshServerAdminAccess()
+        if (!isCurrent()) return
+      }
       const liveSession = createLiveSession()
       const [embed, liveAccess] = await Promise.all([
         loadEqSageEmbed(isCurrent),
