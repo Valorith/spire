@@ -229,6 +229,10 @@ test('loads the matching shared skeleton without depending on an earlier export'
   assert.equal(sharedAnimationArchive('elm', 104), 'globalelm_chr');
   assert.equal(sharedAnimationArchive('ikm', 39), 'global4_chr');
   assert.equal(sharedAnimationArchive('ikm', 105), 'globalikm_chr');
+  // The two player rigs share one WLD. Their donor is distinct from the
+  // compact Froglok NPC, which also lends tracks to another model.
+  assert.equal(sharedAnimationArchive('frm', 128), 'globalpcfroglok_chr');
+  assert.equal(sharedAnimationArchive('fro', 24), 'cabeast_chr');
   assert.equal(sharedAnimationArchive('gnn', 26), 'blackburrow_chr');
   assert.equal(sharedAnimationArchive('dra', 70), 'dra_chr');
   assert.equal(sharedAnimationArchive('gar', 36), 'befallen_chr');

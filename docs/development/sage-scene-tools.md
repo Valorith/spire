@@ -18,6 +18,8 @@ You can start **Play** while watching **Live**, or open **Live** from Play. In P
 
 Live replaces the visible spawn layer while you watch. Actors with matching race, gender and skin share a model and GPU animation data. Equipment is omitted. A directional marker appears during loading or when a model is unavailable. A repop, recycled ID or illusion updates the body, nameplate and available actions. An active confirmation cannot transfer to a replacement.
 
+The first visit converts missing models on the computer running the editor. A crowd with many different appearances can take tens of seconds to finish loading. Before a busy event, open **Live** on the computer you plan to use and let the models load. Reopening Live in the same scene also reuses compatible walk cycles.
+
 ### Enable Live
 
 1. Install the matching [Valorith/Server change](https://github.com/Valorith/Server/pull/192). Spire needs the World console and the zone WebSocket API. Keep both private. The browser connects only to Spire.
