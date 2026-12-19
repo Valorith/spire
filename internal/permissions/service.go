@@ -79,6 +79,7 @@ func (s *Service) RegisterManualResources() map[string][]string {
 			"eqemuserver/update-type",
 			"eqemuserver/version",
 		},
+		"Sage Live Positions":      {"eqemuserver/live-positions"},
 		"Server Players Online":    {"eqemuserver/client-list"},
 		"Server Dashboard Stats":   {"eqemuserver/dashboard-stats"},
 		"Server File Logs":         {"eqemuserver/log"},

@@ -38,6 +38,7 @@ import (
 )
 
 type Controller struct {
+	live           liveHub
 	db             *database.Resolver
 	eqemuserverapi *Client
 	logger         *logger.AppLogger
@@ -78,6 +79,7 @@ func NewController(
 
 func (a *Controller) Routes() []*routes.Route {
 	return []*routes.Route{
+		routes.RegisterRoute(http.MethodGet, "eqemuserver/live-positions", a.livePositions, nil),
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/zone-list", a.getZoneList, nil),
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/client-list", a.getClientList, []echo.MiddlewareFunc{middleware.Gzip()}),
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/zoneserver-list", a.getZoneServerList, []echo.MiddlewareFunc{middleware.Gzip()}),

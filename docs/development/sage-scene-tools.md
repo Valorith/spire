@@ -4,6 +4,28 @@ Open **Scene tools** in the toolbar in Edit or Play. To try a layout without sav
 
 The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit** to return to the editor camera. In Play, click the runner to adjust speed. **Esc** dismisses the active tool first. Open **SAGE → Spawns** or an NPC’s **Spawn settings → Spawn editor** for the full encounter controls. Switching zones ends Play.
 
+## Watch a running zone
+
+**Live** shows the current positions and headings of players, NPCs and pets. Choose the base zone or a running instance, toggle each group, or select an entity to follow it. Choose **Free camera** to stop following. **Edit** or **Esc** restores the editable spawns. Live positions never change spawn records.
+
+- Run local Spire, World and the zone processes on the same host. Spire needs the configured local World console and the zone WebSocket API from [Valorith/Server #192](https://github.com/Valorith/Server/pull/192). Distributed launchers and remote database targets are unsupported.
+- On authenticated installations, use an administrator account or grant read access to **Sage Live Positions**. On a local installation without authentication, anyone with access to Spire can view enabled zones. Keep access limited to trusted users.
+- Persist `Zone:EnableSpireLivePositions` in the intended ruleset, reload the affected zones' rules, then reopen the zone in Sage. The rule defaults to false. A missing or disabled rule hides **Live**. Spire reads the saved ruleset when the scene loads and skips World and zone connections while disabled.
+- The running zone checks its rule, zone ID, version and instance on each request. Disabling and reloading the rule stops the feed. Hidden players are omitted. If a stream ends, exit and reopen **Live** to reconnect.
+
+Spire shares one zone WebSocket across viewers of the same instance. It requests at most five samples per second and streams changes to the browser over HTTP. Hidden tabs release their subscriptions. When the last viewer leaves, sampling stops.
+
+<details>
+<summary>Befallen examples with simulated positions</summary>
+
+| Rule disabled | Base zone with all groups visible |
+| --- | --- |
+| ![Edit and Play without Live](images/sage/live-disabled.png) | ![Live player, NPC and pet positions](images/sage/live-zone.png) |
+| **Following Mira in instance 31** | **Same camera with NPCs hidden** |
+| ![Following the larger cyan player marker](images/sage/live-following.png) | ![Only players and pets visible](images/sage/live-filtered.png) |
+
+</details>
+
 ## Edit an encounter
 
 In Edit or Play, click an NPC or its nameplate to open the encounter panels. In Play, **F8** selects a nearby NPC with compact target controls. Choose **Add** to browse assets or **SAGE** for the zone drawers, settings and export commands.

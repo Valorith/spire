@@ -1,0 +1,194 @@
+package eqemuserver
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/net/websocket"
+)
+
+type liveSource struct {
+	liveZone
+	port int
+}
+
+type liveHub struct {
+	mu    sync.Mutex
+	feeds map[liveSource]*liveFeed
+}
+
+type liveFeed struct {
+	cancel  context.CancelFunc
+	viewers map[chan []byte]bool // true until this viewer receives a full snapshot
+}
+
+type liveProducer func(context.Context, liveSource, func() bool, func([]byte, bool))
+
+// Serialize only membership and non-blocking sends. A dropped delta would
+// leave ghost actors, so terminate lagging streams rather than queue history.
+func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.feeds == nil {
+		h.feeds = make(map[liveSource]*liveFeed)
+	}
+	f := h.feeds[source]
+	if f == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		f = &liveFeed{cancel: cancel, viewers: make(map[chan []byte]bool)}
+		h.feeds[source] = f
+		needsSnapshot := func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			for _, waiting := range f.viewers {
+				if waiting {
+					return true
+				}
+			}
+			return false
+		}
+		publish := func(frame []byte, full bool) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			for ch, waiting := range f.viewers {
+				if waiting && !full {
+					continue
+				}
+				select {
+				case ch <- frame:
+					f.viewers[ch] = false
+				default:
+					delete(f.viewers, ch)
+					close(ch)
+				}
+			}
+			if len(f.viewers) == 0 {
+				cancel()
+			}
+		}
+		go func() {
+			defer cancel()
+			run(ctx, source, needsSnapshot, publish)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.feeds[source] == f {
+				delete(h.feeds, source)
+			}
+			for ch := range f.viewers {
+				close(ch)
+			}
+		}()
+	}
+	ch := make(chan []byte, 3)
+	f.viewers[ch] = true
+	return ch, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(f.viewers, ch)
+		if len(f.viewers) == 0 && h.feeds[source] == f {
+			delete(h.feeds, source)
+			f.cancel()
+		}
+	}
+}
+
+type liveFrame struct {
+	Status  string          `json:"status"`
+	Seq     uint32          `json:"seq"`
+	Full    bool            `json:"full"`
+	Rows    string          `json:"rows,omitempty"`
+	Changes json.RawMessage `json:"changes,omitempty"`
+	Removed json.RawMessage `json:"removed"`
+}
+
+func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func() bool, publish func([]byte, bool)) {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(source.port))
+	config, err := websocket.NewConfig("ws://"+addr+"/", "http://"+addr)
+	if err != nil {
+		return
+	}
+	dial, cancel := context.WithTimeout(ctx, 2*time.Second)
+	conn, err := config.DialContext(dial)
+	cancel()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	conn.MaxPayloadBytes = 4 << 20
+
+	call := func(method string, params any) (liveFrame, bool) {
+		var reply struct {
+			Data  liveFrame `json:"data"`
+			Error string    `json:"error"`
+		}
+		req := struct {
+			Method string `json:"method"`
+			Params any    `json:"params"`
+		}{method, params}
+		if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil ||
+			websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil || reply.Error != "" {
+			return liveFrame{}, false
+		}
+		return reply.Data, true
+	}
+	if login, ok := call("login", []string{"admin", ""}); !ok || login.Status != "Ok" {
+		return
+	}
+
+	req := struct {
+		liveZone
+		Since uint32 `json:"since"`
+	}{liveZone: source.liveZone}
+	// One outstanding request, no catch-up burst after a busy zone. The
+	// server also enforces a per-process minimum interval.
+	var lastSent time.Time
+	for ctx.Err() == nil {
+		if needsSnapshot() {
+			req.Since = 0
+		}
+		frame, ok := call("get_live_positions", req)
+		if !ok {
+			return
+		}
+		switch frame.Status {
+		case "disabled":
+			publish([]byte("{\"status\":\"disabled\"}\n"), true)
+			return
+		case "busy":
+			// A recently closed connection may have used this sample slot.
+		case "ok":
+			// EQEmu packs rows once to avoid building a large JSON tree on
+			// the game loop. Marshal validates the array before relaying it.
+			frame.Changes = json.RawMessage(frame.Rows)
+			frame.Rows = ""
+			if frame.Seq == 0 || (!frame.Full && (req.Since == 0 || frame.Seq != req.Since+1)) ||
+				len(frame.Changes) == 0 || frame.Changes[0] != '[' || len(frame.Removed) == 0 || frame.Removed[0] != '[' {
+				return
+			}
+			req.Since = frame.Seq
+			// Empty deltas need only a periodic heartbeat to detect disconnects.
+			if !frame.Full && string(frame.Changes) == "[]" && string(frame.Removed) == "[]" && time.Since(lastSent) < 2*time.Second {
+				break
+			}
+			lastSent = time.Now()
+			data, err := json.Marshal(frame)
+			if err != nil {
+				return
+			}
+			publish(append(data, '\n'), frame.Full)
+		default:
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}

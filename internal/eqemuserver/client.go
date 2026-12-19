@@ -76,7 +76,11 @@ type WorldZoneList struct {
 }
 
 func (c *Client) GetZoneList() (WorldZoneList, error) {
-	o, err := c.GetTelnetClient().Command(
+	return readZoneList(c.GetTelnetClient())
+}
+
+func readZoneList(console *telnet.Client) (WorldZoneList, error) {
+	o, err := console.Command(
 		telnet.CommandConfig{Command: "api get_zone_list", EnforceJson: true},
 	)
 	if err != nil {

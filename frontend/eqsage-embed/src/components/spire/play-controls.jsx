@@ -123,7 +123,7 @@ function SceneButtons() {
   </>;
 }
 
-export function PlayLauncher({ start }) {
+export function PlayLauncher({ start, onLive }) {
   const [armed, setArmed] = useState(false);
   const cancel = useRef(null);
   const marker = useRef(null);
@@ -216,6 +216,7 @@ export function PlayLauncher({ start }) {
     <div className="sage-play-controls">
       <span className="sage-active-mode">Edit</span>
       <button type="button" aria-label="Play" title="Play" onClick={() => start()}><PlayArrow />Play</button>
+      {onLive && <button type="button" className="sage-live-launch" onClick={onLive}>Live</button>}
       <button type="button" aria-label="Drop player" title="Drop player" aria-pressed={armed}
         onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
         <AccessibilityNew />

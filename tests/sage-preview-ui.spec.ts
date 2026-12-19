@@ -6330,6 +6330,85 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Live stays idle when the rule is off', async ({ page }) => {
+    const actions: string[] = []
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      actions.push(new URL(route.request().url()).searchParams.get('action')!)
+      return route.fulfill({ json: {status: 'disabled'} })
+    })
+    const errors = await openBefallen(page)
+    await expect.poll(() => actions).toEqual(['check'])
+    await expect(page.getByRole('button', {name: 'Live', exact: true})).toHaveCount(0)
+    await expect(page.getByRole('button', {name: 'Play', exact: true})).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('Live streams into the scene and leaves editable spawns alone', async ({ page }) => {
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      const action = new URL(route.request().url()).searchParams.get('action')
+      return route.fulfill({ json: action === 'check' ? {status: 'enabled'} : {status: 'ok', instances: [0, 31]} })
+    })
+    await page.addInitScript(() => {
+      const w = window as any
+      const original = window.fetch
+      w.connections = []
+      window.fetch = async (url, init) => {
+        if (!String(url).includes('live-positions?') || !String(url).includes('action=stream')) return original(url, init)
+        const instance = new URL(String(url)).searchParams.get('instance')
+        const stream = new ReadableStream({
+          start(controller) {
+            w.connections.push('start-' + instance)
+            w.liveFrame = (frame: object) => controller.enqueue(new TextEncoder().encode(JSON.stringify({status: 'ok', ...frame}) + '\n'))
+            w.liveFrame({full: true, removed: [], changes: [
+              [7, 0, 10, 20, 30, 512, 'Scout', 0, 0], [8, 1, 0, 1, 2, 0, 'a_rat', 123, 4],
+            ]})
+            init?.signal?.addEventListener('abort', () => {
+              w.connections.push('stop-' + instance)
+              // A terminal frame can cancel the reader before React unmounts.
+              if (controller.desiredSize != null && controller.desiredSize > 0) controller.close()
+            })
+          },
+        })
+        return new Response(stream, {headers: {'Content-Type': 'application/x-ndjson'}})
+      }
+    })
+    const errors = await openBefallen(page)
+    const state = () => page.evaluate(() => {
+      const w = window as any
+      const gc = w.gameController
+      const scene = gc.ZoneController.scene
+      const player = scene.getMeshByName('live-Players')
+      return {
+        spawns: gc.SpawnController.zoneSpawnsNode.isEnabled(),
+        player: player?._thinInstanceDataStorage.matrixData && Array.from(player._thinInstanceDataStorage.matrixData.slice(12, 15)),
+        npcs: scene.getMeshByName('live-NPCs')?.isEnabled(),
+        connections: w.connections,
+      }
+    })
+    const live = page.getByRole('button', {name: 'Live', exact: true})
+    await live.click()
+    await expect.poll(state).toMatchObject({spawns: false, npcs: true, player: [20, 30, 10], connections: ['start-0']})
+    await page.getByRole('button', {name: 'NPCs 1'}).click()
+    await expect.poll(state).toMatchObject({npcs: false})
+    await page.getByLabel('Follow entity').selectOption('7')
+    await page.evaluate(() => (window as any).liveFrame({changes: [[7, 0, 12, 23, 32, 0, 'Scout', 0, 0]], removed: [8]}))
+    await expect(page.getByRole('button', {name: 'NPCs 0'})).toBeVisible()
+    await expect.poll(state).toMatchObject({player: [23, 32, 12]})
+    await page.getByLabel('Zone instance').selectOption('31')
+    await expect.poll(state).toMatchObject({connections: ['start-0', 'stop-0', 'start-31']})
+    await page.keyboard.press('Escape')
+    await expect(live).toBeVisible()
+    await expect.poll(state).toMatchObject({spawns: true, connections: ['start-0', 'stop-0', 'start-31', 'stop-31']})
+    expect((await state()).player).toBeUndefined()
+    await live.click()
+    await expect(page.getByRole('button', {name: 'Players 1'})).toBeVisible()
+    await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))
+    await expect(page.getByRole('button', {name: 'Play', exact: true})).toBeVisible()
+    await expect(live).toHaveCount(0)
+    await expect.poll(state).toMatchObject({spawns: true})
+    expect(errors).toEqual([])
+  })
+
   test('Play Mode keeps the compass, target and toolbar separate on narrow windows', async ({ page }) => {
     const { errors, btn } = await openSceneTools(page)
     const ribbon = page.locator('header.sage-ribbon')

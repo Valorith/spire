@@ -1,0 +1,97 @@
+import { spawnYaw } from './spawnPlacement.js';
+
+const duration = 200;
+const teleport = 80;
+
+// One mutable record per runtime ID. Keep motion out of the editor's
+// spawn registry and out of React's render cycle.
+export class LivePositions {
+  actors = new Map();
+  dirty = true;
+  haveSnapshot = false;
+
+  apply(frame, now) {
+    if (!frame.full && !this.haveSnapshot) throw new Error('Missing live snapshot');
+    let rosterChanged = false;
+    const seen = frame.full ? new Set() : null;
+    for (const id of frame.removed) {
+      if (this.actors.delete(id)) rosterChanged = true;
+    }
+    for (const [id, kind, x, y, z, heading, name, npc, spawn] of frame.changes) {
+      if (!Number.isInteger(id) || ![0, 1, 2].includes(kind) ||
+        ![x, y, z, heading].every(Number.isFinite) || typeof name !== 'string') continue;
+      seen?.add(id);
+      const old = this.actors.get(id);
+      const yaw = spawnYaw(heading);
+      if (!old || old.name !== name || old.kind !== kind || old.npc !== npc || old.spawn !== spawn) {
+        this.actors.set(id, { id, kind, name, npc, spawn, x, y, z, yaw, end: 0 });
+        rosterChanged = true;
+      } else if (Math.hypot(x - old.x, y - old.y, z - old.z) > teleport) {
+        Object.assign(old, { x, y, z, yaw, end: 0 });
+      } else {
+        const turn = yaw - old.yaw;
+        Object.assign(old, { fromX: old.x, fromY: old.y, fromZ: old.z, fromYaw: old.yaw,
+          dx: x - old.x, dy: y - old.y, dz: z - old.z, turn: Math.atan2(Math.sin(turn), Math.cos(turn)),
+          end: now + duration });
+      }
+    }
+    if (seen) {
+      for (const id of this.actors.keys()) {
+        if (!seen.has(id)) {
+          this.actors.delete(id);
+          rosterChanged = true;
+        }
+      }
+      this.haveSnapshot = true;
+    }
+    if (rosterChanged || frame.changes.length) this.dirty = true;
+    return rosterChanged;
+  }
+
+  step(now) {
+    if (!this.dirty) return false;
+    this.dirty = false;
+    for (const a of this.actors.values()) {
+      if (!a.end) continue;
+      const t = Math.min(1, Math.max(0, 1 - (a.end - now) / duration));
+      a.x = a.fromX + a.dx * t;
+      a.y = a.fromY + a.dy * t;
+      a.z = a.fromZ + a.dz * t;
+      a.yaw = a.fromYaw + a.turn * t;
+      if (t === 1) a.end = 0;
+      else this.dirty = true;
+    }
+    return true;
+  }
+}
+
+export async function readPositions(api, params, signal, receive) {
+  // Fetch streams incrementally. Use the same base URL and bearer headers
+  // as the REST client without putting credentials in a socket URL.
+  const { baseURL, headers } = api.getAxiosConfig();
+  const query = new URLSearchParams({ ...params, action: 'stream' });
+  const response = await fetch(baseURL + '/eqemuserver/live-positions?' + query, { headers, signal, cache: 'no-store' });
+  if (!response.ok || !response.body) throw new Error('Zone unavailable');
+  if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+    return (await response.json()).status;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done || signal.aborted) break;
+      pending += value;
+      let end;
+      while ((end = pending.indexOf('\n')) >= 0) {
+        const frame = JSON.parse(pending.slice(0, end));
+        pending = pending.slice(end + 1);
+        if (frame.status !== 'ok') return frame.status;
+        receive(frame);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return 'offline';
+}

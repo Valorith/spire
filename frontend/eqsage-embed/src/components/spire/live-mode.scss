@@ -1,0 +1,35 @@
+@use './scene/spire-theme' as *;
+
+.sage-live.sage-leather {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 100005;
+  border-radius: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  min-height: 56px;
+  strong { color: #30150a; background: $brass; text-shadow: none; border-radius: 5px; padding: 6px 18px; }
+  button, select { padding: 5px 10px; border: 1px solid $edge; border-radius: 5px; }
+  select { font: inherit; color: $text; background: #131119; max-width: min(255px, 85vw); }
+  .live-zone { color: $focus; flex: 1; text-align: center; min-width: 90px; }
+  [aria-pressed]::before {
+    display: inline-block;
+    content: '';
+    width: 9px;
+    height: 9px;
+    background: var(--marker);
+    margin-right: 8px;
+    transform: rotate(45deg);
+  }
+  [aria-pressed=false] { opacity: .55; }
+  [aria-pressed=false]::before { background: transparent; outline: 1px solid var(--marker); }
+}
+
+@media (min-width: 881px) {
+  .sage-ribbon.spire-left-nav:has(.sage-live-launch) .sage-zone {
+    max-width: min(32%, calc(100% - 760px));
+  }
+}

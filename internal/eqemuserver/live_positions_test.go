@@ -1,0 +1,323 @@
+package eqemuserver
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/EQEmuTools/spire/internal/database"
+	"github.com/EQEmuTools/spire/internal/eqemuserverconfig"
+	"github.com/EQEmuTools/spire/internal/logger"
+	"github.com/EQEmuTools/spire/internal/pathmgmt"
+	"github.com/labstack/echo/v4"
+	"golang.org/x/net/websocket"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+func TestLiveGate(t *testing.T) {
+	for _, value := range []string{"", "false", "0", "no", "off", "not enabled"} {
+		if liveRuleOn(value) {
+			t.Errorf("accepted %q", value)
+		}
+	}
+	for _, value := range []string{"TRUE", "1", "yes", "on", "enabled"} {
+		if !liveRuleOn(value) {
+			t.Errorf("rejected %q", value)
+		}
+	}
+	if liveRuleEnabled(context.Background(), nil, nil, liveZone{}) {
+		t.Fatal("missing DB enabled tracking")
+	}
+	// All actions, including a direct stream request, must stop before
+	// discovery on an unsupported install. No console or launcher is wired.
+	t.Setenv("APP_ENV", "production")
+	for _, action := range []string{"check", "instances", "stream"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/?zone=2&version=0&instance=0&action="+action, nil)
+		c := echo.New().NewContext(req, w)
+		var a Controller
+		if err := a.livePositions(c); err != nil || w.Body.String() != "{\"status\":\"disabled\"}\n" {
+			t.Fatalf("action %s: %v %s", action, err, w.Body.String())
+		}
+	}
+}
+
+// Temporary tables shadow any tables with the same name, only on this connection.
+func TestLivePersistedRule(t *testing.T) {
+	dsn := os.Getenv("SPIRE_LIVE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SPIRE_LIVE_TEST_DSN to a scratch MariaDB database")
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	exec := func(sql string) {
+		t.Helper()
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TEMPORARY TABLE zone (zoneidnumber INT, version INT, ruleset INT)")
+	exec("CREATE TEMPORARY TABLE rule_sets (ruleset_id INT, name VARCHAR(32))")
+	exec("CREATE TEMPORARY TABLE rule_values (ruleset_id INT, rule_name VARCHAR(64), rule_value VARCHAR(8))")
+	exec("CREATE TEMPORARY TABLE variables (varname VARCHAR(32), value VARCHAR(32))")
+	exec("INSERT INTO zone VALUES (4,0,2),(4,1,1),(4,2,0)")
+	exec("INSERT INTO rule_sets VALUES (1,'default'),(2,'custom')")
+	exec("INSERT INTO variables VALUES ('RuleSet','custom')")
+
+	t.Setenv("APP_ENV", "local")
+	world, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer world.Close()
+	root := t.TempDir()
+	port := strconv.Itoa(world.Addr().(*net.TCPAddr).Port)
+	config := `{"server":{"database":{"db":"test"},"world":{"telnet":{"port":"` + port + `"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "eqemu_config.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	log := logger.NewAppLogger()
+	paths := pathmgmt.NewPathManagement(log)
+	paths.SetServerPath(root)
+	a := Controller{db: database.NewResolver(database.NewConnections(nil, db, log), log, nil, nil),
+		logger: log, serverconfig: eqemuserverconfig.NewConfig(log, paths)}
+	check := func(version, action, want string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/?zone=4&version="+version+"&instance=0&action="+action, nil)
+		if err := a.livePositions(echo.New().NewContext(req, w)); err != nil || w.Body.String() != "{\"status\":\""+want+"\"}\n" {
+			t.Fatalf("%s version %s: %v %s", action, version, err, w.Body.String())
+		}
+	}
+	check("0", "check", "disabled")
+	exec("INSERT INTO rule_values VALUES (1,'Zone:EnableSpireLivePositions','true')")
+	check("0", "check", "enabled")
+	exec("INSERT INTO rule_values VALUES (2,'Zone:EnableSpireLivePositions','false')")
+	check("1", "check", "enabled")
+	check("2", "check", "disabled")
+	for _, action := range []string{"check", "instances", "stream"} {
+		check("0", action, "disabled")
+	}
+	listener := world.(*net.TCPListener)
+	listener.SetDeadline(time.Now().Add(30 * time.Millisecond))
+	if conn, err := listener.Accept(); err == nil {
+		conn.Close()
+		t.Fatal("preflight or disabled stream contacted World")
+	}
+
+	// Follow the enabled path through the real console client, zone WebSocket
+	// and streaming HTTP response. Only World and zone are simulated.
+	target := liveZone{4, 1, 9}
+	zonePort := serveLiveTestZone(t, target)
+	listener.SetDeadline(time.Now().Add(3 * time.Second))
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		fmt.Fprint(conn, "assuming admin\n\r> ")
+		lines := bufio.NewReader(conn)
+		for _, cmd := range []string{"echo off", "acceptmessages off", "api get_zone_list"} {
+			line, err := lines.ReadString('\n')
+			if err != nil || !strings.HasSuffix(line, cmd+"\n") {
+				t.Errorf("expected %s, got %q (%v)", cmd, line, err)
+				return
+			}
+			if cmd == "api get_zone_list" {
+				fmt.Fprintf(conn, `{"data":[{"zone_id":4,"instance_id":9,"client_port":%d}]}`+"\n\r", zonePort)
+			}
+			fmt.Fprint(conn, "> ")
+		}
+	}()
+	e := echo.New()
+	e.GET("/", a.livePositions)
+	web := httptest.NewServer(e)
+	defer web.Close()
+	client := web.Client()
+	client.Timeout = 5 * time.Second
+	res, err := client.Get(web.URL + "/?zone=4&version=1&instance=9&action=stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/x-ndjson" {
+		t.Fatal(res.Status, res.Header)
+	}
+	decoder := json.NewDecoder(res.Body)
+	for _, want := range []string{"ok", "disabled"} {
+		var frame liveFrame
+		if err := decoder.Decode(&frame); err != nil || frame.Status != want {
+			t.Fatalf("expected %s, got %+v (%v)", want, frame, err)
+		}
+	}
+	if err := decoder.Decode(&liveFrame{}); err != io.EOF {
+		t.Fatalf("stream did not close after disable: %v", err)
+	}
+}
+
+func TestLiveDiscovery(t *testing.T) {
+	var list WorldZoneList
+	if err := json.Unmarshal([]byte(`{"data":[
+	  {"zone_id":4,"instance_id":11,"client_port":7010},
+	  {"zone_id":4,"instance_id":12,"client_port":7011,"booting_up":true},
+	  {"zone_id":5,"instance_id":13,"client_port":7012},
+	  {"zone_id":4,"instance_id":14,"client_port":70000}
+	]}`), &list); err != nil {
+		t.Fatal(err)
+	}
+	got := liveInstances(list, 4)
+	if len(got) != 1 || got[11] != 7010 {
+		t.Fatal(got)
+	}
+}
+
+func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
+	var h liveHub
+	var starts atomic.Int32
+	send := make(chan bool)
+	stopped := make(chan struct{}, 2)
+	run := func(ctx context.Context, _ liveSource, reset func() bool, publish func([]byte, bool)) {
+		starts.Add(1)
+		defer func() { stopped <- struct{}{} }()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case full := <-send:
+				data := "delta"
+				if reset() {
+					data = "reset"
+				}
+				publish([]byte(data), full)
+			}
+		}
+	}
+	source := liveSource{liveZone{1, 2, 3}, 7777}
+	first, leave := h.join(source, run)
+	defer leave()
+	check := func(ch <-chan []byte, want string) {
+		t.Helper()
+		select {
+		case data := <-ch:
+			if string(data) != want {
+				t.Fatalf("got %q want %q", data, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out")
+		}
+	}
+	send <- true
+	check(first, "reset")
+	next, leaveNext := h.join(source, run)
+	defer leaveNext()
+	send <- false // in flight before the join
+	check(first, "reset")
+	select {
+	case <-next:
+		t.Fatal("delta before snapshot")
+	default:
+	}
+	send <- true
+	check(first, "reset")
+	check(next, "reset")
+	for i := 0; i < 5; i++ {
+		send <- false
+		check(first, "delta")
+	}
+	for range next {
+	}
+	if starts.Load() != 1 {
+		t.Fatal("duplicate upstream")
+	}
+	leave()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("orphaned upstream")
+	}
+}
+
+func serveLiveTestZone(t *testing.T, target liveZone) int {
+	t.Helper()
+	var calls atomic.Int32
+	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		defer conn.Close()
+		var login struct{ Method string }
+		if websocket.JSON.Receive(conn, &login) != nil || login.Method != "login" {
+			t.Error("missing login")
+			return
+		}
+		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		for _, reply := range []string{
+			`{"data":{"status":"ok","full":true,"seq":1,"rows":"[[7,1,10,20,30,45,\"Rat\",55,66]]","removed":[]}}`,
+			`{"data":{"status":"disabled"}}`,
+		} {
+			var req struct {
+				Method string
+				Params struct{ Zone, Instance, Version, Since uint32 }
+			}
+			if websocket.JSON.Receive(conn, &req) != nil {
+				t.Error("missing request")
+				return
+			}
+			if req.Method != "get_live_positions" || req.Params.Zone != target.Zone || req.Params.Version != target.Version || req.Params.Instance != target.Instance || req.Params.Since != uint32(calls.Load()) {
+				t.Errorf("unexpected request: %+v", req)
+			}
+			calls.Add(1)
+			websocket.Message.Send(conn, reply)
+		}
+		var extra string
+		if websocket.Message.Receive(conn, &extra) == nil {
+			t.Error("requested positions after disable")
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().(*net.TCPAddr).Port
+}
+
+func TestLiveWebsocketStopsOnRuleChange(t *testing.T) {
+	target := liveZone{4, 2, 9}
+	var h liveHub
+	frames, leave := h.join(liveSource{target, serveLiveTestZone(t, target)}, streamLiveZone)
+	defer leave()
+	for _, want := range []string{"ok", "disabled", ""} {
+		select {
+		case frame, open := <-frames:
+			if !open && want == "" {
+				continue
+			}
+			var parsed liveFrame
+			if json.Unmarshal(frame, &parsed) != nil || parsed.Status != want {
+				t.Fatalf("unexpected frame: %s", frame)
+			}
+			if want == "ok" && string(parsed.Changes) != `[[7,1,10,20,30,45,"Rat",55,66]]` {
+				t.Fatalf("rows: %s", frame)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no frame")
+		}
+	}
+}
