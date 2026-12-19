@@ -22,11 +22,13 @@ type liveHub struct {
 }
 
 type liveFeed struct {
-	cancel  context.CancelFunc
-	viewers map[chan []byte]bool // true until this viewer receives a full snapshot
+	cancel   context.CancelFunc
+	viewers  map[chan []byte]bool // true until this viewer receives a full snapshot
+	commands chan liveCommand
+	done     <-chan struct{}
 }
 
-type liveProducer func(context.Context, liveSource, func() bool, func([]byte, bool))
+type liveProducer func(context.Context, liveSource, func() bool, func([]byte, bool), <-chan liveCommand)
 
 // Serialize only membership and non-blocking sends. A dropped delta would
 // leave ghost actors, so terminate lagging streams rather than queue history.
@@ -39,7 +41,7 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 	f := h.feeds[source]
 	if f == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		f = &liveFeed{cancel: cancel, viewers: make(map[chan []byte]bool)}
+		f = &liveFeed{cancel: cancel, viewers: make(map[chan []byte]bool), commands: make(chan liveCommand), done: ctx.Done()}
 		h.feeds[source] = f
 		needsSnapshot := func() bool {
 			h.mu.Lock()
@@ -77,7 +79,7 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 		}
 		go func() {
 			defer cancel()
-			run(ctx, source, needsSnapshot, publish)
+			run(ctx, source, needsSnapshot, publish, f.commands)
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if h.feeds[source] == f {
@@ -110,7 +112,7 @@ type liveFrame struct {
 	Removed json.RawMessage `json:"removed"`
 }
 
-func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func() bool, publish func([]byte, bool)) {
+func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func() bool, publish func([]byte, bool), commands <-chan liveCommand) {
 	addr := source.address
 	config, err := websocket.NewConfig("ws://"+addr+"/", "http://"+addr)
 	if err != nil {
@@ -209,10 +211,31 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 		default:
 			return
 		}
+		// The producer owns the socket. Service at most one explicit GM
+		// request between samples, without starting another stream or
+		// pushing back the next sample for a quick action.
+		next := time.After(200 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(200 * time.Millisecond):
+		case <-next:
+			continue
+		case cmd := <-commands:
+			if cmd.ctx.Err() == nil && ctx.Err() == nil {
+				reply, ok := call("live_action", cmd.request)
+				if !ok {
+					// A dropped response can mean the action already ran.
+					// Do not retry it or read the next frame on this socket.
+					cmd.reply <- "unknown"
+					return
+				}
+				cmd.reply <- reply.Status
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-next:
 		}
 	}
 }

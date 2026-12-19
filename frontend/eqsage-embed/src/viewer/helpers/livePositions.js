@@ -2,6 +2,8 @@ import { spawnYaw } from './spawnPlacement.js';
 
 const duration = 200;
 const teleport = 80;
+export const isLiveCorpse = kind => kind === 3 || kind === 4;
+export const liveCategory = kind => kind === 4 ? 3 : kind;
 
 // A spawn can repop as a taller race without changing its stored Z. Reuse
 // the editor's measured floor only at that spawn, never while roaming or
@@ -41,16 +43,17 @@ export class LivePositions {
       const yaw = spawnYaw(heading);
       if (!motion) {
         const kind = row[1];
-        const [name, npc, spawn, race, gender, texture, size, offset, level] = row.slice(6);
-        if (![0, 1, 2].includes(kind) || typeof name !== 'string') continue;
-        if (!old || old.name !== name || old.kind !== kind || old.npc !== npc || old.spawn !== spawn) {
-          this.actors.set(id, { id, kind, name, npc, spawn, x, y, z, yaw, end: 0,
+        const [name, npc, spawn, race, gender, texture, size, offset, level, token, actions = 0] = row.slice(6);
+        if (![0, 1, 2, 3, 4].includes(kind) || typeof name !== 'string') continue;
+        if (!old || old.token !== token || old.name !== name || old.kind !== kind || old.npc !== npc || old.spawn !== spawn) {
+          this.actors.set(id, { id, kind, category: liveCategory(kind), token, actions, name, npc, spawn, x, y, z, yaw, end: 0,
             race, gender, texture, size, offset, level, moved: true });
           rosterChanged = true;
           continue;
         }
-        if (old.level !== level) {
+        if (old.level !== level || old.actions !== actions) {
           old.level = level;
+          old.actions = actions;
           rosterChanged = true;
         }
         // An illusion can change the mesh without changing identity. Keep the

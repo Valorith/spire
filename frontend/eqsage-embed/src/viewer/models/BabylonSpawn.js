@@ -2472,7 +2472,7 @@ export class BabylonSpawn {
     }
     this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
     const cloneOptions = zoneCrowd
-      ? zoneSpawnCloneOptions(assetContainer) : undefined;
+      ? zoneSpawnCloneOptions(assetContainer, livePose === 'corpse') : undefined;
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
         this.loadedModelVariation ?? this.modelName, assetContainer, undefined, cloneOptions

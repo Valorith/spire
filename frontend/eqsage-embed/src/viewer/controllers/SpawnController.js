@@ -1046,7 +1046,7 @@ class SpawnController extends GameControllerChild {
 
   sceneMouseDown({ event, pickInfo, type }) {
     const zone = this.ZoneController;
-    if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast || this.CameraController.play ||
+    if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast || this.CameraController.play || this.CameraController.liveClick ||
         event?.button > 0 || hasScenePopup()) return;
 
     const mesh = pickInfo?.pickedMesh;
@@ -1326,6 +1326,21 @@ class SpawnController extends GameControllerChild {
     ];
   }
 
+  invalidateAssetFiles(folder, files) {
+    // The raw GLB, its skin variants, and the resolved model promises
+    // (including aliases and reduced Live rigs) share the same source.
+    for (const key of Object.keys(this.assetContainers)) {
+      const [type, name] = key.split('/');
+      if (type === folder && files.includes(name)) {
+        delete this.assetContainers[key];
+      } else if (folder === 'models' && type === 'model' && (
+        files.includes(`${name}.glb`) || files.includes(`${this.resolvedModelAssets[name]}.glb`)
+      )) {
+        delete this.assetContainers[key];
+      }
+    }
+  }
+
   async getFirstAssetContainer(folder, files, originalName, options = {}) {
     const {
       livePose = false,
@@ -1337,12 +1352,7 @@ class SpawnController extends GameControllerChild {
       skipMissingRefresh = false,
     } = options;
     const requestedFile = `${originalName}.glb`;
-    const invalidateFiles = () => {
-      for (const file of files) {
-        delete this.assetContainers[`${folder}/${file}`];
-        delete this.assetContainers[`${folder}/${file}/live`];
-      }
-    };
+    const invalidateFiles = () => this.invalidateAssetFiles(folder, files);
     for (const file of files) {
       const container = await this.getCachedAssetContainer(folder, file, undefined, livePose);
       if (container) {

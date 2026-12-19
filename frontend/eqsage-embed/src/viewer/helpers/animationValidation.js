@@ -361,7 +361,10 @@ export const selectPreferredVisualAnimationGroup = (
   );
 };
 
-// Live bakes a single standing pose. Skip decoding combat, movement and
+// Classic models use D05. Native EQG files call the collapse CRMP.
+export const isDeathClip = name => /^(?:d05|crmp_.*\.ani-nooffset|death|dying)$/i.test(normalizeVisualAnimationName(name));
+
+// Live bakes one pose per body. Skip decoding combat, movement and
 // emote tracks before Babylon allocates their keyframes.
 // Keep the pose, idle and fallback candidates used by zoneSpawnCloneOptions.
 // Return true only if the loader will have to verify a reduced set.
@@ -377,7 +380,7 @@ export function retainLivePoseClips({ json }) {
     clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
   json.animations = clips.filter(clip =>
     clip === fallback || POSE_ANIMATION_PATTERN.test(clip.name) ||
-    isNeutralIdleAnimationName(clip.name) || /^p01$/i.test(clip.name)
+    isNeutralIdleAnimationName(clip.name) || isDeathClip(clip.name) || /^p01$/i.test(clip.name)
   );
   return json.animations.length < clips.length;
 }
@@ -404,12 +407,12 @@ export async function loadLivePoseContainer(load, isStale) {
 // for model review, animation donors and selection-time promotion.
 const zoneCloneOptions = new WeakMap();
 
-export function zoneSpawnCloneOptions(container) {
+export function zoneSpawnCloneOptions(container, corpse = false) {
   const groups = container.animationGroups;
   if (!groups?.length || container.__spirePreviewAnimationDonor?.donorContainer) {
     return undefined;
   }
-  if (zoneCloneOptions.has(groups)) {
+  if (!corpse && zoneCloneOptions.has(groups)) {
     return zoneCloneOptions.get(groups);
   }
   const preferred = selectPreferredVisualAnimationGroup(groups);
@@ -423,12 +426,13 @@ export function zoneSpawnCloneOptions(container) {
   );
   const fallback = playable.find((group) => normalizeVisualAnimationName(group.name) === 'p04') ?? playable[0];
   const omitted = new Set(playable.filter((group) =>
-    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name)
+    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name) &&
+    !(corpse && isDeathClip(group.name))
   ));
   // Babylon applies this predicate to meshes and skeletons too. Exclude
   // only animation group objects from this exact asset.
   const options = omitted.size ? { predicate: (asset) => !omitted.has(asset) } : undefined;
-  zoneCloneOptions.set(groups, options);
+  if (!corpse) zoneCloneOptions.set(groups, options);
   return options;
 }
 

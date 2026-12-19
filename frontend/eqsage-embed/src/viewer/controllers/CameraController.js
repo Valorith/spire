@@ -325,7 +325,7 @@ class CameraController extends GameControllerChild {
     };
     // Ignore co-located alternatives in a spawn group. Other actors can
     // stand between the camera and a small target even in open terrain.
-    const nearby = Object.values(this.gc.SpawnController.spawns).filter(({ rootNode }) => {
+    const nearby = selection.nearby ?? Object.values(this.gc.SpawnController.spawns).filter(({ rootNode }) => {
       if (!rootNode?.isEnabled()) return false;
       const range = Math.hypot(rootNode.position.x - target.x, rootNode.position.z - target.z);
       return range > 0.5 && range < distance + 1;
@@ -682,6 +682,7 @@ class CameraController extends GameControllerChild {
         // A visible actor or billboard need not be pickable by Babylon.
         // Own ordinary clicks here, even if no POINTERDOWN observer ran.
         if (!this.play && event.button === 0) {
+          if (this.liveClick) return this.liveClick(event);
           this.SpawnController.pickSpawnAt?.(event);
           return;
         }

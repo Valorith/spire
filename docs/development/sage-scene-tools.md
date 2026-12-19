@@ -6,7 +6,11 @@ The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit
 
 ## Watch a running zone
 
-**Live** shows the current positions and headings of players, NPCs and pets using the race models from your EverQuest installation. Nearby NPCs use the same nameplates and level badges as Edit, with the running zone's current name and level. Cyan rings mark players, gold rings mark NPCs and purple rings mark pets. Choose the base zone or a running instance, toggle each group, or select an entity to follow it. Choose **Free camera** to stop following. **Edit** or **Esc** restores the editable spawns. Live positions never change spawn records.
+**Live** shows the positions and headings of players, NPCs, pets and corpses with race models from your EverQuest installation. Cyan rings mark players, gold rings mark NPCs, purple rings mark pets and coral rings mark corpses. Nearby NPCs use Edit’s nameplates and level badges with their current name and level.
+
+Choose the base zone or a running instance. Click a model, marker or nameplate to open its panel. **Follow** tracks the selected entity. **Free camera** stops tracking. The **Clients** list shows visible players in this instance. Click a name to go to the player once without moving their character. Collapse the list from its header or search by name when more than eight players are present.
+
+**Esc** cancels a pending action, closes the target panel, then returns to Edit on successive presses. **Edit** restores the original spawns immediately. Watching and moving live entities leave the editor’s spawn records alone.
 
 - Run local Spire, World and the zone processes on the same host. Spire needs the configured local World console and the zone WebSocket API from [Valorith/Server #192](https://github.com/Valorith/Server/pull/192). Distributed launchers and remote database targets are unsupported.
 - With authentication enabled, the default connection requires a Spire administrator. For a selected connection, its owner or users with read access to **Sage Live Positions** can watch, including administrators who have that grant. On a local installation without authentication, anyone with access to Spire can view enabled zones. Keep access limited to trusted users.
@@ -18,6 +22,22 @@ Sage shares a posed model across actors with matching race, gender and skin. It 
 
 Spire shares one zone WebSocket across viewers of the same instance. It requests at most five samples per second and streams changes to the browser over HTTP. Hidden tabs release their subscriptions. When the last viewer leaves, sampling stops.
 
+### GM actions
+
+Enable `Zone:EnableSpireLiveActions` on the same ruleset, persist it, reload the zone’s rules and reopen Live. This second rule also defaults to false. Keep it off to provide viewing only. On an authenticated connection, an operator needs **Sage Live Positions** read and **Sage Live GM Actions** write access, or the corresponding owner or administrator access. An unauthenticated local installation accepts writes only from loopback. Do not expose it through a public proxy.
+
+| Target | Available controls |
+| --- | --- |
+| Player | **Teleport**, **Heal**, **Kick**, **Kill**, **Ban account** and **Summon** from Clients. The permanent ban requires a reason and covers every character on the account. Staff and GM clients are view-only. |
+| NPC | **Teleport**, **Heal**, **Depop** or **Kill**. Depop starts the normal respawn timer. Kill uses the zone’s death and quest rules and may leave a corpse. |
+| Pet | **Teleport** or **Heal**. |
+| NPC corpse | **Move corpse** or **Remove corpse**. Removal destroys its remaining loot. |
+| Player corpse | **Move corpse**, **Return to owner** or **Restore XP**. A saved corpse keeps its new location. Recovery requires the owner to be online, visible and alive in this instance. This includes staff. A player corpse cannot be deleted here. |
+
+- **Summon** previews an open landing spot in the current camera view. **Teleport** and **Move corpse** start with a manual pick. Select another floor point to adjust the ring. Check the name and EQ coordinates, then confirm. All moves stay in this instance.
+- **Heal** takes effect immediately. Other actions require confirmation. Looting locks corpse actions. XP restoration also checks for a pending resurrection and prevents a second claim.
+- If a target is replaced, the pending action closes. Spire records each dispatched request and its outcome in the event log. A lost reply leaves the outcome uncertain. Check the game before trying again.
+
 <details>
 <summary>Befallen on a local test server</summary>
 
@@ -28,6 +48,12 @@ Spire shares one zone WebSocket across viewers of the same instance. It requests
 | ![A Human and a Dark Elf](images/sage/live-players.png) | ![The same player as a troll](images/sage/live-illusion.png) |
 | **Level 7 necro neophyte at spawn 7024** | **Level 5 cracked skeleton at 7024 after a repop** |
 | ![A necro neophyte](images/sage/live-before-repop.png) | ![A cracked skeleton](images/sage/live-after-repop.png) |
+| **Clients and player actions** | **Saved player corpse** |
+| ![Going to a headless test player](images/sage/live-clients.png) | ![Returning a corpse and restoring XP](images/sage/live-player-corpse.png) |
+| **Confirming a summon** | **After the zone moved Wylin** |
+| ![Previewing the landing point in Befallen](images/sage/live-summon.png) | ![Wylin at the confirmed location](images/sage/live-summoned.png) |
+| **Live NPC** | **The same NPC’s corpse** |
+| ![A level 2 giant rat](images/sage/live-npc-actions.png) | ![Moving or removing an NPC corpse](images/sage/live-npc-corpse.png) |
 
 </details>
 

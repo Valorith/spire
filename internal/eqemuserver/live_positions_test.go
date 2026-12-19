@@ -38,7 +38,7 @@ func TestLiveGate(t *testing.T) {
 			t.Errorf("rejected %q", value)
 		}
 	}
-	if liveRuleEnabled(context.Background(), nil, nil, liveZone{}) {
+	if observe, manage := liveRules(context.Background(), nil, nil, liveZone{}); observe || manage {
 		t.Fatal("missing DB enabled tracking")
 	}
 	// All actions, including a direct stream request, must stop before
@@ -71,6 +71,7 @@ func TestLivePersistedRule(t *testing.T) {
 	}
 	defer pool.Close()
 	pool.SetMaxOpenConns(1)
+	checkLiveAudit(t, db)
 	exec := func(sql string) {
 		t.Helper()
 		if err := db.Exec(sql).Error; err != nil {
@@ -118,6 +119,13 @@ func TestLivePersistedRule(t *testing.T) {
 	exec("INSERT INTO rule_values VALUES (2,'Zone:EnableSpireLivePositions','false')")
 	check("1", "check", "enabled")
 	check("2", "check", "disabled")
+	exec("INSERT INTO rule_values VALUES (1,'Zone:EnableSpireLiveActions','true'),(2,'Zone:EnableSpireLiveActions','false')")
+	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || !manage {
+		t.Fatal("expected both default rules")
+	}
+	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4}); observe || manage {
+		t.Fatal("zone overrides did not disable both rules")
+	}
 	for _, action := range []string{"check", "instances", "stream"} {
 		check("0", action, "disabled")
 	}
@@ -157,7 +165,17 @@ func TestLivePersistedRule(t *testing.T) {
 		}
 	}
 	instances(1, 9)
-	exec("UPDATE rule_values SET rule_value='true' WHERE ruleset_id=2")
+	exec("UPDATE rule_values SET rule_value='true' WHERE ruleset_id=2 AND rule_name='Zone:EnableSpireLivePositions'")
+	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4}); !observe || manage {
+		t.Fatal("observation must not enable GM actions")
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "http://localhost/?zone=4&version=0&instance=0", strings.NewReader(`{"action":"heal","id":1,"name":"Scout","token":2,"kind":0}`))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Content-Type", "application/json")
+	if err := a.liveAction(e.NewContext(req, w)); err != nil || w.Body.String() != "{\"status\":\"disabled\"}\n" {
+		t.Fatal("disabled action reached World", w.Body.String(), err)
+	}
 	instances(0, 0, 8)
 	instances(2, 11)
 	for _, id := range []int{0, 11, 12} {
@@ -277,7 +295,7 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 	var starts atomic.Int32
 	send := make(chan bool)
 	stopped := make(chan struct{}, 2)
-	run := func(ctx context.Context, _ liveSource, reset func() bool, publish func([]byte, bool)) {
+	run := func(ctx context.Context, _ liveSource, reset func() bool, publish func([]byte, bool), _ <-chan liveCommand) {
 		starts.Add(1)
 		defer func() { stopped <- struct{}{} }()
 		for {
@@ -344,7 +362,7 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 	closing := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
-	_, leave := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, bool)) {
+	_, leave := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, bool), _ <-chan liveCommand) {
 		// Overflow the queue, then hold the producer in socket teardown.
 		for i := 0; i < 4; i++ {
 			publish([]byte("old"), true)
@@ -359,7 +377,7 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("slow viewer did not shut down producer")
 	}
-	frames, leaveNext := h.join(source, func(_ context.Context, _ liveSource, _ func() bool, publish func([]byte, bool)) {
+	frames, leaveNext := h.join(source, func(_ context.Context, _ liveSource, _ func() bool, publish func([]byte, bool), _ <-chan liveCommand) {
 		publish([]byte("fresh"), true)
 	})
 	defer leaveNext()
@@ -412,8 +430,14 @@ func serveLiveTestZone(t *testing.T, target liveZone) int {
 }
 
 func TestLiveDisconnectWaitsForZoneClose(t *testing.T) {
+	t.Run("acknowledged", func(t *testing.T) { checkLiveDisconnect(t, true) })
+	t.Run("silent", func(t *testing.T) { checkLiveDisconnect(t, false) })
+}
+
+func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	received := make(chan struct{})
-	reply := make(chan struct{})
+	done := make(chan struct{})
+	release := make(chan struct{})
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
 		defer conn.Close()
 		var req string
@@ -430,30 +454,35 @@ func TestLiveDisconnectWaitsForZoneClose(t *testing.T) {
 		if websocket.Message.Receive(conn, &req) != io.EOF {
 			t.Error("expected a close frame")
 		}
+		if acknowledge {
+			// Check ordering at the peer, before the actual close reply.
+			// The silent peer below only checks that cleanup is bounded.
+			select {
+			case <-done:
+				t.Error("stream ended before the zone acknowledged close")
+			default:
+			}
+			if err := conn.WriteClose(1000); err != nil {
+				t.Errorf("acknowledging close: %v", err)
+			}
+		}
 		close(received)
-		<-reply
+		<-release
 	}))
 	defer server.Close()
-	defer close(reply)
+	defer close(release)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() bool { return true },
-			func([]byte, bool) { cancel() })
+			func([]byte, bool) { cancel() }, nil)
 	}()
 	select {
 	case <-received:
 	case <-time.After(3 * time.Second):
 		t.Fatal("zone did not receive close")
 	}
-	select {
-	case <-done:
-		t.Fatal("did not wait for acknowledgement")
-	case <-time.After(10 * time.Millisecond):
-	}
-	// A silent zone must not keep the producer alive indefinitely.
 	select {
 	case <-done:
 	case <-time.After(time.Second):

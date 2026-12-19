@@ -4,6 +4,7 @@ import {
   loadLivePoseContainer,
   retainLivePoseClips,
   selectPreferredVisualAnimationGroup,
+  zoneSpawnCloneOptions,
 } from '../src/viewer/helpers/animationValidation.js';
 import { liveGroundY, LivePositions, readPositions } from '../src/viewer/helpers/livePositions.js';
 
@@ -63,6 +64,22 @@ async function importLiveRig(names, moving, stale = false) {
   return { imports, result };
 }
 
+test('corpse clones keep the final death pose without adding it to standing clones', async () => {
+  for (const names of [
+    ['pos', 'p04', 'O01', 'D05', 'C01'],
+    ['stnd', 'shvr', 'idle', 'crmp', 'knel'].map(n => n + '_ba_1_dkm.ani-nooffset'),
+  ]) {
+    const { result } = await importLiveRig(names, names[2]);
+    const death = result.animationGroups.find(g => g.name === names[3]);
+    assert.ok(death);
+    const standing = zoneSpawnCloneOptions(result);
+    assert.equal(standing.predicate(death), false);
+    const corpse = zoneSpawnCloneOptions(result, true);
+    assert.equal(corpse?.predicate(death) ?? true, true);
+    assert.equal(zoneSpawnCloneOptions(result), standing);
+  }
+});
+
 test('Live preserves the selected moving clip when all named idles are static', async () => {
   for (const clips of [
     ['pos', 'p04', 'c01', 'o01'],
@@ -112,6 +129,30 @@ test('live movement interpolates across north and snaps teleports and reused ids
   assert.notEqual(positions.actors.get(7), guard);
   assert.equal(positions.apply(sample([], false, [7]), 400), true);
   assert.equal(positions.actors.size, 0);
+});
+
+test('action changes retain selection but respawns and bodies sharing an ID replace it', () => {
+  const positions = new LivePositions();
+  const row = (kind, token, mask) => [7, kind, 1, 2, 3, 0, 'Guard', 43, 15, 1, 0, 0, 6, 3, 25, token, mask];
+  positions.apply(sample([row(1, 42, 15)], true), 0);
+  const guard = positions.actors.get(7);
+  assert.equal(guard.actions, 15);
+  assert.equal(positions.apply(sample([row(1, 42, 0)]), 200), true);
+  assert.equal(positions.actors.get(7), guard);
+  assert.equal(guard.actions, 0);
+  positions.apply(sample([row(1, 43, 15)], true), 400);
+  const repop = positions.actors.get(7);
+  assert.notEqual(repop, guard);
+  positions.apply(sample([row(3, 44, 257)]), 600);
+  const corpse = positions.actors.get(7);
+  assert.notEqual(corpse, repop);
+  assert.equal(corpse.category, 3);
+  positions.apply(sample([row(4, 45, 193)]), 800);
+  const saved = positions.actors.get(7);
+  assert.notEqual(saved, corpse);
+  assert.equal(saved.category, 3);
+  assert.equal(saved.kind, 4);
+  assert.equal(saved.actions, 193);
 });
 
 test('a taller repop clears the cached floor only at its spawn point', () => {

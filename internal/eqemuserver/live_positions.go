@@ -20,6 +20,7 @@ import (
 )
 
 const liveRule = "Zone:EnableSpireLivePositions"
+const liveActionRule = "Zone:EnableSpireLiveActions"
 
 type liveZone struct {
 	Zone     uint32 `json:"zone"`
@@ -40,27 +41,36 @@ func parseLiveZone(c echo.Context) (liveZone, error) {
 // Resolve the zone's persisted override before contacting World. An absent
 // rule (including servers predating the feature) is always off. The zone's
 // in-memory rule is authoritative and may still refuse after a rule change.
-func liveRuleEnabled(ctx context.Context, content, rules *gorm.DB, zone liveZone) bool {
+func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (observe, manage bool) {
 	if content == nil || rules == nil {
-		return false
+		return false, false
 	}
 	var set uint
 	if err := content.WithContext(ctx).Table("zone").Select("ruleset").
 		Where("zoneidnumber = ? AND version = ?", zone.Zone, zone.Version).Row().Scan(&set); err != nil {
-		return false
+		return false, false
 	}
-	var value string
+	var values []struct{ RuleName, RuleValue string }
 	err := rules.WithContext(ctx).Table("rule_values AS v").
-		Select("v.rule_value").Joins("JOIN rule_sets AS s ON s.ruleset_id = v.ruleset_id").
-		Where(`v.rule_name = ? AND (s.name = 'default' OR s.ruleset_id = COALESCE(
+		Select("v.rule_name, v.rule_value").Joins("JOIN rule_sets AS s ON s.ruleset_id = v.ruleset_id").
+		Where(`v.rule_name IN ? AND (s.name = 'default' OR s.ruleset_id = COALESCE(
 			(SELECT ruleset_id FROM rule_sets WHERE ruleset_id = ?),
 			(SELECT r.ruleset_id FROM rule_sets r JOIN variables g ON g.value = r.name WHERE g.varname = 'RuleSet' LIMIT 1)
-		))`, liveRule, set).
-		Order("CASE WHEN s.name = 'default' THEN 1 ELSE 0 END").Limit(1).Row().Scan(&value)
+		))`, []string{liveRule, liveActionRule}, set).
+		Order("CASE WHEN s.name = 'default' THEN 0 ELSE 1 END").Find(&values).Error
 	if err != nil {
-		return false
+		return false, false
 	}
-	return liveRuleOn(value)
+	// Read each default first, then override only the rules set by this zone.
+	for _, v := range values {
+		switch v.RuleName {
+		case liveRule:
+			observe = liveRuleOn(v.RuleValue)
+		case liveActionRule:
+			manage = liveRuleOn(v.RuleValue)
+		}
+	}
+	return observe, observe && manage
 }
 
 func liveRuleOn(value string) bool {
@@ -77,9 +87,9 @@ func sameLiveDB(db *eqemuserverconfig.DatabaseConfig, host, port, name string) b
 
 // Keep the console and game database bound to the same authorized connection.
 // Never use a grant on a remote editor connection to open the local zone API.
-func (a *Controller) liveAccess(c echo.Context, zone liveZone) (string, *gorm.DB) {
+func (a *Controller) liveAccess(c echo.Context, zone liveZone) (string, *gorm.DB, bool) {
 	if !env.IsAppEnvLocal() || !a.serverconfig.Exists() {
-		return "", nil
+		return "", nil, false
 	}
 	user := request.GetUser(c)
 	var conn models.UserServerDatabaseConnection
@@ -87,38 +97,40 @@ func (a *Controller) liveAccess(c echo.Context, zone liveZone) (string, *gorm.DB
 		conn = a.db.GetUserConnection(user)
 		id, ok := request.AuthorizedConnectionID(c)
 		if !ok || id != conn.ServerDatabaseConnectionId || (id == 0 && !user.IsAdmin) {
-			return "", nil
+			return "", nil, false
 		}
 	}
 	content := a.db.BoundDatabase(models.Zone{}, user, conn)
 	game := a.db.BoundDatabase(models.RuleValue{}, user, conn)
-	if !liveRuleEnabled(c.Request().Context(), content, game, zone) {
-		return "", nil
+	observe, manage := liveRules(c.Request().Context(), content, game, zone)
+	if !observe {
+		return "", nil, false
 	}
 
 	cfg, err := a.serverconfig.Get()
 	if err != nil || cfg.Server.Database == nil {
-		return "", nil
+		return "", nil, false
 	}
 	if cfg.WebAdmin != nil && cfg.WebAdmin.Launcher != nil {
 		switch cfg.WebAdmin.Launcher.DistributedNodeType {
 		case LauncherNodeTypeRoot, LauncherNodeTypeLeaf:
-			return "", nil
+			return "", nil, false
 		}
 	}
 	if conn.ServerDatabaseConnectionId != 0 {
 		db := conn.ServerDatabaseConnection
 		if !sameLiveDB(cfg.Server.Database, db.DbHost, db.DbPort, db.DbName) {
-			return "", nil
+			return "", nil, false
 		}
 		if db.ContentDbUsername != "" {
 			if !sameLiveDB(cfg.Server.ContentDatabase, db.ContentDbHost, db.ContentDbPort, db.ContentDbName) {
-				return "", nil
+				return "", nil, false
 			}
 		}
 	}
 	console := cfg.Server.World.Telnet
-	return liveAddress(console.IP, console.Port), game
+	request.BindConnection(c, conn)
+	return liveAddress(console.IP, console.Port), game, manage
 }
 
 func liveAddress(host, port string) string {
@@ -182,16 +194,23 @@ func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) 
 }
 
 func (a *Controller) livePositions(c echo.Context) error {
+	return a.serveLive(c, nil)
+}
+
+func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
 	zone, err := parseLiveZone(c)
 	if err != nil {
 		return err
 	}
-	address, game := a.liveAccess(c, zone)
-	if address == "" {
+	address, game, manage := a.liveAccess(c, zone)
+	if address == "" || (command != nil && !manage) {
 		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
 	}
 	action := c.QueryParam("action")
+	if command != nil {
+		action = "stream" // Resolve this exact instance using the stream's authorization checks.
+	}
 	if action == "check" {
 		return c.JSON(http.StatusOK, echo.Map{"status": "enabled"})
 	}
@@ -215,7 +234,7 @@ func (a *Controller) livePositions(c echo.Context) error {
 			ids = append(ids, id)
 		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		return c.JSON(http.StatusOK, echo.Map{"status": "ok", "instances": ids})
+		return c.JSON(http.StatusOK, echo.Map{"status": "ok", "instances": ids, "actions": manage && liveWriteOrigin(c)})
 	}
 	port := ports[zone.Instance]
 	if port == 0 {
@@ -228,7 +247,12 @@ func (a *Controller) livePositions(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
-	frames, leave := a.live.join(liveSource{zone, net.JoinHostPort(host, strconv.Itoa(port))}, streamLiveZone)
+	source := liveSource{zone, net.JoinHostPort(host, strconv.Itoa(port))}
+	if command != nil {
+		command.liveZone = zone
+		return a.dispatchLiveAction(c, source, *command)
+	}
+	frames, leave := a.live.join(source, streamLiveZone)
 	defer leave()
 	res := c.Response()
 	res.Header().Set("Content-Type", "application/x-ndjson")

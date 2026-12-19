@@ -289,6 +289,7 @@ export const SpireOverlay = ({ inZone }) => {
     },
   };
   if (live) return <LiveMode api={Spire.SpireApi} target={liveZone} title={ribbon.zone}
+    canManage={Spire.mayManageLiveEntities?.() === true}
     exit={exitLive} disable={disableLive} />;
   const editing = inZone && !placement && !panelOpen;
   const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
