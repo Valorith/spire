@@ -394,7 +394,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     for (const [name, ani] of Object.entries(this.animations)) {
       // Global guild banners are exported together but have distinct rigs.
       if (/^g0[0-4]$/.test(modelFile) && !name.endsWith(`_${modelFile}.ani`)) continue;
-      animWriter.applyAnimation(ani, name);
+      animWriter.applyAnimation(ani, name, destination === 'models');
       await this.yieldIfBusy();
     }
 

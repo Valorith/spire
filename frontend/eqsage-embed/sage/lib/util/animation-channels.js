@@ -6,7 +6,7 @@ function sameValues(a, b) {
   return true;
 }
 
-// WLD rigs repeat whole bone tracks, especially for bones held at rest.
+// Character rigs repeat whole bone tracks, especially for bones held at rest.
 // Accessors belong to the document. Samplers and channels belong to one
 // animation, so only the writer's output accessors survive between clips.
 export function writeAnimationChannels(doc, animation, tracks, outputs) {

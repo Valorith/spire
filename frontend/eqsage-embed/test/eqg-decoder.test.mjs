@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { Document } from '@gltf-transform/core';
 import { readSkinLayout } from '../sage/lib/eqg/model/skin-layout.js';
 import { PFSArchive } from '../sage/lib/pfs/pfs.js';
 
@@ -13,10 +14,42 @@ const hooks = registerHooks({
   },
 });
 const { EQGDecoder } = await import('../sage/lib/eqg/eqg-decoder.js');
+const { EQGAnimationWriter } = await import('../sage/lib/eqg/gltf-export/eqg-animation.js');
 test.after(() => hooks.deregister());
 
 globalThis.window = {};
 test.after(() => { delete globalThis.window; });
+
+test('EQG characters reuse exact tracks while retaining local axes, independent clips and object data', () => {
+  for (const character of [true, false]) {
+    const doc = new Document();
+    const node = doc.createNode('head');
+    const writer = new EQGAnimationWriter(doc, [node], [{ name: 'head' }], [0]);
+    const frame = { x: 1, y: 2, z: 3, scaleX: 4, scaleY: 5, scaleZ: 6, rotX: 0, rotY: 2, rotZ: 0, rotW: 0 };
+    const animation = { boneAnimations: [{ boneName: 'head', animationFrames: [{ ...frame, ms: 0 },
+      { ...frame, ms: 500, y: 7 }] }] };
+    for (const name of ['walk', 'idle']) writer.applyAnimation(animation, name, character);
+    const [walk, idle] = doc.getRoot().listAnimations();
+    assert.equal(walk.getName(), 'walk-nooffset');
+    assert.equal(idle.getName(), 'idle-nooffset');
+    const values = {
+      translation: [1, 3, 2, 1, 3, 7],
+      scale: [4, 6, 5, 4, 6, 5],
+      rotation: [0, 0, 1, 0, 0, 0, 1, 0],
+    };
+    assert.equal(walk.listChannels().length, 3);
+    for (const channel of walk.listChannels()) {
+      const path = channel.getTargetPath();
+      const a = channel.getSampler();
+      const b = idle.listChannels().find(c => c.getTargetPath() === path).getSampler();
+      assert.equal(channel.getTargetNode(), node);
+      assert.deepEqual([...a.getInput().getArray()], [0, .5]);
+      assert.deepEqual([...a.getOutput().getArray()], values[path]);
+      assert.notEqual(a, b);
+      assert.equal(a.getOutput() === b.getOutput(), character);
+    }
+  }
+});
 
 function characterArchive() {
   const pfs = new PFSArchive();
