@@ -16,6 +16,8 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+const localSageFsBase = "http://localhost:8080/api/v1/app/sage-fs/"
+
 func TestSageFsSelectDirectoryReturnsValidatedNativeSelection(t *testing.T) {
 	t.Setenv("APP_ENV", env.AppEnvLocal)
 
@@ -28,7 +30,7 @@ func TestSageFsSelectDirectoryReturnsValidatedNativeSelection(t *testing.T) {
 	}
 
 	e := echo.New()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/app/sage-fs/select-directory", nil)
+	req := httptest.NewRequest(http.MethodPost, localSageFsBase+"select-directory", nil)
 	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("Origin", "http://127.0.0.1:8080")
 	rec := httptest.NewRecorder()
@@ -59,7 +61,7 @@ func TestSageFsSelectDirectoryReturnsNoContentWhenCanceled(t *testing.T) {
 	t.Setenv("APP_ENV", env.AppEnvLocal)
 
 	e := echo.New()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/app/sage-fs/select-directory", nil)
+	req := httptest.NewRequest(http.MethodPost, localSageFsBase+"select-directory", nil)
 	req.RemoteAddr = "127.0.0.1:51234"
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
@@ -106,55 +108,118 @@ func TestRetrySageFsIOReturnsPersistentFailure(t *testing.T) {
 	}
 }
 
-func TestRequireLocalSageFsRequestRejectsNonLoopbackPeerWithoutOrigin(t *testing.T) {
-	t.Setenv("APP_ENV", env.AppEnvLocal)
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/app/sage-fs/read-file", nil)
-	req.RemoteAddr = "192.168.1.25:51234"
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := (&Controller{}).requireLocalSageFsRequest(c); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestLocalSageFsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, peer, host, origin string
+		allowed                        bool
+	}{
+		{"desktop", env.AppEnvDesktop, "127.0.0.1:51234", "localhost:8080", "", true},
+		{"development", env.AppEnvDev, "127.0.0.1:51234", "127.0.0.1:3010", "http://localhost:8080", true},
+		{"IPv6", env.AppEnvLocal, "[::1]:51234", "[::1]:8080", "https://[::1]:8080", true},
+		{"production", env.AppEnvProduction, "127.0.0.1:51234", "localhost", "", false},
+		{"non-local peer", env.AppEnvLocal, "192.168.1.25:51234", "localhost", "", false},
+		{"non-local host", env.AppEnvLocal, "127.0.0.1:51234", "spire.example.com", "", false},
+		{"non-local origin", env.AppEnvLocal, "[::1]:51234", "localhost", "https://example.com", false},
+		{"opaque origin", env.AppEnvLocal, "127.0.0.1:51234", "localhost", "null", false},
+		{"invalid origin", env.AppEnvLocal, "127.0.0.1:51234", "localhost", "file://localhost", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("APP_ENV", tc.mode)
+			req := httptest.NewRequest(http.MethodGet, localSageFsBase+"read-file", nil)
+			req.RemoteAddr, req.Host = tc.peer, tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if got := localSageFsRequest(req); got != tc.allowed {
+				t.Fatalf("allowed = %v, want %v", got, tc.allowed)
+			}
+		})
 	}
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected non-loopback request to be rejected, got status %d", rec.Code)
-	}
-}
 
-func TestRequireLocalSageFsRequestAllowsLoopbackPeerWithoutOrigin(t *testing.T) {
 	t.Setenv("APP_ENV", env.AppEnvLocal)
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/app/sage-fs/read-file", nil)
+	for _, header := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Via", "CF-Connecting-IP", "True-Client-IP"} {
+		req := httptest.NewRequest(http.MethodGet, localSageFsBase+"read-file", nil)
+		req.RemoteAddr = "127.0.0.1:51234"
+		req.Header.Set(header, "127.0.0.1")
+		if localSageFsRequest(req) {
+			t.Errorf("accepted forwarded request with %s", header)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, localSageFsBase+"read-file", nil)
 	req.RemoteAddr = "127.0.0.1:51234"
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := (&Controller{}).requireLocalSageFsRequest(c); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	if localSageFsRequest(req) {
+		t.Error("accepted cross-site request without an origin")
 	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected loopback request to be allowed without writing a response, got status %d", rec.Code)
+	req.Header.Del("Sec-Fetch-Site")
+	req.Header.Add("Origin", "http://localhost")
+	req.Header.Add("Origin", "https://example.com")
+	if localSageFsRequest(req) {
+		t.Error("accepted ambiguous origins")
 	}
 }
 
-func TestRequireLocalSageFsRequestRejectsNonLocalOrigin(t *testing.T) {
-	t.Setenv("APP_ENV", env.AppEnvLocal)
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/app/sage-fs/read-file", nil)
-	req.RemoteAddr = "[::1]:51234"
-	req.Header.Set("Origin", "https://example.com")
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := (&Controller{}).requireLocalSageFsRequest(c); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// A successful c.JSON(403, ...) call returns nil. Check that the handlers
+// stop as well as returning the right status, including behind a local proxy.
+func TestSageFsHostedRequestsStopBeforeFileAccess(t *testing.T) {
+	t.Setenv("APP_ENV", env.AppEnvProduction)
+	root := t.TempDir()
+	folder := filepath.Join(root, "eqsage", "textures")
+	if err := os.MkdirAll(folder, 0755); err != nil {
+		t.Fatal(err)
 	}
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected non-local origin to be rejected, got status %d", rec.Code)
+	file := filepath.Join(folder, "sample.png")
+	for _, name := range []string{filepath.Join(root, "eqclient.ini"), filepath.Join(root, "global_chr.s3d"), file} {
+		if err := os.WriteFile(name, []byte("original"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subdir := filepath.Join(folder, "new")
+	ctrl := &Controller{}
+	picker := func(c echo.Context) error {
+		return ctrl.sageFsSelectDirectoryWithPicker(c, func() (string, error) {
+			t.Error("opened a directory picker on the server")
+			return root, nil
+		})
+	}
+	e := echo.New()
+	body, err := json.Marshal(sageFsValidateRequest{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, operation, path string
+		handler                 echo.HandlerFunc
+	}{
+		{http.MethodPost, "select-directory", root, picker},
+		{http.MethodPost, "validate", root, ctrl.sageFsValidate},
+		{http.MethodGet, "readdir", folder, ctrl.sageFsReadDir},
+		{http.MethodGet, "read-file", file, ctrl.sageFsReadFile},
+		{http.MethodPost, "mkdir", subdir, ctrl.sageFsMkdir},
+		{http.MethodPost, "write-file", file, ctrl.sageFsWriteFile},
+		{http.MethodDelete, "delete-file", file, ctrl.sageFsDeleteFile},
+		{http.MethodDelete, "delete-folder", folder, ctrl.sageFsDeleteFolder},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			params := url.Values{"root": {root}, "path": {tc.path}}
+			req := httptest.NewRequest(tc.method, localSageFsBase+tc.operation+"?"+params.Encode(), bytes.NewReader(body))
+			req.RemoteAddr = "127.0.0.1:51234"
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			if err := tc.handler(e.NewContext(req, rec)); err != nil {
+				t.Fatal(err)
+			}
+			var reply map[string]string
+			if rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply["error"] == "" {
+				t.Fatalf("expected a single forbidden response, got %d %q", rec.Code, rec.Body.String())
+			}
+			if data, err := os.ReadFile(file); err != nil || string(data) != "original" {
+				t.Fatalf("existing file changed: %q, %v", data, err)
+			}
+			if _, err := os.Stat(subdir); !os.IsNotExist(err) {
+				t.Fatalf("unexpected directory after rejected request: %v", err)
+			}
+		})
 	}
 }
 
@@ -182,7 +247,7 @@ func TestSageFsReadDirReadFileAndDeleteFolderCacheInvalidation(t *testing.T) {
 	}
 
 	// Write a cached file into eqsage/textures.
-	writeReq := httptest.NewRequest(http.MethodPost, "/api/v1/app/sage-fs/write-file?"+makeQuery(cacheFile), bytes.NewReader(payload))
+	writeReq := httptest.NewRequest(http.MethodPost, localSageFsBase+"write-file?"+makeQuery(cacheFile), bytes.NewReader(payload))
 	writeReq.RemoteAddr = "127.0.0.1:51234"
 	writeRec := httptest.NewRecorder()
 	if err := ctrl.sageFsWriteFile(e.NewContext(writeReq, writeRec)); err != nil {
@@ -193,7 +258,7 @@ func TestSageFsReadDirReadFileAndDeleteFolderCacheInvalidation(t *testing.T) {
 	}
 
 	// Read back and verify exact Content-Length header and bytes.
-	readReq := httptest.NewRequest(http.MethodGet, "/api/v1/app/sage-fs/read-file?"+makeQuery(cacheFile), nil)
+	readReq := httptest.NewRequest(http.MethodGet, localSageFsBase+"read-file?"+makeQuery(cacheFile), nil)
 	readReq.RemoteAddr = "127.0.0.1:51234"
 	readRec := httptest.NewRecorder()
 	if err := ctrl.sageFsReadFile(e.NewContext(readReq, readRec)); err != nil {
@@ -210,7 +275,7 @@ func TestSageFsReadDirReadFileAndDeleteFolderCacheInvalidation(t *testing.T) {
 	}
 
 	// ReadDir on eqsage should classify textures as a directory without extra stat issues.
-	dirReq := httptest.NewRequest(http.MethodGet, "/api/v1/app/sage-fs/readdir?"+makeQuery(filepath.Join(root, "eqsage")), nil)
+	dirReq := httptest.NewRequest(http.MethodGet, localSageFsBase+"readdir?"+makeQuery(filepath.Join(root, "eqsage")), nil)
 	dirReq.RemoteAddr = "127.0.0.1:51234"
 	dirRec := httptest.NewRecorder()
 	if err := ctrl.sageFsReadDir(e.NewContext(dirReq, dirRec)); err != nil {
@@ -225,7 +290,7 @@ func TestSageFsReadDirReadFileAndDeleteFolderCacheInvalidation(t *testing.T) {
 	}
 
 	// Delete the textures folder and confirm a subsequent write recreates it cleanly.
-	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/app/sage-fs/delete-folder?"+makeQuery(filepath.Join(root, "eqsage", "textures")), nil)
+	delReq := httptest.NewRequest(http.MethodDelete, localSageFsBase+"delete-folder?"+makeQuery(filepath.Join(root, "eqsage", "textures")), nil)
 	delReq.RemoteAddr = "127.0.0.1:51234"
 	delRec := httptest.NewRecorder()
 	if err := ctrl.sageFsDeleteFolder(e.NewContext(delReq, delRec)); err != nil {
@@ -235,7 +300,7 @@ func TestSageFsReadDirReadFileAndDeleteFolderCacheInvalidation(t *testing.T) {
 		t.Fatalf("expected 200 on delete-folder, got %d", delRec.Code)
 	}
 
-	rewriteReq := httptest.NewRequest(http.MethodPost, "/api/v1/app/sage-fs/write-file?"+makeQuery(cacheFile), bytes.NewReader(payload))
+	rewriteReq := httptest.NewRequest(http.MethodPost, localSageFsBase+"write-file?"+makeQuery(cacheFile), bytes.NewReader(payload))
 	rewriteReq.RemoteAddr = "127.0.0.1:51234"
 	rewriteRec := httptest.NewRecorder()
 	if err := ctrl.sageFsWriteFile(e.NewContext(rewriteReq, rewriteRec)); err != nil {

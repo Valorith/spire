@@ -3,6 +3,7 @@ package eqemuserver
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"sort"
@@ -14,7 +15,6 @@ import (
 	"github.com/EQEmuTools/spire/internal/eqemuserverconfig"
 	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/models"
-	"github.com/EQEmuTools/spire/internal/telnet"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
 )
@@ -74,63 +74,104 @@ func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (obs
 }
 
 func liveRuleOn(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "1", "true", "yes", "y", "on", "enable", "enabled":
+	// EQEmu saves lowercase booleans and Strings::ToBool is case-sensitive.
+	// Require a complete word so malformed values like "not enabled" fail closed.
+	switch strings.TrimSpace(value) {
+	case "true", "yes", "y", "on", "enable", "enabled":
 		return true
 	}
-	return false
+	// EQEmu's numeric path accepts nonzero decimal ints without spaces or '+'.
+	if strings.HasPrefix(value, "+") {
+		return false
+	}
+	n, err := strconv.ParseInt(value, 10, 32)
+	return err == nil && n != 0
 }
 
 func sameLiveDB(db *eqemuserverconfig.DatabaseConfig, host, port, name string) bool {
 	return db != nil && name != "" && db.Db == name && strings.EqualFold(db.Host, host) && db.Port == port
 }
 
-// Keep the console and game database bound to the same authorized connection.
-// Never use a grant on a remote editor connection to open the local zone API.
-func (a *Controller) liveAccess(c echo.Context, zone liveZone) (string, *gorm.DB, bool) {
-	if !env.IsAppEnvLocal() || !a.serverconfig.Exists() {
-		return "", nil, false
-	}
+// Bind discovery, streams and writes to the same authorized game installation.
+func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm.DB, bool) {
 	user := request.GetUser(c)
+	if c.QueryParam("jwt") != "" || !liveRequestOrigin(c) || (user.ID == 0 && !env.IsAppEnvLocal()) {
+		return liveRoute{}, nil, false
+	}
 	var conn models.UserServerDatabaseConnection
+	canWrite := true
 	if user.ID != 0 {
 		conn = a.db.GetUserConnection(user)
 		id, ok := request.AuthorizedConnectionID(c)
 		if !ok || id != conn.ServerDatabaseConnectionId || (id == 0 && !user.IsAdmin) {
-			return "", nil, false
+			return liveRoute{}, nil, false
 		}
+	}
+	route, hosted := hostedLiveRoute(user.ID, conn.ServerDatabaseConnectionId)
+	if hosted {
+		if route.world == "" {
+			return liveRoute{}, nil, false
+		}
+	} else if !env.IsAppEnvLocal() || a.serverconfig == nil || !a.serverconfig.Exists() {
+		return liveRoute{}, nil, false
+	} else {
+		route.world = a.localLiveWorld(conn)
+		if route.world == "" {
+			return liveRoute{}, nil, false
+		}
+	}
+	if user.ID != 0 {
+		read, write := liveGrants(c.Request().Context(), a.db.GetSpireDb(), user.ID, conn, hosted)
+		if !read {
+			return liveRoute{}, nil, false
+		}
+		canWrite = write
 	}
 	content := a.db.BoundDatabase(models.Zone{}, user, conn)
 	game := a.db.BoundDatabase(models.RuleValue{}, user, conn)
 	observe, manage := liveRules(c.Request().Context(), content, game, zone)
 	if !observe {
-		return "", nil, false
+		return liveRoute{}, nil, false
 	}
 
+	request.BindConnection(c, conn)
+	readOnly := env.IsHostedReadOnlyModeEnabled() && conn.ServerDatabaseConnectionId == 0
+	return route, game, manage && canWrite && !readOnly
+}
+
+func (a *Controller) localLiveWorld(conn models.UserServerDatabaseConnection) string {
 	cfg, err := a.serverconfig.Get()
 	if err != nil || cfg.Server.Database == nil {
-		return "", nil, false
+		return ""
 	}
 	if cfg.WebAdmin != nil && cfg.WebAdmin.Launcher != nil {
 		switch cfg.WebAdmin.Launcher.DistributedNodeType {
 		case LauncherNodeTypeRoot, LauncherNodeTypeLeaf:
-			return "", nil, false
+			return ""
 		}
 	}
-	if conn.ServerDatabaseConnectionId != 0 {
+	if conn.ServerDatabaseConnectionId == 0 {
+		// The default pool reads both zone.ruleset and rule_values from
+		// the game database. A separate content DB needs a named connection.
+		if content := cfg.Server.ContentDatabase; content != nil && content.Db != "" &&
+			!sameLiveDB(cfg.Server.Database, content.Host, content.Port, content.Db) {
+			return ""
+		}
+	} else {
 		db := conn.ServerDatabaseConnection
 		if !sameLiveDB(cfg.Server.Database, db.DbHost, db.DbPort, db.DbName) {
-			return "", nil, false
+			return ""
 		}
-		if db.ContentDbUsername != "" {
-			if !sameLiveDB(cfg.Server.ContentDatabase, db.ContentDbHost, db.ContentDbPort, db.ContentDbName) {
-				return "", nil, false
+		if content := cfg.Server.ContentDatabase; content != nil && content.Db != "" {
+			if db.ContentDbUsername == "" || !sameLiveDB(content, db.ContentDbHost, db.ContentDbPort, db.ContentDbName) {
+				return ""
 			}
+		} else if db.ContentDbUsername != "" {
+			return ""
 		}
 	}
 	console := cfg.Server.World.Telnet
-	request.BindConnection(c, conn)
-	return liveAddress(console.IP, console.Port), game, manage
+	return liveAddress(console.IP, console.Port)
 }
 
 func liveAddress(host, port string) string {
@@ -194,36 +235,62 @@ func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) 
 }
 
 func (a *Controller) livePositions(c echo.Context) error {
-	return a.serveLive(c, nil)
+	return liveResponse(c, a.serveLive(c, nil))
+}
+
+// Spire's global error handler otherwise rewrites 400/409/503 to 422.
+func liveResponse(c echo.Context, err error) error {
+	if rejection, ok := err.(*echo.HTTPError); ok && !c.Response().Committed {
+		return c.JSON(rejection.Code, echo.Map{"error": rejection.Message})
+	}
+	return err
 }
 
 func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error {
-	c.Response().Header().Set("Cache-Control", "no-store")
+	c.Response().Header().Set("Cache-Control", "no-store, no-transform")
 	zone, err := parseLiveZone(c)
 	if err != nil {
 		return err
 	}
-	address, game, manage := a.liveAccess(c, zone)
-	if address == "" || (command != nil && !manage) {
-		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
-	}
 	action := c.QueryParam("action")
 	if command != nil {
-		action = "stream" // Resolve this exact instance using the stream's authorization checks.
+		action = "command"
+	} else if action != "check" && action != "instances" && action != "stream" {
+		return echo.NewHTTPError(http.StatusBadRequest, "Invalid live action")
+	}
+	release, ok := a.liveLimits.acquire(request.GetUser(c).ID, action)
+	if !ok {
+		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live request limit reached"})
+	}
+	defer release()
+	route, game, manage := a.liveAccess(c, zone)
+	if route.world == "" || (command != nil && !manage) {
+		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
 	}
 	if action == "check" {
 		return c.JSON(http.StatusOK, echo.Map{"status": "enabled"})
 	}
-	if action != "instances" && action != "stream" {
-		return echo.NewHTTPError(http.StatusBadRequest, "Invalid live action")
+	ctx := c.Request().Context()
+	if command != nil {
+		source, active := a.live.source(route, zone)
+		if !active {
+			return c.JSON(http.StatusOK, echo.Map{"status": "stale"})
+		}
+		if zone.Instance != 0 {
+			var id uint32
+			if err := game.WithContext(ctx).Table("instance_list").Select("id").
+				Where("zone = ? AND version = ? AND id = ?", zone.Zone, zone.Version, zone.Instance).
+				Row().Scan(&id); err != nil || id != zone.Instance {
+				return c.JSON(http.StatusOK, echo.Map{"status": "stale"})
+			}
+		}
+		command.liveZone = zone
+		return a.dispatchLiveAction(c, source, *command)
 	}
-	console := telnet.NewClientWithAddress(a.logger, address)
-	list, err := readZoneList(console)
-	console.Close()
+	list, err := a.discoverLive(ctx, route)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
-	ctx := c.Request().Context()
 	ports, err := liveInstances(game.WithContext(ctx), list, zone, action == "stream")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Instance list unavailable")
@@ -234,7 +301,7 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 			ids = append(ids, id)
 		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		return c.JSON(http.StatusOK, echo.Map{"status": "ok", "instances": ids, "actions": manage && liveWriteOrigin(c)})
+		return c.JSON(http.StatusOK, echo.Map{"status": "ok", "instances": ids, "actions": manage})
 	}
 	port := ports[zone.Instance]
 	if port == 0 {
@@ -243,27 +310,28 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 
 	// Stream the shared frames on the authenticated HTTP request. No browser
 	// access to server credentials, zone ports, or JWTs in logged URLs.
-	host, _, err := net.SplitHostPort(address)
+	host, _, err := net.SplitHostPort(route.world)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
-	source := liveSource{zone, net.JoinHostPort(host, strconv.Itoa(port))}
-	if command != nil {
-		command.liveZone = zone
-		return a.dispatchLiveAction(c, source, *command)
-	}
+	source := liveSource{liveZone: zone, address: net.JoinHostPort(host, strconv.Itoa(port)), liveRoute: route}
 	frames, leave := a.live.join(source, streamLiveZone)
+	if frames == nil {
+		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live viewer limit reached"})
+	}
 	defer leave()
 	res := c.Response()
 	res.Header().Set("Content-Type", "application/x-ndjson")
 	res.Header().Set("X-Accel-Buffering", "no")
-	res.WriteHeader(http.StatusOK)
-	res.Flush()
+	// Permissions belong to the viewer, not the shared stream.
+	res.Header().Set("X-Spire-Live-Actions", strconv.FormatBool(manage))
+	res.Header().Add("Access-Control-Expose-Headers", "X-Spire-Live-Actions")
+	if err := flushLive(res, nil); err != nil {
+		return err
+	}
 	// Bound the lifetime of a permission check, even on an idle map.
-	lease := time.NewTimer(2 * time.Minute)
+	lease := time.NewTimer(2*time.Minute - rand.N(15*time.Second))
 	defer lease.Stop()
-	writer := http.NewResponseController(res.Writer)
-	defer writer.SetWriteDeadline(time.Time{})
 	for {
 		var frame []byte
 		renew := false
@@ -279,15 +347,28 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 			}
 			frame = data
 		}
-		if err := writer.SetWriteDeadline(time.Now().Add(4 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		if err := flushLive(res, frame); err != nil {
 			return err
 		}
-		if _, err := res.Write(frame); err != nil {
-			return err
-		}
-		res.Flush()
 		if renew {
 			return nil
 		}
 	}
+}
+
+// Only bound active writes. An armed HTTP/2 deadline can otherwise reset
+// a healthy stream between frames while a remote zone handles a command.
+func flushLive(res *echo.Response, frame []byte) error {
+	writer := http.NewResponseController(res.Writer)
+	if err := writer.SetWriteDeadline(time.Now().Add(4 * time.Second)); err == nil {
+		defer writer.SetWriteDeadline(time.Time{})
+	} else if !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	if frame == nil {
+		res.WriteHeader(http.StatusOK)
+	} else if _, err := res.Write(frame); err != nil {
+		return err
+	}
+	return writer.Flush()
 }

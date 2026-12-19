@@ -1,7 +1,10 @@
 package eqemuserver
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,24 +20,48 @@ import (
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"golang.org/x/net/websocket"
+	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	gormlog "gorm.io/gorm/logger"
 )
 
 func TestLiveSummonDestinations(t *testing.T) {
 	cmd := liveActionRequest{ID: 2, Name: "Scout", Token: 3, Action: "summon"}
 	if cmd.valid() {
-		t.Fatal("player summon without a confirmed destination")
+		t.Fatal("player summon without Play feet")
 	}
-	x, y, z := -12.0, 0.0, 3.75
+	x, y, z := -12.0, 0.0, -23.5
 	cmd.Position = map[string]*float64{"x": &x, "y": &y, "z": &z}
+	if cmd.valid() {
+		t.Fatal("legacy camera summon accepted")
+	}
+	cmd.PlayFeet = cmd.Position
+	if cmd.valid() {
+		t.Fatal("mixed destinations accepted")
+	}
+	cmd.Action = "move"
+	if cmd.valid() {
+		t.Fatal("teleport must not accept Play feet")
+	}
+	cmd.Action, cmd.Position = "summon", nil
 	if !cmd.valid() {
 		t.Fatal("player summon rejected")
 	}
+	cmd.PlayFeet["z"] = nil
+	if cmd.valid() {
+		t.Fatal("missing Play coordinate")
+	}
+	z = 100001
+	cmd.PlayFeet["z"] = &z
+	if cmd.valid() {
+		t.Fatal("out of bounds Play coordinate")
+	}
+	z = 0
 	cmd.Kind = 4
 	if cmd.valid() {
 		t.Fatal("corpse summon must take its destination only from the online owner")
 	}
-	cmd.Position = nil
+	cmd.PlayFeet = nil
 	if !cmd.valid() {
 		t.Fatal("corpse summon rejected")
 	}
@@ -54,8 +81,10 @@ func TestLiveWriteBoundary(t *testing.T) {
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		r.RemoteAddr, r.Host = tc.peer, tc.host
-		r.Header.Set("Origin", tc.origin)
-		if liveWriteOrigin(e.NewContext(r, httptest.NewRecorder())) != tc.ok {
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		if liveRequestOrigin(e.NewContext(r, httptest.NewRecorder())) != tc.ok {
 			t.Error(tc)
 		}
 	}
@@ -65,6 +94,9 @@ func TestLiveWriteBoundary(t *testing.T) {
 		`{"action":"kick","id":1,"kind":1,"name":"a","token":2}`,
 		`{"action":"move","id":1,"kind":1,"name":"a","token":2,"position":{"x":1,"y":2,"z":null}}`,
 		`{"action":"move","id":1,"kind":1,"name":"a","token":2,"position":{"x":0,"y":2,"z":100001}}`,
+		`{"action":"summon","id":1,"kind":0,"name":"a","token":2,"position":{"x":0,"y":2,"z":3}}`,
+		`{"action":"summon","id":1,"kind":0,"name":"a","token":2,"play_feet":{"x":0,"y":2,"z":3,"w":0}}`,
+		`{"action":"summon","id":1,"kind":4,"name":"a","token":2,"play_feet":{"x":0,"y":2,"z":3}}`,
 		`{"action":"ban","id":1,"kind":0,"name":"a","token":2,"reason":"  "}`,
 		`{"action":"ban","id":1,"kind":0,"name":"a","token":2,"account_id":5,"reason":"test"}`,
 		`{"action":"heal","id":1,"kind":2,"name":"a","token":2}{}`,
@@ -76,6 +108,15 @@ func TestLiveWriteBoundary(t *testing.T) {
 		if err := (&Controller{}).liveAction(e.NewContext(r, w)); err != nil || w.Code != http.StatusBadRequest {
 			t.Errorf("invalid request %s returned %d (%v)", body, w.Code, err)
 		}
+	}
+}
+
+func TestLiveCommandCancelledBeforeDispatch(t *testing.T) {
+	feed := &liveFeed{commands: make(chan liveCommand), done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := feed.act(ctx, liveActionRequest{}); got != "queue_busy" {
+		t.Fatalf("before dispatch got %q", got)
 	}
 }
 
@@ -116,7 +157,7 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 	}))
 	defer server.Close()
 	var hub liveHub
-	source := liveSource{liveZone{4, 0, 7}, server.Listener.Addr().String()}
+	source := liveSource{liveZone: liveZone{4, 0, 7}, address: server.Listener.Addr().String()}
 	frames, leave := hub.join(source, streamLiveZone)
 	defer leave()
 	select {
@@ -153,15 +194,91 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 	}
 }
 
-// Called inside TestLivePersistedRule's isolated MariaDB fixture.
-func checkLiveAudit(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	log := logger.NewAppLogger()
-	r := database.NewResolver(database.NewConnections(db, db, log), log, nil, nil)
+// Only the SQL driver is simulated. Inspect the context GORM actually
+// passes to each write without requiring a database or a wall-clock delay.
+type liveAuditPool struct {
+	gorm.ConnPool
+	write func(context.Context, string) (sql.Result, error)
+}
+
+func (p liveAuditPool) ExecContext(ctx context.Context, query string, _ ...any) (sql.Result, error) {
+	return p.write(ctx, query)
+}
+
+type liveAuditInsert struct{}
+
+func (liveAuditInsert) LastInsertId() (int64, error) { return 41, nil }
+func (liveAuditInsert) RowsAffected() (int64, error) { return 1, nil }
+
+func TestLiveActionAuditDeadlines(t *testing.T) {
+	var cancel context.CancelFunc
+	var inserts, updates int
+	pool := liveAuditPool{write: func(ctx context.Context, query string) (sql.Result, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Second {
+			t.Fatal("missing or excessive audit deadline")
+		}
+		if strings.HasPrefix(query, "INSERT") {
+			inserts++
+			if inserts == 1 {
+				cancel()
+				if !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatal("attempt ignored client cancellation")
+				}
+				return nil, ctx.Err()
+			}
+			return liveAuditInsert{}, nil
+		}
+		if !strings.HasPrefix(query, "UPDATE") {
+			t.Fatal("unexpected audit query", query)
+		}
+		updates++
+		cancel()
+		if ctx.Err() != nil {
+			t.Fatal("client cancellation interrupted the outcome write")
+		}
+		return nil, context.DeadlineExceeded
+	}}
+	db, err := gorm.Open(mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true}),
+		&gorm.Config{DisableAutomaticPing: true, SkipDefaultTransaction: true, Logger: gormlog.Default.LogMode(gormlog.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := database.NewResolver(database.NewConnections(db, nil, nil), nil, nil, nil)
 	a := Controller{db: r, userevent: auditlog.NewUserEvent(r, nil)}
-	src := liveSource{liveZone{4, 1, 9}, "local"}
+	src := liveSource{liveZone: liveZone{4, 1, 9}, address: "local"}
+	calls := attachLiveAuditFeed(t, &a, src)
+	var logs bytes.Buffer
+	e := echo.New()
+	e.Logger.SetOutput(&logs)
+	post := func(w *httptest.ResponseRecorder) error {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		c := e.NewContext(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), w)
+		request.BindConnection(c, models.UserServerDatabaseConnection{ServerDatabaseConnectionId: 7})
+		return a.dispatchLiveAction(c, src, liveActionRequest{liveZone: src.liveZone, ID: 5, Token: 9, Name: "Scout", Action: "ban", Reason: "private reason"})
+	}
+	var rejected *echo.HTTPError
+	if err := post(httptest.NewRecorder()); !errors.As(err, &rejected) || rejected.Code != http.StatusServiceUnavailable || calls.Load() != 0 {
+		t.Fatal("command passed a cancelled audit attempt", err, calls.Load())
+	}
+	w := httptest.NewRecorder()
+	if err := post(w); err != nil || w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"status":"ok"}` {
+		t.Fatal("outcome write failure changed the action response", err, w.Code, w.Body.String())
+	}
+	if calls.Load() != 1 || inserts != 2 || updates != 1 {
+		t.Fatal("unexpected command, insert or update count", calls.Load(), inserts, updates)
+	}
+	logged := strings.ReplaceAll(logs.String(), `\"`, `"`)
+	if !strings.Contains(logged, `live action 41 (status="ok")`) || strings.Contains(logged, "private reason") {
+		t.Fatal("missing or unsanitized fallback audit result", logged)
+	}
+}
+
+func attachLiveAuditFeed(t *testing.T, a *Controller, src liveSource) *atomic.Int32 {
+	t.Helper()
 	var calls atomic.Int32
-	_, leave := a.live.join(src, func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, bool), commands <-chan liveCommand) {
+	_, leave := a.live.join(src, func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, []byte), commands <-chan liveCommand) {
 		for {
 			select {
 			case <-ctx.Done():
@@ -172,7 +289,18 @@ func checkLiveAudit(t *testing.T, db *gorm.DB) {
 			}
 		}
 	})
-	defer leave()
+	t.Cleanup(leave)
+	return &calls
+}
+
+// Called inside TestLivePersistedRule's isolated MariaDB fixture.
+func checkLiveAudit(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	log := logger.NewAppLogger()
+	r := database.NewResolver(database.NewConnections(db, db, log), log, nil, nil)
+	a := Controller{db: r, userevent: auditlog.NewUserEvent(r, nil)}
+	src := liveSource{liveZone: liveZone{4, 1, 9}, address: "local"}
+	calls := attachLiveAuditFeed(t, &a, src)
 	action := liveActionRequest{liveZone: src.liveZone, ID: 5, Kind: 0, Token: 9, Name: "Scout", Action: "ban", Reason: "private reason"}
 	var connection models.UserServerDatabaseConnection
 	post := func() error {

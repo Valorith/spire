@@ -6,15 +6,22 @@ import (
 	"io"
 	"math"
 	"mime"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/labstack/echo/v4"
+)
+
+// Keep these wire values in sync with Spire::Kind in zone/live_positions.h.
+const (
+	livePlayer uint8 = iota
+	liveNPC
+	livePet
+	liveNPCCorpse
+	livePlayerCorpse
 )
 
 type liveActionRequest struct {
@@ -25,6 +32,7 @@ type liveActionRequest struct {
 	Name     string              `json:"name"`
 	Action   string              `json:"action"`
 	Position map[string]*float64 `json:"position,omitempty"`
+	PlayFeet map[string]*float64 `json:"play_feet,omitempty"`
 	Reason   string              `json:"reason,omitempty"`
 }
 
@@ -34,43 +42,51 @@ type liveCommand struct {
 	reply   chan string
 }
 
+func validLivePoint(point map[string]*float64) bool {
+	for _, axis := range []string{"x", "y", "z"} {
+		if v := point[axis]; v == nil || math.IsNaN(*v) || math.Abs(*v) > 100000 {
+			return false
+		}
+	}
+	return len(point) == 3
+}
+
 func (cmd liveActionRequest) valid() bool {
-	move := cmd.Action == "move" || (cmd.Action == "summon" && cmd.Kind == 0)
-	if cmd.ID == 0 || cmd.Token == 0 || cmd.Kind > 4 || len(cmd.Name) > 128 ||
+	// Play sends feet in EQ axes. Never accept a Teleport destination
+	// from an older client for a player summon, or either for a corpse return.
+	summonPlayer := cmd.Action == "summon" && cmd.Kind == livePlayer
+	if cmd.ID == 0 || cmd.Token == 0 || cmd.Kind > livePlayerCorpse || len(cmd.Name) > 128 ||
 		strings.TrimSpace(cmd.Name) == "" || strings.IndexFunc(cmd.Name, unicode.IsControl) != -1 ||
-		(!move && cmd.Position != nil) || (cmd.Action != "ban" && cmd.Reason != "") {
+		(cmd.Position != nil && cmd.Action != "move") || (cmd.PlayFeet != nil && !summonPlayer) ||
+		(cmd.Action != "ban" && cmd.Reason != "") {
 		return false
 	}
-	if move {
-		for _, axis := range []string{"x", "y", "z"} {
-			if v := cmd.Position[axis]; v == nil || math.IsNaN(*v) || math.Abs(*v) > 100000 {
-				return false
-			}
-		}
-		return len(cmd.Position) == 3
-	}
 	switch cmd.Action {
+	case "move":
+		return validLivePoint(cmd.Position)
 	case "heal":
-		return cmd.Kind <= 2
+		return cmd.Kind <= livePet
 	case "kill":
-		return cmd.Kind <= 1
+		return cmd.Kind <= liveNPC
 	case "depop":
-		return cmd.Kind == 1
+		return cmd.Kind == liveNPC
 	case "kick":
-		return cmd.Kind == 0
+		return cmd.Kind == livePlayer
 	case "ban":
-		return cmd.Kind == 0 && cmd.Reason != "" && len(cmd.Reason) <= 200 && strings.IndexFunc(cmd.Reason, unicode.IsControl) == -1
+		return cmd.Kind == livePlayer && cmd.Reason != "" && len(cmd.Reason) <= 200 && strings.IndexFunc(cmd.Reason, unicode.IsControl) == -1
 	case "remove":
-		return cmd.Kind == 3
-	case "summon", "restore":
-		return cmd.Kind == 4
+		return cmd.Kind == liveNPCCorpse
+	case "summon":
+		return cmd.Kind == livePlayerCorpse || (summonPlayer && validLivePoint(cmd.PlayFeet))
+	case "restore":
+		return cmd.Kind == livePlayerCorpse
 	}
 	return false
 }
 
-// Anonymous local mode has no bearer credential. Restrict GM writes to the
-// loopback app, including the browser origin and Host behind a local proxy.
-func liveWriteOrigin(c echo.Context) bool {
+// Anonymous local mode has no bearer credential. Only permit direct
+// loopback requests, including the browser origin and Host.
+func liveRequestOrigin(c echo.Context) bool {
 	r := c.Request()
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false
@@ -78,32 +94,15 @@ func liveWriteOrigin(c echo.Context) bool {
 	if request.GetUser(c).ID != 0 {
 		return true // The dedicated write grant is enforced by permissions middleware.
 	}
-	local := func(host string) bool {
-		return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-	}
-	peer, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !net.ParseIP(peer).IsLoopback() || !local((&url.URL{Host: r.Host}).Hostname()) {
-		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && local(u.Hostname())
-	}
-	return true
+	return request.DirectLoopback(r)
 }
 
 func (a *Controller) liveAction(c echo.Context) error {
-	// Spire's global error handler maps all returned errors to 422. Preserve
-	// explicit pre-dispatch rejections for the operator who sent the action.
-	err := a.handleLiveAction(c)
-	if rejection, ok := err.(*echo.HTTPError); ok && !c.Response().Committed {
-		return c.JSON(rejection.Code, echo.Map{"error": rejection.Message})
-	}
-	return err
+	return liveResponse(c, a.handleLiveAction(c))
 }
 
 func (a *Controller) handleLiveAction(c echo.Context) error {
-	if !liveWriteOrigin(c) {
+	if !liveRequestOrigin(c) {
 		return echo.NewHTTPError(http.StatusForbidden, "GM actions require a local session or sign-in")
 	}
 	r := c.Request()
@@ -150,7 +149,7 @@ func (a *Controller) dispatchLiveAction(c echo.Context, source liveSource, cmd l
 	event.Status = feed.act(c.Request().Context(), cmd)
 	payload, _ = json.Marshal(event)
 	if err := a.userevent.FinishEditorAction(c, id, string(payload)); err != nil {
-		c.Logger().Errorf("Could not record result for live action %d: %v", id, err)
+		c.Logger().Errorf("Could not record result for live action %d (status=%q): %v", id, event.Status, err)
 	}
 	return c.JSON(http.StatusOK, echo.Map{"status": event.Status})
 }
@@ -161,7 +160,7 @@ func (f *liveFeed) act(ctx context.Context, request liveActionRequest) string {
 	cmd := liveCommand{ctx, request, make(chan string, 1)}
 	select {
 	case <-ctx.Done():
-		return "busy"
+		return "queue_busy"
 	case <-f.done:
 		return "stale"
 	case f.commands <- cmd:

@@ -1,9 +1,11 @@
 package auditlog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/EQEmuTools/spire/internal/database"
 	"github.com/EQEmuTools/spire/internal/discord"
@@ -11,6 +13,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/models"
 	"github.com/labstack/echo/v4"
 	"github.com/patrickmn/go-cache"
+	"gorm.io/gorm"
 )
 
 type UserEvent struct {
@@ -59,14 +62,21 @@ func (e *UserEvent) LogEditorEvent(c echo.Context, eventName string, description
 	return e.logUserEvent(c, eventName, description, true, request.BoundConnection(c))
 }
 
+// Two writes and a four-second zone command leave three seconds of the
+// browser's ten-second budget for permissions, rule checks and transport.
+const editorActionWriteTimeout = 1500 * time.Millisecond
+
 // BeginEditorAction requires a durable attempt before a time-sensitive
 // operation. Only the completed outcome is sent to optional webhooks.
 func (e *UserEvent) BeginEditorAction(c echo.Context, name, description string) (uint, error) {
 	conn := request.BoundConnection(c)
-	if conn == nil {
+	db := e.db.GetSpireDb()
+	if conn == nil || db == nil {
 		return 0, errors.New("missing editor connection")
 	}
-	return e.persist(request.GetUser(c).ID, conn.ServerDatabaseConnectionId, name, description)
+	ctx, cancel := context.WithTimeout(c.Request().Context(), editorActionWriteTimeout)
+	defer cancel()
+	return persistEvent(db.WithContext(ctx), request.GetUser(c).ID, conn.ServerDatabaseConnectionId, name, description)
 }
 
 func (e *UserEvent) FinishEditorAction(c echo.Context, id uint, description string) error {
@@ -76,7 +86,11 @@ func (e *UserEvent) FinishEditorAction(c echo.Context, id uint, description stri
 		return errors.New("missing editor action audit context")
 	}
 	user := request.GetUser(c)
-	result := db.Model(&models.UserEventLog{}).
+	// A disconnected browser cannot undo a dispatched command. Record
+	// its outcome even if the request has already been cancelled.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request().Context()), editorActionWriteTimeout)
+	defer cancel()
+	result := db.WithContext(ctx).Model(&models.UserEventLog{}).
 		Where("id = ? AND user_id = ? AND server_database_connection_id = ?", id, user.ID, conn.ServerDatabaseConnectionId).
 		Update("data", description)
 	if result.Error != nil {
@@ -141,7 +155,7 @@ func (e *UserEvent) logUserEvent(
 		return 0, nil
 	}
 
-	id, err := e.persist(user.ID, connectionID, eventName, description)
+	id, err := persistEvent(e.db.GetSpireDb(), user.ID, connectionID, eventName, description)
 	if err != nil {
 		if requirePersisted {
 			return 0, err
@@ -163,8 +177,7 @@ func (e *UserEvent) logUserEvent(
 	return id, nil
 }
 
-func (e *UserEvent) persist(userID, connectionID uint, name, description string) (uint, error) {
-	db := e.db.GetSpireDb()
+func persistEvent(db *gorm.DB, userID, connectionID uint, name, description string) (uint, error) {
 	if db == nil {
 		return 0, errors.New("Spire audit database is unavailable")
 	}

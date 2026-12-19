@@ -1,0 +1,132 @@
+package eqemuserver
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/EQEmuTools/spire/internal/telnet"
+	"golang.org/x/net/proxy"
+	"golang.org/x/sync/singleflight"
+)
+
+type liveRoute struct {
+	world  string
+	tunnel string
+}
+
+// Keep one short-lived World reply per controller. Joining users still
+// resolve grants, rules and instance versions against their own databases.
+type liveWorldCache struct {
+	group   singleflight.Group
+	mu      sync.Mutex
+	route   liveRoute
+	zones   WorldZoneList
+	expires time.Time
+}
+
+func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (WorldZoneList, error) {
+	if err := ctx.Err(); err != nil {
+		return WorldZoneList{}, err
+	}
+	d := &a.liveWorld
+	result := d.group.DoChan(route.world+"/"+route.tunnel, func() (any, error) {
+		d.mu.Lock()
+		if d.route == route && time.Now().Before(d.expires) {
+			zones := d.zones
+			d.mu.Unlock()
+			return zones, nil
+		}
+		d.mu.Unlock()
+		// No viewer owns the shared call. Dial and console deadlines bound
+		// its lifetime even if the original viewer closes the tab.
+		console := telnet.NewClientWithDial(a.logger, func() (net.Conn, error) {
+			return dialLive(context.Background(), route.world, route.tunnel)
+		})
+		defer console.Close()
+		zones, err := readZoneList(console)
+		if err == nil {
+			d.mu.Lock()
+			d.route, d.zones, d.expires = route, zones, time.Now().Add(2*time.Second)
+			d.mu.Unlock()
+		}
+		return zones, err
+	})
+	select {
+	case <-ctx.Done():
+		return WorldZoneList{}, ctx.Err()
+	case r := <-result:
+		if r.Err != nil {
+			return WorldZoneList{}, r.Err
+		}
+		return r.Val.(WorldZoneList), nil
+	}
+}
+
+// Commands use the exact live socket. Reopening the World console just to
+// find the same port adds several round trips on a remote installation.
+func (h *liveHub) source(route liveRoute, zone liveZone) (liveSource, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var selected liveSource
+	for s := range h.feeds {
+		if s.liveRoute == route && s.liveZone == zone {
+			if selected.address != "" {
+				return liveSource{}, false // ambiguous during a zone restart
+			}
+			selected = s
+		}
+	}
+	return selected, selected.address != ""
+}
+
+// A hosted installation explicitly binds one Spire database connection to
+// World. A partial or invalid configuration must never fall back to a
+// different installation. Neither hosts nor ports come from the browser.
+func hostedLiveRoute(userID, connectionID uint) (route liveRoute, configured bool) {
+	id, pinned := os.LookupEnv("SPIRE_LIVE_CONNECTION_ID")
+	world, hasWorld := os.LookupEnv("SPIRE_LIVE_WORLD_PORT")
+	tunnel, hasTunnel := os.LookupEnv("SPIRE_LIVE_SOCKS5_PORT")
+	if !pinned && !hasWorld && !hasTunnel {
+		return liveRoute{}, false
+	}
+	want, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || userID == 0 || want == 0 || want != uint64(connectionID) || (hasWorld && world == "") {
+		return liveRoute{}, true
+	}
+	route.world = liveAddress("127.0.0.1", world)
+	if route.world == "" {
+		return liveRoute{}, true
+	}
+	if hasTunnel {
+		route.tunnel = liveAddress("127.0.0.1", tunnel)
+		if tunnel == "" || route.tunnel == "" {
+			return liveRoute{}, true
+		}
+	}
+	return route, true
+}
+
+// Both addresses are loopback. With SSH dynamic forwarding the destination
+// is loopback on the game host. Never retry a failed tunnel as a direct dial.
+func dialLive(ctx context.Context, address, tunnel string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var dialer proxy.ContextDialer = &net.Dialer{}
+	if tunnel != "" {
+		forward, err := proxy.SOCKS5("tcp", tunnel, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		var ok bool
+		dialer, ok = forward.(proxy.ContextDialer)
+		if !ok {
+			return nil, errors.New("Live tunnel requires a context-aware dialer")
+		}
+	}
+	return dialer.DialContext(ctx, "tcp", address)
+}

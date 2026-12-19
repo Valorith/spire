@@ -39,6 +39,8 @@ import (
 
 type Controller struct {
 	live           liveHub
+	liveLimits     liveLimits
+	liveWorld      liveWorldCache
 	db             *database.Resolver
 	eqemuserverapi *Client
 	logger         *logger.AppLogger
