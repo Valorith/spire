@@ -3,6 +3,8 @@ package eqemuserver
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"sync"
 	"time"
 
@@ -114,15 +116,34 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 	if err != nil {
 		return
 	}
-	dial, cancel := context.WithTimeout(ctx, 2*time.Second)
-	conn, err := config.DialContext(dial)
-	cancel()
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	socket, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return
 	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
+	defer socket.Close()
+	if socket.SetDeadline(time.Now().Add(2*time.Second)) != nil {
+		return
+	}
+	conn, err := websocket.NewClient(config, socket)
+	if err != nil {
+		return
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		socket.SetDeadline(time.Now())
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
+		}
+		// Conn.Close tears down TCP immediately, cancelling EQEmu's close
+		// acknowledgement. Give the loopback peer a bounded chance to reply.
+		if socket.SetDeadline(time.Now().Add(150*time.Millisecond)) == nil && conn.WriteClose(1000) == nil {
+			io.Copy(io.Discard, conn)
+		}
+	}()
 	conn.MaxPayloadBytes = 4 << 20
 
 	call := func(method string, params any) (liveFrame, bool) {
@@ -134,7 +155,7 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 			Method string `json:"method"`
 			Params any    `json:"params"`
 		}{method, params}
-		if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil ||
+		if conn.SetDeadline(time.Now().Add(3*time.Second)) != nil || ctx.Err() != nil ||
 			websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil || reply.Error != "" {
 			return liveFrame{}, false
 		}

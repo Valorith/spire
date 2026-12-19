@@ -349,6 +349,56 @@ func serveLiveTestZone(t *testing.T, target liveZone) int {
 	return server.Listener.Addr().(*net.TCPAddr).Port
 }
 
+func TestLiveDisconnectWaitsForZoneClose(t *testing.T) {
+	received := make(chan struct{})
+	reply := make(chan struct{})
+	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		defer conn.Close()
+		var req string
+		if websocket.Message.Receive(conn, &req) != nil {
+			t.Error("missing login")
+			return
+		}
+		websocket.Message.Send(conn, `{"data":{"status":"Ok"}}`)
+		if websocket.Message.Receive(conn, &req) != nil {
+			t.Error("missing snapshot request")
+			return
+		}
+		websocket.Message.Send(conn, `{"data":{"status":"ok","full":true,"seq":1,"rows":"[]","removed":[]}}`)
+		if websocket.Message.Receive(conn, &req) != io.EOF {
+			t.Error("expected a close frame")
+		}
+		close(received)
+		<-reply
+	}))
+	defer server.Close()
+	defer close(reply)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() bool { return true },
+			func([]byte, bool) { cancel() })
+	}()
+	select {
+	case <-received:
+	case <-time.After(3 * time.Second):
+		t.Fatal("zone did not receive close")
+	}
+	select {
+	case <-done:
+		t.Fatal("did not wait for acknowledgement")
+	case <-time.After(10 * time.Millisecond):
+	}
+	// A silent zone must not keep the producer alive indefinitely.
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for socket cleanup")
+	}
+}
+
 func TestLiveWebsocketStopsOnRuleChange(t *testing.T) {
 	target := liveZone{4, 2, 9}
 	var h liveHub
