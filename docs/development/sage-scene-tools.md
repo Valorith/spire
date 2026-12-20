@@ -61,11 +61,11 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 
 **Game assets** — Use a browser that supports the [directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker) in a secure context. Select the EverQuest directory on the machine running the browser. Hosted Sage uses browser file handles and local asset conversion. It ignores saved server paths and does not use Spire’s local filesystem bridge.
 
-Sage converts individual S3D and EQG character archives in one browser worker. With at least six logical processors and at least 8 GB of memory when reported, a second worker converts textures while the first builds models and animations. If the texture worker fails or is blocked, the first worker finishes the batch. Both shut down after 15 seconds of inactivity.
+Sage converts S3D and EQG character archives in the browser. It uses one decoder when the browser reports fewer than six logical processors, omits the processor count or reports less than 8 GB of memory. Otherwise it can use up to three decoders on six or seven logical processors and up to four on eight or more. A single archive can use a separate texture helper. If the helper is unavailable, the decoder finishes the batch.
 
-Identical images with the same shader share a conversion within each batch. Sage can decode one archive ahead while saving the previous model. It saves textures before models and finishes shared animation files before decoding the next archive. These optimizations use local files and require no additional game server requests.
+Identical images with the same shader share a conversion within each batch. Sage can decode archives while saving earlier results. It saves textures before publishing their models. With multiple decoders, up to two additional workers can write textures to the browser’s origin private file system (OPFS). Workers that write files receive only the generated texture cache directory handle. The EverQuest root handle and Spire credentials stay on the page. Conversion requires no additional game server requests.
 
-Keep the worker bundle alongside the other Sage assets. If your content security policy restricts workers, allow `'self'` in `worker-src`. Both workers use the same URL and receive file bytes without directory handles or credentials. If the browser blocks all workers, Sage converts characters in the foreground, which can cause brief pauses.
+Deploy the character conversion and texture writer bundles alongside the other Sage assets. If your content security policy restricts workers, allow `'self'` in `worker-src`. Idle workers shut down after 15 seconds. If the browser blocks all workers, Sage converts characters in the foreground, which can cause brief pauses.
 
 ### Connections and recovery
 
