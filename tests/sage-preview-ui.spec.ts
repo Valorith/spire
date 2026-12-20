@@ -568,6 +568,16 @@ async function openBefallen(page: Page, { fromHome = false } = {}) {
   return errors
 }
 
+async function openSageMenu(page: Page) {
+  const menu = page.getByRole('button', { name: 'Sage menu', exact: true })
+  if (await menu.getAttribute('aria-expanded') !== 'true') await menu.click()
+}
+
+async function chooseSageMenuItem(page: Page, name: string) {
+  await openSageMenu(page)
+  await page.getByRole('button', { name, exact: true }).click()
+}
+
 async function locationsPanel(page: Page, tab: string) {
   const base = previewBaseUrl + '/api/v1'
   const panel = page.getByRole('complementary', { name: 'Locations' })
@@ -4027,7 +4037,7 @@ test.describe('Sage preview UI', () => {
     for (const version of [9, -1]) {
       await page.request.put(`${base}/ground_spawn`, { data: { ...seed, version } })
     }
-    const open = () => page.getByText('Items', { exact: true }).click()
+    const open = () => chooseSageMenuItem(page, 'Items')
     const panel = page.getByRole('complementary', { name: 'Ground Items' })
     const button = (name: string) => panel.getByRole('button', { name, exact: true })
     const num = (name: string) => panel.getByRole('spinbutton', { name, exact: true })
@@ -5805,7 +5815,7 @@ test.describe('Sage preview UI', () => {
     await btn('Close library').click()
     await btn('Exit Play').click()
     await page.route('**/api/v1/spawn_2s?*', route => route.fulfill({ status: 503, json: [] }), { times: 1 })
-    await btn('Reload').click()
+    await chooseSageMenuItem(page, 'Reload')
     await expect(page.getByText('Could not load spawns', { exact: true })).toBeVisible({ timeout: 30000 })
     await waitForRealZoneReadiness(page)
     await page.evaluate(() => {
@@ -5819,7 +5829,9 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await btn('Close library').click()
     await btn('Retry').click()
+    await openSageMenu(page)
     await expect(btn('Spawns')).toBeEnabled({ timeout: 30000 })
+    await btn('Sage menu').click()
     await stage()
     await expect(place).toBeEnabled({ timeout: 15000 })
     expect(inserts).toBe(1)
@@ -10912,7 +10924,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
     const toggle = (name: string) => settings.getByRole('checkbox', { name, exact: true }).click()
-    const open = () => page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const open = () => chooseSageMenuItem(page, 'Settings')
     const state = () => page.evaluate(() => {
       const zone = (window as any).gameController.ZoneController
       const objects = zone.objectContainer?.getChildMeshes()?.filter((m: any) => m.getTotalVertices()) ?? []
@@ -10935,7 +10947,7 @@ test.describe('Sage preview UI', () => {
     })
     const overview = await pose()
     const point = await visibleTerrain(page)
-    await page.getByRole('button', { name: 'View', exact: true }).click()
+    await chooseSageMenuItem(page, 'View')
     await page.getByRole('button', { name: 'Pick terrain' }).click()
     await page.mouse.click(point.clientX, point.clientY)
     await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
@@ -10949,7 +10961,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(async () => (await state()).ready, { timeout: 30000 }).toBe(true)
     const loaded = await state()
     expect(await pose()).toEqual(closeUp)
-    await page.getByRole('button', { name: 'View', exact: true }).click()
+    await chooseSageMenuItem(page, 'View')
     await page.getByRole('button', { name: 'Previous view' }).click()
     expect(await page.evaluate(() => {
       const { ZoneController: zone, CameraController: { camera } } = (window as any).gameController
@@ -10958,7 +10970,7 @@ test.describe('Sage preview UI', () => {
     const triangles = async () => {
       const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 60000 }),
-        page.getByRole('button', { name: 'Export STL' }).click(),
+        chooseSageMenuItem(page, 'Export STL'),
       ])
       const bytes = await fs.promises.readFile(await download.path())
       await download.delete()
@@ -10967,7 +10979,7 @@ test.describe('Sage preview UI', () => {
     expect(await triangles()).toBe(loaded.terrain + loaded.objectTriangles)
     const [glb] = await Promise.all([
       page.waitForEvent('download', { timeout: 60000 }),
-      page.getByRole('button', { name: 'Export GLB' }).click(),
+      chooseSageMenuItem(page, 'Export GLB'),
     ])
     const exported = inspectZoneGlb(await fs.promises.readFile(await glb.path()))
     await glb.delete()
@@ -11012,6 +11024,7 @@ test.describe('Sage preview UI', () => {
     expect(await page.evaluate(() => (window as any).__spireSageLastZoneValidation)).toMatchObject({
       loadFailures: ['spawns'], pass: { records: false, spawns: false, all: false },
     })
+    await openSageMenu(page)
     await expect(spawns).toBeDisabled()
     const scene = await page.evaluateHandle(() => (window as any).gameController.currentScene)
     const camera = await page.evaluate(() => {
@@ -11030,7 +11043,10 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('row').filter({ hasText: '#' + otherZone.id })).toHaveCount(0)
     await expect(page.getByRole('row').filter({ hasText: '#' + otherVersion.id })).toHaveCount(0)
     await page.getByRole('row').filter({ hasText: '#' + shared.id }).getByText('Edit').click()
-    await page.getByRole('spinbutton', { name: 'Spawn X' }).fill('38')
+    await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+    const x = page.getByLabel('Spawn X', { exact: true })
+    await x.fill('38')
+    await x.press('Enter')
     await expect.poll(async () =>
       (await (await page.request.get(base + '/spawn_2s?where=id__' + shared.id)).json())[0]
     ).toMatchObject({ version: -1, zone: 'befallen', x: 38, spawngroup_id: shared.spawngroup_id })
@@ -12491,7 +12507,7 @@ test.describe('Sage preview UI', () => {
       const z = (window as any).gameController.ZoneController
       return z.doorNode?.getChildren().map((child: any) => child.dataReference.id) ?? null
     })
-    await page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await chooseSageMenuItem(page, 'Reload')
     await expect(page.getByText('Could not load doors', { exact: true })).toBeVisible({ timeout: 30000 })
     await waitForRealZoneReadiness(page)
     expect(await page.evaluate(() => (window as any).__spireSageLastZoneValidation)).toMatchObject({
@@ -12502,12 +12518,13 @@ test.describe('Sage preview UI', () => {
     const actor = await page.evaluateHandle(() => Object.values((window as any).gameController.SpawnController.spawns)[0])
     const spawnId = await actor.evaluate((a: any) => a.spawnEntry.id)
     await selectSpawnFromScene(page, spawnId)
-    const spawnX = page.getByRole('spinbutton', { name: 'Spawn X', exact: true })
+    await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+    const spawnX = page.getByLabel('Spawn X', { exact: true })
     await expect(spawnX).toBeEnabled()
     const row = await (await page.request.get(base + '/spawn_2/' + spawnId)).json()
     const remote = await page.request.patch(base + '/spawn_2/' + spawnId, { data: { ...row, x: row.x + 1 } })
     expect(remote.ok()).toBe(true)
-    await page.getByRole('spinbutton', { name: 'Spawn Y', exact: true }).fill('15.5')
+    await page.getByLabel('Spawn Y', { exact: true }).fill('15.5')
     await page.getByRole('button', { name: 'Retry' }).click()
     await expect(spawnX).toHaveValue(String(row.x + 1))
     await expect.poll(doorIds, { timeout: 30000 }).toEqual([id, second.id])
@@ -12628,7 +12645,7 @@ test.describe('Sage preview UI', () => {
     expect((await report()).points).toBeGreaterThan(0)
     await expect(warning).toHaveCount(0)
     await page.route('**/api/v1/grid_entries?*', route => route.fulfill({ json: [] }), { times: 1 })
-    await page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await chooseSageMenuItem(page, 'Reload')
     await expect.poll(report, { timeout: 15000 }).toMatchObject({
       failures: [], points: 0, pass: { records: true, all: true },
     })
