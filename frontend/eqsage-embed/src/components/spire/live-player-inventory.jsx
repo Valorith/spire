@@ -382,6 +382,23 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     return () => { mounted.current = false; };
   }, [fetchInventory]);
 
+  useEffect(() => {
+    const onResize = () => {
+      const vp = getViewport();
+      setInvPos(prev => clampWindowPos(prev.x, prev.y, 464, 510, vp));
+      setBagPositions(prev => {
+        const next = {};
+        for (const [k, pos] of Object.entries(prev)) {
+          next[k] = clampWindowPos(pos.x, pos.y, 154, 336, vp);
+        }
+        return next;
+      });
+      setInspectorPos(prev => (prev ? clampWindowPos(prev.x, prev.y, 278, 420, vp) : null));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   // Prune any open bag windows whose parent slot no longer holds a bag.
   useEffect(() => {
     if (!data) return;
@@ -393,6 +410,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
   // Synchronize slot draft whenever selected slot or live data changes.
   const selectedItem = selectedSlot ? slotMap.get(selectedSlot.slotId) ?? null : null;
+  const selectedAugKey = (selectedItem?.augments ?? []).join(',');
   useEffect(() => {
     setReplacing(false);
     setConfirmRemoveBag(false);
@@ -412,7 +430,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       setAugments([0, 0, 0, 0, 0, 0]);
       setShowAugs(false);
     }
-  }, [selectedSlot?.slotId, selectedItem?.item_id, selectedItem?.charges, selectedItem?.attuned, selectedItem?.color]);
+  }, [selectedSlot?.slotId, selectedItem?.item_id, selectedItem?.charges, selectedItem?.attuned, selectedItem?.color, selectedAugKey]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -508,6 +526,26 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     }, dstItem ? `Swapped ${source.item.name} and ${dstItem.name}` : `Moved ${source.item.name}`);
     setMovingFrom(null);
     if (ok) {
+      // Keep open floating bag windows attached to bags if they move/swap between general slots.
+      if (isBagItem(source.item) || isBagItem(dstItem)) {
+        const srcWasOpen = openBags.includes(source.slotId);
+        const dstWasOpen = openBags.includes(targetSlotId);
+        if (srcWasOpen || dstWasOpen) {
+          setOpenBags(prev => prev.map(id => {
+            if (id === source.slotId && isBagItem(source.item)) return targetSlotId;
+            if (id === targetSlotId && isBagItem(dstItem)) return source.slotId;
+            return id;
+          }));
+          setBagPositions(prev => {
+            const next = { ...prev };
+            const srcPos = prev[source.slotId];
+            const dstPos = prev[targetSlotId];
+            if (srcWasOpen && srcPos && isBagItem(source.item)) next[targetSlotId] = srcPos;
+            if (dstWasOpen && dstPos && isBagItem(dstItem)) next[source.slotId] = dstPos;
+            return next;
+          });
+        }
+      }
       setSelectedSlot({
         slotId: targetSlotId,
         parentBag: targetParentBag,
@@ -517,19 +555,18 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   };
 
   const toggleBagWindow = useCallback((slotId) => {
-    setOpenBags(prev => {
-      if (prev.includes(slotId)) {
-        return prev.filter(id => id !== slotId);
-      }
-      const orderIdx = prev.length;
-      setBagPositions(posMap => {
-        if (posMap[slotId]) return posMap;
-        return { ...posMap, [slotId]: computeFloatingBagPosition(orderIdx, invPos, getViewport()) };
-      });
-      bringToFront(`bag-${slotId}`);
-      return [...prev, slotId];
+    if (openBags.includes(slotId)) {
+      setOpenBags(prev => prev.filter(id => id !== slotId));
+      return;
+    }
+    const orderIdx = openBags.length;
+    setBagPositions(posMap => {
+      if (posMap[slotId]) return posMap;
+      return { ...posMap, [slotId]: computeFloatingBagPosition(orderIdx, invPos, getViewport()) };
     });
-  }, [bringToFront, invPos]);
+    setOpenBags(prev => (prev.includes(slotId) ? prev : [...prev, slotId]));
+    bringToFront(`bag-${slotId}`);
+  }, [bringToFront, invPos, openBags]);
 
   const handleSlotClick = (slotId, parentBag = null, bagIndex = null, options = {}) => {
     setError('');

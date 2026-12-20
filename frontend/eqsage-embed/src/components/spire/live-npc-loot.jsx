@@ -99,6 +99,19 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
     return () => { mounted.current = false; };
   }, [fetchLoot]);
 
+  // Keep edit mode synchronized if live loot refreshes underneath it.
+  useEffect(() => {
+    if (mode?.type !== 'edit' || !data) return;
+    const match = (data.items ?? []).find(
+      it => it.index === mode.item.index && it.item_id === mode.item.item_id
+    );
+    if (!match) {
+      setMode(null);
+    } else if (match !== mode.item) {
+      setMode({ type: 'edit', item: match });
+    }
+  }, [data, mode]);
+
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;

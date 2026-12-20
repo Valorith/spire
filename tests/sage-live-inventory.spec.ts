@@ -81,6 +81,13 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
         is_bag: true, bag_slots: 8, bag_size: 3, bag_wr: 0, bag_slot_base: 251,
         stackable: false, stack_size: 1, item_slots: 0, item_size: 2,
       },
+      {
+        slot_id: 24, item_id: 13006, name: 'Water Flask', icon: 817, charges: 3,
+        attuned: false, color: 0, augments: [0, 0, 0, 0, 0, 0],
+        augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
+        is_bag: false, bag_slots: 0, bag_size: 0, bag_wr: 0,
+        stackable: true, stack_size: 20, item_slots: 0, item_size: 1,
+      },
     ],
     bags: {
       '23': [
@@ -251,6 +258,13 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await expect(statsPage).toContainText('Shielding')
     await paperdoll.getByRole('tab', { name: 'Inventory', exact: true }).click()
     await expect(paperdoll.locator('[data-slot-id="13"]')).toBeVisible()
+
+    // Clicking a non-bag item in General 2 opens the slot inspector, never a bag popup
+    await expect(paperdoll.locator('[data-slot-id="24"]')).not.toHaveClass(/is-bag/)
+    await expect(paperdoll.locator('[data-slot-id="25"]')).toHaveText('')
+    await paperdoll.locator('[data-slot-id="24"]').click()
+    await expect(page.getByTestId('eq-bag-window-24')).toHaveCount(0)
+    await expect(page.getByTestId('eq-slot-inspector')).toContainText('Water Flask')
 
     // Open equipped Backpack in General 1 (slot 23) as a floating popup container,
     // verify clicking the bag slot again toggles it closed, then reopen it.
