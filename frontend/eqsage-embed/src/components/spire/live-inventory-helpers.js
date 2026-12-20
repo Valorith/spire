@@ -140,10 +140,17 @@ export function itemFitsEquipmentSlot(itemSlotsMask, slotId) {
   return (Number(itemSlotsMask || 0) & (1 << slotId)) !== 0;
 }
 
+export function isBagItem(item) {
+  if (!item) return false;
+  if (typeof item.is_bag === 'boolean') {
+    return item.is_bag && Number(item.bag_slots) > 0;
+  }
+  return Number(item.itemclass) === 1 && Number(item.bagslots) > 0;
+}
+
 export function itemFitsBag(item, bag) {
   if (!bag) return true;
-  const isBag = item.is_bag ?? (Number(item.itemclass) === 1 || Number(item.bagslots) > 0);
-  if (isBag) return false;
+  if (isBagItem(item)) return false;
   const size = Number(item.item_size ?? item.size ?? 0);
   return size <= Number(bag.bag_size ?? 0);
 }

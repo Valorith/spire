@@ -13,6 +13,7 @@ import {
   generalSlotsForCharacter,
   hexToColorInt,
   indexPlayerInventory,
+  isBagItem,
   isPossessionSlotEnabled,
   itemFitsBag,
   itemFitsEquipmentSlot,
@@ -88,10 +89,18 @@ test('equipment and bag compatibility helpers validate slot bitmasks and contain
   assert.equal(itemFitsEquipmentSlot(0, 23), true); // General slot accepts any item
 
   const largeBag = { bag_size: 3 };
+  assert.equal(isBagItem({ is_bag: true, bag_slots: 8 }), true);
+  assert.equal(isBagItem({ is_bag: true, bag_slots: 0 }), false);
+  assert.equal(isBagItem({ is_bag: false, bag_slots: 8 }), false);
+  assert.equal(isBagItem({ itemclass: 1, bagslots: 8 }), true);
+  assert.equal(isBagItem({ itemclass: 1, bagslots: 0 }), false);
+  assert.equal(isBagItem({ itemclass: 0, bagslots: 8 }), false);
+  assert.equal(isBagItem({ itemclass: 2, bagslots: 4 }), false);
   assert.equal(itemFitsBag({ is_bag: false, item_size: 3 }, largeBag), true);
   assert.equal(itemFitsBag({ is_bag: false, item_size: 4 }, largeBag), false);
-  assert.equal(itemFitsBag({ is_bag: true, item_size: 1 }, largeBag), false);
-  assert.equal(itemFitsBag({ itemclass: 1, size: 1 }, largeBag), false);
+  assert.equal(itemFitsBag({ is_bag: true, bag_slots: 8, item_size: 1 }, largeBag), false);
+  assert.equal(itemFitsBag({ itemclass: 1, bagslots: 8, size: 1 }, largeBag), false);
+  assert.equal(itemFitsBag({ itemclass: 0, bagslots: 4, size: 2 }, largeBag), true);
   assert.equal(itemFitsBag({ itemclass: 0, size: 2 }, largeBag), true);
   assert.equal(itemSizeName(4), 'Giant');
 });

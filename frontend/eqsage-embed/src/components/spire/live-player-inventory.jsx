@@ -29,6 +29,7 @@ import {
   generalSlotsForCharacter,
   hexToColorInt,
   indexPlayerInventory,
+  isBagItem,
   isPossessionSlotEnabled,
   itemFitsBag,
   itemFitsEquipmentSlot,
@@ -126,14 +127,15 @@ function EqSlotTile({
     ? tooltip({ id: item.item_id, name: item.name, icon: item.icon })
     : {};
 
+  const itemIsBag = isBagItem(item);
   return (
     <button
       type="button"
       className={[
         'eq-inv-slot',
         item ? 'is-filled' : 'is-empty',
-        item?.is_bag ? 'is-bag' : '',
-        bagOpen ? 'is-bag-open' : '',
+        itemIsBag ? 'is-bag' : '',
+        itemIsBag && bagOpen ? 'is-bag-open' : '',
         selected ? 'is-selected' : '',
         dropState === 'valid' ? 'is-drop-valid' : '',
         dropState === 'invalid' ? 'is-drop-invalid' : '',
@@ -158,10 +160,10 @@ function EqSlotTile({
           <span className="eq-slot-art" aria-hidden="true">
             {item.icon ? <span className={`item-${item.icon}`} /> : <Inventory2Outlined />}
           </span>
-          {item.is_bag && bagFill && (
+          {itemIsBag && bagFill && (
             <span className="eq-slot-bag-count">{bagFill}</span>
           )}
-          {!item.is_bag && (item.charges > 1 || (item.stackable && item.charges > 0)) && (
+          {!itemIsBag && (item.charges > 1 || (item.stackable && item.charges > 0)) && (
             <span className="eq-slot-qty">{item.charges}</span>
           )}
           {augCount > 0 && (
@@ -171,12 +173,12 @@ function EqSlotTile({
           )}
           {item.attuned && <span className="eq-slot-attuned" title="Attuned (No-Drop)" />}
         </>
-      ) : (
+      ) : glyph || shortLabel ? (
         <span className="eq-slot-empty-hint" aria-hidden="true">
-          <SlotGlyph kind={glyph} />
-          <small>{shortLabel}</small>
+          {glyph && <SlotGlyph kind={glyph} />}
+          {shortLabel && <small>{shortLabel}</small>}
         </span>
-      )}
+      ) : null}
     </button>
   );
 }
@@ -336,10 +338,10 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     const ids = [];
     for (const g of generalSlots) {
       const it = slotMap.get(g.id);
-      if (it?.is_bag && it.bag_slots > 0) ids.push(g.id);
+      if (isBagItem(it) && it.bag_slot_base != null) ids.push(g.id);
     }
     const cursor = slotMap.get(CURSOR_SLOT_ID);
-    if (cursor?.is_bag && cursor.bag_slots > 0) ids.push(CURSOR_SLOT_ID);
+    if (isBagItem(cursor) && cursor.bag_slot_base != null) ids.push(CURSOR_SLOT_ID);
     return ids;
   }, [generalSlots, slotMap]);
 
@@ -383,7 +385,10 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   // Prune any open bag windows whose parent slot no longer holds a bag.
   useEffect(() => {
     if (!data) return;
-    setOpenBags(prev => prev.filter(id => slotMap.get(id)?.is_bag));
+    setOpenBags(prev => prev.filter(id => {
+      const it = slotMap.get(id);
+      return isBagItem(it) && it.bag_slot_base != null;
+    }));
   }, [data, slotMap]);
 
   // Synchronize slot draft whenever selected slot or live data changes.
@@ -472,14 +477,14 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     const dstItem = slotMap.get(targetSlotId) ?? null;
 
     if (targetSlotId >= 0 && targetSlotId <= 22) {
-      if (srcItem.is_bag || !itemFitsEquipmentSlot(srcItem.item_slots, targetSlotId)) return false;
+      if (isBagItem(srcItem) || !itemFitsEquipmentSlot(srcItem.item_slots, targetSlotId)) return false;
     } else if (targetParentBag) {
       if (!itemFitsBag(srcItem, targetParentBag)) return false;
     }
 
     if (dstItem) {
       if (source.slotId >= 0 && source.slotId <= 22) {
-        if (dstItem.is_bag || !itemFitsEquipmentSlot(dstItem.item_slots, source.slotId)) return false;
+        if (isBagItem(dstItem) || !itemFitsEquipmentSlot(dstItem.item_slots, source.slotId)) return false;
       } else if (source.parentSlot != null) {
         const srcBag = slotMap.get(source.parentSlot);
         if (!itemFitsBag(dstItem, srcBag)) return false;
@@ -539,7 +544,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     const item = slotMap.get(slotId) ?? null;
     // Clicking a bag in a General slot toggles its floating EQ Container Popup
     // open/closed (Shift+click or bag icon click opens the bag container editor).
-    if (!options.forceSelect && !parentBag && item?.is_bag && item.bag_slots > 0) {
+    if (!options.forceSelect && !parentBag && isBagItem(item) && item.bag_slot_base != null) {
       toggleBagWindow(slotId);
       return;
     }
@@ -623,7 +628,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
   const handleRemoveItem = async (forceEmpty = false) => {
     if (!selectedSlot || !selectedItem) return;
-    const contents = selectedItem.is_bag ? (bagMaps.get(selectedSlot.slotId)?.size ?? 0) : 0;
+    const contents = isBagItem(selectedItem) ? (bagMaps.get(selectedSlot.slotId)?.size ?? 0) : 0;
     if (contents > 0 && !forceEmpty) {
       setConfirmRemoveBag(true);
       return;
@@ -652,7 +657,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   const placeWarning = useMemo(() => {
     if (!selectedSlot || !pickedItem) return '';
     if (selectedSlot.slotId >= 0 && selectedSlot.slotId <= 22) {
-      if (Number(pickedItem.itemclass) === 1 || Number(pickedItem.bagslots) > 0) {
+      if (isBagItem(pickedItem)) {
         return 'Containers cannot be equipped in armor/weapon slots.';
       }
       if (!itemFitsEquipmentSlot(pickedItem.slots, selectedSlot.slotId)) {
@@ -660,8 +665,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       }
     } else if (selectedSlot.parentBag) {
       if (!itemFitsBag(pickedItem, selectedSlot.parentBag)) {
-        const isBag = Number(pickedItem.itemclass) === 1 || Number(pickedItem.bagslots) > 0;
-        return isBag
+        return isBagItem(pickedItem)
           ? 'Bags cannot be placed inside another bag.'
           : `Item size (${itemSizeName(pickedItem.size)}) exceeds bag capacity (${itemSizeName(selectedSlot.parentBag.bag_size)}).`;
       }
@@ -669,7 +673,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     return '';
   }, [pickedItem, selectedSlot]);
 
-  const activeBagContentsCount = selectedSlot && selectedItem?.is_bag
+  const activeBagContentsCount = selectedSlot && isBagItem(selectedItem)
     ? (bagMaps.get(selectedSlot.slotId)?.size ?? 0)
     : 0;
 
@@ -1152,12 +1156,13 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                   </form>
                 )}
 
-                {/* 2x4 or 2x5 General Inventory / Equipped Bag Slots */}
+                {/* 2x4 or 2x5 General Inventory Slots (plain recessed boxes; only equipped bags open popups) */}
                 <div className="eq-general-grid" data-testid="eq-general-slots">
                   {generalSlots.map(g => {
                     const item = slotMap.get(g.id) ?? null;
-                    const used = item?.is_bag ? (bagMaps.get(g.id)?.size ?? 0) : 0;
-                    const bagFill = item?.is_bag && item.bag_slots > 0 ? `${used}/${item.bag_slots}` : null;
+                    const itemIsBag = isBagItem(item);
+                    const used = itemIsBag ? (bagMaps.get(g.id)?.size ?? 0) : 0;
+                    const bagFill = itemIsBag ? `${used}/${item.bag_slots}` : null;
                     const dropState = movingFrom
                       ? (movingFrom.slotId === g.id ? '' : canDropInto(movingFrom, g.id, null) ? 'valid' : 'invalid')
                       : '';
@@ -1166,18 +1171,18 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         key={g.id}
                         slotId={g.id}
                         label={g.name}
-                        shortLabel={`Bag ${g.index}`}
-                        glyph="bag"
+                        shortLabel=""
+                        glyph=""
                         item={item}
                         bagFill={bagFill}
-                        bagOpen={openBags.includes(g.id)}
+                        bagOpen={itemIsBag && openBags.includes(g.id)}
                         selected={selectedSlot?.slotId === g.id}
                         dropState={dropState}
                         disabled={saving}
                         draggable={editable}
                         onClick={(e) => handleSlotClick(g.id, null, null, { forceSelect: e.shiftKey })}
                         onContextMenu={(e) => {
-                          if (item?.is_bag && item.bag_slots > 0) {
+                          if (itemIsBag && item.bag_slot_base != null) {
                             e.preventDefault();
                             toggleBagWindow(g.id);
                           }
@@ -1204,7 +1209,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     {/* Independent Floating EverQuest Container / Bag Popup Windows (EQUI_Container.xml) */}
     {data && openBags.map((parentSlotId, orderIdx) => {
       const bag = slotMap.get(parentSlotId);
-      if (!bag || !bag.is_bag || !bag.bag_slots) return null;
+      if (!isBagItem(bag) || bag.bag_slot_base == null) return null;
       const contentsMap = bagMaps.get(parentSlotId) ?? new Map();
       const slotCount = bag.bag_slots;
       const base = bag.bag_slot_base;
@@ -1271,8 +1276,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                   key={childSlotId}
                   slotId={childSlotId}
                   label={`${bag.name} · Slot ${idx + 1}`}
-                  shortLabel={String(idx + 1)}
-                  glyph="bag"
+                  shortLabel=""
+                  glyph=""
                   item={childItem}
                   selected={selectedSlot?.slotId === childSlotId}
                   dropState={dropState}
@@ -1341,14 +1346,14 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                       <strong>{selectedItem.name}</strong>
                       <small>
                         Item #{selectedItem.item_id}
-                        {selectedItem.is_bag && ` · ${selectedItem.bag_slots}-slot bag (${activeBagContentsCount} inside)`}
+                        {isBagItem(selectedItem) && ` · ${selectedItem.bag_slots}-slot bag (${activeBagContentsCount} inside)`}
                         {selectedItem.no_drop && ' · No-Drop'}
                         {selectedItem.lore && ' · Lore'}
                       </small>
                     </div>
                   </div>
 
-                  {selectedItem.is_bag && selectedItem.bag_slots > 0 && (
+                  {isBagItem(selectedItem) && selectedItem.bag_slot_base != null && (
                     <button
                       type="button"
                       className="live-inv-btn-subtle eq-open-bag-btn"
@@ -1407,7 +1412,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         )}
                       </div>
 
-                      {!selectedItem.is_bag && (
+                      {!isBagItem(selectedItem) && (
                         <div className="live-aug-section">
                           <button type="button" className="live-aug-toggle" onClick={() => setShowAugs(v => !v)}>
                             {showAugs ? 'Hide augments' : `Augments (${augments.filter(Boolean).length}/6)`}
