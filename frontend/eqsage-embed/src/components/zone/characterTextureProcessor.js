@@ -66,7 +66,7 @@ export function createCharacterTextureProcessor(local, spawn) {
         pending = pending.then(async () => {
           if (failure) return;
           const textures = await convert(images, parallel);
-          for (const { folder, name, data } of textures) write(folder, name, data);
+          for (const { folder, name, data, transparent } of textures) write(folder, name, data, transparent);
         }).catch(error => { failure = error || new Error('Character texture conversion failed'); });
         if (!parallel) return pending;
       },

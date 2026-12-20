@@ -1,4 +1,5 @@
 import BABYLON from '@bjs';
+import { Unzlib, unzlibSync } from 'fflate';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
 import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { createPoseBoundsSampler } from '../helpers/poseBounds';
@@ -36,6 +37,7 @@ import {
   getEQFile,
   getEQFileVersion,
   getEQFileExists,
+  getWrittenTextureMeta,
 } from 'sage-core/util/fileHandler';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import { BREAKABLE_MODELS, getSpawnScale, zoneSpawnScale } from 'sage-core/util/character-geometry';
@@ -328,6 +330,7 @@ const isUsableWorldY = (value) =>
 const getCachedTextureExists = async (name) => {
   const fileName = name.toLowerCase();
   const version = getEQFileVersion('textures', fileName);
+  if (getWrittenTextureMeta?.(version)?.exists) return true;
   if (textureExistsCache.has(version)) return textureExistsCache.get(version);
   const promise = (async () => {
     // A File System Access handle becomes visible when it is created, before
@@ -352,9 +355,179 @@ const getCachedTextureExists = async (name) => {
   return exists;
 };
 
+// Reusable scratch buffer for small-IDAT PNGs (e.g. all-transparent 256x256
+// sentinels whose entire IDAT is < 2 KB) so fflate never repeatedly doubles
+// output buffers on the main thread.
+let pngInflateScratch = null;
+
+// Pure-JS streaming PNG alpha inspector for 8-bit non-interlaced PNGs (which
+// includes every texture produced by Sage). Avoids OffscreenCanvas +
+// getImageData GPU readbacks and stops inflating as soon as any opaque pixel
+// is found (row 0 on nearly all textures). Returns null for uncommon PNG
+// variants so callers fall back to ImageBitmap.
+const checkPngAllTransparentFast = (bytes) => {
+  if (bytes.byteLength < 33) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(12, false) !== 0x49484452) return null; // IHDR
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  const bitDepth = bytes[24];
+  const colorType = bytes[25];
+  const compression = bytes[26];
+  const filter = bytes[27];
+  const interlace = bytes[28];
+  if (width <= 0 || height <= 0 || compression !== 0 || filter !== 0 || interlace !== 0) return null;
+
+  // Collect IDAT chunks and check for tRNS.
+  const idatParts = [];
+  let idatTotal = 0;
+  let hasTrns = false;
+  let pos = 8;
+  while (pos + 12 <= bytes.byteLength) {
+    const len = view.getUint32(pos, false);
+    const type = view.getUint32(pos + 4, false);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.byteLength) return null;
+    if (type === 0x74524e53) { // tRNS
+      hasTrns = true;
+    } else if (type === 0x49444154) { // IDAT
+      if (len > 0) {
+        idatParts.push(bytes.subarray(dataStart, dataEnd));
+        idatTotal += len;
+      }
+    } else if (type === 0x49454e44) { // IEND
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+
+  // Opaque grayscale (0) or RGB (2) without tRNS can never be transparent.
+  if ((colorType === 0 || colorType === 2) && !hasTrns) return false;
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 4) || !idatTotal) return null;
+
+  const bpp = colorType === 6 ? 4 : 2;
+  const stride = width * bpp;
+  const rowBytes = stride + 1;
+  const expected = height * rowBytes;
+  const alphaOff = bpp - 1;
+  let prev = new Uint8Array(stride);
+  let curr = new Uint8Array(stride);
+  let rowsDone = 0;
+  let foundOpaque = false;
+  let failed = false;
+
+  const inspectRow = (raw, rowStart) => {
+    const filterType = raw[rowStart];
+    const src = rowStart + 1;
+    if (filterType === 0) {
+      for (let x = 0; x < stride; x++) curr[x] = raw[src + x];
+    } else if (filterType === 1) {
+      for (let x = 0; x < bpp; x++) curr[x] = raw[src + x];
+      for (let x = bpp; x < stride; x++) curr[x] = (raw[src + x] + curr[x - bpp]) & 255;
+    } else if (filterType === 2) {
+      for (let x = 0; x < stride; x++) curr[x] = (raw[src + x] + prev[x]) & 255;
+    } else if (filterType === 3) {
+      for (let x = 0; x < bpp; x++) curr[x] = (raw[src + x] + (prev[x] >>> 1)) & 255;
+      for (let x = bpp; x < stride; x++) curr[x] = (raw[src + x] + ((curr[x - bpp] + prev[x]) >>> 1)) & 255;
+    } else if (filterType === 4) {
+      for (let x = 0; x < bpp; x++) curr[x] = (raw[src + x] + prev[x]) & 255;
+      for (let x = bpp; x < stride; x++) {
+        const a = curr[x - bpp], b = prev[x], c = prev[x - bpp];
+        const p = a + b - c;
+        const pa = p >= a ? p - a : a - p;
+        const pb = p >= b ? p - b : b - p;
+        const pc = p >= c ? p - c : c - p;
+        const pr = pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
+        curr[x] = (raw[src + x] + pr) & 255;
+      }
+    } else {
+      failed = true;
+      return;
+    }
+    for (let x = alphaOff; x < stride; x += bpp) {
+      if (curr[x] !== 0) {
+        foundOpaque = true;
+        return;
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    rowsDone++;
+  };
+
+  // Single-shot inflate into a reusable scratch buffer for small IDATs
+  // (typical for all-transparent sentinels and small textures).
+  if (idatParts.length === 1 && idatTotal <= 4096 && expected <= 262400) {
+    if (!pngInflateScratch || pngInflateScratch.byteLength < expected) {
+      pngInflateScratch = new Uint8Array(262400);
+    }
+    let raw;
+    try {
+      raw = unzlibSync(idatParts[0], { out: pngInflateScratch.subarray(0, expected) });
+    } catch {
+      return null;
+    }
+    if (raw.byteLength < expected) return null;
+    for (let y = 0; y < height && !foundOpaque && !failed; y++) {
+      inspectRow(raw, y * rowBytes);
+    }
+    if (foundOpaque) return false;
+    return failed ? null : true;
+  }
+
+  const rowBuf = new Uint8Array(rowBytes);
+  let rowPos = 0;
+  const decomp = new Unzlib();
+  decomp.ondata = (chunk) => {
+    if (foundOpaque || failed || !chunk.byteLength) return;
+    let off = 0;
+    const len = chunk.byteLength;
+    while (off < len && rowsDone < height && !foundOpaque && !failed) {
+      if (rowPos === 0 && len - off >= rowBytes) {
+        inspectRow(chunk, off);
+        off += rowBytes;
+      } else {
+        const take = Math.min(rowBytes - rowPos, len - off);
+        rowBuf.set(chunk.subarray(off, off + take), rowPos);
+        rowPos += take;
+        off += take;
+        if (rowPos === rowBytes) {
+          rowPos = 0;
+          inspectRow(rowBuf, 0);
+        }
+      }
+    }
+  };
+
+  try {
+    let step = 256;
+    for (let p = 0; p < idatParts.length && !foundOpaque && !failed; p++) {
+      const part = idatParts[p];
+      const isLastPart = p === idatParts.length - 1;
+      for (let off = 0; off < part.byteLength && !foundOpaque && !failed; ) {
+        const end = Math.min(part.byteLength, off + step);
+        const isFinal = isLastPart && end === part.byteLength;
+        decomp.push(part.subarray(off, end), isFinal);
+        off = end;
+        if (step < 32768) step = Math.min(32768, step * 4);
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  if (foundOpaque) return false;
+  if (failed || rowsDone < height) return null;
+  return true;
+};
+
 const getCachedTransparentSentinelTexture = async (name) => {
   const fileName = name.toLowerCase();
   const version = getEQFileVersion('textures', fileName);
+  const writtenMeta = getWrittenTextureMeta?.(version);
+  if (typeof writtenMeta?.transparent === 'boolean') return writtenMeta.transparent;
   const alternative = defaultSkinSlot(fileName);
   const fallback = alternative && getEQFileVersion('textures', alternative);
   const cached = transparentSentinelTextureCache.get(version);
@@ -393,6 +566,11 @@ const getCachedTransparentSentinelTexture = async (name) => {
       const height = view.getUint32(20, false);
       if (width <= 0 || height <= 0) {
         return unavailable();
+      }
+
+      const fastResult = checkPngAllTransparentFast(bytes);
+      if (fastResult !== null) {
+        return fastResult;
       }
 
       // Character archives use fully transparent PNGs as sentinels for
@@ -943,6 +1121,59 @@ export class BabylonSpawn {
       : Math.max(0, Math.trunc(Number(this.spawnEntry.helmtexture ?? 0)));
     const bindings = this.getMaterialBindings(rootNode, multiMaterial);
 
+    // Warm sentinel and primary candidate existence/transparency lookups in
+    // parallel so OPFS reads overlap instead of stalling sequentially per slot.
+    // Reuse each pre-warmed source sentinel result directly so a transient read
+    // failure is observed once instead of retried inside the same apply() call.
+    const prewarm = [];
+    const prewarmedSourceSentinel = new Map();
+    for (const { material } of bindings) {
+      const sourceTexture = this.getMaterialTexture(material);
+      if (!sourceTexture || !material?.name) continue;
+      if (!prewarmedSourceSentinel.has(material)) {
+        const check = isTransparentSentinelMaterial(material);
+        prewarmedSourceSentinel.set(material, check);
+        prewarm.push(check);
+      }
+      const isHead = HEAD_MATERIAL_PATTERN.test(material.name);
+      if (!isHead && !isCharacterAppearanceMaterialName(material.name)) continue;
+      const texturePrefix = texturePrefixFor(material);
+      const prefix = texturePrefix + material.name.slice(0, material.name.length - 4);
+      const suffix = material.name.slice(material.name.length - 4);
+      const textVer = suffix.slice(0, 2);
+      const textNum = suffix.slice(2, 4);
+      if (isHead) {
+        if (this.hasAttachedSecondaryHead && !isSecondaryHeadMaterial(material)) continue;
+        const cands = [];
+        if (/^golhe\d{4}$/i.test(material.name) && /^(?:gol|gom)$/.test(this.modelName)) {
+          cands.push(`${prefix}${String(helmTexture || texture).padStart(2, '0')}${textNum}`);
+        } else if (texturePrefix === 'classic_') {
+          cands.push(`${prefix}${textVer}${face}${textNum.slice(-1)}`);
+        } else if (helmTexture > 0) {
+          cands.push(`${prefix}${helmTexture.toString().padStart(2, '0')}${textNum}`);
+        } else {
+          cands.push(`${prefix}sk${face}${textNum.slice(-1)}`, `${prefix}sk${textNum}`);
+          if (face > 0) cands.push(`${prefix}${face.toString().padStart(2, '0')}${textNum}`);
+        }
+        for (const c of new Set(cands)) {
+          prewarm.push(getCachedTextureExists(`${c}.png`).then(ok => ok && getCachedTransparentSentinelTexture(`${c}.png`)));
+        }
+      } else if (canSwapBodyTexture) {
+        const isVariationTexture = texture >= 10;
+        const useBodyVariantTextureFallback = isVariationTexture && this.bodyVariantFallback === true;
+        if (!isVariationTexture || useBodyVariantTextureFallback || /^clk/i.test(material.name)) {
+          let text = useBodyVariantTextureFallback ? texture : isVariationTexture ? texture - 10 : texture;
+          if (/^clk/i.test(material.name)) text += 4;
+          const thisText = text.toString().padStart(2, '0');
+          if (thisText !== textVer) {
+            const candidate = `${prefix}${thisText}${textNum}.png`;
+            prewarm.push(getCachedTextureExists(candidate).then(ok => ok && getCachedTransparentSentinelTexture(candidate)));
+          }
+        }
+      }
+    }
+    if (prewarm.length) await Promise.all(prewarm);
+
     for (const { assign, material } of bindings) {
       const sourceTexture = this.getMaterialTexture(material);
       if (!sourceTexture || !material?.name) {
@@ -951,8 +1182,9 @@ export class BabylonSpawn {
       // Mark unresolved sentinels as well as successfully substituted ones so
       // the validation campaign reports a real placeholder instead of merely
       // flagging every legitimate tiny EQ texture.
-      const sourceIsTransparentSentinel =
-        await isTransparentSentinelMaterial(material);
+      const sourceIsTransparentSentinel = prewarmedSourceSentinel.has(material)
+        ? await prewarmedSourceSentinel.get(material)
+        : await isTransparentSentinelMaterial(material);
 
       const isHead = HEAD_MATERIAL_PATTERN.test(material.name);
       if (!isHead && !isCharacterAppearanceMaterialName(material.name)) {

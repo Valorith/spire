@@ -18,6 +18,7 @@ import {
 } from 'sage-core/util/fileHandler';
 import { assetUrl } from '../../embed-config';
 import { defaultSkinSlot } from '../helpers/appearanceValidation';
+import { compactGlbBinParts } from '../helpers/glbCompact';
 import { textureAnimationMap } from '../helpers/textureAnimationMap';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 
@@ -364,14 +365,14 @@ const syncViewportCanvas = (canvas, engine) => {
 // Diagnostics drive automatic character refresh. An old read can finish
 // after the same file has been replaced or a different client is open.
 const latestTextureReports = new WeakMap();
-const readEQAsset = async (folder, file, skin, refreshModel, prepareModel) => {
+const readEQAsset = async (folder, file, skin, refreshModel, prepareModel, preloadedBuffer = null) => {
   const root = getEQRootDir();
   const url = `/eq/${folder}/${file}`;
   const model = /\.glb$/i.test(file);
   const version = model && window.__spireSagePreview && getEQFileVersion(folder, file);
   const missing = [];
   if (version) latestTextureReports.set(version, missing);
-  const fileBuffer = await getEQFile(folder, file);
+  const fileBuffer = preloadedBuffer ?? await getEQFile(folder, file);
   if (root !== getEQRootDir()) return null;
   if (!model) return fileBuffer || (await getTextureFileData(url))?.data;
   if (!fileBuffer) return null;
@@ -532,7 +533,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer, {
     // Hydrate unique external textures with bounded concurrency instead of
     // fetching hundreds of zone textures strictly one-by-one.
     let nextIndex = 0;
-    const workerCount = Math.min(6, groupEntries.length);
+    const workerCount = Math.min(12, groupEntries.length);
     const worker = async () => {
       while (nextIndex < groupEntries.length && root === getEQRootDir()) {
         const idx = nextIndex++;
@@ -545,8 +546,25 @@ const hydrateMissingGlbImages = async (url, fileBuffer, {
     if (root !== getEQRootDir()) return null;
   }
 
-  const binParts = [binChunk.data];
+  // Filter the transient Live document before assembling the binary chunk so
+  // omitted emote/combat tracks are not copied or parsed by Babylon.
+  let binParts = [binChunk.data];
   let binLength = binChunk.data.byteLength;
+  let binCompacted = false;
+  if (groupEntries.length > 0 && prepareModel) {
+    const prepared = prepareModel(gltf);
+    if (prepared) {
+      const compacted = compactGlbBinParts(gltf, binChunk.data);
+      if (compacted) {
+        binParts = compacted.parts;
+        binLength = compacted.binLength;
+        binCompacted = true;
+        if (typeof prepared === 'object') prepared.binCompacted = true;
+      }
+    }
+  }
+
+  let appendedImages = 0;
   for (let i = 0; i < groupEntries.length; i++) {
     const { name, images, used } = groupEntries[i];
     const texture = placeholders ? null : resolvedTextures[i];
@@ -575,9 +593,10 @@ const hydrateMissingGlbImages = async (url, fileBuffer, {
     });
     binParts.push(textureBytes);
     binLength += textureBytes.byteLength;
+    appendedImages++;
   }
 
-  if (binParts.length === 1) {
+  if (appendedImages === 0 && !binCompacted) {
     return fileBuffer;
   }
 
@@ -589,9 +608,6 @@ const hydrateMissingGlbImages = async (url, fileBuffer, {
   binChunk.length = binLength;
   gltf.buffers[0].byteLength = binLength;
 
-  // Filter the transient Live document before encoding and parsing a second
-  // copy of every emote and combat channel. Never change the file on disk.
-  prepareModel?.(gltf);
   const encoder = new TextEncoder();
   const jsonBytes = encoder.encode(JSON.stringify(gltf));
   const paddedJsonLength = Math.ceil(jsonBytes.byteLength / 4) * 4;
@@ -1126,8 +1142,8 @@ export class GameController {
     this.engine.runRenderLoop(this.renderLoop);
   }
 
-  async loadEQGltfFile(folder, file, skin, refreshModel, prepareModel) {
-    return readEQAsset(folder, file, skin, refreshModel, prepareModel);
+  async loadEQGltfFile(folder, file, skin, refreshModel, prepareModel, preloadedBuffer = null) {
+    return readEQAsset(folder, file, skin, refreshModel, prepareModel, preloadedBuffer);
   }
 
   resize() {

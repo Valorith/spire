@@ -17,7 +17,10 @@ const yieldToBrowser = () => {
 
 // Share one budget across a conversion's entries, triangles and clips.
 // Switching clients while the browser runs must cancel the old export.
+const inWorker = typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope;
+
 export function archiveYield(writer) {
+  if (inWorker) return () => writer.assertCurrent();
   let deadline = performance.now() + sliceMs;
   return async () => {
     if (performance.now() < deadline) return;

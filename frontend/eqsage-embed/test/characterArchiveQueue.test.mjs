@@ -175,8 +175,14 @@ test('invalidating the listing aborts active and queued work while a replacement
   assert.deepEqual(conversions(), ['abc', 'other']);
 });
 
-function workerFixture(t, { sidecar, fallback } = {}) {
+function workerFixture(t, { sidecar, fallback, cores = 4 } = {}) {
   const original = globalThis.Worker;
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { hardwareConcurrency: cores, deviceMemory: 8 },
+    configurable: true,
+    writable: true,
+  });
   const gates = new Map();
   const pending = [];
   // Drain even on a failed assertion, before fixture removes the active root.
@@ -185,6 +191,8 @@ function workerFixture(t, { sidecar, fallback } = {}) {
     for (const gate of gates.values()) gate.resolve();
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    else delete globalThis.navigator;
     await Promise.allSettled(pending);
   }, { timeout: 1000 });
   const { root, load, conversions } = fixture(t, ['abc.eqg', 'def.eqg', 'ghi.eqg']);
@@ -340,4 +348,30 @@ test('a decoder fallback waits for prior writes and finishes before a third deco
   assert.deepEqual(await Promise.all(requests), [true, true, true]);
   assert.deepEqual(conversions(), ['def']);
   assert.deepEqual(writes, ['abc.png', 'abc.glb', 'def.glb', 'ghi.png', 'ghi.glb']);
+});
+
+test('multi-worker pool decodes independent archives concurrently and aborts all workers on invalidation', { timeout: 3000 }, async t => {
+  const { root, run, pause, workers, decoded, writes } = workerFixture(t, { cores: 8 });
+  const gate = pause('abc.png');
+  const a = run('abc'), b = run('def'), c = run('ghi');
+  await gate.started;
+  assert.deepEqual(decoded, ['abc', 'def', 'ghi']);
+  assert.ok(workers.size >= 2 && workers.size <= 4);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([a, b, c]), [true, true, true]);
+  for (const name of ['abc.png', 'abc.glb', 'def.png', 'def.glb', 'ghi.png', 'ghi.glb']) {
+    assert.ok(writes.includes(name), `missing write ${name}`);
+  }
+  assert.ok(writes.indexOf('abc.png') < writes.indexOf('abc.glb'));
+  assert.ok(writes.indexOf('def.png') < writes.indexOf('def.glb'));
+  assert.ok(writes.indexOf('ghi.png') < writes.indexOf('ghi.glb'));
+
+  // Invalidation aborts in-flight work across the pool and lets replacements proceed.
+  const staleGate = pause('abc.png');
+  const stale = run('abc', true);
+  await staleGate.started;
+  invalidateArchiveListing(root);
+  staleGate.resolve();
+  await assert.rejects(stale, { name: 'AbortError' });
+  assert.equal(await run('def', true), true);
 });

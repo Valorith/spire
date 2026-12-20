@@ -29,9 +29,19 @@ export class EQGAnimationWriter {
    */
   constructor(doc, skeletonNodes, bones, boneIndices) {
     this.document = doc;
+    this._fast = typeof doc?.addAnimation === 'function';
     this.skeletonNodes = skeletonNodes;
     this.bones = bones;
     this.boneIndices = boneIndices;
+    this._boneByName = new Map();
+    for (const b of bones) {
+      if (!this._boneByName.has(b.name)) this._boneByName.set(b.name, b);
+    }
+    this._nodeByName = new Map();
+    for (const n of skeletonNodes) {
+      const name = this._fast ? doc.nodes[n].name : n.getName();
+      if (!this._nodeByName.has(name)) this._nodeByName.set(name, n);
+    }
   }
 
   /**
@@ -95,29 +105,68 @@ export class EQGAnimationWriter {
     const samplers = new Map();
     const q = quat.create();
 
-    const gltfAnimation = this.document.createAnimation(`${name}-nooffset`);
+    const gltfAnimation = this._fast ? null : this.document.createAnimation(`${name}-nooffset`);
     for (const ani of animation.boneAnimations) {
-      const node = this.skeletonNodes.find((n) => n.getName() === ani.boneName);
-      const bone = this.bones.find((b) => b.name === ani.boneName);
-      if (!bone || !node) {
-        console.log(`No skeleton target for animation node ${ani.boneName}`);
+      const node = this._nodeByName.get(ani.boneName);
+      const bone = this._boneByName.get(ani.boneName);
+      if (bone === undefined || node === undefined) {
         continue;
       }
       // ANI transforms are local. The node hierarchy composes the parents.
       let track = samplers.get(node);
-      for (const frame of ani.animationFrames) {
-        if (!track) {
-          track = { input: [], scale: [], rotation: [], translation: [] };
-          samplers.set(node, track);
+      const frames = ani.animationFrames;
+      if (!track && frames.length) {
+        const len = frames.length;
+        const input = new Float32Array(len);
+        const scale = new Float32Array(len * 3);
+        const rotation = new Float32Array(len * 4);
+        const translation = new Float32Array(len * 3);
+        for (let i = 0; i < len; i++) {
+          const frame = frames[i];
+          quat.set(q, frame.rotX, frame.rotZ, frame.rotY, frame.rotW);
+          quat.normalize(q, q);
+          input[i] = frame.ms / 1000;
+          const i3 = i * 3;
+          scale[i3] = frame.scaleX;
+          scale[i3 + 1] = frame.scaleZ;
+          scale[i3 + 2] = frame.scaleY;
+          const i4 = i * 4;
+          rotation[i4] = q[0];
+          rotation[i4 + 1] = q[1];
+          rotation[i4 + 2] = q[2];
+          rotation[i4 + 3] = q[3];
+          translation[i3] = frame.x;
+          translation[i3 + 1] = frame.z;
+          translation[i3 + 2] = frame.y;
         }
-        quat.set(q, frame.rotX, frame.rotZ, frame.rotY, frame.rotW);
-        quat.normalize(q, q);
-        track.input.push(frame.ms / 1000);
-        track.scale.push(frame.scaleX, frame.scaleZ, frame.scaleY);
-        track.rotation.push(q[0], q[1], q[2], q[3]);
-        track.translation.push(frame.x, frame.z, frame.y);
+        samplers.set(node, { input, scale, rotation, translation });
+      } else {
+        for (const frame of frames) {
+          if (!track) {
+            track = { input: [], scale: [], rotation: [], translation: [] };
+            samplers.set(node, track);
+          } else if (track.input instanceof Float32Array) {
+            track = {
+              input: Array.from(track.input),
+              scale: Array.from(track.scale),
+              rotation: Array.from(track.rotation),
+              translation: Array.from(track.translation),
+            };
+            samplers.set(node, track);
+          }
+          quat.set(q, frame.rotX, frame.rotZ, frame.rotY, frame.rotW);
+          quat.normalize(q, q);
+          track.input.push(frame.ms / 1000);
+          track.scale.push(frame.scaleX, frame.scaleZ, frame.scaleY);
+          track.rotation.push(q[0], q[1], q[2], q[3]);
+          track.translation.push(frame.x, frame.z, frame.y);
+        }
       }
     }
-    writeAnimationChannels(this.document, gltfAnimation, samplers, character ? this.#characterOutputs : null);
+    if (this._fast) {
+      this.document.addAnimation(`${name}-nooffset`, samplers, character);
+    } else {
+      writeAnimationChannels(this.document, gltfAnimation, samplers, character ? this.#characterOutputs : null);
+    }
   }
 }

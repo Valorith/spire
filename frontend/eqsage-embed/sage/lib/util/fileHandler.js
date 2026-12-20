@@ -121,6 +121,10 @@ export async function deleteEqFileOrFolder(directory, name) {
     await dir.removeEntry(name, { recursive: true });
   }
   deleteCachedRead(client, getCacheKey(directory, name));
+  if (directory === 'models') {
+    deleteHandoffModel(client, name);
+    deleteHandoffLiveModel(client, name);
+  }
   advanceEQFileDirectoryRevision(client, directory, name);
   if (directory === 'data' && name === 'objectPaths.json') client.objectPaths = null;
 }
@@ -144,6 +148,10 @@ const getClient = () => {
       pendingReads: new Map(),
       fileVersions: new Map(),
       bytes       : 0,
+      handoffModels: new Map(),
+      handoffBytes : 0,
+      handoffLiveModels: new Map(),
+      handoffLiveBytes : 0,
       revisions   : new Map(),
       initialRevision: ++nextRevision,
     });
@@ -153,6 +161,7 @@ const getClient = () => {
 
 const MAX_PREVIEW_READ_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_PREVIEW_READ_CACHE_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_HANDOFF_MODEL_BYTES = 24 * 1024 * 1024;
 
 const getCacheKey = (directory, name) => `${directory}/${name}`;
 
@@ -224,12 +233,89 @@ const getCachedRead = (client, directory, name) => {
   return contents;
 };
 
+const deleteHandoffModel = (client, name) => {
+  if (!client) return;
+  const existing = client.handoffModels.get(name);
+  if (existing) {
+    client.handoffBytes -= existing.byteLength;
+    client.handoffModels.delete(name);
+  }
+};
+
+// Consume-once handoff for a freshly converted GLB so cold Live loads do not
+// immediately re-read the file back from OPFS while keeping steady-state RAM at 0.
+const setHandoffModel = (client, name, buffer) => {
+  if (!client || typeof window === 'undefined' || !window.__spireSagePreview || !/\.glb$/i.test(name)) {
+    return;
+  }
+  deleteHandoffModel(client, name);
+  const byteLength = getByteLength(buffer);
+  if (byteLength <= 0 || byteLength > MAX_HANDOFF_MODEL_BYTES) return;
+  const ab = buffer instanceof ArrayBuffer
+    ? buffer
+    : (ArrayBuffer.isView(buffer) && buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+      ? buffer.buffer
+      : cloneArrayBuffer(buffer));
+  client.handoffModels.set(name, ab);
+  client.handoffBytes += ab.byteLength;
+  while (client.handoffBytes > MAX_HANDOFF_MODEL_BYTES && client.handoffModels.size) {
+    deleteHandoffModel(client, client.handoffModels.keys().next().value);
+  }
+};
+
+const takeHandoffModel = (client, name) => {
+  const ab = client?.handoffModels.get(name);
+  if (!ab) return null;
+  deleteHandoffModel(client, name);
+  return ab;
+};
+
+const deleteHandoffLiveModel = (client, name) => {
+  if (!client) return;
+  const existing = client.handoffLiveModels.get(name);
+  if (existing) {
+    client.handoffLiveBytes -= existing.buffer.byteLength;
+    client.handoffLiveModels.delete(name);
+  }
+};
+
+const setHandoffLiveModel = (client, name, buffer, fullyHydrated) => {
+  if (!client || typeof window === 'undefined' || !window.__spireSagePreview || !/\.glb$/i.test(name)) {
+    return;
+  }
+  deleteHandoffLiveModel(client, name);
+  const byteLength = getByteLength(buffer);
+  if (byteLength <= 0 || byteLength > MAX_HANDOFF_MODEL_BYTES) return;
+  const ab = buffer instanceof ArrayBuffer
+    ? buffer
+    : (ArrayBuffer.isView(buffer) && buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+      ? buffer.buffer
+      : cloneArrayBuffer(buffer));
+  client.handoffLiveModels.set(name, { buffer: ab, fullyHydrated: !!fullyHydrated });
+  client.handoffLiveBytes += ab.byteLength;
+  while (client.handoffLiveBytes > MAX_HANDOFF_MODEL_BYTES && client.handoffLiveModels.size) {
+    deleteHandoffLiveModel(client, client.handoffLiveModels.keys().next().value);
+  }
+};
+
+export const takeHandoffLiveModel = (name) => {
+  const client = getClient();
+  const entry = client?.handoffLiveModels.get(name);
+  if (!entry) return null;
+  deleteHandoffLiveModel(client, name);
+  return entry;
+};
+
 export const clearPreviewReadCache = (client = getClient()) => {
   if (!client) return;
   client.reads.clear();
   client.pendingReads.clear();
   client.fileVersions.clear();
   client.bytes = 0;
+  client.handoffModels.clear();
+  client.handoffBytes = 0;
+  client.handoffLiveModels.clear();
+  client.handoffLiveBytes = 0;
 };
 
 // Model and texture lookups compare revisions without holding a root.
@@ -238,6 +324,10 @@ export const getEQFileDirectoryRevision = (directory) => {
   const client = getClient();
   return client?.revisions.get(directory) ?? client?.initialRevision ?? 0;
 };
+
+const writtenTextureMeta = new WeakMap();
+
+export const getWrittenTextureMeta = (version) => writtenTextureMeta.get(version) ?? null;
 
 // A texture decoded for one character stays valid when a different
 // character is converted. Use weak keys so derived caches can drop all
@@ -248,7 +338,7 @@ export const getEQFileVersion = (directory, name) => {
   const versions = client.fileVersions;
   const key = getCacheKey(directory, name.toLowerCase());
   if (!versions.has(key)) {
-    if (versions.size >= 4096) versions.delete(versions.keys().next().value);
+    if (versions.size >= 8192) versions.delete(versions.keys().next().value);
     versions.set(key, {});
   }
   return versions.get(key);
@@ -304,6 +394,38 @@ export const createAssetWriter = (root = getActiveRootHandle(), { isCurrent, req
       assertCurrent();
       return appendObjectMetadata(...args);
     },
+    getTexturesDir() {
+      assertCurrent();
+      if (typeof FileSystemDirectoryHandle === 'undefined' || !(root instanceof FileSystemDirectoryHandle)) {
+        return Promise.resolve(null);
+      }
+      return getEQDir('textures').then(dir =>
+        dir instanceof FileSystemDirectoryHandle ? dir : null
+      );
+    },
+    markTexturesWritten(entries) {
+      assertCurrent();
+      const client = getClient();
+      if (!client || !entries?.length) return;
+      for (const entry of entries) {
+        const name = typeof entry === 'string' ? entry : entry.name;
+        deleteCachedRead(client, getCacheKey('textures', name));
+        client.fileVersions.delete(getCacheKey('textures', name.toLowerCase()));
+      }
+      client.revisions.set('textures', ++nextRevision);
+      for (const entry of entries) {
+        const name = typeof entry === 'string' ? entry : entry.name;
+        const transparent = typeof entry === 'object' && typeof entry.transparent === 'boolean'
+          ? entry.transparent
+          : undefined;
+        const version = getEQFileVersion('textures', name);
+        writtenTextureMeta.set(version, { exists: true, transparent });
+      }
+    },
+    setLiveModelHandoff(name, data, fullyHydrated) {
+      assertCurrent();
+      setHandoffLiveModel(getClient(), name, data, fullyHydrated);
+    },
   };
 };
 
@@ -333,13 +455,15 @@ export const writeEQFile = async (directory, name, buffer, subdir = undefined) =
       await new Promise((res) => setTimeout(res, 50));
     }
     await writable.write(buffer);
-    await writable.getWriter().releaseLock();
     await writable.close();
     if (!subdir) {
       if (shouldCacheBuffer(name, buffer)) {
         cacheRead(client, directory, name, cloneArrayBuffer(buffer));
       } else {
         deleteCachedRead(client, getCacheKey(directory, name));
+      }
+      if (directory === 'models') {
+        setHandoffModel(client, name, buffer);
       }
       advanceEQFileDirectoryRevision(client, directory, name);
     }
@@ -357,7 +481,6 @@ export const writeFile = async (dirHandle, name, data) => {
       await new Promise((res) => setTimeout(res, 50));
     }
     await writable.write(data);
-    await writable.getWriter().releaseLock();
     await writable.close();
     return true;
   }
@@ -403,6 +526,10 @@ const getPendingRead = (client, directory, name) => {
 export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
   const client = getClient();
   if (!client) return false;
+  if (directory === 'models' && type === 'arrayBuffer') {
+    const handoff = takeHandoffModel(client, name);
+    if (handoff) return handoff;
+  }
   const preview = canCacheFile(name);
   let contents = preview && getCachedRead(client, directory, name);
   let shared = !!contents;

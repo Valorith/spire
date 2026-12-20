@@ -24,6 +24,8 @@ function sameBytes(a, b) {
   return true;
 }
 
+const workerBatchSize = 4;
+
 export async function convertCharacterTextures(images, normalizeTextureName, parseTexture) {
   const decodes = new Map();
   const textures = [];
@@ -49,7 +51,11 @@ export async function convertCharacterTextures(images, normalizeTextureName, par
     // Reserve the source position before waiting, including repeated paths.
     const texture = { folder: 'textures', name: file, data: null };
     textures.push(texture);
-    texture.data = await match.png;
-  });
+    const png = await match.png;
+    texture.data = png;
+    if (png && typeof png._allTransparent === 'boolean') {
+      texture.transparent = png._allTransparent;
+    }
+  }, workerBatchSize);
   return textures.filter(texture => texture.data);
 }

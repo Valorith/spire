@@ -184,6 +184,7 @@ export class S3DAnimationWriter {
 
   constructor(doc) {
     this.document = doc;
+    this._fast = typeof doc?.addAnimation === 'function';
   }
 
   /**
@@ -204,28 +205,30 @@ export class S3DAnimationWriter {
     const boneNamePrefix = instanceIndex !== null ? `${skeletonName}_` : '';
     for (const bone of skeleton.skeleton) {
       const boneName = bone.cleanedName;
+      let nodeName;
       if (duplicateNameDictionary.hasOwnProperty(boneName)) {
-        skeletonNodes.push(
-          this.document.createNode(
-            `${boneNamePrefix}${boneName}_${String(
-              duplicateNameDictionary[boneName]
-            ).padStart(2, '0')}`
-          )
-        );
+        nodeName = `${boneNamePrefix}${boneName}_${String(
+          duplicateNameDictionary[boneName]
+        ).padStart(2, '0')}`;
         duplicateNameDictionary[boneName] =
           duplicateNameDictionary[boneName] + 1;
       } else {
-        skeletonNodes.push(
-          this.document.createNode(`${boneNamePrefix}${boneName}`)
-        );
+        nodeName = `${boneNamePrefix}${boneName}`;
         duplicateNameDictionary[boneName] = 0;
       }
+      skeletonNodes.push(
+        this._fast ? this.document.addNode(nodeName) : this.document.createNode(nodeName)
+      );
     }
 
     for (let i = 0; i < skeletonNodes.length; i++) {
       const node = skeletonNodes[i];
       const bone = skeleton.skeleton[i];
-      bone.children.forEach((bIndex) => node.addChild(skeletonNodes[bIndex]));
+      if (this._fast) {
+        for (const bIndex of bone.children) this.document.addNodeChild(node, skeletonNodes[bIndex]);
+      } else {
+        bone.children.forEach((bIndex) => node.addChild(skeletonNodes[bIndex]));
+      }
     }
 
     this.skeletons[skeletonName] = skeletonNodes;
@@ -314,15 +317,24 @@ export class S3DAnimationWriter {
     const skeletonChildrenAttachBones =
       this.skeletonChildrenAttachBones[skeleton.model];
     const hasChildren = !!skeletonChildrenAttachBones;
-    const gltfAnimation = this.document.createAnimation(animationKey);
+    const gltfAnimation = this._fast ? null : this.document.createAnimation(animationKey);
+
+    let boneNames = this._boneNames;
+    if (!boneNames || this._boneNamesSkeleton !== skeleton || this._boneNamesChar !== isCharacterAnimation) {
+      boneNames = skeleton.skeleton.map((_, i) => isCharacterAnimation
+        ? Animation.CleanBoneAndStripBase(skeleton.boneMapping[i], skeleton.modelBase)
+        : Animation.CleanBoneName(skeleton.boneMapping[i]));
+      this._boneNames = boneNames;
+      this._boneNamesSkeleton = skeleton;
+      this._boneNamesChar = isCharacterAnimation;
+    }
+
+    const degToRad = Math.PI / 180;
+    const isLooped = loopedAnimationKeys.includes(animationKey);
+    const q = this.#rotation;
 
     for (let i = 0; i < skeleton.skeleton.length; i++) {
-      const boneName = isCharacterAnimation
-        ? Animation.CleanBoneAndStripBase(
-          skeleton.boneMapping[i],
-          skeleton.modelBase
-        )
-        : Animation.CleanBoneName(skeleton.boneMapping[i]);
+      const boneName = boneNames[i];
       if (
         staticPose ||
         shouldUsePoseForCharacterHeadBone(skeleton, boneName, animationKey) ||
@@ -334,6 +346,20 @@ export class S3DAnimationWriter {
 
         const poseTransform = poseArray[boneName].trackDefFragment.frames.at(0);
         if (poseTransform === null) {
+          continue;
+        }
+        if (this._fast && !hasChildren && !this.samplers.has(skeletonNodes[i])) {
+          const r = poseTransform.rotation;
+          quat.set(q, -r[0] * degToRad, r[2] * degToRad, r[1] * degToRad, r[3] * degToRad);
+          quat.normalize(q, q);
+          const s = poseTransform.scale;
+          const t = poseTransform.translation;
+          this.samplers.set(skeletonNodes[i], {
+            input: new Float32Array([0]),
+            scale: new Float32Array([s, s, s]),
+            rotation: new Float32Array([q[0], q[1], q[2], q[3]]),
+            translation: new Float32Array([-t[0], t[2], -t[1]]),
+          });
           continue;
         }
         this.applyBoneTransformation(
@@ -367,23 +393,58 @@ export class S3DAnimationWriter {
         continue;
       }
 
-      let totalTimeForBone = 0;
+      const frames = trackArray[boneName].trackDefFragment.frames;
+      const count = Math.min(animation.frameCount, frames.length);
       const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.at(0)?.scale;
+      const add = isCharacterAnimation
+        ? animation.animationTimeMs / animation.frameCount
+        : skeleton.skeleton[i].track.frameMs;
+      const appendLoop = isLooped && count === animation.frameCount && count > 0;
+
+      if (this._fast && !hasChildren && count > 0 && !this.samplers.has(skeletonNodes[i])) {
+        const total = count + (appendLoop ? 1 : 0);
+        const input = new Float32Array(total);
+        const scale = new Float32Array(total * 3);
+        const rotation = new Float32Array(total * 4);
+        const translation = new Float32Array(total * 3);
+        let totalTimeForBone = 0;
+        for (let frame = 0; frame < count; frame++) {
+          const transform = frames.at(frame);
+          const s = isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
+            ? poseScale : transform.scale;
+          const r = transform.rotation;
+          quat.set(q, -r[0] * degToRad, r[2] * degToRad, r[1] * degToRad, r[3] * degToRad);
+          quat.normalize(q, q);
+          const t = transform.translation;
+          input[frame] = totalTimeForBone / 1000;
+          const i3 = frame * 3;
+          scale[i3] = s; scale[i3 + 1] = s; scale[i3 + 2] = s;
+          const i4 = frame * 4;
+          rotation[i4] = q[0]; rotation[i4 + 1] = q[1]; rotation[i4 + 2] = q[2]; rotation[i4 + 3] = q[3];
+          translation[i3] = -t[0]; translation[i3 + 1] = t[2]; translation[i3 + 2] = -t[1];
+          totalTimeForBone += add;
+        }
+        if (appendLoop) {
+          input[count] = animation.animationTimeMs / 1000;
+          const i3 = count * 3;
+          scale[i3] = scale[0]; scale[i3 + 1] = scale[1]; scale[i3 + 2] = scale[2];
+          const i4 = count * 4;
+          rotation[i4] = rotation[0]; rotation[i4 + 1] = rotation[1]; rotation[i4 + 2] = rotation[2]; rotation[i4 + 3] = rotation[3];
+          translation[i3] = translation[0]; translation[i3 + 1] = translation[1]; translation[i3 + 2] = translation[2];
+        }
+        this.samplers.set(skeletonNodes[i], { input, scale, rotation, translation });
+        continue;
+      }
+
+      let totalTimeForBone = 0;
       const frameTransform = (index) => {
-        const transform = trackArray[boneName].trackDefFragment.frames.at(index);
+        const transform = frames.at(index);
         return isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
           ? { ...transform, scale: poseScale }
           : transform;
       };
-      for (let frame = 0; frame < animation.frameCount; frame++) {
-        if (frame >= trackArray[boneName].trackDefFragment.frames.length) {
-          break;
-        }
-
+      for (let frame = 0; frame < count; frame++) {
         const boneTransform = frameTransform(frame);
-        const add = isCharacterAnimation
-          ? animation.animationTimeMs / animation.frameCount
-          : skeleton.skeleton[i].track.frameMs;
         this.applyBoneTransformation(
           skeletonNodes[i],
           boneTransform,
@@ -395,7 +456,7 @@ export class S3DAnimationWriter {
 
         if (
           frame === animation.frameCount - 1 &&
-          loopedAnimationKeys.includes(animationKey)
+          isLooped
         ) {
           this.applyBoneTransformation(
             skeletonNodes[i],
@@ -430,8 +491,12 @@ export class S3DAnimationWriter {
       }
     }
 
-    writeAnimationChannels(this.document, gltfAnimation, this.samplers,
-      isCharacterAnimation ? this.#characterOutputs : null);
+    if (this._fast) {
+      this.document.addAnimation(animationKey, this.samplers, isCharacterAnimation);
+    } else {
+      writeAnimationChannels(this.document, gltfAnimation, this.samplers,
+        isCharacterAnimation ? this.#characterOutputs : null);
+    }
     this.samplers.clear();
   }
 }

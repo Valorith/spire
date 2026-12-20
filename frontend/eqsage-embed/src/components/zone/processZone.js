@@ -13,7 +13,7 @@ import {
 } from '../../viewer/common/raceModelResolution';
 import raceModelMetadata from '../../viewer/common/raceModelMetadata.json';
 import { classicFaceModels } from '../../viewer/common/raceAppearancePolicies.json';
-import { convertCharacter, releaseCharacterWorker } from './characterConversion.js';
+import { characterWorkerLimit, convertCharacter, releaseCharacterWorker } from './characterConversion.js';
 
 export const GLOBAL_VERSION = 2.0;
 // Global/zone cache compatibility remains at the last successfully published
@@ -390,7 +390,10 @@ export async function processCharacterModelArchive(
       return existingSource.promise;
     }
 
-    const pendingSourcePromise = queueCharacterArchive(writer, async beginWrites => {
+    const canPoolWorker = isPreviewBridge() && targetCharacter && !zoneObjectSources &&
+      (/_chr\d*\.s3d$/i.test(sourceFile) || sourceFile === `${baseModel}.eqg`);
+
+    const runSource = async (beginWrites) => {
       writer.assertCurrent();
       const archiveName = sourceFile.replace(/\.(?:eqg|s3d)$/i, '');
       const escapedArchiveName = archiveName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -433,18 +436,20 @@ export async function processCharacterModelArchive(
       // Single targeted archives always regenerate their character assets.
       // Keep bulk, paired and zone conversions on the normal dependency path.
       let processed = null;
-      if (isPreviewBridge() && targetCharacter && !zoneObjectSources && inputs.length === 1 &&
-          (/_chr\d*\.s3d$/i.test(sourceFile) || sourceFile === `${baseModel}.eqg`)) {
+      if (canPoolWorker && inputs.length === 1) {
         processed = await convertCharacter(rootFileSystemHandle, inputs[0], options, writer, getEQFile, beginWrites);
       }
       if (processed == null) {
-        await beginWrites();
-        const { EQFileHandle } = await getProcessingDeps();
-        writer.assertCurrent();
-        const archive = new EQFileHandle(archiveName, inputs, rootFileSystemHandle,
-          { ...settings, forceReload: true }, { ...options, assetWriter: writer });
-        await archive.initialize();
-        processed = await archive.process();
+        const runForeground = async (fgBeginWrites) => {
+          if (fgBeginWrites) await fgBeginWrites();
+          const { EQFileHandle } = await getProcessingDeps();
+          writer.assertCurrent();
+          const archive = new EQFileHandle(archiveName, inputs, rootFileSystemHandle,
+            { ...settings, forceReload: true }, { ...options, assetWriter: writer });
+          await archive.initialize();
+          return archive.process();
+        };
+        processed = beginWrites ? await runForeground(beginWrites) : await queueCharacterArchive(writer, runForeground);
       }
       writer.assertCurrent();
       emitStage(
@@ -453,7 +458,11 @@ export async function processCharacterModelArchive(
         `${sourceFile}: result=${processed === true ? 'exported' : String(processed)}; handles=${handles.map((handle) => handle.name).join(',')}`
       );
       return processed === true;
-    });
+    };
+
+    const pendingSourcePromise = canPoolWorker && characterWorkerLimit() > 1
+      ? runSource(null)
+      : queueCharacterArchive(writer, runSource);
 
     return rememberConversion(characterSourceArchivePromises, sourceKey, pendingSourcePromise);
   };

@@ -157,37 +157,83 @@ export function liveModels(controller, scene, positions) {
   const pending = new Set();
   const walkers = new Set();
   const maxActive = 3;
+  const maxPrefetch = 32;
   let active = 0;
+  let prefetching = 0;
   let scheduled = false;
   let disposed = false;
   let selected;
 
-  // Recheck distance only as an appearance slot opens. The camera or
-  // actors may have moved while the first models were loading.
-  function nextGroup() {
+  function distanceToEye(group, eye) {
+    let nearest = Infinity;
+    for (const a of group.members) {
+      const d = (a.y - eye.x) ** 2 + (a.z - eye.y) ** 2 + (a.x - eye.z) ** 2;
+      if (d < nearest) nearest = d;
+    }
+    return nearest;
+  }
+
+  // Recheck distance only as an appearance slot opens. Prefer already
+  // prefetched groups so Babylon never stalls behind a slow conversion.
+  function nextGroup({ readyOnly = false, unprefetchedOnly = false } = {}) {
     if (selected && positions.actors.get(selected.id) === selected && pending.has(selected.model)) {
-      return selected.model;
+      const g = selected.model;
+      if ((!readyOnly || g.prefetched) && (!unprefetchedOnly || !g.prefetchStarted)) return g;
     }
     const eye = scene.activeCamera?.position;
     let best, nearest = Infinity;
     for (const group of pending) {
+      if (readyOnly && !group.prefetched) continue;
+      if (unprefetchedOnly && group.prefetchStarted) continue;
       if (!eye) return group;
-      for (const a of group.members) {
-        const d = (a.y - eye.x) ** 2 + (a.z - eye.y) ** 2 + (a.x - eye.z) ** 2;
-        if (!best || d < nearest) {
-          nearest = d;
-          best = group;
-        }
+      const d = distanceToEye(group, eye);
+      if (!best || d < nearest) {
+        nearest = d;
+        best = group;
       }
     }
     return best;
   }
 
-  // Start up to two immediately. Reserve the third slot for a later
-  // frame so cached poses can progress while both reads are blocked.
+  // Feed the background archive conversion pool ahead of Babylon mounting so
+  // all workers stay saturated without crowding the main render thread.
+  function pumpPrefetch() {
+    if (disposed || scene.isDisposed || !controller.SpawnController?.prefetchSpawnModel) return;
+    while (prefetching < maxPrefetch) {
+      const group = nextGroup({ unprefetchedOnly: true });
+      if (!group) break;
+      group.prefetchStarted = true;
+      prefetching++;
+      const { race, gender } = group.example;
+      controller.SpawnController.prefetchSpawnModel({ race, gender }).then(() => {
+        group.prefetched = true;
+      }, () => {
+        // Leave actual retry/error handling to pose().
+        group.prefetched = true;
+      }).finally(() => {
+        prefetching--;
+        if (!disposed && !scene.isDisposed) {
+          pumpPrefetch();
+          if (active < maxActive) scheduleNext();
+        }
+      });
+    }
+  }
+
+  // Start up to two immediately. Reserve remaining slots for later frames
+  // so cached poses progress smoothly without stalling 60 Hz rendering.
   function pump(limit = 2 - active) {
-    if (scheduled || disposed || scene.isDisposed) return;
-    while (active < maxActive && pending.size && limit-- > 0) start(nextGroup());
+    if (disposed || scene.isDisposed) return;
+    pumpPrefetch();
+    if (scheduled) return;
+    while (active < maxActive && pending.size && limit-- > 0) {
+      // When multiple background prefetches are in flight, never let unprefetched
+      // models occupy the active Babylon slots and block already-converted models.
+      const group = nextGroup({ readyOnly: true }) ??
+        (prefetching > 0 && pending.size > 1 ? null : nextGroup());
+      if (!group) break;
+      start(group);
+    }
     if (active < maxActive) scheduleNext();
   }
 
@@ -198,15 +244,18 @@ export function liveModels(controller, scene, positions) {
 
   function scheduleNext() {
     // Cached poses can finish in microtasks between callbacks for the
-    // same frame. Share a single refill and start one more pose per frame.
+    // same frame. Share a single refill per animation frame.
     if (disposed || scheduled || !pending.size) return;
     scheduled = true;
     requestAnimationFrame(() => {
       if (disposed || scene.isDisposed) return;
-      // Let Babylon draw before cloning another cached rig. A busy scene
-      // still makes progress within two 60 Hz frames.
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(refill, { timeout: 33 });
-      else refill();
+      if (typeof requestIdleCallback === 'function') {
+        requestIdleCallback(() => {
+          if (!disposed && !scene.isDisposed) refill();
+        }, { timeout: 16 });
+      } else {
+        refill();
+      }
     });
   }
 

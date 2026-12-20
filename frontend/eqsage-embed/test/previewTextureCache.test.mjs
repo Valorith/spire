@@ -104,5 +104,6 @@ test('a transient sentinel read failure can recover on the same texture version'
   assert.equal(await apply(), 0);
   assert.equal(await apply(), 0);
   assert.equal(read.mock.callCount(), 2);
-  assert.equal(createImageBitmap.mock.callCount(), 1);
+  // 8-bit non-interlaced RGBA PNGs use the pure-JS alpha inspector without GPU/bitmap decode.
+  assert.equal(createImageBitmap.mock.callCount(), 0);
 });

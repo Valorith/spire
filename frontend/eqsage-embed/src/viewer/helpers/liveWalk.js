@@ -139,15 +139,18 @@ async function sampleWalk(actor, first, samplers, clip, stale) {
   let floor = Infinity, top = -Infinity, radiusSquared = 0;
   let slice = performance.now();
   actor.rootNode.setEnabled(false);
+  const rigNodes = [actor.rootNode, ...(actor.rootNode.getDescendants?.(false) ?? [])]
+    .filter(node => typeof node?.computeWorldMatrix === 'function');
   for (let i = 0; i <= count; i++) {
-    if (performance.now() - slice > 3) {
+    if (performance.now() - slice > 4) {
       await new Promise(requestAnimationFrame);
       if (stale()) return;
       slice = performance.now();
     }
     if (i) {
       actor.applyAnimationGroupFrame(clip, clip.from + (clip.to - clip.from) * (i - 1) / count);
-      actor.synchronizeSkeletonPose({ refreshBounds: false });
+      for (let n = 0; n < rigNodes.length; n++) rigNodes[n].computeWorldMatrix(false);
+      skeleton.prepare?.(true);
     }
     const root = first.computeWorldMatrix(true);
     const bones = skeleton.getTransformMatrices(first);

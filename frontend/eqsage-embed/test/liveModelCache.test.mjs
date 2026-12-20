@@ -11,6 +11,7 @@ const stubs = {
   'sage-core/util/fileHandler': [
     'export const getEQFile = null, getEQFileVersion = () => ({});',
     'export const getEQFileExists = (...args) => window.exists(...args);',
+    'export const getWrittenTextureMeta = () => null, takeHandoffLiveModel = () => null;',
   ].join('\n'),
   '../../components/zone/processZone': [
     'export const GLOBAL_VERSION = 0, characterModelSources = () => [], processGlobal = null;',

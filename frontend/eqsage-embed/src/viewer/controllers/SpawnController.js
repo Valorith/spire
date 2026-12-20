@@ -22,7 +22,7 @@ import { usesEffectGuide } from '../helpers/appearanceValidation';
 import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
-import { getEQFile, getEQFileExists } from 'sage-core/util/fileHandler';
+import { getEQFile, getEQFileExists, takeHandoffLiveModel } from 'sage-core/util/fileHandler';
 import {
   GLOBAL_VERSION,
   characterModelSources,
@@ -1105,10 +1105,14 @@ class SpawnController extends GameControllerChild {
 
   async loadAssetContainerFromEQ(folder, file, scene = this.currentScene, skin, livePose = false) {
     const model = file.replace(/\.glb$/i, '').toLowerCase();
-    let fullClips;
+    let fullSnapshot;
     const prepare = livePose ? json => {
-      const clips = json.animations;
-      if (retainLivePoseClips({ json })) fullClips = clips;
+      const snapshot = {};
+      if (retainLivePoseClips({ json }, snapshot)) {
+        fullSnapshot = snapshot;
+        return snapshot;
+      }
+      return null;
     } : undefined;
     const refreshModel = folder === 'models' && !skin && this.isPreviewCharacter(model)
       ? async ({ nodes }) => {
@@ -1122,7 +1126,21 @@ class SpawnController extends GameControllerChild {
         return this.gc.loadEQGltfFile(folder, file, skin, null, prepare);
       }
       : null;
-    let fileBuffer = await this.gc.loadEQGltfFile?.(folder, file, skin, refreshModel, prepare);
+    let fileBuffer = null;
+    if (livePose && folder === 'models' && !skin) {
+      const handoff = takeHandoffLiveModel(file);
+      if (handoff) {
+        fullSnapshot = { binCompacted: true };
+        if (handoff.fullyHydrated) {
+          fileBuffer = handoff.buffer;
+        } else {
+          fileBuffer = await this.gc.loadEQGltfFile?.(folder, file, skin, null, null, handoff.buffer);
+        }
+      }
+    }
+    if (!fileBuffer) {
+      fileBuffer = await this.gc.loadEQGltfFile?.(folder, file, skin, refreshModel, prepare);
+    }
     if (!fileBuffer && folder === 'models') {
       fileBuffer = await this.gc.loadEQGltfFile?.('objects', file, undefined, null, prepare);
     }
@@ -1145,8 +1163,9 @@ class SpawnController extends GameControllerChild {
       if (folder === 'models') repairCachedHipScale(container.animationGroups);
       return container;
     };
+    const reloadFull = () => this.loadAssetContainerFromEQ(folder, file, scene, skin, false);
     const container = livePose
-      ? await loadLivePoseContainer(load, () => scene !== this.currentScene || scene?.isDisposed, fullClips)
+      ? await loadLivePoseContainer(load, () => scene !== this.currentScene || scene?.isDisposed, fullSnapshot, reloadFull)
       : await load();
     if (container && folder === 'models') await this.applyModelMaterials(container, scene);
     return container;
@@ -2754,6 +2773,19 @@ class SpawnController extends GameControllerChild {
       { stopAfterFirstSuccessfulSource: true }
     );
     return generated && current() && getEQFileExists('models', `${modelName}.glb`);
+  }
+
+  async prefetchSpawnModel(npcType) {
+    const model = await this.resolveAvailableSpawnModel(npcType);
+    if (!model || !window.__spireSagePreview || PREVIEW_INVISIBLE_ACTOR_GUIDES[model]) return model;
+    const scene = this.assetCacheScene();
+    const cache = this.modelAvailabilityPromises;
+    if (!cache[model]) {
+      const current = () => this.ownsAssetRequest(scene, model, request, this.modelAvailabilityPromises);
+      const request = cacheSpawnRequest(cache, model, () => this.hasSpawnAsset(model, current));
+      await request;
+    }
+    return model;
   }
 
   async resolveAvailableSpawnModel(npcType, { skipFailed = false } = {}) {

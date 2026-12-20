@@ -4,6 +4,7 @@ import { EQGDecoder } from 'sage-core/eqg/eqg-decoder';
 import { normalizeTextureName, parseTexture } from '../../util/image/shared';
 import { convertCharacterTextures } from '../../util/image/character-textures.js';
 import { createCharacterTextureProcessor } from './characterTextureProcessor.js';
+import { buildLiveGlbFromFull } from '../../viewer/helpers/glbCompact.js';
 
 // Reuse the same hashed module URL on hosted and desktop installations.
 // The helper receives only image inputs and returns the finished PNGs.
@@ -69,17 +70,42 @@ setGlobals({
   },
 });
 
-async function processArchive({ data: { fileName, supplementalTextures, parallelTextures, ...options } }) {
-  const assets = [], textures = [], metadata = [];
+let syncWriteUnsupported = false;
+
+async function processArchive({ data: { fileName, supplementalTextures, parallelTextures, texturesDir, ...options } }) {
+  const assets = [], textures = [], writtenTextures = [], metadata = [];
   const buffers = new Set();
+  let canSyncWrite = Boolean(
+    !syncWriteUnsupported &&
+    texturesDir &&
+    typeof FileSystemFileHandle !== 'undefined' &&
+    typeof FileSystemFileHandle.prototype.createSyncAccessHandle === 'function'
+  );
+  const pendingTextures = [];
+
+  const fallbackTexture = (name, data, transparent) => {
+    const item = { folder: 'textures', name, data };
+    if (typeof transparent === 'boolean') item.transparent = transparent;
+    textures.push(item);
+    if (typeof data !== 'string') buffers.add(data.buffer ?? data);
+  };
+
   // Keep partially decoded data private. A crash or unsupported archive
   // can fall back to the regular converter without racing any earlier writes.
   const assetWriter = {
     assertCurrent() {},
     appendObjectMetadata(key, name) { metadata.push([key, name]); },
-    write(folder, name, data) {
-      const list = folder === 'textures' ? textures : assets;
-      list.push({ folder, name, data });
+    write(folder, name, data, transparent) {
+      if (folder === 'textures') {
+        if (canSyncWrite && !/[/\\\0]/.test(name) && /\.png$/i.test(name) &&
+            (ArrayBuffer.isView(data) || data instanceof ArrayBuffer)) {
+          pendingTextures.push({ name, data, transparent });
+          return true;
+        }
+        fallbackTexture(name, data, transparent);
+        return true;
+      }
+      assets.push({ folder, name, data });
       if (typeof data !== 'string') buffers.add(data.buffer ?? data);
       return true;
     },
@@ -106,7 +132,58 @@ async function processArchive({ data: { fileName, supplementalTextures, parallel
       // Also drain a failed archive before reusing its helper.
       await images.finish();
     }
-    self.postMessage({ processed, assets, textures, metadata }, [...buffers]);
+    // Build compact transient Live GLB variants in the worker while the freshly
+    // converted textures are still in memory, before writing and releasing them.
+    const liveAssets = [];
+    if (processed && assets.length) {
+      const textureMap = new Map();
+      for (let i = 0; i < pendingTextures.length; i++) {
+        textureMap.set(pendingTextures[i].name.toLowerCase(), pendingTextures[i].data);
+      }
+      for (let i = 0; i < textures.length; i++) {
+        textureMap.set(textures[i].name.toLowerCase(), textures[i].data);
+      }
+      for (const asset of assets) {
+        if (asset.folder !== 'models' || !/\.glb$/i.test(asset.name)) continue;
+        try {
+          const built = buildLiveGlbFromFull(asset.data, textureMap);
+          if (built) {
+            liveAssets.push({ name: asset.name, data: built.data, fullyHydrated: built.fullyHydrated });
+            buffers.add(built.data.buffer);
+          }
+        } catch {
+          // Fall back to standard main-thread hydration if trimming fails.
+        }
+      }
+    }
+    // Write textures directly to the OPFS textures cache sequentially per worker
+    // only after conversion succeeds, keeping main-thread IPC and RAM minimal.
+    for (let i = 0; i < pendingTextures.length; i++) {
+      const { name, data, transparent } = pendingTextures[i];
+      pendingTextures[i] = null;
+      if (!canSyncWrite) {
+        fallbackTexture(name, data, transparent);
+        continue;
+      }
+      try {
+        const fh = await texturesDir.getFileHandle(name, { create: true });
+        const access = await fh.createSyncAccessHandle();
+        try {
+          access.truncate(0);
+          access.write(data, { at: 0 });
+        } finally {
+          access.close();
+        }
+        writtenTextures.push({ name, transparent });
+      } catch (error) {
+        if (error?.name !== 'NoModificationAllowedError') {
+          canSyncWrite = false;
+          syncWriteUnsupported = true;
+        }
+        fallbackTexture(name, data, transparent);
+      }
+    }
+    self.postMessage({ processed, assets, textures, writtenTextures, liveAssets, metadata }, [...buffers]);
   } catch (error) {
     self.postMessage({ error: String(error) });
   }
