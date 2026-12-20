@@ -67,7 +67,7 @@ function roster(t, scene, resolveAvailableSpawnModel) {
   return { models, positions, apply, actor: id => positions.actors.get(id) };
 }
 
-test('Live prioritizes the nearest member, selection and camera changes with two conversion slots', async t => {
+test('Live prioritizes the nearest member, selection and camera changes across three appearance slots', async t => {
   const scene = { activeCamera: { position: { x: 40, y: 10, z: 0 } } };
   const started = [], ready = [], frames = [];
   globalThis.requestAnimationFrame = callback => frames.push(callback);
@@ -86,18 +86,45 @@ test('Live prioritizes the nearest member, selection and camera changes with two
   models.prioritize(actor(1));
   apply([row(1, 6, 500)]);
   assert.deepEqual(started, [2, 5]);
-  await finish();
+  assert.equal(frames.length, 1);
+  frames.shift()();
   assert.deepEqual(started, [2, 5, 6]);
+  assert.equal(frames.length, 0);
   scene.activeCamera.position.z = 19;
   await finish();
   assert.deepEqual(started, [2, 5, 6, 3]);
   models.dispose();
-  await finish();
-  await finish();
+  while (ready.length) await finish();
   assert.equal(started.length, 4);
 });
 
-test('a warm cache cannot refill both slots repeatedly during the same paint', async t => {
+test('Live discards a stale third load and reuses its slot while the first two are blocked', async t => {
+  const frames = [], blocked = Promise.withResolvers(), third = Promise.withResolvers();
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  const init = t.mock.method(BabylonSpawn.prototype, 'initializeCharacter', () => false);
+  const { apply, models } = roster(t, {}, ({ race }) => race === 3 ? third.promise : blocked.promise);
+  apply([row(1, 1, 0), row(2, 2, 0)]);
+  apply([row(3, 3, 0)]);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  apply([], [3]);
+  apply([row(3, 3, 0)]);
+  assert.equal(frames.length, 0);
+  third.resolve('hum');
+  await nextTick();
+  assert.equal(init.mock.callCount(), 0);
+  frames.shift()();
+  await nextTick();
+  assert.equal(init.mock.callCount(), 1);
+  models.dispose();
+  blocked.resolve('hum');
+  await nextTick();
+  assert.equal(init.mock.callCount(), 1);
+  assert.equal(frames.length, 0);
+});
+
+test('a warm cache cannot refill more than one slot during the same paint', async t => {
   const frames = [], started = [];
   globalThis.requestAnimationFrame = callback => frames.push(callback);
   t.after(() => { delete globalThis.requestAnimationFrame; });

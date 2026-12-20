@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 // Keep the real queue, source ordering and asset writer. Only replace the
 // decoder and the race catalogue so that all sources come from the fixture.
@@ -35,8 +36,9 @@ function fixture(t, files = ['abc.eqg', 'other.eqg']) {
   };
   globalThis.window = { __spireSagePreview: true, __spireSageRootFileSystemHandle: root };
   t.after(() => { delete globalThis.window; });
-  const load = ({ sources = ['abc.eqg'], forceReload = false, stopAfterFirstSuccessfulSource = false } = {}) =>
-    processCharacterModelArchive('abc', { forceReload }, root, null, sources, { stopAfterFirstSuccessfulSource });
+  const load = ({
+    model = 'abc', sources = [model + '.eqg'], forceReload = false, stopAfterFirstSuccessfulSource = false,
+  } = {}) => processCharacterModelArchive(model, { forceReload }, root, null, sources, { stopAfterFirstSuccessfulSource });
   const conversions = () => root.convert.mock.calls.map(call => call.arguments[0]);
   return { root, load, conversions };
 }
@@ -151,4 +153,171 @@ test('invalidating the listing aborts active and queued work while a replacement
   assert.equal(await next(), true);
   assert.equal(root.invalidateListing.mock.callCount(), 1);
   assert.deepEqual(conversions(), ['abc', 'other']);
+});
+
+function workerFixture(t, { sidecar, fallback } = {}) {
+  const original = globalThis.Worker;
+  const gates = new Map();
+  const pending = [];
+  // Drain even on a failed assertion, before fixture removes the active root.
+  t.after(async () => {
+    invalidateArchiveListing(root);
+    for (const gate of gates.values()) gate.resolve();
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
+    await Promise.allSettled(pending);
+  }, { timeout: 1000 });
+  const { root, load, conversions } = fixture(t, ['abc.eqg', 'def.eqg', 'ghi.eqg']);
+  const workers = new Set();
+  const decoded = [], writes = [], completed = [];
+  const asset = (folder, name) => ({ folder, name, data: new ArrayBuffer(1) });
+  globalThis.Worker = class {
+    terminate() {}
+    postMessage({ fileName }) {
+      workers.add(this);
+      const model = fileName.slice(0, -4);
+      decoded.push(model);
+      const assets = [asset('models', model + '.glb')];
+      if (model === sidecar) assets.push(asset('data', model + '-animations.json'));
+      const data = model === fallback ? { error: 'decode failed' } : {
+        processed: true, textures: [asset('textures', model + '.png')], assets, metadata: [],
+      };
+      queueMicrotask(() => this.onmessage?.({ data, ports: [] }));
+    }
+  };
+  root.getDirectoryHandle = async () => root;
+  root.getFileHandle = async name => ({
+    createWritable: async () => ({
+      write() { writes.push(name); },
+      getWriter: () => ({ releaseLock() {} }),
+      async close() {
+        const gate = gates.get(name);
+        if (!gate) return;
+        gate.start();
+        try { await gate.promise; } finally { gates.delete(name); }
+      },
+    }),
+  });
+  const pause = name => {
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    gates.set(name, { ...gate, start: started.resolve });
+    // Let the worker reply and all unblocked promise handlers run before checking order.
+    return { ...gate, started: started.promise.then(() => nextTurn()) };
+  };
+  const run = (model, forceReload = false) => {
+    const request = load({ model, forceReload }).then(result => {
+      completed.push(model);
+      return result;
+    });
+    pending.push(request);
+    return request;
+  };
+  return { root, run, pause, workers, decoded, writes, completed, conversions };
+}
+
+test('one worker decodes one archive ahead while callers wait for their own writes', { timeout: 3000 }, async t => {
+  const { run, pause, workers, decoded, writes, completed } = workerFixture(t);
+  const first = pause('abc.png');
+  const second = pause('def.glb');
+  const a = run('abc'), b = run('def'), c = run('ghi');
+  await first.started;
+  const refresh = run('def', true);
+  await nextTurn();
+  assert.deepEqual(decoded, ['abc', 'def']);
+  assert.deepEqual(writes, ['abc.png']);
+  assert.deepEqual(completed, []);
+
+  first.resolve();
+  await second.started;
+  assert.deepEqual(decoded, ['abc', 'def', 'ghi']);
+  assert.deepEqual(writes, ['abc.png', 'abc.glb', 'def.png', 'def.glb']);
+  assert.deepEqual(completed, ['abc']);
+  second.resolve();
+  assert.deepEqual(await Promise.all([a, b, c, refresh]), [true, true, true, true]);
+  assert.deepEqual(writes, ['abc.png', 'abc.glb', 'def.png', 'def.glb', 'ghi.png', 'ghi.glb']);
+  assert.equal(workers.size, 1);
+});
+
+test('animation sidecars close before the next archive can decode', { timeout: 3000 }, async t => {
+  const { run, pause, decoded } = workerFixture(t, { sidecar: 'abc' });
+  const sidecar = pause('abc-animations.json');
+  const requests = [run('abc'), run('def')];
+  await sidecar.started;
+  assert.deepEqual(decoded, ['abc']);
+  sidecar.resolve();
+  assert.deepEqual(await Promise.all(requests), [true, true]);
+  assert.deepEqual(decoded, ['abc', 'def']);
+});
+
+test('a failed texture write preserves publication order and allows retry', { timeout: 3000 }, async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { run, pause, writes, decoded } = workerFixture(t);
+  const first = pause('abc.png');
+  const a = run('abc'), b = run('def'), c = run('ghi');
+  await first.started;
+  assert.deepEqual(decoded, ['abc', 'def']);
+  assert.deepEqual(writes, ['abc.png']);
+  first.reject(new Error('write failed'));
+  await assert.rejects(a, /write failed/);
+  assert.deepEqual(await Promise.all([b, c]), [true, true]);
+  assert.deepEqual(writes, ['abc.png', 'def.png', 'def.glb', 'ghi.png', 'ghi.glb']);
+  assert.equal(await run('abc'), true);
+  assert.deepEqual(decoded, ['abc', 'def', 'ghi', 'abc']);
+});
+
+test('invalidation discards stale results and drains the active write before replacement', { timeout: 3000 }, async t => {
+  const { root, run, pause, decoded, writes, conversions } = workerFixture(t);
+  const first = pause('abc.png');
+  const stale = Promise.allSettled([run('abc'), run('def'), run('ghi')]);
+  await first.started;
+  assert.deepEqual(decoded, ['abc', 'def']);
+  invalidateArchiveListing(root);
+  const replacement = run('def');
+  await nextTurn();
+  assert.deepEqual(writes, ['abc.png']);
+  first.resolve();
+  for (const result of await stale) assert.equal(result.reason?.name, 'AbortError');
+  assert.equal(await replacement, true);
+  assert.deepEqual(decoded, ['abc', 'def', 'def']);
+  assert.deepEqual(writes, ['abc.png', 'def.png', 'def.glb']);
+  assert.deepEqual(conversions(), []);
+});
+
+for (const model of ['absent', 'def']) {
+  test('directory change cancels a pending ' + (model === 'def' ? 'read error' : 'miss'), { timeout: 3000 }, async t => {
+    const { root, run, pause, decoded } = workerFixture(t);
+    const first = pause('abc.png');
+    const active = run('abc');
+    await first.started;
+    if (model === 'def') root.open.mock.mockImplementationOnce(async () => { throw new Error('read failed'); });
+    const stale = Promise.allSettled([active, run(model)]);
+    await nextTurn();
+    invalidateArchiveListing(root);
+    const replacement = run('ghi');
+    first.resolve();
+    for (const result of await stale) assert.equal(result.reason?.name, 'AbortError');
+    assert.equal(await replacement, true);
+    assert.deepEqual(decoded, ['abc', 'ghi']);
+  });
+}
+
+test('a decoder fallback waits for prior writes and finishes before a third decode', { timeout: 3000 }, async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { root, run, pause, decoded, writes, conversions } = workerFixture(t, { fallback: 'def' });
+  root.convert.mock.mockImplementationOnce((name, writer) => writer.write('models', name + '.glb', new ArrayBuffer(1)));
+  const first = pause('abc.png');
+  const foreground = pause('def.glb');
+  const requests = [run('abc'), run('def'), run('ghi')];
+  await first.started;
+  assert.deepEqual(decoded, ['abc', 'def']);
+  assert.deepEqual(conversions(), []);
+  first.resolve();
+  await foreground.started;
+  assert.deepEqual(decoded, ['abc', 'def']);
+  assert.deepEqual(writes, ['abc.png', 'abc.glb', 'def.glb']);
+  foreground.resolve();
+  assert.deepEqual(await Promise.all(requests), [true, true, true]);
+  assert.deepEqual(conversions(), ['def']);
+  assert.deepEqual(writes, ['abc.png', 'abc.glb', 'def.glb', 'ghi.png', 'ghi.glb']);
 });

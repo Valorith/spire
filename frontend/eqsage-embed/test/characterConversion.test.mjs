@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { convertCharacter, releaseCharacterWorker } from '../src/components/zone/characterConversion.js';
+import { convertCharacter, releaseCharacterWorker, useTextureWorker } from '../src/components/zone/characterConversion.js';
 
 const bytes = n => Uint8Array.of(n).buffer;
 const model = { folder: 'models', name: 'hum.glb', data: bytes(1) };
@@ -21,7 +21,7 @@ function fixture(t) {
     { file: { name: 'extra.s3d', arrayBuffer: async () => bytes(2) }, pattern: /^hum/i },
   ] };
   const read = t.mock.fn(async () => bytes(4));
-  const run = () => convertCharacter(root, file, options, writer, read);
+  const run = beginWrites => convertCharacter(root, file, options, writer, read, beginWrites);
   const original = globalThis.Worker;
   globalThis.Worker = class {
     constructor() { workers.push(this); }
@@ -46,12 +46,37 @@ function fixture(t) {
   return { run, root, workers, writer, read };
 }
 
-test('one worker gets only requested byte buffers and publishes models after textures', async t => {
+test('a texture helper requires enough CPU and, where reported, memory', () => {
+  assert.equal(useTextureWorker({}), false);
+  assert.equal(useTextureWorker({ hardwareConcurrency: 4, deviceMemory: 16 }), false);
+  assert.equal(useTextureWorker({ hardwareConcurrency: 12, deviceMemory: 4 }), false);
+  assert.equal(useTextureWorker({ hardwareConcurrency: 6, deviceMemory: 8 }), true);
+  assert.equal(useTextureWorker({ hardwareConcurrency: 8 }), true);
+});
+
+test('metadata and large results keep the decoder until publication is finished', async t => {
+  const { run, workers, writer } = fixture(t);
+  writer.appendObjectMetadata = t.mock.fn();
+  const beginWrites = t.mock.fn();
+  for (const overrides of [
+    {},
+    { metadata: [['hum', 'hum_chr.s3d']] },
+    { processed: false, assets: [] },
+    { textures: [{ ...texture, data: { byteLength: 48 * 1024 * 1024 } }] },
+  ]) {
+    const conversion = run(beginWrites);
+    workers[0].respond({ ...result, ...overrides });
+    await conversion;
+  }
+  assert.deepEqual(beginWrites.mock.calls.map(call => call.arguments[0]), [true, false, false, false]);
+});
+
+test('the archive worker gets only requested byte buffers and publishes models after textures', async t => {
   const { run, workers, writer, read } = fixture(t);
   const first = run();
   const [worker] = workers;
   assert.deepEqual(worker.request, {
-    fileName: 'hum_chr.s3d', targetCharacter: 'hum',
+    fileName: 'hum_chr.s3d', targetCharacter: 'hum', parallelTextures: useTextureWorker(),
     supplementalTextures: [{ name: 'extra.s3d', pattern: /^hum/i }],
   });
   for (const [name, expected] of [

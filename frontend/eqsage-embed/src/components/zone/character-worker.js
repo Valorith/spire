@@ -2,7 +2,26 @@ import { setGlobals } from 'sage-core/globals';
 import { S3DDecoder } from 'sage-core/s3d/s3d-decoder';
 import { EQGDecoder } from 'sage-core/eqg/eqg-decoder';
 import { normalizeTextureName, parseTexture } from '../../util/image/shared';
-import { processImageBatches } from '../../util/image/image-batches';
+import { convertCharacterTextures } from '../../util/image/character-textures.js';
+import { createCharacterTextureProcessor } from './characterTextureProcessor.js';
+
+// Reuse the same hashed module URL on hosted and desktop installations.
+// The helper receives only image inputs and returns the finished PNGs.
+const textureWorkerName = 'Sage character textures';
+const decodeTextures = images => convertCharacterTextures(images, normalizeTextureName, parseTexture);
+const beginTextures = createCharacterTextureProcessor(decodeTextures, () =>
+  new Worker(import.meta.url, { type: 'module', name: textureWorkerName }));
+
+async function processTextures({ data }) {
+  self.postMessage('decoding');
+  try {
+    const textures = await decodeTextures(data);
+    const buffers = new Set(textures.map(t => t.data.buffer ?? t.data));
+    self.postMessage(textures, [...buffers]);
+  } catch {
+    self.postMessage(null);
+  }
+}
 
 // The main thread owns the user's directory and all writes. This worker
 // lives for one client only. Its stable root also keys the donor rig caches.
@@ -46,17 +65,11 @@ setGlobals({
         return {};
       }
     },
-    async parseImages(images, { writer }) {
-      await processImageBatches(images, normalizeTextureName, async ({ name, shaderType, data }) => {
-        const file = normalizeTextureName(name);
-        const png = await parseTexture(file, shaderType, data, true);
-        if (png) await writer.write('textures', file, png);
-      });
-    },
+    parseImages: (images, { writer }) => writer.enqueueTextures(images),
   },
 });
 
-self.onmessage = async ({ data: { fileName, supplementalTextures, ...options } }) => {
+async function processArchive({ data: { fileName, supplementalTextures, parallelTextures, ...options } }) {
   const assets = [], textures = [], metadata = [];
   const buffers = new Set();
   // Keep partially decoded data private. A crash or unsupported archive
@@ -71,6 +84,8 @@ self.onmessage = async ({ data: { fileName, supplementalTextures, ...options } }
       return true;
     },
   };
+  const images = beginTextures(assetWriter.write, parallelTextures);
+  assetWriter.enqueueTextures = images.enqueue;
   try {
     const file = {
       name: fileName.slice(0, -4).toLowerCase(),
@@ -82,11 +97,19 @@ self.onmessage = async ({ data: { fileName, supplementalTextures, ...options } }
       ...options, forceWrite: true, assetWriter,
       supplementalTextures: supplementalTextures.map(({ name, pattern }) => ({ file: source(name), pattern })),
     });
-    await decoder.process();
-    if (decoder.zone) throw new Error('Expected a character archive');
-    const processed = await decoder.export() !== false;
+    let processed;
+    try {
+      await decoder.process();
+      if (decoder.zone) throw new Error('Expected a character archive');
+      processed = await decoder.export() !== false;
+    } finally {
+      // Also drain a failed archive before reusing its helper.
+      await images.finish();
+    }
     self.postMessage({ processed, assets, textures, metadata }, [...buffers]);
   } catch (error) {
     self.postMessage({ error: String(error) });
   }
-};
+}
+
+self.onmessage = self.name === textureWorkerName ? processTextures : processArchive;

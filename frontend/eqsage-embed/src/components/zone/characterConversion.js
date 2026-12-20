@@ -1,13 +1,19 @@
 import { processImageBatches } from '../../util/image/image-batches.js';
 
-// processCharacterModelArchive serializes jobs. A single worker keeps shared
-// donor tracks and hair meshes warm during a crowd load without keeping an
-// extra JS heap alive for the rest of the editing session.
+// Only one archive decoder owns the donor tracks and hair meshes. Releasing
+// it also tears down its optional texture worker.
 let session;
 const unsupported = new WeakSet();
 const startupTimeout = 10000;
 const conversionTimeout = 90000;
 const idleTimeout = 15000;
+
+// Use the editor's CPU budget. It can be lower than the core count exposed
+// to a worker. Some browsers omit deviceMemory even on powerful machines.
+export function useTextureWorker(hardware = globalThis.navigator) {
+  return hardware?.hardwareConcurrency >= 6 &&
+    (hardware.deviceMemory == null || hardware.deviceMemory >= 8);
+}
 
 export function releaseCharacterWorker(root) {
   if (!session || session.root !== root) return;
@@ -95,9 +101,20 @@ async function convert(job, files, options, writer, getEQFile) {
   }
 }
 
+// A later decoder may read animation sidecars. Finish those writes (and
+// unusually large results) before admitting the next archive.
+function canOverlap({ processed, assets, textures, metadata }, parallelTextures) {
+  if (!processed || metadata.length || !assets.length || assets.some(a => a.folder !== 'models')) return false;
+  // Drakkin models and their skins can exceed 38 MiB. Keep a smaller
+  // write backlog on devices with fewer resources.
+  const maxOverlappedBytes = (parallelTextures ? 48 : 16) * 1024 * 1024;
+  const size = (total, file) => total + file.data.byteLength;
+  return textures.reduce(size, assets.reduce(size, 0)) <= maxOverlappedBytes;
+}
+
 // Return null when the regular archive path should take over. A completed
 // conversion with no matching character is a real miss, represented by false.
-export async function convertCharacter(root, file, options, writer, getEQFile) {
+export async function convertCharacter(root, file, options, writer, getEQFile, beginWrites) {
   if (typeof Worker === 'undefined' || unsupported.has(root)) return null;
   const files = [file];
   const supplementalTextures = options.supplementalTextures.map(({ file: extra, pattern }) => {
@@ -105,11 +122,12 @@ export async function convertCharacter(root, file, options, writer, getEQFile) {
     return { name: extra.name, pattern };
   });
   writer.assertCurrent();
+  const parallelTextures = useTextureWorker();
   let result, job;
   try {
     job = getWorker(root);
     result = await convert(job, files, {
-      ...options, fileName: file.name, supplementalTextures,
+      ...options, fileName: file.name, supplementalTextures, parallelTextures,
     }, writer, getEQFile);
   } catch (error) {
     if (job && job === session) releaseCharacterWorker(root);
@@ -127,6 +145,8 @@ export async function convertCharacter(root, file, options, writer, getEQFile) {
   }
   // Publish only completed conversions. Keep file revisions and bridge
   // backpressure on the owner thread. Models must follow their textures.
+  if (beginWrites) await beginWrites(canOverlap(result, parallelTextures));
+  writer.assertCurrent();
   const { textures, assets, metadata } = result;
   const publish = async ({ folder, name, data }) => {
     if (/[/\\\0]/.test(name) || !(

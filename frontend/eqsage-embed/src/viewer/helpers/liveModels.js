@@ -156,12 +156,13 @@ export function liveModels(controller, scene, positions) {
   const groups = new Map();
   const pending = new Set();
   const walkers = new Set();
+  const maxActive = 3;
   let active = 0;
   let scheduled = false;
   let disposed = false;
   let selected;
 
-  // Recheck distance only as a conversion slot opens. The camera or
+  // Recheck distance only as an appearance slot opens. The camera or
   // actors may have moved while the first models were loading.
   function nextGroup() {
     if (selected && positions.actors.get(selected.id) === selected && pending.has(selected.model)) {
@@ -182,12 +183,12 @@ export function liveModels(controller, scene, positions) {
     return best;
   }
 
-  // Resolve at most two variants at a time. Check ownership after async
-  // archive reads so switching instances cannot leave a model in the scene.
-  function pump(limit = 2) {
+  // Start up to two immediately. Reserve the third slot for a later
+  // frame so cached poses can progress while both reads are blocked.
+  function pump(limit = 2 - active) {
     if (scheduled || disposed || scene.isDisposed) return;
-    while (active < 2 && pending.size && limit-- > 0) start(nextGroup());
-    if (active < 2) scheduleNext();
+    while (active < maxActive && pending.size && limit-- > 0) start(nextGroup());
+    if (active < maxActive) scheduleNext();
   }
 
   function refill() {
@@ -197,8 +198,7 @@ export function liveModels(controller, scene, positions) {
 
   function scheduleNext() {
     // Cached poses can finish in microtasks between callbacks for the
-    // same frame. Share a single refill and start one more pose per frame
-    // while keeping both slots available for slower archive reads.
+    // same frame. Share a single refill and start one more pose per frame.
     if (disposed || scheduled || !pending.size) return;
     scheduled = true;
     requestAnimationFrame(() => {
@@ -218,7 +218,7 @@ export function liveModels(controller, scene, positions) {
       release(group);
       if (stale()) return;
       // A failed read or conversion should not leave an appearance missing
-      // for the whole session. Reuse the same two slots and retry once.
+      // for the whole session. Retry once through the same queue.
       // Missing archives and invisible guides return normally and never retry.
       if (!group.retried) {
         group.retried = true;

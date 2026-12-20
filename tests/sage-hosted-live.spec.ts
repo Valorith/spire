@@ -123,14 +123,22 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
           await stream.close()
         }, { name, data })
       }
-      // Observe the real worker's output. Only the viewer simulates a browser
-      // refusing this worker, leaving the zone and texture workers alone.
-      const conversion = await page.evaluateHandle(block => {
+      // Exercise both hardware budgets and a browser that refuses workers.
+      // File reads, conversion and publication still run in the browser.
+      const characterWorkers: string[] = []
+      page.on('worker', worker => {
+        if (worker.url().includes('character-worker-')) characterWorkers.push(new URL(worker.url()).origin)
+      })
+      const conversion = await page.evaluateHandle(scenario => {
+        Object.defineProperties(navigator, {
+          hardwareConcurrency: { value: scenario === 'account change' ? 4 : 8, configurable: true },
+          deviceMemory: { value: 8, configurable: true },
+        })
         const result = { blocked: 0, completed: [] as string[] }
         window.Worker = class extends Worker {
           constructor(url: string | URL, options?: WorkerOptions) {
             const character = options?.name === 'Sage character conversion'
-            if (character && block) {
+            if (character && scenario === 'viewer') {
               result.blocked++
               throw new DOMException('Worker blocked', 'SecurityError')
             }
@@ -144,7 +152,7 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
           }
         }
         return result
-      }, scenario === 'viewer')
+      }, scenario)
       await button('Select EQ Directory').click()
       await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
       await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
@@ -172,6 +180,8 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
       expect(await conversion.jsonValue()).toEqual(scenario === 'viewer'
         ? { blocked: 1, completed: [] }
         : { blocked: 0, completed: [origin] })
+      expect(characterWorkers).toEqual(scenario === 'viewer' ? [] :
+        scenario === 'operator' ? [origin, origin] : [origin])
       expect(streams).toBe(1)
       const expectLiveCleanup = async () => {
         await expect.poll(() => streams).toBe(0)

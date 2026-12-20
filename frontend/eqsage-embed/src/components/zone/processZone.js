@@ -24,10 +24,38 @@ export const PREVIEW_CHARACTER_CACHE_VERSION = CHARACTER_CACHE_VERSION;
 
 const getActiveController = (controller) => controller ?? window.gameController ?? null;
 let globalStorePromise = null;
-let characterArchiveQueue = Promise.resolve();
+let characterDecoderReady = Promise.resolve();
+let characterWritesDone = Promise.resolve();
 const characterArchivePromisesByRoot = new WeakMap();
 const characterSourceArchivePromisesByRoot = new WeakMap();
 const rootFileManifestPromises = new WeakMap();
+
+// One archive decoder, one ordered writer. A decoded archive can hand the
+// decoder to its successor only when it owns the writer. This bounds the
+// backlog to one result even when a file bridge stalls.
+function queueCharacterArchive(writer, convert) {
+  const ready = characterDecoderReady;
+  const previous = characterWritesDone;
+  let release;
+  characterDecoderReady = new Promise(resolve => { release = resolve; });
+  const beginWrites = async (overlap = false) => {
+    await previous;
+    writer.assertCurrent();
+    if (overlap) release();
+  };
+  const result = ready.then(async () => {
+    try {
+      return await convert(beginWrites);
+    } finally {
+      // Misses, failures and cancellations may never reach beginWrites.
+      await previous;
+      release();
+      writer.assertCurrent();
+    }
+  });
+  characterWritesDone = result.catch(() => {});
+  return result;
+}
 
 // Share an active regeneration even when two callers both request a
 // refresh. Only normal lookups may reuse a completed conversion.
@@ -361,15 +389,12 @@ export async function processCharacterModelArchive(
       return existingSource.promise;
     }
 
-    const pendingSourcePromise = characterArchiveQueue.then(async () => {
-      if (!isCurrent()) {
-        throw new DOMException('Character archive listing changed', 'AbortError');
-      }
+    const writer = createAssetWriter(rootFileSystemHandle, { isCurrent, requireWrites: true });
+    const pendingSourcePromise = queueCharacterArchive(writer, async beginWrites => {
+      writer.assertCurrent();
       const archiveName = sourceFile.replace(/\.(?:eqg|s3d)$/i, '');
       const escapedArchiveName = archiveName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       emitStage(reportStage, 'Searching character source archive', sourceFile);
-      const writer = createAssetWriter(rootFileSystemHandle, { isCurrent, requireWrites: true });
-      writer.assertCurrent();
       const handles = await collectMatchingRootFiles(
         rootFileSystemHandle,
         new RegExp(
@@ -410,9 +435,10 @@ export async function processCharacterModelArchive(
       let processed = null;
       if (isPreviewBridge() && targetCharacter && !zoneObjectSources && inputs.length === 1 &&
           (/_chr\d*\.s3d$/i.test(sourceFile) || sourceFile === `${baseModel}.eqg`)) {
-        processed = await convertCharacter(rootFileSystemHandle, inputs[0], options, writer, getEQFile);
+        processed = await convertCharacter(rootFileSystemHandle, inputs[0], options, writer, getEQFile, beginWrites);
       }
       if (processed == null) {
+        await beginWrites();
         const { EQFileHandle } = await getProcessingDeps();
         writer.assertCurrent();
         const archive = new EQFileHandle(archiveName, inputs, rootFileSystemHandle,
@@ -429,9 +455,7 @@ export async function processCharacterModelArchive(
       return processed === true;
     });
 
-    const sourcePromise = rememberConversion(characterSourceArchivePromises, sourceKey, pendingSourcePromise);
-    characterArchiveQueue = sourcePromise.catch(() => false);
-    return sourcePromise;
+    return rememberConversion(characterSourceArchivePromises, sourceKey, pendingSourcePromise);
   };
 
   const pendingProcessingPromise = (async () => {
