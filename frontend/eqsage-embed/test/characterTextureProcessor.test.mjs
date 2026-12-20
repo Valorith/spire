@@ -66,16 +66,26 @@ test('small devices and oversized batches finish in place without starting a hel
   assert.equal(spawn.mock.callCount(), 0);
 });
 
-test('a slow image batch can outlive the startup timeout', async t => {
+test('a slow first launch and an active decode get separate budgets from a warm helper', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { local, worker, archive } = fixture(t);
   const job = archive();
   await job.enqueue([image()]);
+  t.mock.timers.tick(9000);
   worker.respond('decoding');
   t.mock.timers.tick(15000);
   worker.respond([converted(image())]);
   await job.finish();
   assert.equal(local.mock.callCount(), 0);
+
+  const next = archive();
+  await next.enqueue([image()]);
+  t.mock.timers.tick(1999);
+  assert.equal(worker.terminate.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await next.finish();
+  assert.equal(worker.terminate.mock.callCount(), 1);
+  assert.equal(local.mock.callCount(), 1);
 });
 
 for (const cause of ['blocked', 'post', 'crash', 'messageerror', 'decode', 'timeout', 'stall']) {
@@ -91,7 +101,7 @@ for (const cause of ['blocked', 'post', 'crash', 'messageerror', 'decode', 'time
     if (cause === 'messageerror') worker.onmessageerror({});
     if (cause === 'decode') worker.respond(null);
     if (cause === 'timeout') {
-      t.mock.timers.tick(1999);
+      t.mock.timers.tick(9999);
       assert.equal(worker.terminate.mock.callCount(), 0);
       t.mock.timers.tick(1);
     }

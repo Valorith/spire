@@ -1,19 +1,20 @@
 // Keep the source bytes for a local retry if a webview blocks nested workers
 // or a worker dies. Don't clone unusually large batches to another heap.
 const maxInputBytes = 32 * 1024 * 1024;
-// The helper uses the already loaded module and acknowledges each batch
-// before decoding. A silent helper should not hold up the archive for long.
-const startupTimeout = 2000;
+// A cold module worker must fetch and evaluate the decoder graph. Once
+// running, it acknowledges every new batch before starting the decode.
+const startupTimeout = 10000;
+const acknowledgementTimeout = 2000;
 const decodeTimeout = 45000;
 
-function requestTextures(worker, images) {
+function requestTextures(worker, images, timeout) {
   let timer;
   return new Promise((resolve, reject) => {
     const fail = event => {
       event?.preventDefault?.();
       reject(new Error('Texture worker unavailable'));
     };
-    timer = setTimeout(fail, startupTimeout);
+    timer = setTimeout(fail, timeout);
     worker.onerror = worker.onmessageerror = fail;
     worker.onmessage = ({ data }) => {
       if (data === 'decoding') {
@@ -40,8 +41,9 @@ export function createCharacterTextureProcessor(local, spawn) {
   async function convert(images, parallel) {
     if (parallel && !unavailable) {
       try {
+        const timeout = worker ? acknowledgementTimeout : startupTimeout;
         worker ??= spawn();
-        return await requestTextures(worker, images);
+        return await requestTextures(worker, images, timeout);
       } catch {
         worker?.terminate();
         worker = null;

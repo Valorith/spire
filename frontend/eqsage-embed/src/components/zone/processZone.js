@@ -372,6 +372,7 @@ export async function processCharacterModelArchive(
     return existing.promise;
   }
 
+  const writer = createAssetWriter(rootFileSystemHandle, { isCurrent, requireWrites: true });
   const processSourceArchive = async (requestedSourceFile) => {
     const sourceFile = `${requestedSourceFile ?? ''}`.trim().toLowerCase();
     if (!sourceFile || !/\.(?:eqg|s3d)$/i.test(sourceFile)) {
@@ -389,7 +390,6 @@ export async function processCharacterModelArchive(
       return existingSource.promise;
     }
 
-    const writer = createAssetWriter(rootFileSystemHandle, { isCurrent, requireWrites: true });
     const pendingSourcePromise = queueCharacterArchive(writer, async beginWrites => {
       writer.assertCurrent();
       const archiveName = sourceFile.replace(/\.(?:eqg|s3d)$/i, '');
@@ -519,11 +519,12 @@ export async function processCharacterModelArchive(
       return processedAnySource;
     }
 
+    // A fallback scan can miss or fail without ever entering the queue.
     const escapedName = normalizedModelName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const handles = await collectMatchingRootFiles(
       rootFileSystemHandle,
       new RegExp(`^${escapedName}(?:_chr\\d*\\.s3d|\\.s3d|\\.eqg)$`, 'i')
-    );
+    ).finally(writer.assertCurrent);
 
     for (const handle of handles) {
       if (expandedSourceFiles.includes(handle.name.toLowerCase())) continue;

@@ -97,6 +97,26 @@ test('a conversion miss can be retried without forcing a refresh', async t => {
   assert.deepEqual(conversions(), ['abc', 'abc']);
 });
 
+test('a directory refresh cancels a fallback scan with no known source', async t => {
+  const { root, load, conversions } = fixture(t, []);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  root.values = async function* () {
+    started.resolve();
+    await resume.promise;
+  };
+  const scan = () => load({ sources: [] });
+  const stale = scan();
+  await started.promise;
+  invalidateArchiveListing(root);
+  root.values = () => [{ kind: 'file', name: 'abc.eqg', getFile: () => root.open('abc.eqg') }];
+  const fresh = scan();
+  resume.resolve();
+  await assert.rejects(stale, { name: 'AbortError' });
+  assert.equal(await fresh, true);
+  assert.equal(await scan(), true);
+  assert.deepEqual(conversions(), ['abc']);
+});
+
 test('a failed conversion rejects all waiters and leaves the queue available for retry', async t => {
   const { root, load, conversions } = fixture(t);
   t.mock.method(console, 'warn', () => {});
