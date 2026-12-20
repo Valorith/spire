@@ -59,8 +59,11 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     character: {
       name: 'Mirae', level: 25, class_id: 1, race_id: 1, gender: 1, deity: 396,
       hp: 840, max_hp: 920, mana: 0, max_mana: 0, endurance: 410, max_endurance: 450,
-      ac: 312, atk: 208, weight: 385,
+      ac: 312, atk: 208, weight: 385, haste: 28,
       str: 105, sta: 98, agi: 92, dex: 88, wis: 75, int: 70, cha: 80,
+      max_str: 255, max_sta: 255, max_agi: 255, max_dex: 255, max_wis: 255, max_int: 255, max_cha: 255,
+      pr: 45, mr: 62, dr: 40, fr: 55, cr: 52, cor: 0,
+      mods: { hp_regen: 18, hp_regen_cap: 35, shielding: 12, spell_shield: 5, avoidance: 10 },
       general_slots: 10, possessions_mask: String(0x00000003ffffffffn),
     },
     coin: { platinum: 42, gold: 7, silver: 5, copper: 1 },
@@ -239,6 +242,15 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await expect(paperdoll).toBeVisible()
     await expect(paperdoll).toContainText('Lv. 25 Human Warrior')
     await expect(paperdoll.locator('[data-slot-id="13"]')).toHaveAttribute('aria-label', 'Primary: Short Sword')
+
+    // Switch to Stats tab and verify live stats/modifiers, then switch back to Inventory
+    await paperdoll.getByRole('tab', { name: 'Stats', exact: true }).click()
+    const statsPage = page.getByTestId('eq-stats-page')
+    await expect(statsPage).toBeVisible()
+    await expect(statsPage).toContainText('28%')
+    await expect(statsPage).toContainText('Shielding')
+    await paperdoll.getByRole('tab', { name: 'Inventory', exact: true }).click()
+    await expect(paperdoll.locator('[data-slot-id="13"]')).toBeVisible()
 
     // Open equipped Backpack in General 1 (slot 23) as a floating popup container,
     // verify clicking the bag slot again toggles it closed, then reopen it.

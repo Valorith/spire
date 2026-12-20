@@ -246,6 +246,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [activeTab, setActiveTab] = useState('inventory'); // 'inventory' | 'stats'
   const [openBags, setOpenBags] = useState([]); // array of parent general slot_ids (23..32 or 33)
   const [selectedSlot, setSelectedSlot] = useState(null); // { slotId, parentBag, bagIndex }
   const [movingFrom, setMovingFrom] = useState(null); // { slotId, item, parentSlot }
@@ -740,26 +741,166 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
           <div className="eq-inv-sheet">
             {/* Classic EQ Top Tabs Strip */}
             <div className="eq-tabs-bar" role="tablist" aria-label="Inventory tabs">
-              <div className="eq-tab is-active" role="tab" aria-selected="true">
-                Inventory
-              </div>
               <button
                 type="button"
-                className="eq-tab eq-tab--action"
-                disabled={equippedBagSlotIds.length === 0}
-                onClick={toggleAllBags}
-                title={openBags.length >= equippedBagSlotIds.length ? 'Close all bag windows' : 'Open all equipped bags'}
+                role="tab"
+                aria-selected={activeTab === 'inventory'}
+                className={`eq-tab ${activeTab === 'inventory' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('inventory')}
               >
-                {openBags.length >= equippedBagSlotIds.length && equippedBagSlotIds.length > 0
-                  ? `Close Bags (${openBags.length})`
-                  : `Bags (${equippedBagSlotIds.length})`}
+                Inventory
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'stats'}
+                className={`eq-tab ${activeTab === 'stats' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('stats')}
+              >
+                Stats
               </button>
               <div className="eq-tab-spacer">
                 <span>#{actor.id}</span>
               </div>
             </div>
 
-            {/* Authentic 3-Column EQUI_Inventory.xml Layout */}
+            {activeTab === 'stats' ? (
+              /* Authentic EverQuest IW_StatPage (EQUI_Inventory.xml) */
+              <div className="eq-stats-page" data-testid="eq-stats-page">
+                <div className="eq-stats-page-header">
+                  <div>
+                    <strong>{ch?.name || actorName}</strong>
+                    <span>Lv. {ch?.level ?? 0} {raceName} {className}{charDeity ? ` · ${charDeity}` : ''}</span>
+                  </div>
+                  <span className={`eq-stat-ratio ${isEncumbered ? 'is-encumbered' : ''}`}>
+                    Weight: <b>{currentWeightStones}</b><i>/</i><b>{maxWeightStones}</b>
+                  </span>
+                </div>
+
+                <div className="eq-stats-page-scroll">
+                  {/* Vitals & Combat */}
+                  <div className="eq-stats-section-title">Combat &amp; Vitals</div>
+                  <div className="eq-stats-two-col">
+                    <div className="eq-stat-row">
+                      <span>Hit Points</span>
+                      <span className="eq-stat-ratio">
+                        <b>{Number(ch?.hp || 0).toLocaleString()}</b><i>/</i><em className="eq-val-green">{Number(ch?.max_hp || 0).toLocaleString()}</em>
+                      </span>
+                    </div>
+                    <div className="eq-stat-row">
+                      <span>Armor Class</span>
+                      <em className="eq-val-green">{Number(ch?.ac || 0).toLocaleString()}</em>
+                    </div>
+                    <div className="eq-stat-row">
+                      <span>Mana</span>
+                      <span className="eq-stat-ratio">
+                        <b>{Number(ch?.mana || 0).toLocaleString()}</b><i>/</i><em className="eq-val-green">{Number(ch?.max_mana || 0).toLocaleString()}</em>
+                      </span>
+                    </div>
+                    <div className="eq-stat-row">
+                      <span>Attack</span>
+                      <em className="eq-val-green">{Number(ch?.atk || 0).toLocaleString()}</em>
+                    </div>
+                    <div className="eq-stat-row">
+                      <span>Endurance</span>
+                      <span className="eq-stat-ratio">
+                        <b>{Number(ch?.endurance || 0).toLocaleString()}</b><i>/</i><em className="eq-val-green">{Number(ch?.max_endurance || 0).toLocaleString()}</em>
+                      </span>
+                    </div>
+                    <div className="eq-stat-row">
+                      <span>Haste</span>
+                      <em className="eq-val-green">{Number(ch?.haste || 0)}%</em>
+                    </div>
+                  </div>
+
+                  <div className="eq-classic-divider" />
+
+                  {/* Attributes & Resists Side-by-Side */}
+                  <div className="eq-stats-split">
+                    <div>
+                      <div className="eq-stats-section-title">Stats</div>
+                      {[
+                        ['Strength',     ch?.str, ch?.max_str, ch?.heroic_str],
+                        ['Stamina',      ch?.sta, ch?.max_sta, ch?.heroic_sta],
+                        ['Intelligence', ch?.int, ch?.max_int, ch?.heroic_int],
+                        ['Wisdom',       ch?.wis, ch?.max_wis, ch?.heroic_wis],
+                        ['Agility',      ch?.agi, ch?.max_agi, ch?.heroic_agi],
+                        ['Dexterity',    ch?.dex, ch?.max_dex, ch?.heroic_dex],
+                        ['Charisma',     ch?.cha, ch?.max_cha, ch?.heroic_cha],
+                      ].map(([label, val, cap, heroic]) => (
+                        <div key={label} className="eq-stat-row">
+                          <span>{label}</span>
+                          <span className="eq-stat-val-group">
+                            <em className="eq-val-green">{val ?? 0}</em>
+                            {cap != null && <small className="eq-val-cap">/{cap}</small>}
+                            {Number(heroic) > 0 && <small className="eq-val-heroic">+{heroic}</small>}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div>
+                      <div className="eq-stats-section-title">Resists</div>
+                      {[
+                        ['Magic',      ch?.mr,  ch?.max_mr,  ch?.heroic_mr],
+                        ['Fire',       ch?.fr,  ch?.max_fr,  ch?.heroic_fr],
+                        ['Cold',       ch?.cr,  ch?.max_cr,  ch?.heroic_cr],
+                        ['Disease',    ch?.dr,  ch?.max_dr,  ch?.heroic_dr],
+                        ['Poison',     ch?.pr,  ch?.max_pr,  ch?.heroic_pr],
+                        ['Corruption', ch?.cor, ch?.max_cor, ch?.heroic_cor],
+                      ].map(([label, val, cap, heroic]) => (
+                        <div key={label} className="eq-stat-row">
+                          <span>{label}</span>
+                          <span className="eq-stat-val-group">
+                            <em className="eq-val-green">{val ?? 0}</em>
+                            {cap != null && <small className="eq-val-cap">/{cap}</small>}
+                            {Number(heroic) > 0 && <small className="eq-val-heroic">+{heroic}</small>}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="eq-classic-divider" />
+
+                  {/* Modifiers (Mod2 & Mod3) */}
+                  <div className="eq-stats-section-title">Modifiers</div>
+                  <div className="eq-stats-two-col">
+                    {[
+                      ['Health Regen',    ch?.mods?.hp_regen,       ch?.mods?.hp_regen_cap,  ''],
+                      ['Mana Regen',      ch?.mods?.mana_regen,     ch?.mods?.mana_regen_cap,''],
+                      ['Endurance Regen', ch?.mods?.end_regen,      ch?.mods?.end_regen_cap, ''],
+                      ['Combat Effects',  ch?.mods?.combat_effects, null,                    ''],
+                      ['Shielding',       ch?.mods?.shielding,      null,                    '%'],
+                      ['Spell Shield',    ch?.mods?.spell_shield,   null,                    '%'],
+                      ['DoT Shielding',   ch?.mods?.dot_shield,     null,                    '%'],
+                      ['Damage Shield',   ch?.mods?.ds,             null,                    ''],
+                      ['DS Mitigation',   ch?.mods?.ds_mitigation,  null,                    ''],
+                      ['Avoidance',       ch?.mods?.avoidance,      null,                    ''],
+                      ['Accuracy',        ch?.mods?.accuracy,       null,                    ''],
+                      ['Stun Resist',     ch?.mods?.stun_resist,    null,                    '%'],
+                      ['Strikethrough',   ch?.mods?.strikethrough,  null,                    '%'],
+                      ['Heal Amount',     ch?.mods?.heal_amt,       null,                    ''],
+                      ['Spell Damage',    ch?.mods?.spell_dmg,      null,                    ''],
+                      ['Clairvoyance',    ch?.mods?.clairvoyance,   null,                    ''],
+                    ].map(([label, val, cap, suffix]) => (
+                      <div key={label} className="eq-stat-row">
+                        <span>{label}</span>
+                        <span className="eq-stat-val-group">
+                          <em className="eq-val-green">{Number(val || 0)}{suffix}</em>
+                          {cap != null && <small className="eq-val-cap">/{cap}</small>}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="eq-stats-page-footer">
+                  <button type="button" className="eq-btn" onClick={onClose}>Done</button>
+                </div>
+              </div>
+            ) : (
+            /* Authentic 3-Column EQUI_Inventory.xml Layout */
             <div className="eq-inv-columns">
               {/* LEFT COLUMN: Classic EverQuest Character Stats & Resists */}
               <div className="eq-stats-sidebar">
@@ -1054,6 +1195,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                 </div>
               </div>
             </div>
+            )}
           </div>
         </div>
       )}

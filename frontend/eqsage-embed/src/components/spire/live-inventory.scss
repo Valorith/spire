@@ -728,7 +728,12 @@
   border-radius: 8px 8px 0 0;
   box-shadow: inset 0 1px 0 rgba(173, 190, 214, 0.35);
   text-shadow: 0 1px 2px #000;
-  cursor: default;
+  cursor: pointer;
+
+  &:hover:not(.is-active) {
+    color: #fff4a3;
+    background: linear-gradient(180deg, #344156 0%, #1b2331 100%);
+  }
 
   &.is-active {
     color: #ffe63b;
@@ -736,16 +741,102 @@
     border-color: #8290a6;
     margin-bottom: -1px;
     padding-bottom: 1px;
+    cursor: default;
   }
+}
 
-  &--action {
-    cursor: pointer;
-    &:hover:enabled {
-      color: #fff4a3;
-      background: linear-gradient(180deg, #344156 0%, #1b2331 100%);
-    }
-    &:disabled { opacity: 0.45; cursor: not-allowed; }
+// Authentic EverQuest IW_StatPage (Stats Tab)
+.eq-stats-page {
+  width: 444px;
+  height: 416px;
+  display: flex;
+  flex-direction: column;
+  font: 400 12px/1.35 Arial, Helvetica, sans-serif;
+  color: #eef3fa;
+  text-shadow: 0 1px 1px #000;
+}
+
+.eq-stats-page-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid #354052;
+  strong {
+    color: #ffffff;
+    font-size: 13px;
+    margin-right: 8px;
   }
+  > div span {
+    font-size: 11px;
+    color: #b7c6d8;
+  }
+}
+
+.eq-stats-page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 6px 4px 4px 2px;
+}
+
+.eq-stats-section-title {
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #ffe63b;
+}
+
+.eq-stats-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 18px;
+}
+
+.eq-stats-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.eq-stat-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+  > span:first-child { color: #dce5f0; }
+}
+
+.eq-stat-val-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.eq-val-cap {
+  font-size: 10.5px;
+  color: #8c9eb4;
+}
+
+.eq-val-heroic {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e8c75e;
+  margin-left: 2px;
+}
+
+.eq-stats-page-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid #2b3545;
 }
 
 .eq-tab-spacer {
