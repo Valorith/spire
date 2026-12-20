@@ -1,7 +1,9 @@
 // Keep the source bytes for a local retry if a webview blocks nested workers
 // or a worker dies. Don't clone unusually large batches to another heap.
 const maxInputBytes = 32 * 1024 * 1024;
-const startupTimeout = 10000;
+// The helper uses the already loaded module and acknowledges each batch
+// before decoding. A silent helper should not hold up the archive for long.
+const startupTimeout = 2000;
 const decodeTimeout = 45000;
 
 function requestTextures(worker, images) {

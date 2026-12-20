@@ -90,7 +90,11 @@ for (const cause of ['blocked', 'post', 'crash', 'messageerror', 'decode', 'time
     if (cause === 'crash') worker.onerror({ preventDefault() {} });
     if (cause === 'messageerror') worker.onmessageerror({});
     if (cause === 'decode') worker.respond(null);
-    if (cause === 'timeout') t.mock.timers.tick(10000);
+    if (cause === 'timeout') {
+      t.mock.timers.tick(1999);
+      assert.equal(worker.terminate.mock.callCount(), 0);
+      t.mock.timers.tick(1);
+    }
     if (cause === 'stall') {
       worker.respond('decoding');
       t.mock.timers.tick(45000);
