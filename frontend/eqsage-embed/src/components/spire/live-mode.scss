@@ -94,6 +94,34 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   }
 }
 
+// Keep loading within the toolbar so a moving target menu can't cover it.
+.sage-live .sage-live-progress {
+  pointer-events: none;
+  width: clamp(190px, 15vw, 260px);
+  margin-inline: 14px;
+  font-size: 14px;
+  .sage-loading-label { margin-bottom: 5px; }
+  .sage-loading-label > span { font-size: 13px; }
+  .sage-gauge { height: 9px; }
+  @media (prefers-reduced-motion: no-preference) {
+    animation: live-target-in .13s ease-out;
+    .sage-gauge::before { transition: transform .14s ease-out; }
+  }
+  @media (max-width: 1399px) {
+    flex: 1 0 100%;
+    margin-inline: 0;
+    order: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 2px 5px;
+    .sage-loading-label { display: contents; }
+    .sage-loading-label > span { order: 2; }
+    .sage-gauge { order: 1; flex: 1; max-width: 350px; }
+  }
+}
+
 .sage-live.sage-leather .sage-live-clients {
   position: absolute;
   top: calc(100% + 10px);
@@ -308,10 +336,11 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   padding: 11px 20px;
   color: $focus;
   border-inline-start: 3px solid #70f3de;
+  &.sage-inline-wait { border-inline-start-color: $gold; }
   &[role=alert] { color: #ffc0b4; border-inline-start-color: #ed9180; }
 }
 
-.sage-live-target:is(.picking, .summoning) ~ .sage-live-notice { bottom: min(196px, 50dvh); }
+.sage-live:has(~ .sage-live-target:is(.picking, .summoning)) .sage-live-notice { bottom: min(196px, 50dvh); }
 
 @media (max-width: 1060px) {
   .sage-live.sage-leather {
@@ -351,6 +380,16 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   }
   .sage-live-notice.sage-leather {
     width: max-content;
+  }
+  .sage-live .sage-live-notice.sage-leather {
+    position: static;
+    transform: none;
+    flex: 1 0 100%;
+    order: 5;
+    max-width: 100%;
+    padding: 7px 10px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
   }
 }
 

@@ -149,7 +149,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, revoke, f
       body.play_feet = { x: feet.z, y: feet.x, z: feet.y };
     }
     sending.current = true;
-    setPending(true);
+    setPending(`${label(action)} · ${name}`);
     notify(null);
     setError(null);
     let status;
@@ -170,7 +170,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, revoke, f
     if (action.key === 'restore' && (success || status === 'unconfirmed' || status === 'already')) {
       actor.xpClaimed = true;
     }
-    setPending(false);
+    setPending(null);
     const current = panel.current && layer.current(actor);
     const message = success ? `${action.done} ${name}` : messages[status];
     const outcome = success ? message : `${label(action)} · ${name} — ${message}`;

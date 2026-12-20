@@ -667,6 +667,31 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('dialog', { name: 'Update Spire' })).toHaveCount(0)
   })
 
+  test('Sage startup shows one quiet wait, then a visible retry on bundle failure', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/eqsage-embed/eqsage-embed.js?*', async route => {
+      await hold
+      await route.abort()
+    }, { times: 1 })
+    const bar = page.getByRole('progressbar', { name: 'Opening Sage' })
+    try {
+      await page.goto(previewBaseUrl + '/sage', { waitUntil: 'domcontentloaded' })
+      await expect(bar).toBeInViewport()
+      expect(await bar.getAttribute('aria-valuenow')).toBeNull()
+      expect(await bar.evaluate(el => getComputedStyle(el, '::before').animationName)).toBe('none')
+    } finally {
+      release()
+    }
+    const retry = page.getByRole('alert').getByRole('link', { name: 'Retry' })
+    await expect(retry).toBeInViewport()
+    await expect(bar).toHaveCount(0)
+    await retry.click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(retry).toHaveCount(0)
+  })
+
   test('keeps the visible and accessible progress below 100 until the last spawn', async ({ page }) => {
     await page.goto(`${previewBaseUrl}/sage`)
     await page.waitForFunction(() => (window as any).GlobalStore?.actions)
@@ -681,6 +706,9 @@ test.describe('Sage preview UI', () => {
       await expect(bar).toHaveAttribute('aria-valuenow', String(percent))
       await expect(page.getByText(percent + '%', { exact: true })).toBeVisible()
     }
+    await page.evaluate(() => (window as any).GlobalStore.actions.setLoadingText('Preparing geometry'))
+    await expect(bar).not.toHaveAttribute('aria-valuenow')
+    await expect(page.getByText('100%', { exact: true })).toHaveCount(0)
     await page.evaluate(() => (window as any).GlobalStore.actions.setLoading(false))
     await expect(bar).toHaveCount(0)
   })
@@ -1128,6 +1156,8 @@ test.describe('Sage preview UI', () => {
           await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
           await zone.fill('BEFALLEN')
           await zone.press('Enter')
+          await expect(page.getByRole('progressbar', { name: 'Loading zones' })).toBeVisible()
+          await expect(zone).toHaveAttribute('aria-busy', 'true')
           if (action === 'edit') await zone.fill('blackburrow')
           if (action === 'escape') await zone.press('Escape')
           if (action === 'blur') await zone.press('Tab')
@@ -1136,6 +1166,7 @@ test.describe('Sage preview UI', () => {
           release()
         }
         await loaded
+        await expect(page.getByRole('progressbar', { name: 'Loading zones' })).toHaveCount(0)
         if (action === 'open') {
           await expect.poll(() => page.evaluate(() =>
             JSON.parse(localStorage.getItem('recent-zones') || '[]')[0]
@@ -3178,8 +3209,10 @@ test.describe('Sage preview UI', () => {
       (window as any).__spireSageValidationReports?.length ?? 0
     ))
 
-    const reload = page.getByText('Reload', { exact: true })
+    const menu = page.getByRole('button', { name: 'Sage menu', exact: true })
+    const reload = page.getByRole('button', { name: 'Reload', exact: true })
     for (let attempt = 0; attempt < 5; attempt++) {
+      if (await menu.getAttribute('aria-expanded') === 'false') await menu.click()
       await reload.click()
       await page.waitForTimeout(75)
     }
@@ -3691,6 +3724,7 @@ test.describe('Sage preview UI', () => {
     const base = previewBaseUrl + '/api/v1'
     const [first, second] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
     const settings = page.getByRole('dialog', { name: 'Settings' })
+    await page.getByRole('button', { name: 'Sage menu' }).click()
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const show = settings.getByRole('checkbox', { name: 'Show Spawns' })
     await show.uncheck()
@@ -3711,11 +3745,15 @@ test.describe('Sage preview UI', () => {
       await show.check()
       await settings.getByRole('button', { name: 'Done' }).click()
       await page.waitForFunction(() => (window as any).gameController.SpawnController.waitingForModels)
+      await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
       await page.getByRole('button', { name: 'Spawns', exact: true }).click()
       const row = page.getByRole('row').filter({ hasText: '#' + first.id })
       await row.getByRole('button', { name: 'Edit' }).click()
+      await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+      const x = page.getByLabel('Spawn X', { exact: true })
       const saved = page.waitForResponse(base + '/sage-edit/spawn_2/' + first.id)
-      await page.getByLabel('Spawn X', { exact: true }).fill('-37.25')
+      await x.fill('-37.25')
+      await x.press('Enter')
       expect(await (await saved).json()).toMatchObject({ id: first.id, x: -37.25 })
       expect((await readSpawnSceneState(page, first.id)).exists).toBe(false)
       await page.evaluate(row => (window as any).gameController.SpawnController.deleteSpawn(row), second)
@@ -6403,6 +6441,53 @@ test.describe('Sage preview UI', () => {
     }, { changes, heartbeats, actions })
   }
 
+  test('Live model loading counts distinct appearances and stays clear of controls until exit', async ({ page }) => {
+    await mockLiveFeed(page, [
+      [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 26, 102, 119],
+      [8, 0, -50, -55, 3.75, 0, 'Wylin', 0, 0, 6, 0, 0, 6, 3.75, 25, 103, 119],
+      [9, 0, -45, -55, 3.75, 0, 'Alder', 0, 0, 6, 0, 0, 6, 3.75, 25, 104, 119],
+    ], true)
+    const errors = await openBefallen(page)
+    const release = await page.evaluateHandle(() => {
+      const spawns = (window as any).gameController.SpawnController
+      const original = spawns.resolveAvailableSpawnModel
+      let resume!: () => void
+      const held = new Promise<void>(resolve => { resume = resolve })
+      spawns.resolveAvailableSpawnModel = async function (...args: any[]) {
+        if (args[0].race === 6) await held
+        return original.apply(this, args)
+      }
+      return () => {
+        spawns.resolveAvailableSpawnModel = original
+        resume()
+      }
+    })
+    const bar = page.getByRole('progressbar', { name: 'Loading models' })
+    try {
+      await page.getByRole('button', {name: 'Live', exact: true}).click()
+      await expect(bar).toHaveAttribute('aria-valuenow', '1', {timeout: 20000})
+      await expect(bar).toHaveAttribute('aria-valuemax', '2')
+      await page.getByRole('button', {name: 'Go to Mirae'}).click()
+      await expect(page.locator('.sage-live-target')).toBeVisible()
+      for (const [width, height] of [[1440, 900], [1280, 800], [800, 520], [320, 568]]) {
+        await page.setViewportSize({width, height})
+        await expect.poll(() => page.locator('.sage-live-progress').evaluate(el => {
+          const meter = el.getBoundingClientRect()
+          return getComputedStyle(el).pointerEvents === 'none' && el.scrollWidth <= el.clientWidth &&
+            meter.bottom <= el.closest('header')!.getBoundingClientRect().bottom &&
+            ['.sage-live-clients', '.sage-live-target'].every(selector =>
+              meter.bottom <= document.querySelector(selector)!.getBoundingClientRect().top)
+        })).toBe(true)
+      }
+      await page.getByRole('button', {name: 'Exit Live'}).click()
+      await expect(bar).toHaveCount(0)
+    } finally {
+      await release.evaluate(resume => resume())
+      await release.dispose()
+    }
+    expect(errors).toEqual([])
+  })
+
   test('Live hides Edit spawns during discovery, failure and an offline reconnect', async ({ page }) => {
     await mockLiveFeed(page, [[7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75]])
     const errors = await openBefallen(page)
@@ -6426,11 +6511,13 @@ test.describe('Sage preview UI', () => {
     try {
       await button('Live').click()
       await expect(page.getByText('Connecting…', {exact: true})).toBeVisible()
+      await expect(page.locator('.sage-live [role="status"] .sage-wait')).toBeVisible()
       expect(await spawns()).toEqual(hidden)
     } finally {
       fail()
     }
     await expect(page.getByText('World unavailable', {exact: true})).toBeVisible()
+    await expect(page.locator('.sage-live .sage-wait')).toHaveCount(0)
     expect(await spawns()).toEqual(hidden)
     await button('Play').click()
     await expect(button('Exit Play')).toBeVisible()
@@ -7190,11 +7277,15 @@ test.describe('Sage preview UI', () => {
     }
     await heal.click()
     await expect.poll(() => sent).toBe(5)
+    const pending = page.locator('.sage-live-notice.sage-inline-wait')
+    await expect(pending).toContainText('Heal · Mirae')
     await page.getByLabel('Zone instance').selectOption('31')
     await follow.selectOption('7')
     await expect(heal).toBeDisabled()
+    await expect(pending).toBeVisible()
     release('ok')
     await expect(page.locator('.sage-live-notice')).toContainText('Healed Mirae · Base zone')
+    await expect(pending).toHaveCount(0)
     await expect(heal).toBeEnabled()
     await expect(inline).toHaveCount(0)
     await expect(notice).toHaveCount(0)
@@ -8805,6 +8896,7 @@ test.describe('Sage preview UI', () => {
       retrying = true
       await btn('Retry').click()
       await expect.poll(() => waiting).toBe(true)
+      await expect(page.getByText('Loading doors', { exact: true })).toBeVisible()
       await expect(btn('Play')).toHaveCount(0)
       const point = await page.evaluate(async () => {
         const { CameraController: c, ZoneController: z, canvas } = (window as any).gameController
@@ -8821,6 +8913,7 @@ test.describe('Sage preview UI', () => {
       release()
     }
     await here.click()
+    await expect(page.getByText('Loading doors', { exact: true })).toHaveCount(0)
     await expect(btn('Exit Play')).toBeVisible()
     expect(await page.evaluate(id => {
       const { CameraController: c, ZoneController: z } = (window as any).gameController
@@ -12427,7 +12520,9 @@ test.describe('Sage preview UI', () => {
   })
   test('recovers a failed scene load with Retry or Main Menu and leaves one working renderer', async ({ page }) => {
     const errors = await openBefallen(page)
+    const menu = page.getByRole('button', { name: 'Sage menu', exact: true })
     const failReload = async () => {
+      if (await menu.getAttribute('aria-expanded') === 'false') await menu.click()
       await page.evaluate(() => {
         const zone = (window as any).gameController.ZoneController
         const load = zone.loadModel
@@ -12437,16 +12532,17 @@ test.describe('Sage preview UI', () => {
         }
       })
       await page.getByRole('button', { name: 'Reload', exact: true }).click()
-      await expect(page.getByText('Interrupted terrain load', { exact: true })).toBeVisible()
+      await expect(page.getByRole('alert').getByText('Interrupted terrain load', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeDisabled()
     }
     await failReload()
-    await page.getByRole('button', { name: 'Retry', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeEnabled({ timeout: 30000 })
+    await page.getByRole('alert').getByRole('button', { name: 'Retry', exact: true }).click()
     await waitForRealZoneReadiness(page)
+    if (await menu.getAttribute('aria-expanded') === 'false') await menu.click()
+    await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeEnabled({ timeout: 30000 })
     expect(await page.evaluate(() => (window as any).gameController.currentScene.getEngine().scenes.length)).toBe(1)
     await failReload()
-    await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
+    await page.getByRole('alert').getByRole('button', { name: 'Main Menu', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
     await expect(page.locator('#renderCanvas')).toHaveCount(0)
     expect(errors).toEqual([])

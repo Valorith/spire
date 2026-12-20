@@ -152,7 +152,7 @@ export function putTransform(m, index, a, scale, height) {
   m[at + 15] = 1;
 }
 
-export function liveModels(controller, scene, positions) {
+export function liveModels(controller, scene, positions, onProgress) {
   const groups = new Map();
   const pending = new Set();
   const walkers = new Set();
@@ -163,6 +163,14 @@ export function liveModels(controller, scene, positions) {
   let scheduled = false;
   let disposed = false;
   let selected;
+  let completed = 0, total = 0;
+
+  function reportProgress(done, count) {
+    if (completed === done && total === count) return;
+    completed = done;
+    total = count;
+    onProgress?.(done, count);
+  }
 
   function distanceToEye(group, eye) {
     let nearest = Infinity;
@@ -245,7 +253,7 @@ export function liveModels(controller, scene, positions) {
   function scheduleNext() {
     // Cached poses can finish in microtasks between callbacks for the
     // same frame. Share a single refill per animation frame.
-    if (disposed || scheduled || !pending.size) return;
+    if (disposed || scene.isDisposed || scheduled || !pending.size) return;
     scheduled = true;
     requestAnimationFrame(() => {
       if (disposed || scene.isDisposed) return;
@@ -259,11 +267,13 @@ export function liveModels(controller, scene, positions) {
     });
   }
 
-  function start(group) {
+  async function start(group) {
     pending.delete(group);
     active++;
     const stale = () => disposed || scene.isDisposed || groups.get(group.key) !== group;
-    pose(controller, scene, group, stale).catch(error => {
+    try {
+      await pose(controller, scene, group, stale);
+    } catch (error) {
       release(group);
       if (stale()) return;
       // A failed read or conversion should not leave an appearance missing
@@ -272,21 +282,26 @@ export function liveModels(controller, scene, positions) {
       if (!group.retried) {
         group.retried = true;
         pending.add(group);
-      } else {
-        console.warn('Live model could not be loaded', group.key, error);
+        return;
       }
-    }).finally(() => {
+      console.warn('Live model could not be loaded', group.key, error);
+    } finally {
       active--;
-      if (stale()) release(group);
-      else if (group.parts.length) {
-        group.dirty = true;
-        positions.dirty = true;
-      }
       scheduleNext();
-    });
+    }
+    if (stale()) return release(group);
+    if (group.parts.length) {
+      group.dirty = true;
+      positions.dirty = true;
+    }
+    // A missing model or exhausted retry leaves a permanent marker.
+    // Both are settled, even though neither has mesh parts to draw.
+    group.settled = true;
+    if (group.count) reportProgress(completed + 1, total);
   }
 
   function reconcile(suspended = false) {
+    if (disposed || scene.isDisposed) return;
     // Preserve each group's draw order. A level/action update or an
     // unrelated repop should not re-upload a stationary crowd's buffers.
     for (const group of groups.values()) group.count = 0;
@@ -316,12 +331,17 @@ export function liveModels(controller, scene, positions) {
         group.dirty = true;
       }
     }
+    let done = 0, count = 0;
     for (const [key, group] of groups) {
       if (group.members.length !== group.count) {
         group.members.length = group.count;
         group.dirty = true;
       }
-      if (group.count) continue;
+      if (group.count) {
+        count++;
+        if (group.settled) done++;
+        continue;
+      }
       pending.delete(group);
       walkers.delete(group.walk);
       if (suspended && group.parts.length) {
@@ -332,6 +352,7 @@ export function liveModels(controller, scene, positions) {
       release(group);
       groups.delete(key);
     }
+    reportProgress(done, count);
     pump();
   }
 

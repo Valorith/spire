@@ -90,13 +90,13 @@ export function hideEditSpawns({ ZoneController: { scene }, SpawnController: spa
   };
 }
 
-export function liveMarkers(controller, onRoster, onSelect) {
+export function liveMarkers(controller, onRoster, onSelect, onProgress) {
   const { ZoneController: zone, SpawnController: spawns, CameraController: camera } = controller;
   const scene = zone.scene;
   const canvas = scene.getEngine().getRenderingCanvas();
   const groups = [false, true].flatMap(ring => liveKinds.map((_, kind) => batch(scene, kind, ring)));
   const positions = new LivePositions();
-  const models = liveModels(controller, scene, positions);
+  const models = liveModels(controller, scene, positions, onProgress);
   const plates = liveNameplates(scene);
   let lastView, lastProjection;
   const resize = scene.getEngine().onResizeObservable.add(() => { lastProjection = null; });

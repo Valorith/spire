@@ -16,6 +16,8 @@ import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
 import { LiveMode, useLiveFeedback, useLiveZone } from './live-mode';
+import { Delayed } from './sage-loading';
+import { UiState, useSelector } from '../../state';
 import { DoorKeyPicker } from './door-key-picker';
 import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
@@ -39,6 +41,17 @@ const Compass = React.lazy(() =>
 const Drawer = React.lazy(() =>
   import('./drawer').then((module) => ({ default: module.Drawer }))
 );
+
+function RecordProgress({ doorsOnly }) {
+  // The blocking spawn dialog takes over once the database reads finish.
+  const loading = useSelector(UiState.loading);
+  return loading ? null : <Delayed>
+    <span className="sage-inline-wait sage-record-wait" role="status">
+      <span className="sage-wait" aria-hidden="true" />
+      {doorsOnly ? 'Loading doors' : 'Loading zone data'}
+    </span>
+  </Delayed>;
+}
 
 // A new deployment can invalidate a lazy panel bundle while a zone is open.
 // Keep the scene and other tools usable. Never reload over a pending edit.
@@ -304,6 +317,7 @@ export const SpireOverlay = ({ inZone }) => {
     <>
       {feedback.notice}
       {editing && !session && <SageRibbon {...ribbon}>
+        {(loadingRecords || recordLoad?.loadingDoors) && <RecordProgress doorsOnly={!loadingRecords} />}
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
       </SageRibbon>}
       {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} onLive={enterLive} />}

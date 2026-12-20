@@ -4,6 +4,7 @@ import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/
 import { LiveActions, liveActorName } from './live-actions';
 import { LiveClients } from './live-clients';
 import { PlayCameraButton } from './play-controls';
+import { Delayed, SageProgress } from './sage-loading';
 import './live-mode.scss';
 
 const endpoint = 'eqemuserver/live-positions';
@@ -46,7 +47,7 @@ export function useLiveZone(Spire, zone, generation) {
 // The editor outlives a Live layer. An already dispatched action can finish
 // after an instance switch, a hidden tab or even a return to Edit.
 export function useLiveFeedback() {
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState(null);
   const [notice, notify] = useState(null);
   useEffect(() => {
     if (!notice) return;
@@ -63,10 +64,30 @@ export function useLiveFeedback() {
     };
   }, [notice]);
   return {
-    pending, setPending, notify,
-    notice: notice && <div className="sage-leather sage-live-notice" role={notice.error ? 'alert' : 'status'}>{notice.text}</div>,
+    pending: !!pending, setPending, notify,
+    notice: pending ? <Delayed>
+      <div className="sage-leather sage-live-notice sage-inline-wait" role="status">
+        <span className="sage-wait" role="progressbar" aria-label="Awaiting confirmation" />{pending}
+      </div>
+    </Delayed> : notice && <div className="sage-leather sage-live-notice" role={notice.error ? 'alert' : 'status'}>{notice.text}</div>,
   };
 }
+
+// Keep model completions local. Re-rendering the client list and follow
+// options for every appearance is expensive in a busy zone.
+const ModelProgress = React.forwardRef(function ModelProgress(_, ref) {
+  const [progress, setProgress] = useState(null);
+  React.useImperativeHandle(ref, () => (done, total) => {
+    setProgress(done < total ? { done, total } : null);
+  }, []);
+  if (!progress) return null;
+  const { done, total } = progress;
+  return <Delayed>
+    <div className="sage-live-progress">
+      <SageProgress label="Loading models" value={done} max={total} readout={`${done} / ${total}`} />
+    </div>
+  </Delayed>;
+});
 
 export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play }) {
   const starting = !!play.dialog;
@@ -93,6 +114,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const header = useRef(null);
   const [hidden, setHidden] = useState(document.hidden);
   const layer = useRef(null);
+  const progress = useRef(null);
   const filters = useRef(visible);
   const { clients, counts, options } = useMemo(() => {
     const clients = [], counts = liveKinds.map(() => 0), options = [];
@@ -157,7 +179,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     }, (actor, summon, id) => {
       setFollowing(id ?? 0);
       setSelection(actor ? { actor, summon } : null);
-    });
+    }, (done, total) => progress.current?.(done, total));
     layer.current = markers;
     filters.current.forEach((enabled, i) => markers.filter(i, enabled));
     return () => {
@@ -245,13 +267,18 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       <button type="button" className="live-toggle" data-connected={!status} aria-label="Exit Live" title="Exit Live"
         onClick={exit}>Live</button>
       {session && <PlayCameraButton session={session} onSwitch={() => follow(0, true)} />}
+      <ModelProgress key={instance} ref={progress} />
+      {feedback.notice}
       <span className="live-zone">{title}</span>
       {!!instances.length && <select aria-label="Zone instance" value={instance ?? ''}
         onChange={e => select(Number(e.target.value))}>
         {instances.map(id => <option key={id} value={id}>{id ? 'Instance ' + id : 'Base zone'}</option>)}
       </select>}
       {status ? <>
-        <span role="status">{status}</span>
+        <span role="status" className="sage-inline-wait">
+          {status === 'Connecting…' && <span className="sage-wait" aria-hidden="true" />}
+          {status}
+        </span>
         {expired ? <button type="button" onClick={signIn}>Sign in</button> : status !== 'Connecting…' && <button type="button" onClick={() => {
           if (instance != null) preferredInstance.current = instance;
           select(null);
@@ -279,7 +306,6 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
       manage={manage} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}
       feedback={feedback} session={session} />}
-    {feedback.notice}
     {play.dialog}
   </>;
 }

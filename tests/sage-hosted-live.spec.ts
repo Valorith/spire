@@ -164,9 +164,45 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
         const zones = await cache.getDirectoryHandle('zones')
         return (await (await zones.getFileHandle('befallen.glb')).getFile()).size
       })).toBeGreaterThan(0)
-      await button('Live').click()
-      await button('Go to Mirae').click()
-      await expect(page.getByRole('complementary', { name: 'Live target' })).toContainText('Mirae')
+      // Live prefetch and rendering can resolve Mirae's model concurrently.
+      // Hold both results after real conversion, before either can mount it.
+      const modelGate = scenario === 'operator' ? await page.evaluateHandle(() => {
+        const spawns = (window as any).gameController.SpawnController
+        const resolveModel = spawns.resolveAvailableSpawnModel
+        let resume!: () => void
+        const held = new Promise<void>(resolve => { resume = resolve })
+        const gate = {
+          waiting: false,
+          release() {
+            spawns.resolveAvailableSpawnModel = resolveModel
+            resume()
+          },
+        }
+        spawns.resolveAvailableSpawnModel = async function (...args: any[]) {
+          const model = await resolveModel.apply(this, args)
+          if (model === 'huf') {
+            gate.waiting = true
+            await held
+          }
+          return model
+        }
+        return gate
+      }) : null
+      const progress = page.getByRole('progressbar', { name: 'Loading models', exact: true })
+      try {
+        await button('Live').click()
+        if (modelGate) {
+          await expect.poll(() => modelGate.evaluate(gate => gate.waiting), { timeout: 45000 }).toBe(true)
+          await expect(progress).toBeVisible()
+          await expect(progress).toHaveAttribute('aria-valuenow', '0')
+          await expect(progress).toHaveAttribute('aria-valuemax', '1')
+        }
+        await button('Go to Mirae').click(modelGate ? { timeout: 5000 } : undefined)
+        await expect(page.getByRole('complementary', { name: 'Live target' })).toContainText('Mirae')
+        if (modelGate) await expect(progress).toBeVisible()
+      } finally {
+        await modelGate?.evaluate(gate => gate.release())
+      }
       // Browser storage is case-sensitive. A failed skin lookup can leave a
       // working nameplate and some body parts while hiding the face and hands.
       await expect.poll(() => page.evaluate(() => {
@@ -177,6 +213,7 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
             mesh.material.getActiveTextures().every((texture: any) => texture.isReady()))
           .map((mesh: any) => mesh.material.name.toLowerCase())
       }), { timeout: 45000 }).toEqual(expect.arrayContaining(['hufhesk01', 'hufhnsk01', 'hufch0003']))
+      if (modelGate) await expect(progress).toHaveCount(0)
       expect(await conversion.jsonValue()).toEqual(scenario === 'viewer'
         ? { blocked: 1, completed: [] }
         : { blocked: 0, completed: [origin] })

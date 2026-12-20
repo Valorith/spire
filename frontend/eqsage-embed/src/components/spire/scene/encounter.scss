@@ -49,6 +49,7 @@
   padding: 0 14px;
   gap: 8px;
   > button:first-child { color: $focus; font-size: 24px; letter-spacing: 2px; }
+  .sage-record-wait { margin-left: auto; color: $focus; font-size: 15px; }
   .sage-zone {
     position: absolute;
     left: 50%;

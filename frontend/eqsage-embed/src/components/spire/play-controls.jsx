@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Button, CircularProgress, Dialog } from '@mui/material';
+import { Button, Dialog } from '@mui/material';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
@@ -83,7 +83,7 @@ export function usePlayStart(onChange, generation) {
   const cancel = () => pending.current?.();
   const dialog = waiting && <Dialog open aria-labelledby="sage-play-start" onClose={cancel}
     disableRestoreFocus sx={{ zIndex: 200150 }} PaperProps={{ className: 'sage-play-start' }}>
-    <CircularProgress color="inherit" size={16} />
+    <span className="sage-wait" aria-hidden="true" />
     <span id="sage-play-start">Starting Play</span>
     <Button onClick={cancel} color="inherit">Cancel</Button>
   </Dialog>;

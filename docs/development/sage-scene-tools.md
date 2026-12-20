@@ -16,7 +16,9 @@ You can start **Play** while watching **Live**, or open **Live** from Play. In P
 
 **Esc** backs out of the current action or selection, then exits Play and Live on successive presses. **Edit** restores the original spawns immediately. Watching and moving live entities leave the editor’s spawn records alone.
 
-Live replaces the visible spawn layer while you watch. Actors with matching race, gender and skin share a model and GPU animation data. Equipment is omitted. A directional marker appears during loading or when a model is unavailable. A repop, recycled ID or illusion updates the body, nameplate and available actions. An active confirmation cannot transfer to a replacement.
+Live replaces the visible spawn layer while you watch. Actors with matching race, gender and skin share a model and GPU animation data. Equipment is omitted. A repop, recycled ID or illusion updates the body, nameplate and available actions. An active confirmation cannot transfer to a replacement.
+
+**Loading models** counts each distinct appearance once, even when several actors share it. The total can change as actors enter or leave the zone. You can select a directional marker or use **Clients** while models load. If a model is unavailable, its marker stays selectable after the meter closes.
 
 Sage converts missing models on the computer running the editor. It prioritizes the selected actor and nearby appearances. A crowded zone can take tens of seconds on the first visit. Subsequent visits reuse the converted models and textures. Reopening Live in the same scene also reuses compatible walk cycles. After replacing files in your EverQuest directory, use **Reload** to refresh the file listing.
 

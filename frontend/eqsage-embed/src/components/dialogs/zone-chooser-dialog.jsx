@@ -36,6 +36,7 @@ import {
   writeEQFile,
 } from 'sage-core/util/fileHandler';
 import { AboutDialog } from './about-dialog';
+import { Delayed } from '../spire/sage-loading';
 import { assetUrl } from '../../embed-config';
 const sameZone = (a, b) => a.short_name === b.short_name &&
   Number(a.version ?? 0) === Number(b.version ?? 0);
@@ -449,9 +450,19 @@ export const ZoneChooserDialog = ({ open }) => {
                 <TextField
                   {...params}
                   label="Zone"
+                  InputProps={{
+                    ...params.InputProps,
+                    endAdornment: <>
+                      {loadingZones && <Delayed>
+                        <span className="sage-wait" role="progressbar" aria-label="Loading zones" />
+                      </Delayed>}
+                      {params.InputProps.endAdornment}
+                    </>,
+                  }}
                   inputProps={{
                     ...params.inputProps,
                     'aria-label': 'Zone',
+                    'aria-busy' : loadingZones,
                     name        : 'zone',
                   }}
                 />
