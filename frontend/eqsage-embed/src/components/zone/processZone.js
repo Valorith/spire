@@ -26,15 +26,27 @@ const getActiveController = (controller) => controller ?? window.gameController 
 let globalStorePromise = null;
 let characterDecoderReady = Promise.resolve();
 let characterWritesDone = Promise.resolve();
+const pooledCharacterArchives = new Set();
 const characterArchivePromisesByRoot = new WeakMap();
 const characterSourceArchivePromisesByRoot = new WeakMap();
 const rootFileManifestPromises = new WeakMap();
 
-// One archive decoder, one ordered writer. A decoded archive can hand the
-// decoder to its successor only when it owns the writer. This bounds the
-// backlog to one result even when a file bridge stalls.
+// Pool members may run together, but the foreground exporter can touch
+// their shared textures and animation files. Track only the worker attempt
+// so a retry never waits for itself or for another queued retry.
+function runPooledCharacterArchive(convert) {
+  const pending = characterWritesDone.then(convert);
+  pooledCharacterArchives.add(pending);
+  return pending.finally(() => pooledCharacterArchives.delete(pending));
+}
+
+// Wait for the current pool before entering the ordered queue. Later pool
+// jobs wait on characterWritesDone below. A single decoder can still work
+// one archive ahead while the writer saves the previous result.
 function queueCharacterArchive(writer, convert) {
-  const ready = characterDecoderReady;
+  const ready = pooledCharacterArchives.size
+    ? Promise.allSettled([characterDecoderReady, ...pooledCharacterArchives])
+    : characterDecoderReady;
   const previous = characterWritesDone;
   let release;
   characterDecoderReady = new Promise(resolve => { release = resolve; });
@@ -437,7 +449,8 @@ export async function processCharacterModelArchive(
       // Keep bulk, paired and zone conversions on the normal dependency path.
       let processed = null;
       if (canPoolWorker && inputs.length === 1) {
-        processed = await convertCharacter(rootFileSystemHandle, inputs[0], options, writer, getEQFile, beginWrites);
+        const attempt = () => convertCharacter(rootFileSystemHandle, inputs[0], options, writer, getEQFile, beginWrites);
+        processed = await (beginWrites ? attempt() : runPooledCharacterArchive(attempt));
       }
       if (processed == null) {
         const runForeground = async (fgBeginWrites) => {

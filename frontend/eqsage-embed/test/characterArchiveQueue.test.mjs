@@ -175,7 +175,7 @@ test('invalidating the listing aborts active and queued work while a replacement
   assert.deepEqual(conversions(), ['abc', 'other']);
 });
 
-function workerFixture(t, { sidecar, fallback, cores = 4 } = {}) {
+function workerFixture(t, { sidecar, fallback, crash, cores = 4 } = {}) {
   const original = globalThis.Worker;
   const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', {
@@ -205,6 +205,10 @@ function workerFixture(t, { sidecar, fallback, cores = 4 } = {}) {
       workers.add(this);
       const model = fileName.slice(0, -4);
       decoded.push(model);
+      if (model === crash) {
+        queueMicrotask(() => this.onerror?.({}));
+        return;
+      }
       const assets = [asset('models', model + '.glb')];
       if (model === sidecar) assets.push(asset('data', model + '-animations.json'));
       const data = model === fallback ? { error: 'decode failed' } : {
@@ -348,6 +352,64 @@ test('a decoder fallback waits for prior writes and finishes before a third deco
   assert.deepEqual(await Promise.all(requests), [true, true, true]);
   assert.deepEqual(conversions(), ['def']);
   assert.deepEqual(writes, ['abc.png', 'abc.glb', 'def.glb', 'ghi.png', 'ghi.glb']);
+});
+
+test('a foreground retry waits for pooled writes and blocks later decoders until it finishes', { timeout: 3000 }, async t => {
+  const { root, run, pause, decoded, writes, conversions } = workerFixture(t, { cores: 8, crash: 'def' });
+  root.convert.mock.mockImplementationOnce(async (name, writer) => {
+    await writer.write('textures', 'abc.png', new ArrayBuffer(1));
+    return writer.write('models', name + '.glb', new ArrayBuffer(1));
+  });
+  const shared = pause('abc.png');
+  const foreground = pause('def.glb');
+  const first = run('abc'), retry = run('def');
+  await shared.started;
+  assert.deepEqual(decoded, ['abc', 'def']);
+  assert.deepEqual(conversions(), []);
+  shared.resolve();
+  await foreground.started;
+  const later = run('ghi');
+  await nextTurn();
+  assert.deepEqual(decoded, ['abc', 'def']);
+  assert.deepEqual(writes, ['abc.png', 'abc.glb', 'abc.png', 'def.glb']);
+  foreground.resolve();
+  assert.deepEqual(await Promise.all([first, retry, later]), [true, true, true]);
+  assert.deepEqual(conversions(), ['def']);
+  assert.deepEqual(decoded, ['abc', 'def', 'ghi']);
+});
+
+test('simultaneous decoder failures retry one at a time without waiting on each other', { timeout: 3000 }, async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { root, run, pause, conversions } = workerFixture(t, { cores: 8, crash: 'def', fallback: 'ghi' });
+  let busy = false;
+  root.convert.mock.mockImplementation(async (name, writer) => {
+    assert.equal(busy, false);
+    busy = true;
+    await nextTurn();
+    const written = await writer.write('models', name + '.glb', new ArrayBuffer(1));
+    busy = false;
+    return written;
+  });
+  const active = pause('abc.png');
+  const requests = [run('abc'), run('def'), run('ghi')];
+  await active.started;
+  assert.deepEqual(conversions(), []);
+  active.resolve();
+  assert.deepEqual(await Promise.all(requests), [true, true, true]);
+  assert.deepEqual(conversions().sort(), ['def', 'ghi']);
+});
+
+test('a directory change cancels a foreground retry waiting on a pooled write', { timeout: 3000 }, async t => {
+  const { root, run, pause, conversions } = workerFixture(t, { cores: 8, crash: 'def' });
+  const active = pause('abc.png');
+  const stale = Promise.allSettled([run('abc'), run('def')]);
+  await active.started;
+  invalidateArchiveListing(root);
+  const replacement = run('ghi');
+  active.resolve();
+  for (const result of await stale) assert.equal(result.reason?.name, 'AbortError');
+  assert.deepEqual(conversions(), []);
+  assert.equal(await replacement, true);
 });
 
 test('multi-worker pool decodes independent archives concurrently and aborts all workers on invalidation', { timeout: 3000 }, async t => {
