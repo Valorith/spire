@@ -83,10 +83,10 @@ Deploy the character conversion and texture writer bundles alongside the other S
 
 | Target | Available controls |
 | --- | --- |
-| Player | **Teleport**, **Heal**, **Kick**, **Kill**, **Ban account** and, in Play, **Summon** from Clients. The permanent ban requires a reason and covers every character on the account. Staff and GM clients are view-only. |
-| NPC | **Teleport**, **Heal**, **Depop** or **Kill**. Depop starts the normal respawn timer. Kill uses the zone’s death and quest rules and may leave a corpse. |
-| Pet | **Teleport** or **Heal**. |
-| NPC corpse | **Move corpse** or **Remove corpse**. Removal destroys its remaining loot. |
+| Player | **Equipment & bags**, **Teleport**, **Heal**, **Kick**, **Kill**, **Ban account** and, in Play, **Summon** from Clients. **Equipment & bags** opens an EverQuest-style paperdoll with stats, coin, and openable equipped bag windows for live viewing and (for regular non-staff players when GM actions are enabled) live editing and drag-and-drop moves. The permanent ban requires a reason and covers every character on the account. Staff and GM clients are view-only. |
+| NPC | **Actual loot**, **Teleport**, **Heal**, **Depop** or **Kill**. **Actual loot** shows and edits the real items and coin currently carried by that spawned NPC (not its database loot table), including equip state and augments. Depop starts the normal respawn timer. Kill uses the zone’s death and quest rules and may leave a corpse. |
+| Pet | **Actual loot** (read-only), **Teleport** or **Heal**. |
+| NPC corpse | **Actual loot**, **Move corpse** or **Remove corpse**. Removal destroys its remaining loot. |
 | Player corpse | **Move corpse**, **Return to owner** or **Restore XP**. A saved corpse keeps its new location. Recovery requires the owner to be online, visible and alive in this instance. This includes staff. A player corpse cannot be deleted here. |
 
 - To **Summon** a player, enter **Play** and walk to the destination. Choose **Summon** beside the player’s name in **Clients**, check the name, then confirm. The player arrives at your Play character’s feet at the moment you confirm, even in first person. Leaving Play cancels an unconfirmed summon. No in-game GM character is required.

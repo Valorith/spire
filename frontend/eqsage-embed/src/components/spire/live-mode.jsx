@@ -3,6 +3,8 @@ import { colors, hideEditSpawns, liveKinds, liveMarkers } from '../../viewer/hel
 import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/helpers/livePositions';
 import { LiveActions, liveActorName } from './live-actions';
 import { LiveClients } from './live-clients';
+import { LiveNpcLoot } from './live-npc-loot';
+import { LivePlayerInventory } from './live-player-inventory';
 import { PlayCameraButton } from './play-controls';
 import { Delayed, SageProgress } from './sage-loading';
 import './live-mode.scss';
@@ -107,6 +109,12 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const revoke = () => setGrant(active => active === grant ? null : active);
   const [selection, setSelection] = useState(null);
   const selected = selection?.actor;
+  const [inspectingKey, setInspectingKey] = useState(null);
+  const selectedKey = selected && instance != null ? `${instance}/${selected.id}/${selected.kind}/${selected.token}` : null;
+  const inspecting = Boolean(selectedKey && inspectingKey === selectedKey && !selection?.summon);
+  useLayoutEffect(() => {
+    if (session && inspecting) return session.pauseForEditor();
+  }, [session, inspecting]);
   // Go to borrows Play's camera even when the target walks out of view.
   // Keep Play camera selectable while the target panel is off screen.
   const paused = useSyncExternalStore(session?.subscribePause ?? noSession, () => !!session?.paused);
@@ -305,7 +313,33 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     {selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
       manage={manage} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}
-      feedback={feedback} session={session} />}
+      feedback={feedback} session={session}
+      inspecting={inspecting} onInspect={open => setInspectingKey(open ? selectedKey : null)} />}
+    {inspecting && selected && !hidden && !starting && (
+      selected.kind === LiveKind.Player ? (
+        <LivePlayerInventory
+          key={selectedKey}
+          actor={selected}
+          api={api}
+          zone={{ ...target, instance }}
+          manage={manage}
+          revoke={revoke}
+          feedback={feedback}
+          onClose={() => setInspectingKey(null)}
+        />
+      ) : (
+        <LiveNpcLoot
+          key={selectedKey}
+          actor={selected}
+          api={api}
+          zone={{ ...target, instance }}
+          manage={manage}
+          revoke={revoke}
+          feedback={feedback}
+          onClose={() => setInspectingKey(null)}
+        />
+      )
+    )}
     {play.dialog}
   </>;
 }

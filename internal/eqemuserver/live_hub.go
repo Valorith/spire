@@ -234,6 +234,33 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 		}
 		return reply.Data, true
 	}
+	callRaw := func(method string, params any) (liveCallResult, bool) {
+		var reply struct {
+			Data   json.RawMessage `json:"data"`
+			Error  string          `json:"error"`
+			Method string          `json:"method"`
+		}
+		req := struct {
+			Method string `json:"method"`
+			Params any    `json:"params"`
+		}{method, params}
+		if conn.SetDeadline(time.Now().Add(liveZoneCallTimeout)) != nil || ctx.Err() != nil {
+			return liveCallResult{status: "stale"}, false
+		}
+		if websocket.JSON.Send(conn, req) != nil || websocket.JSON.Receive(conn, &reply) != nil {
+			return liveCallResult{status: "unknown"}, false
+		}
+		if reply.Error != "" && (reply.Method == "" || reply.Method == method) {
+			return liveCallResult{status: "failed"}, true
+		}
+		var header struct {
+			Status string `json:"status"`
+		}
+		if reply.Method != method || len(reply.Data) == 0 || json.Unmarshal(reply.Data, &header) != nil || header.Status == "" {
+			return liveCallResult{status: "unknown"}, false
+		}
+		return liveCallResult{status: header.Status, data: reply.Data}, true
+	}
 	if login, ok := call("login", []string{"admin", ""}); !ok || login.Status != "Ok" {
 		return
 	}
@@ -319,18 +346,38 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 			case cmd = <-commands:
 			}
 		}
+		sendResult := func(res liveCallResult) {
+			if cmd.result != nil {
+				cmd.result <- res
+			} else if cmd.reply != nil {
+				cmd.reply <- res.status
+			}
+		}
 		if cmd.ctx.Err() != nil {
-			cmd.reply <- "queue_busy"
+			sendResult(liveCallResult{status: "queue_busy"})
 		} else if !stop() {
-			cmd.reply <- "stale"
+			sendResult(liveCallResult{status: "stale"})
 			return
 		} else {
 			// Keep the socket deadline, but a departing viewer must not
 			// interrupt an action once it has been sent. The final context
 			// check inside call still prevents dispatch to a retired feed.
-			reply, ok := call("live_action", cmd.request)
-			stop = context.AfterFunc(ctx, interrupt)
-			cmd.reply <- reply.Status
+			method := cmd.method
+			if method == "" {
+				method = "live_action"
+			}
+			var ok bool
+			if cmd.result != nil {
+				var res liveCallResult
+				res, ok = callRaw(method, cmd.request)
+				stop = context.AfterFunc(ctx, interrupt)
+				sendResult(res)
+			} else {
+				var reply liveFrame
+				reply, ok = call(method, cmd.request)
+				stop = context.AfterFunc(ctx, interrupt)
+				sendResult(liveCallResult{status: reply.Status})
+			}
 			if !ok {
 				// A dropped response can mean the action already ran.
 				// Do not retry it or read the next frame on this socket.

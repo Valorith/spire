@@ -1,0 +1,300 @@
+import { expect, test } from '@playwright/test'
+import * as fs from 'node:fs'
+import * as https from 'node:https'
+import * as path from 'node:path'
+
+const { createPreviewServer } = require('../scripts/serve-sage-preview.js')
+const client = process.env.SPIRE_SAGE_EQ_DIR || 'C:/EQEmuCW-Live'
+const archives = ['befallen.s3d', 'befallen_obj.s3d', 'globalhuf_chr.s3d', 'globalelf_chr.s3d']
+const hostname = 'spire.test'
+const token = 'hosted-live-inv-session'
+
+let selfsigned: string | undefined
+try {
+  selfsigned = require.resolve('selfsigned', { paths: [path.resolve(__dirname, '../frontend')] })
+} catch {}
+
+test.use({
+  channel: process.env.SPIRE_SAGE_BROWSER_CHANNEL || 'chromium',
+  ignoreHTTPSErrors: true,
+  launchOptions: { args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--enable-unsafe-swiftshader'] },
+})
+
+test('Live mode inspects and edits actual spawned NPC loot and live player EQ paperdoll with openable bags', async ({ page }) => {
+  test.skip(!selfsigned || !archives.every(name => fs.existsSync(path.join(client, name))),
+    'requires frontend dependencies and local Befallen + player archives')
+  test.setTimeout(90000)
+
+  const cert = require(selfsigned!).generate([{ name: 'commonName', value: hostname }], {
+    keySize: 2048, algorithm: 'sha256', days: 1,
+  })
+  const preview = createPreviewServer({ databaseBridge: null, isolatedCache: true })
+  const errors: string[] = []
+  const edits: any[] = []
+
+  // Stateful mock of live NPC actual loot & live player inventory
+  let npcLoot: any = {
+    status: 'ok',
+    kind: 1,
+    editable: true,
+    busy: false,
+    loottable_id: 4102,
+    coin: { platinum: 1, gold: 4, silver: 2, copper: 9 },
+    items: [
+      {
+        index: 0, item_id: 1001, name: 'Cloth Cap', icon: 523, charges: 1,
+        equip_slot: 2, equipped: true, attuned: false,
+        augments: [0, 0, 0, 0, 0, 0], augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
+        stackable: false, stack_size: 1, max_charges: 0, slots: 4,
+      },
+    ],
+  }
+
+  let playerInv: any = {
+    status: 'ok',
+    kind: 0,
+    editable: true,
+    busy: false,
+    staff: false,
+    character: {
+      name: 'Mirae', level: 25, class_id: 1, race_id: 1, gender: 1, deity: 396,
+      hp: 840, max_hp: 920, mana: 0, max_mana: 0, endurance: 410, max_endurance: 450,
+      ac: 312, atk: 208, weight: 385,
+      str: 105, sta: 98, agi: 92, dex: 88, wis: 75, int: 70, cha: 80,
+      general_slots: 10, possessions_mask: String(0x00000003ffffffffn),
+    },
+    coin: { platinum: 42, gold: 7, silver: 5, copper: 1 },
+    slots: [
+      {
+        slot_id: 13, item_id: 5001, name: 'Short Sword', icon: 519, charges: 1,
+        attuned: false, color: 0, augments: [0, 0, 0, 0, 0, 0],
+        augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
+        is_bag: false, bag_slots: 0, stackable: false, stack_size: 1, item_slots: 1 << 13, item_size: 2,
+      },
+      {
+        slot_id: 23, item_id: 17005, name: 'Backpack', icon: 503, charges: 1,
+        attuned: false, color: 0, augments: [0, 0, 0, 0, 0, 0],
+        augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
+        is_bag: true, bag_slots: 8, bag_size: 3, bag_wr: 0, bag_slot_base: 251,
+        stackable: false, stack_size: 1, item_slots: 0, item_size: 2,
+      },
+    ],
+    bags: {
+      '23': [
+        {
+          slot_id: 251, bag_index: 0, item_id: 13005, name: 'Iron Ration', icon: 816, charges: 5,
+          attuned: false, color: 0, augments: [0, 0, 0, 0, 0, 0],
+          augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
+          is_bag: false, bag_slots: 0, stackable: true, stack_size: 20, item_slots: 0, item_size: 1,
+        },
+        {
+          slot_id: 252, bag_index: 1, item_id: 5002, name: 'Wooden Shield', icon: 542, charges: 1,
+          attuned: false, color: 0, augments: [0, 0, 0, 0, 0, 0],
+          augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
+          is_bag: false, bag_slots: 0, stackable: false, stack_size: 1, item_slots: 1 << 14, item_size: 3,
+        },
+      ],
+    },
+  }
+
+  const server = https.createServer({ key: cert.private, cert: cert.cert }, (req, res) => {
+    const url = new URL(req.url!, `https://${hostname}`)
+    const api = url.pathname.replace(/^\/api\/v1\//, '')
+    const json = (data: unknown) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(data))
+    }
+    if (api === 'app/env') {
+      return json({
+        data: {
+          env: 'production', version: '5.11.0', os: 'linux', settings: [],
+          is_spire_initialized: true, features: { github_auth_enabled: true },
+        },
+      })
+    }
+    if (api === 'me') return json({ id: 7, is_admin: false, user_name: 'Operator', provider: 'github' })
+    if (api === 'permissions/me') {
+      return json({
+        connection_id: 8, read_all: false, write_all: false,
+        read: ['eqemuserver/live-positions', 'eqemuserver/live-inspect', 'item', 'items'],
+        write: ['eqemuserver/live-action', 'eqemuserver/live-inventory'],
+      })
+    }
+    if (api === 'items') {
+      return json([
+        { id: 1005, name: 'Rusty Dagger', icon: 518, stackable: false, maxcharges: 0, slots: (1 << 13) | (1 << 14), size: 1, itemclass: 0 },
+        { id: 13006, name: 'Water Flask', icon: 817, stackable: true, stacksize: 20, maxcharges: 0, slots: 0, size: 1, itemclass: 0 },
+      ])
+    }
+    if (api === 'eqemuserver/live-positions') {
+      if (url.searchParams.get('action') === 'check') return json({ status: 'enabled' })
+      if (url.searchParams.get('action') === 'instances') return json({ status: 'ok', instances: [0], actions: true })
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'X-Spire-Live-Actions': 'true' })
+      const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 1143]
+      const npc = [9, 1, 8, -81, 3.75, 128, 'a_skeleton00', 36001, 7024, 1, 1, 0, 6, 3.75, 8, 204, 527]
+      res.write(JSON.stringify({ status: 'ok', full: true, removed: [], changes: [player, npc] }) + '\n')
+      const timer = setInterval(() => res.write(JSON.stringify({ status: 'ok', removed: [], changes: [] }) + '\n'), 2000)
+      res.once('close', () => clearInterval(timer))
+      return
+    }
+    if (api === 'eqemuserver/live-inspect') {
+      const kind = Number(url.searchParams.get('kind'))
+      return json(kind === 0 ? playerInv : npcLoot)
+    }
+    if (api === 'eqemuserver/live-inventory') {
+      let body = ''
+      req.on('data', chunk => { body += chunk })
+      req.once('end', () => {
+        const parsed = JSON.parse(body)
+        edits.push(parsed)
+        if (parsed.kind === 1) {
+          if (parsed.op === 'add') {
+            npcLoot = {
+              ...npcLoot,
+              items: [...npcLoot.items, {
+                index: npcLoot.items.length, item_id: parsed.item_id, name: 'Rusty Dagger', icon: 518,
+                charges: parsed.charges ?? 1, equip_slot: parsed.equip ? 13 : -1, equipped: !!parsed.equip,
+                attuned: false, augments: [0, 0, 0, 0, 0, 0], augment_names: ['', '', '', '', '', ''],
+                augment_icons: [0, 0, 0, 0, 0, 0], stackable: false, stack_size: 1, max_charges: 0, slots: 8192,
+              }],
+            }
+          } else if (parsed.op === 'remove') {
+            npcLoot = {
+              ...npcLoot,
+              items: npcLoot.items.filter((i: any) => i.index !== parsed.index).map((i: any, idx: number) => ({ ...i, index: idx })),
+            }
+          } else if (parsed.op === 'coin') {
+            npcLoot = { ...npcLoot, coin: { platinum: parsed.platinum, gold: parsed.gold, silver: parsed.silver, copper: parsed.copper } }
+          }
+          return json(npcLoot)
+        }
+        if (parsed.kind === 0) {
+          if (parsed.op === 'update_item' && parsed.slot_id === 251) {
+            playerInv = {
+              ...playerInv,
+              bags: {
+                ...playerInv.bags,
+                '23': playerInv.bags['23'].map((it: any) => it.slot_id === 251 ? { ...it, charges: parsed.charges } : it),
+              },
+            }
+          } else if (parsed.op === 'move_item' && parsed.from_slot === 252 && parsed.to_slot === 14) {
+            const shield = playerInv.bags['23'].find((it: any) => it.slot_id === 252)
+            playerInv = {
+              ...playerInv,
+              slots: [...playerInv.slots, { ...shield, slot_id: 14, bag_index: undefined }],
+              bags: { ...playerInv.bags, '23': playerInv.bags['23'].filter((it: any) => it.slot_id !== 252) },
+            }
+          }
+          return json(playerInv)
+        }
+        return json({ status: 'invalid' })
+      })
+      return
+    }
+    preview.server.emit('request', req, res)
+  })
+
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('No HTTPS listener')
+  const origin = `https://${hostname}:${address.port}`
+
+  try {
+    page.on('pageerror', error => errors.push(error.message))
+    await page.routeWebSocket('**/api/v1/websocket*', () => {})
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+    await page.addInitScript(session => {
+      localStorage.setItem('spire-web-access-token-' + location.host, session)
+      ;(window as any).showDirectoryPicker = async () =>
+        (await navigator.storage.getDirectory()).getDirectoryHandle('EverQuest', { create: true })
+    }, token)
+
+    await page.goto(origin + '/sage')
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await expect(button('Select EQ Directory')).toBeVisible({ timeout: 30000 })
+    for (const name of ['eqclient.ini', ...archives]) {
+      const data = name === 'eqclient.ini' ? '' : (await fs.promises.readFile(path.join(client, name))).toString('base64')
+      await page.evaluate(async ({ name, data }) => {
+        const root = await (window as any).showDirectoryPicker()
+        const stream = await (await root.getFileHandle(name, { create: true })).createWritable()
+        await stream.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)))
+        await stream.close()
+      }, { name, data })
+    }
+
+    await button('Select EQ Directory').click()
+    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+    await button('Enter Zone Editor').click()
+    await expect(button('Live')).toBeVisible({ timeout: 90000 })
+    await button('Live').click()
+
+    // 1. Select Live Player Mirae and open EQ Paperdoll + Equipped Bag
+    await button('Go to Mirae').click({ timeout: 20000 })
+    const targetCard = page.getByRole('complementary', { name: 'Live target' })
+    await expect(targetCard).toContainText('Mirae')
+    await targetCard.getByRole('button', { name: 'Equipment & bags' }).click()
+
+    const paperdoll = page.getByTestId('live-player-inventory-window')
+    await expect(paperdoll).toBeVisible()
+    await expect(paperdoll).toContainText('Lv. 25 Human Warrior')
+    await expect(paperdoll.locator('[data-slot-id="13"]')).toHaveAttribute('aria-label', 'Primary: Short Sword')
+
+    // Open equipped Backpack in General 1 (slot 23)
+    await paperdoll.locator('[data-slot-id="23"]').click()
+    const bagWindow = page.getByTestId('eq-bag-window-23')
+    await expect(bagWindow).toBeVisible()
+    await expect(bagWindow).toContainText('Backpack')
+    await expect(bagWindow.locator('[data-slot-id="251"]')).toHaveAttribute('aria-label', /Iron Ration/)
+
+    // Edit Iron Ration quantity inside bag
+    await bagWindow.locator('[data-slot-id="251"]').click()
+    const inspector = page.getByTestId('eq-slot-inspector')
+    await expect(inspector).toContainText('Iron Ration')
+    await inspector.locator('input[type="number"]').first().fill('12')
+    await inspector.getByRole('button', { name: 'Save Changes' }).click()
+    await expect(bagWindow.locator('[data-slot-id="251"] .eq-slot-qty')).toHaveText('12')
+
+    // Move Wooden Shield from Bag slot 252 into Secondary equipment slot 14
+    await bagWindow.locator('[data-slot-id="252"]').click()
+    await inspector.getByRole('button', { name: 'Move', exact: true }).click()
+    await paperdoll.locator('[data-slot-id="14"]').click()
+    await expect(paperdoll.locator('[data-slot-id="14"]')).toHaveAttribute('aria-label', 'Secondary: Wooden Shield')
+
+    await paperdoll.getByRole('button', { name: 'Close player inventory' }).click()
+    await expect(paperdoll).toHaveCount(0)
+
+    // 2. Select Live Spawned NPC a_skeleton00 via Follow dropdown & open Actual Loot
+    await page.getByRole('combobox', { name: 'Follow entity' }).selectOption('9')
+    await expect(targetCard).toContainText('a skeleton')
+    await targetCard.getByRole('button', { name: 'Actual loot' }).click()
+
+    const lootPanel = page.getByTestId('live-npc-loot-panel')
+    await expect(lootPanel).toBeVisible()
+    await expect(lootPanel).toContainText('Actual Loot')
+    await expect(lootPanel).toContainText('Cloth Cap')
+    await expect(lootPanel).toContainText('Equipped · Head')
+
+    // Add Rusty Dagger by direct Item ID
+    await lootPanel.getByRole('button', { name: 'Add Item' }).click()
+    await lootPanel.getByPlaceholder('Direct Item ID').fill('1005')
+    await lootPanel.getByRole('button', { name: 'Add Loot' }).click()
+    await expect(lootPanel).toContainText('Rusty Dagger')
+
+    // Remove Cloth Cap
+    await lootPanel.getByRole('button', { name: 'Remove Cloth Cap' }).click()
+    await expect(lootPanel).not.toContainText('Cloth Cap')
+
+    expect(edits.map(e => `${e.kind}:${e.op}`)).toEqual([
+      '0:update_item',
+      '0:move_item',
+      '1:add',
+      '1:remove',
+    ])
+    expect(errors).toEqual([])
+  } finally {
+    await page.close()
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

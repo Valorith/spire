@@ -83,6 +83,8 @@ func (a *Controller) Routes() []*routes.Route {
 	return []*routes.Route{
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/live-positions", a.livePositions, nil),
 		routes.RegisterRoute(http.MethodPost, "eqemuserver/live-action", a.liveAction, nil),
+		routes.RegisterRoute(http.MethodGet, "eqemuserver/live-inspect", a.liveInspect, nil),
+		routes.RegisterRoute(http.MethodPost, "eqemuserver/live-inventory", a.liveInventory, nil),
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/zone-list", a.getZoneList, nil),
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/client-list", a.getClientList, []echo.MiddlewareFunc{middleware.Gzip()}),
 		routes.RegisterRoute(http.MethodGet, "eqemuserver/zoneserver-list", a.getZoneServerList, []echo.MiddlewareFunc{middleware.Gzip()}),

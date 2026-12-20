@@ -146,7 +146,9 @@ func TestServerUtilityPermissions(t *testing.T) {
 	}{
 		{"Server Database Backup", "/api/v1/backup/mysql", http.MethodPost},
 		{"Sage Live Positions", "/api/v1/eqemuserver/live-positions", http.MethodGet},
+		{"Sage Live Positions", "/api/v1/eqemuserver/live-inspect", http.MethodGet},
 		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-action", http.MethodPost},
+		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-inventory", http.MethodPost},
 		{"Server Database Backup", "/api/v1/backup/mysql-dump-download/test.sql", http.MethodGet},
 		{"Server Process Management", "/api/v1/admin/launcherconfig", http.MethodGet},
 		{"Server Process Management", "/api/v1/admin/launcherconfig", http.MethodPost},
@@ -175,24 +177,25 @@ func TestServerUtilityPermissions(t *testing.T) {
 }
 
 func TestLiveActionsRequireTheirOwnWriteGrant(t *testing.T) {
-	const path = "/api/v1/eqemuserver/live-action"
-	for _, tc := range []struct {
-		observe, manage, want bool
-	}{
-		{false, false, false}, {true, false, false},
-		{false, true, false}, {true, true, true},
-	} {
-		cache := gocache.New(gocache.NoExpiration, 0)
-		service := &Service{cache: cache}
-		resources := service.RegisterManualResources()
-		cache.Set("user-permissions-2", userPermissions{connectionID: 1, permissions: []Resource{
-			{RouteMatchPrefixes: resources["Sage Live Positions"], CanRead: tc.observe, CanWrite: true},
-			{RouteMatchPrefixes: resources["Sage Live GM Actions"], CanRead: true, CanWrite: tc.manage},
-		}}, gocache.NoExpiration)
-		c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, path, nil), httptest.NewRecorder())
-		c.SetPath(path)
-		if got := service.CanAccessResource(c, models.User{ID: 2}, 1); got != tc.want {
-			t.Errorf("observe=%v manage=%v: got %v", tc.observe, tc.manage, got)
+	for _, path := range []string{"/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory"} {
+		for _, tc := range []struct {
+			observe, manage, want bool
+		}{
+			{false, false, false}, {true, false, false},
+			{false, true, false}, {true, true, true},
+		} {
+			cache := gocache.New(gocache.NoExpiration, 0)
+			service := &Service{cache: cache}
+			resources := service.RegisterManualResources()
+			cache.Set("user-permissions-2", userPermissions{connectionID: 1, permissions: []Resource{
+				{RouteMatchPrefixes: resources["Sage Live Positions"], CanRead: tc.observe, CanWrite: true},
+				{RouteMatchPrefixes: resources["Sage Live GM Actions"], CanRead: true, CanWrite: tc.manage},
+			}}, gocache.NoExpiration)
+			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, path, nil), httptest.NewRecorder())
+			c.SetPath(path)
+			if got := service.CanAccessResource(c, models.User{ID: 2}, 1); got != tc.want {
+				t.Errorf("%s observe=%v manage=%v: got %v", path, tc.observe, tc.manage, got)
+			}
 		}
 	}
 }

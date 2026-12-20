@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Block from '@mui/icons-material/Block';
 import CenterFocusStrong from '@mui/icons-material/CenterFocusStrong';
+import Checkroom from '@mui/icons-material/Checkroom';
 import Close from '@mui/icons-material/Close';
 import DeleteOutline from '@mui/icons-material/DeleteOutline';
 import FavoriteBorder from '@mui/icons-material/FavoriteBorder';
 import HighlightOff from '@mui/icons-material/HighlightOff';
+import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined';
 import Logout from '@mui/icons-material/Logout';
 import NearMeOutlined from '@mui/icons-material/NearMeOutlined';
 import PersonPinCircleOutlined from '@mui/icons-material/PersonPinCircleOutlined';
@@ -70,7 +72,7 @@ function rejection(response) {
   return 'unknown';
 }
 
-export function LiveActions({ actor, layer, header, api, zone, manage, revoke, following, follow, feedback, summon, session }) {
+export function LiveActions({ actor, layer, header, api, zone, manage, revoke, following, follow, feedback, summon, session, inspecting, onInspect }) {
   const panel = useRef(null);
   const sending = useRef(false);
   const { pending, setPending, notify } = feedback;
@@ -99,6 +101,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, revoke, f
   }
 
   useEffect(() => {
+    if (inspecting) return;
     const escape = e => {
       if (e.key !== 'Escape' || e.isComposing || e.target?.type === 'search') return;
       e.preventDefault();
@@ -107,7 +110,7 @@ export function LiveActions({ actor, layer, header, api, zone, manage, revoke, f
     };
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
-  }, [choice, layer]);
+  }, [choice, inspecting, layer]);
 
   useLayoutEffect(() => {
     if (choice && !(mask & choice.bit)) cancel();
@@ -193,6 +196,16 @@ export function LiveActions({ actor, layer, header, api, zone, manage, revoke, f
       <button type="button" disabled={pending} onClick={() => follow(following ? 0 : actor.id)}>
         <CenterFocusStrong />{following ? 'Stop following' : 'Follow'}
       </button>
+      {actor.token && actor.kind === LiveKind.Player && onInspect && (
+        <button type="button" disabled={pending} aria-pressed={inspecting} onClick={() => onInspect(!inspecting)}>
+          <Checkroom />{inspecting ? 'Hide equipment & bags' : 'Equipment & bags'}
+        </button>
+      )}
+      {actor.token && (actor.kind === LiveKind.NPC || actor.kind === LiveKind.NPCCorpse || actor.kind === LiveKind.Pet) && onInspect && (
+        <button type="button" disabled={pending} aria-pressed={inspecting} onClick={() => onInspect(!inspecting)}>
+          <Inventory2Outlined />{inspecting ? 'Hide actual loot' : 'Actual loot'}
+        </button>
+      )}
       {actions.filter(action => (mask & action.bit) && (action.kind == null || actor.kind === action.kind)).map(action =>
         <button type="button" key={action.key} className={action.danger ? 'danger' : ''} disabled={pending}
           onClick={() => {

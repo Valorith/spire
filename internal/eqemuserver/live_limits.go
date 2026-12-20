@@ -74,7 +74,7 @@ func (l *liveLimits) acquire(userID uint, action string) (func(), bool) {
 func (l *liveLimits) acquireLocked(userID uint, action string, now time.Time) (func(), bool) {
 	var class int
 	switch action {
-	case "check", "instances":
+	case "check", "instances", "inspect":
 		class = liveDiscovery
 	case "stream":
 		class = liveStreams

@@ -15,6 +15,11 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+type liveCallResult struct {
+	status string
+	data   json.RawMessage
+}
+
 // Keep these wire values in sync with Spire::Kind in zone/live_positions.h.
 const (
 	livePlayer uint8 = iota
@@ -38,8 +43,10 @@ type liveActionRequest struct {
 
 type liveCommand struct {
 	ctx     context.Context // cancellation applies only until dispatch
-	request liveActionRequest
+	method  string          // defaults to "live_action"
+	request any
 	reply   chan string
+	result  chan liveCallResult
 }
 
 // Reserve a complete socket round trip within the four seconds budgeted
@@ -172,7 +179,7 @@ func (f *liveFeed) act(ctx context.Context, request liveActionRequest) string {
 	if ctx.Err() != nil {
 		return "queue_busy"
 	}
-	cmd := liveCommand{ctx, request, make(chan string, 1)}
+	cmd := liveCommand{ctx: ctx, method: "live_action", request: request, reply: make(chan string, 1)}
 	select {
 	case <-ctx.Done():
 		return "queue_busy"
@@ -192,6 +199,34 @@ func (f *liveFeed) act(ctx context.Context, request liveActionRequest) string {
 			return status
 		default:
 			return "unknown"
+		}
+	}
+}
+
+func (f *liveFeed) call(ctx context.Context, method string, request any) liveCallResult {
+	deadline := time.Now().Add(liveCommandBudget)
+	ctx, cancel := context.WithDeadline(ctx, deadline.Add(-liveZoneCallTimeout))
+	defer cancel()
+	if ctx.Err() != nil {
+		return liveCallResult{status: "queue_busy"}
+	}
+	cmd := liveCommand{ctx: ctx, method: method, request: request, result: make(chan liveCallResult, 1)}
+	select {
+	case <-ctx.Done():
+		return liveCallResult{status: "queue_busy"}
+	case <-f.done:
+		return liveCallResult{status: "stale"}
+	case f.commands <- cmd:
+	}
+	select {
+	case res := <-cmd.result:
+		return res
+	case <-time.After(time.Until(deadline)):
+		select {
+		case res := <-cmd.result:
+			return res
+		default:
+			return liveCallResult{status: "unknown"}
 		}
 	}
 }
