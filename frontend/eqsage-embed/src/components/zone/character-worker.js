@@ -170,7 +170,9 @@ async function processArchive({ data: { fileName, supplementalTextures, parallel
         const access = await fh.createSyncAccessHandle();
         try {
           access.truncate(0);
-          access.write(data, { at: 0 });
+          if (access.write(data, { at: 0 }) !== data.byteLength) {
+            throw new Error('Incomplete texture write');
+          }
         } finally {
           access.close();
         }

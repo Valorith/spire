@@ -7,6 +7,7 @@ let syncWriteUnsupported = false;
 const CONCURRENCY = 2;
 
 self.onmessage = async ({ data: { texturesDir, textures } }) => {
+  self.postMessage('writing');
   const written = [];
   const fallback = [];
   const fallbackBuffers = new Set();
@@ -49,7 +50,9 @@ self.onmessage = async ({ data: { texturesDir, textures } }) => {
         const access = await fh.createSyncAccessHandle();
         try {
           access.truncate(0);
-          access.write(data, { at: 0 });
+          if (access.write(data, { at: 0 }) !== data.byteLength) {
+            throw new Error('Incomplete texture write');
+          }
         } finally {
           access.close();
         }

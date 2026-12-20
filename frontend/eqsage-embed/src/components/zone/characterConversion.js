@@ -42,7 +42,6 @@ function createPool(root, limit) {
     opfsWriters: [],
     opfsWriterWaiters: [],
     opfsWriterUnsupported: false,
-    succeeded: false,
     pendingWriteBytes: 0,
     writeWaiters: [],
     fileLocks: new Map(),
@@ -101,7 +100,7 @@ function spawnOpfsWriter() {
   return { worker, busy: false, idle: null, reject: null };
 }
 
-async function acquireOpfsWriter(owner, count, writer) {
+function acquireOpfsWriter(owner, count) {
   for (const entry of owner.opfsWriters) {
     if (!entry.busy) {
       clearTimeout(entry.idle);
@@ -116,11 +115,9 @@ async function acquireOpfsWriter(owner, count, writer) {
     owner.opfsWriters.push(created);
     return created;
   }
-  const entry = await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     owner.opfsWriterWaiters.push({ count, resolve, reject });
   });
-  writer.assertCurrent();
-  return entry;
 }
 
 function releaseOpfsWriter(owner, entry) {
@@ -148,46 +145,49 @@ function releaseOpfsWriter(owner, entry) {
 }
 
 async function writeTexturesOffThread(owner, texturesDir, textures, writer) {
-  let entry;
+  let entry, timer;
   try {
-    entry = await acquireOpfsWriter(owner, textures.length, writer);
-  } catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    owner.opfsWriterUnsupported = true;
-    return { written: [], fallback: textures };
-  }
-  try {
-    const buffers = new Set();
-    const payload = textures.map(({ name, data, transparent }) => {
-      if (data && typeof data !== 'string') buffers.add(data.buffer ?? data);
-      return { name, data, transparent };
-    });
-    const res = await new Promise((resolve, reject) => {
-      let timer;
-      const done = (fn, val) => {
-        clearTimeout(timer);
-        fn(val);
-      };
-      entry.reject = err => done(reject, err);
+    entry = await acquireOpfsWriter(owner, textures.length);
+    writer.assertCurrent();
+    if (pool !== owner) throw new DOMException('Character conversion cancelled', 'AbortError');
+    if (!entry) return { written: [], fallback: textures };
+    return await new Promise((resolve, reject) => {
+      entry.reject = reject;
       const fail = event => {
         event?.preventDefault?.();
-        done(reject, new Error('OPFS texture writer unavailable'));
+        reject(new Error('OPFS texture writer unavailable'));
       };
-      timer = setTimeout(fail, conversionTimeout);
+      timer = setTimeout(fail, startupTimeout);
       entry.worker.onerror = entry.worker.onmessageerror = fail;
-      entry.worker.onmessage = ({ data }) => done(resolve, data);
-      entry.worker.postMessage({ texturesDir, textures: payload }, [...buffers]);
+      entry.worker.onmessage = ({ data }) => {
+        if (data === 'writing') {
+          clearTimeout(timer);
+          timer = setTimeout(fail, conversionTimeout);
+        } else if (Array.isArray(data?.written) && Array.isArray(data?.fallback)) {
+          resolve(data);
+        } else {
+          fail();
+        }
+      };
+      // Keep the PNGs until the writer acknowledges the batch. Transferring
+      // them would detach the only copy available for a page-side retry.
+      entry.worker.postMessage({ texturesDir, textures });
     });
-    releaseOpfsWriter(owner, entry);
-    return res;
   } catch (error) {
-    terminateOpfsWriter(owner, entry);
+    if (pool !== owner) throw new DOMException('Character conversion cancelled', 'AbortError');
+    if (entry) terminateOpfsWriter(owner, entry);
     if (error?.name === 'AbortError') throw error;
+    writer.assertCurrent();
     owner.opfsWriterUnsupported = true;
-    throw error;
+    // Keep other in-flight writers alive, but don't strand anyone waiting
+    // for a writer that has just gone away.
+    for (const waiter of owner.opfsWriterWaiters.splice(0)) waiter.resolve(null);
+    return { written: [], fallback: textures };
   } finally {
-    if (entry?.worker) {
+    clearTimeout(timer);
+    if (entry) {
       entry.worker.onmessage = entry.worker.onerror = entry.worker.onmessageerror = entry.reject = null;
+      releaseOpfsWriter(owner, entry);
     }
   }
 }
@@ -208,15 +208,6 @@ function wakeWriteWaiters(owner) {
   while (owner.writeWaiters.length && owner.pendingWriteBytes < budget) {
     owner.writeWaiters.shift().resolve();
   }
-}
-
-async function waitForWriteBudget(owner, writer) {
-  const budget = maxPendingWriteBytes(owner.limit);
-  while (pool === owner && owner.pendingWriteBytes >= budget) {
-    writer.assertCurrent();
-    await new Promise((resolve, reject) => owner.writeWaiters.push({ resolve, reject }));
-  }
-  writer.assertCurrent();
 }
 
 function pickIdleWorker(owner, donor) {
@@ -255,19 +246,25 @@ function tryAcquireImmediate(owner, donor) {
 }
 
 async function waitForWorker(owner, donor, fileSize, writer) {
-  await waitForWriteBudget(owner, writer);
-  if (pool !== owner) throw new DOMException('Character conversion cancelled', 'AbortError');
-  const immediate = tryAcquireImmediate(owner, donor);
-  if (immediate) return immediate;
-  const entry = await new Promise((resolve, reject) => {
-    owner.waiters.push({ donor, fileSize, resolve, reject });
-  });
-  if (pool !== owner) {
-    entry.busy = false;
-    throw new DOMException('Character conversion cancelled', 'AbortError');
+  while (pool === owner) {
+    writer.assertCurrent();
+    if (!owner.limit) return null;
+    if (owner.pendingWriteBytes >= maxPendingWriteBytes(owner.limit)) {
+      await new Promise((resolve, reject) => owner.writeWaiters.push({ resolve, reject }));
+      continue;
+    }
+    const immediate = tryAcquireImmediate(owner, donor);
+    if (immediate) return immediate;
+    const entry = await new Promise((resolve, reject) => {
+      owner.waiters.push({ donor, fileSize, resolve, reject });
+    });
+    // A failed input read frees a slot without returning a reusable worker.
+    if (!entry) continue;
+    if (pool !== owner) break;
+    entry.readError = null;
+    return entry;
   }
-  entry.readError = null;
-  return entry;
+  throw new DOMException('Character conversion cancelled', 'AbortError');
 }
 
 function releaseEntry(owner, entry, donor) {
@@ -312,7 +309,7 @@ function releaseEntry(owner, entry, donor) {
 
 // A desktop bridge's File contains functions and cannot be cloned. Request
 // bytes only when needed, including optional animation donors and equipment.
-// Never send the browser's directory handle, settings or credentials.
+// Never send the EverQuest root handle, settings or credentials.
 async function readInput(name, files, root, getEQFile, owner) {
   if (/^[a-z0-9]+-animations\.json$/i.test(name)) {
     const pending = owner?.fileLocks?.get(`data/${name}`);
@@ -476,13 +473,17 @@ export async function convertCharacter(root, file, options, writer, getEQFile, b
   const texturesDir = typeof writer.getTexturesDir === 'function'
     ? await writer.getTexturesDir().catch(() => null)
     : null;
-  if (texturesDir) writer.assertCurrent();
+  writer.assertCurrent();
   let result, owner, entry;
   try {
     if (pool && pool.root !== root) releaseCharacterWorker(pool.root);
     if (!pool) pool = createPool(root, limit);
     owner = pool;
     entry = tryAcquireImmediate(owner, donor) ?? await waitForWorker(owner, donor, file.size ?? 0, writer);
+    if (!entry) {
+      writer.assertCurrent();
+      return null;
+    }
     // Allow a single archive load to overlap textures in a nested helper, while
     // crowd loads keep decoding inside each pool worker to avoid oversubscription.
     const workerParallelTextures = parallelTextures && owner.workers.length === 1 && !owner.waiters.length;
@@ -492,28 +493,25 @@ export async function convertCharacter(root, file, options, writer, getEQFile, b
     // When running a multi-worker pool with native OPFS, let the dedicated
     // OPFS writer workers handle texture writes so decode workers immediately
     // move on to the next archive. Single-worker mode writes in-worker.
-    const useDedicatedOpfsWriters = Boolean(texturesDir && limit > 1 && !owner.opfsWriterUnsupported);
-    if (texturesDir && !useDedicatedOpfsWriters) workerOptions.texturesDir = texturesDir;
+    if (texturesDir && limit === 1) workerOptions.texturesDir = texturesDir;
     result = await convert(entry, owner, root, files, workerOptions, writer, getEQFile);
-    owner.succeeded = true;
   } catch (error) {
-    if (owner && entry) {
-      terminateEntry(owner, entry);
-      if (owner.waiters.length && pool === owner && error?.name !== 'AbortError' && entry.readError === error) {
-        // Replacement worker can serve queued jobs after an isolated read error.
-        const next = owner.waiters.shift();
-        const created = spawnWorker();
-        created.busy = true;
-        owner.workers.push(created);
-        next.resolve(created);
-      }
+    if (!owner) throw error;
+    if (pool !== owner) throw new DOMException('Character conversion cancelled', 'AbortError');
+    if (entry) terminateEntry(owner, entry);
+    if (error?.name === 'AbortError' || entry?.readError === error) {
+      if (entry) owner.waiters.shift()?.resolve(null);
+      throw error;
     }
-    if (error?.name === 'AbortError' || entry?.readError === error) throw error;
-    // CSP and older webviews can prohibit module workers. Avoid attempting
-    // another startup for every member of the same crowd.
-    unsupported.add(root);
-    releaseCharacterWorker(root);
-    console.warn('Using foreground character conversion', error);
+    // A worker failure isn't a client switch. Healthy decoders can still
+    // drain the queue and completed conversions must finish publishing.
+    owner.limit = owner.workers.length;
+    if (!owner.limit) {
+      unsupported.add(root);
+      for (const waiter of owner.waiters.splice(0)) waiter.resolve(null);
+      for (const waiter of owner.writeWaiters.splice(0)) waiter.resolve();
+      console.warn('Using foreground character conversion', error);
+    }
     return null;
   }
   writer.assertCurrent();

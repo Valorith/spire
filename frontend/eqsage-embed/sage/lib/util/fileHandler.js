@@ -249,6 +249,7 @@ const setHandoffModel = (client, name, buffer) => {
     return;
   }
   deleteHandoffModel(client, name);
+  deleteHandoffLiveModel(client, name);
   const byteLength = getByteLength(buffer);
   if (byteLength <= 0 || byteLength > MAX_HANDOFF_MODEL_BYTES) return;
   const ab = buffer instanceof ArrayBuffer
