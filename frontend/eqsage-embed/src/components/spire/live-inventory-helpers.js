@@ -218,3 +218,57 @@ export function mapLiveInventoryError(status, response) {
 export function slotFilterName(slotId) {
   return EQ_EQUIP_SLOTS[slotId]?.name ?? `Slot ${slotId}`;
 }
+
+export function clampWindowPos(x, y, width, height, viewport) {
+  const vw = Math.max(320, Number(viewport?.width) || 1440);
+  const vh = Math.max(320, Number(viewport?.height) || 900);
+  const minX = 12;
+  const minY = 58;
+  const maxX = Math.max(minX, vw - width - 12);
+  const maxY = Math.max(minY, vh - height - 12);
+  return {
+    x: Math.round(Math.min(maxX, Math.max(minX, x))),
+    y: Math.round(Math.min(maxY, Math.max(minY, y))),
+  };
+}
+
+// Compute a clean, non-overlapping default popup coordinate for an opened EQ
+// container window immediately to the left of the Inventory window.
+export function computeFloatingBagPosition(orderIndex, invPos, viewport, bagHeight = 336) {
+  const bagW = 154;
+  const gapX = 10;
+  const gapY = 12;
+  const vw = Math.max(320, Number(viewport?.width) || 1440);
+  const vh = Math.max(320, Number(viewport?.height) || 900);
+  const baseRight = Number.isFinite(invPos?.x) ? invPos.x - gapX : vw - 486;
+  const baseTop = Number.isFinite(invPos?.y) ? invPos.y : 64;
+
+  // Fill 2 side-by-side columns to the left of Inventory before wrapping downward
+  // so 2-bag and 4-bag layouts feel immediately familiar to EverQuest players.
+  const rowsPerCol = vh >= baseTop + bagHeight * 2 + gapY + 24 ? 2 : 1;
+  const col = Math.floor(orderIndex / rowsPerCol);
+  const row = orderIndex % rowsPerCol;
+  // Prefer placing first two bags side-by-side on row 0 before stacking row 1.
+  const sideFirstCol = orderIndex < 2 ? orderIndex : col;
+  const sideFirstRow = orderIndex < 2 ? 0 : (orderIndex < 4 ? 1 : row);
+  const colIdx = orderIndex < 4 ? (orderIndex % 2) : col;
+  const rowIdx = orderIndex < 4 && rowsPerCol >= 2 ? Math.floor(orderIndex / 2) : sideFirstRow;
+
+  const rawX = baseRight - (colIdx + 1) * bagW - colIdx * gapX;
+  const rawY = baseTop + rowIdx * (bagHeight + gapY);
+  return clampWindowPos(rawX, rawY, bagW, bagHeight, { width: vw, height: vh });
+}
+
+export function computeFloatingInspectorPosition(openBagCount, invPos, viewport) {
+  const inspW = 278;
+  const inspH = 420;
+  const gapX = 12;
+  const vw = Math.max(320, Number(viewport?.width) || 1440);
+  const vh = Math.max(320, Number(viewport?.height) || 900);
+  const invX = Number.isFinite(invPos?.x) ? invPos.x : vw - 476;
+  const invY = Number.isFinite(invPos?.y) ? invPos.y : 64;
+  const bagCols = openBagCount <= 0 ? 0 : Math.min(2, openBagCount);
+  const bagsSpan = bagCols > 0 ? bagCols * (154 + 10) : 0;
+  const rawX = invX - bagsSpan - gapX - inspW;
+  return clampWindowPos(rawX, invY, inspW, inspH, { width: vw, height: vh });
+}

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampWindowPos,
   colorIntToHex,
+  computeFloatingBagPosition,
+  computeFloatingInspectorPosition,
   CURSOR_SLOT_ID,
   deityName,
   describeSlot,
@@ -128,4 +131,18 @@ test('coin, tint color, action bitmask constants and error messages behave as ex
   assert.match(mapLiveInventoryError('lore_conflict'), /Lore/i);
   assert.match(mapLiveInventoryError(null, { status: 403 }), /permission/i);
   assert.match(mapLiveInventoryError(null, { status: 429 }), /Too many/i);
+
+  const vp = { width: 1440, height: 900 };
+  const invPos = { x: 962, y: 64 };
+  const bag0 = computeFloatingBagPosition(0, invPos, vp);
+  const bag1 = computeFloatingBagPosition(1, invPos, vp);
+  const bag2 = computeFloatingBagPosition(2, invPos, vp);
+  assert.ok(bag0.x + 154 <= invPos.x, 'first floating bag opens cleanly left of Inventory');
+  assert.ok(bag1.x + 154 <= bag0.x, 'second floating bag opens cleanly left of first bag');
+  assert.ok(bag2.y > bag0.y, 'third floating bag wraps neatly below first bag');
+  const insp = computeFloatingInspectorPosition(2, invPos, vp);
+  assert.ok(insp.x + 278 <= bag1.x, 'slot inspector opens left of floating bags without overlap');
+  const clamped = clampWindowPos(-50, 5000, 154, 300, vp);
+  assert.equal(clamped.x, 12);
+  assert.equal(clamped.y, 900 - 300 - 12);
 });

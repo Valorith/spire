@@ -240,11 +240,16 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await expect(paperdoll).toContainText('Lv. 25 Human Warrior')
     await expect(paperdoll.locator('[data-slot-id="13"]')).toHaveAttribute('aria-label', 'Primary: Short Sword')
 
-    // Open equipped Backpack in General 1 (slot 23)
+    // Open equipped Backpack in General 1 (slot 23) as a floating popup container,
+    // verify clicking the bag slot again toggles it closed, then reopen it.
     await paperdoll.locator('[data-slot-id="23"]').click()
     const bagWindow = page.getByTestId('eq-bag-window-23')
     await expect(bagWindow).toBeVisible()
     await expect(bagWindow).toContainText('Backpack')
+    await paperdoll.locator('[data-slot-id="23"]').click()
+    await expect(bagWindow).toHaveCount(0)
+    await paperdoll.locator('[data-slot-id="23"]').click()
+    await expect(bagWindow).toBeVisible()
     await expect(bagWindow.locator('[data-slot-id="251"]')).toHaveAttribute('aria-label', /Iron Ration/)
 
     // Edit Iron Ration quantity inside bag

@@ -16,7 +16,10 @@ import { cleanNameplateName } from '../../viewer/helpers/spawnNameplate';
 import { EntitySearch } from './entity-search';
 import { useItemTooltip } from './item-tooltip';
 import {
+  clampWindowPos,
   colorIntToHex,
+  computeFloatingBagPosition,
+  computeFloatingInspectorPosition,
   CURSOR_SLOT_ID,
   deityName,
   describeSlot,
@@ -109,6 +112,7 @@ function EqSlotTile({
   disabled,
   draggable,
   onClick,
+  onContextMenu,
   onDoubleClick,
   onDragStart,
   onDragEnd,
@@ -141,6 +145,7 @@ function EqSlotTile({
       title={item ? `${label} · ${item.name} (#${item.item_id})` : `${label} (Slot ${slotId})`}
       data-slot-id={slotId}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onDoubleClick={onDoubleClick}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -248,6 +253,61 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   const [coinDraft, setCoinDraft] = useState({ platinum: 0, gold: 0, silver: 0, copper: 0 });
   const [replacing, setReplacing] = useState(false);
   const [confirmRemoveBag, setConfirmRemoveBag] = useState(false);
+
+  // Independent floating window positions & focus stack (true in-game EQ windows)
+  const getViewport = () => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    height: typeof window !== 'undefined' ? window.innerHeight : 900,
+  });
+  const [invPos, setInvPos] = useState(() => {
+    const vp = getViewport();
+    return clampWindowPos(vp.width - 478, 64, 464, 510, vp);
+  });
+  const [bagPositions, setBagPositions] = useState({});
+  const [inspectorPos, setInspectorPos] = useState(null);
+  const [zOrder, setZOrder] = useState(['inv']);
+  const dragCleanupRef = useRef(null);
+
+  const bringToFront = useCallback((winKey) => {
+    setZOrder(prev => {
+      if (prev[prev.length - 1] === winKey) return prev;
+      return [...prev.filter(k => k !== winKey), winKey];
+    });
+  }, []);
+
+  const zIndexFor = (winKey) => {
+    const idx = zOrder.indexOf(winKey);
+    return 100007 + (idx >= 0 ? idx + 1 : 0);
+  };
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
+
+  const startWindowDrag = useCallback((e, winKey, originPos, approxW, approxH, setPos) => {
+    if (e.button !== 0 || e.target.closest('button, input, select, textarea, a')) return;
+    e.preventDefault();
+    bringToFront(winKey);
+    dragCleanupRef.current?.();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const baseX = originPos.x;
+    const baseY = originPos.y;
+    const onMove = (ev) => {
+      const next = clampWindowPos(baseX + (ev.clientX - startX), baseY + (ev.clientY - startY), approxW, approxH, getViewport());
+      setPos(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      dragCleanupRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    dragCleanupRef.current = onUp;
+  }, [bringToFront]);
 
   // Slot editor draft state
   const [pickedItem, setPickedItem] = useState(null);
@@ -357,11 +417,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       if (movingFrom) setMovingFrom(null);
       else if (editingCoin) setEditingCoin(false);
       else if (selectedSlot) setSelectedSlot(null);
+      else if (openBags.length > 0) setOpenBags(prev => prev.slice(0, -1));
       else onClose();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [editingCoin, movingFrom, onClose, saving, selectedSlot]);
+  }, [editingCoin, movingFrom, onClose, openBags.length, saving, selectedSlot]);
 
   const sendEdit = async (body, successText) => {
     if (saving) return false;
@@ -449,6 +510,21 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     }
   };
 
+  const toggleBagWindow = useCallback((slotId) => {
+    setOpenBags(prev => {
+      if (prev.includes(slotId)) {
+        return prev.filter(id => id !== slotId);
+      }
+      const orderIdx = prev.length;
+      setBagPositions(posMap => {
+        if (posMap[slotId]) return posMap;
+        return { ...posMap, [slotId]: computeFloatingBagPosition(orderIdx, invPos, getViewport()) };
+      });
+      bringToFront(`bag-${slotId}`);
+      return [...prev, slotId];
+    });
+  }, [bringToFront, invPos]);
+
   const handleSlotClick = (slotId, parentBag = null, bagIndex = null, options = {}) => {
     setError('');
     if (movingFrom) {
@@ -460,20 +536,32 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       return;
     }
     const item = slotMap.get(slotId) ?? null;
-    // Clicking a bag in a General slot toggles its EQ Bag Window open/closed
-    // (unless Shift is held or editBagSlot is explicitly requested).
+    // Clicking a bag in a General slot toggles its floating EQ Container Popup
+    // open/closed (Shift+click or bag icon click opens the bag container editor).
     if (!options.forceSelect && !parentBag && item?.is_bag && item.bag_slots > 0) {
-      setOpenBags(prev => (prev.includes(slotId) ? prev.filter(id => id !== slotId) : [...prev, slotId]));
+      toggleBagWindow(slotId);
       return;
     }
     setSelectedSlot({ slotId, parentBag, bagIndex });
+    bringToFront('insp');
   };
 
   const toggleAllBags = () => {
     if (openBags.length >= equippedBagSlotIds.length && equippedBagSlotIds.length > 0) {
       setOpenBags([]);
     } else {
+      const vp = getViewport();
+      setBagPositions(posMap => {
+        const next = { ...posMap };
+        equippedBagSlotIds.forEach((slotId, idx) => {
+          if (!next[slotId]) {
+            next[slotId] = computeFloatingBagPosition(idx, invPos, vp);
+          }
+        });
+        return next;
+      });
       setOpenBags(equippedBagSlotIds);
+      equippedBagSlotIds.forEach(slotId => bringToFront(`bag-${slotId}`));
     }
   };
 
@@ -584,14 +672,22 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     ? (bagMaps.get(selectedSlot.slotId)?.size ?? 0)
     : 0;
 
+  const resolvedInspectorPos = inspectorPos ?? computeFloatingInspectorPosition(openBags.length, invPos, getViewport());
+
   return (
+    <>
     <section
       aria-label="Live player equipment and bags"
       className="sage-live-paperdoll eq-classic-window"
       data-testid="live-player-inventory-window"
+      style={{ left: invPos.x, top: invPos.y, zIndex: zIndexFor('inv') }}
+      onPointerDown={() => bringToFront('inv')}
     >
-      {/* Classic EverQuest Slim Metallic Titlebar */}
-      <header className="eq-win-titlebar">
+      {/* Classic EverQuest Slim Metallic Draggable Titlebar */}
+      <header
+        className="eq-win-titlebar is-draggable"
+        onPointerDown={(e) => startWindowDrag(e, 'inv', invPos, 464, 510, setInvPos)}
+      >
         <div className="eq-win-titlebar-left">
           {!loading && data && (
             <span className={`eq-win-mode-tag ${editable ? 'is-live' : 'is-ro'}`}>
@@ -939,6 +1035,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         disabled={saving}
                         draggable={editable}
                         onClick={(e) => handleSlotClick(g.id, null, null, { forceSelect: e.shiftKey })}
+                        onContextMenu={(e) => {
+                          if (item?.is_bag && item.bag_slots > 0) {
+                            e.preventDefault();
+                            toggleBagWindow(g.id);
+                          }
+                        }}
                         onDragStart={() => item && setMovingFrom({ slotId: g.id, item, parentSlot: null })}
                         onDragEnd={() => setMovingFrom(null)}
                         onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, g.id, null)) e.preventDefault(); }}
@@ -953,96 +1055,126 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
               </div>
             </div>
           </div>
+        </div>
+      )}
+    </section>
 
-          {/* Open Authentic EverQuest Container / Bag Windows (EQUI_Container.xml) */}
-          {openBags.length > 0 && (
-            <div className="eq-open-bags" data-testid="eq-open-bags">
-              {openBags.map(parentSlotId => {
-                const bag = slotMap.get(parentSlotId);
-                if (!bag || !bag.is_bag || !bag.bag_slots) return null;
-                const contentsMap = bagMaps.get(parentSlotId) ?? new Map();
-                const slotCount = bag.bag_slots;
-                const base = bag.bag_slot_base;
-                return (
-                  <div key={parentSlotId} className="eq-bag-window" data-testid={`eq-bag-window-${parentSlotId}`}>
-                    <div className="eq-bag-titlebar">
-                      <span className="eq-bag-titlebar-name" title={bag.name}>{bag.name}</span>
-                      <button
-                        type="button"
-                        className="eq-win-ctrl-btn"
-                        title="Close bag"
-                        aria-label={`Close ${bag.name}`}
-                        onClick={() => setOpenBags(prev => prev.filter(id => id !== parentSlotId))}
-                      >
-                        <Close />
-                      </button>
-                    </div>
-                    <div className="eq-bag-head">
-                      <button
-                        type="button"
-                        className="eq-bag-icon-btn"
-                        title={`Inspect or edit ${bag.name}`}
-                        aria-label={`Edit bag slot ${parentSlotId}`}
-                        onClick={() => handleSlotClick(parentSlotId, null, null, { forceSelect: true })}
-                        {...tooltip({ id: bag.item_id, name: bag.name, icon: bag.icon })}
-                      >
-                        {bag.icon ? <span className={`item-${bag.icon}`} /> : <WorkOutline />}
-                      </button>
-                      <div className="eq-bag-meta">
-                        <span>{contentsMap.size}/{slotCount} slots</span>
-                        <span>{itemSizeName(bag.bag_size)}{bag.bag_wr > 0 ? ` · ${bag.bag_wr}% WR` : ''}</span>
-                      </div>
-                    </div>
-                    <div className="eq-bag-slots">
-                      {Array.from({ length: slotCount }).map((_, idx) => {
-                        const childSlotId = base + idx;
-                        const childItem = contentsMap.get(idx) ?? null;
-                        const dropState = movingFrom
-                          ? (movingFrom.slotId === childSlotId ? '' : canDropInto(movingFrom, childSlotId, bag) ? 'valid' : 'invalid')
-                          : '';
-                        return (
-                          <EqSlotTile
-                            key={childSlotId}
-                            slotId={childSlotId}
-                            label={`${bag.name} · Slot ${idx + 1}`}
-                            shortLabel={String(idx + 1)}
-                            glyph="bag"
-                            item={childItem}
-                            selected={selectedSlot?.slotId === childSlotId}
-                            dropState={dropState}
-                            disabled={saving}
-                            draggable={editable && parentSlotId !== CURSOR_SLOT_ID}
-                            onClick={() => handleSlotClick(childSlotId, bag, idx)}
-                            onDragStart={() => childItem && setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId })}
-                            onDragEnd={() => setMovingFrom(null)}
-                            onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, childSlotId, bag)) e.preventDefault(); }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              if (movingFrom) performMove(movingFrom, childSlotId, bag);
-                            }}
-                          />
-                        );
-                      })}
-                    </div>
-                    <div className="eq-bag-footer">
-                      <button
-                        type="button"
-                        className="eq-btn"
-                        onClick={() => setOpenBags(prev => prev.filter(id => id !== parentSlotId))}
-                      >
-                        Done
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+    {/* Independent Floating EverQuest Container / Bag Popup Windows (EQUI_Container.xml) */}
+    {data && openBags.map((parentSlotId, orderIdx) => {
+      const bag = slotMap.get(parentSlotId);
+      if (!bag || !bag.is_bag || !bag.bag_slots) return null;
+      const contentsMap = bagMaps.get(parentSlotId) ?? new Map();
+      const slotCount = bag.bag_slots;
+      const base = bag.bag_slot_base;
+      const winKey = `bag-${parentSlotId}`;
+      const bagPos = bagPositions[parentSlotId] ?? computeFloatingBagPosition(orderIdx, invPos, getViewport());
+      const approxBagH = 112 + Math.ceil(slotCount / 2) * 47;
+      return (
+        <section
+          key={parentSlotId}
+          role="dialog"
+          aria-label={bag.name}
+          className="eq-bag-popup eq-classic-window"
+          data-testid={`eq-bag-window-${parentSlotId}`}
+          style={{ left: bagPos.x, top: bagPos.y, zIndex: zIndexFor(winKey) }}
+          onPointerDown={() => bringToFront(winKey)}
+        >
+          <header
+            className="eq-bag-titlebar is-draggable"
+            onPointerDown={(e) => startWindowDrag(
+              e,
+              winKey,
+              bagPos,
+              154,
+              approxBagH,
+              (next) => setBagPositions(prev => ({ ...prev, [parentSlotId]: next }))
+            )}
+          >
+            <span className="eq-bag-titlebar-name" title={bag.name}>{bag.name}</span>
+            <button
+              type="button"
+              className="eq-win-ctrl-btn"
+              title="Close bag"
+              aria-label={`Close ${bag.name}`}
+              onClick={() => setOpenBags(prev => prev.filter(id => id !== parentSlotId))}
+            >
+              <Close />
+            </button>
+          </header>
+          <div className="eq-bag-head">
+            <button
+              type="button"
+              className="eq-bag-icon-btn"
+              title={`Inspect or edit ${bag.name}`}
+              aria-label={`Edit bag slot ${parentSlotId}`}
+              onClick={() => handleSlotClick(parentSlotId, null, null, { forceSelect: true })}
+              {...tooltip({ id: bag.item_id, name: bag.name, icon: bag.icon })}
+            >
+              {bag.icon ? <span className={`item-${bag.icon}`} /> : <WorkOutline />}
+            </button>
+            <div className="eq-bag-meta">
+              <span>{contentsMap.size}/{slotCount} slots</span>
+              <span>{itemSizeName(bag.bag_size)}{bag.bag_wr > 0 ? ` · ${bag.bag_wr}% WR` : ''}</span>
             </div>
-          )}
+          </div>
+          <div className="eq-bag-slots">
+            {Array.from({ length: slotCount }).map((_, idx) => {
+              const childSlotId = base + idx;
+              const childItem = contentsMap.get(idx) ?? null;
+              const dropState = movingFrom
+                ? (movingFrom.slotId === childSlotId ? '' : canDropInto(movingFrom, childSlotId, bag) ? 'valid' : 'invalid')
+                : '';
+              return (
+                <EqSlotTile
+                  key={childSlotId}
+                  slotId={childSlotId}
+                  label={`${bag.name} · Slot ${idx + 1}`}
+                  shortLabel={String(idx + 1)}
+                  glyph="bag"
+                  item={childItem}
+                  selected={selectedSlot?.slotId === childSlotId}
+                  dropState={dropState}
+                  disabled={saving}
+                  draggable={editable && parentSlotId !== CURSOR_SLOT_ID}
+                  onClick={() => handleSlotClick(childSlotId, bag, idx)}
+                  onDragStart={() => childItem && setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId })}
+                  onDragEnd={() => setMovingFrom(null)}
+                  onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, childSlotId, bag)) e.preventDefault(); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (movingFrom) performMove(movingFrom, childSlotId, bag);
+                  }}
+                />
+              );
+            })}
+          </div>
+          <div className="eq-bag-footer">
+            <button
+              type="button"
+              className="eq-btn"
+              onClick={() => setOpenBags(prev => prev.filter(id => id !== parentSlotId))}
+            >
+              Done
+            </button>
+          </div>
+        </section>
+      );
+    })}
 
-          {/* Selected Slot Inspector & Editor Drawer */}
-          {selectedSlot && (
-            <aside className="eq-slot-inspector" data-testid="eq-slot-inspector">
-              <div className="eq-inspector-head">
+    {/* Floating EverQuest Item Display / Slot Editor Window */}
+    {data && selectedSlot && (
+      <aside
+        role="dialog"
+        aria-label="Slot inspector"
+        className="eq-slot-inspector-popup eq-classic-window"
+        data-testid="eq-slot-inspector"
+        style={{ left: resolvedInspectorPos.x, top: resolvedInspectorPos.y, zIndex: zIndexFor('insp') }}
+        onPointerDown={() => bringToFront('insp')}
+      >
+        <div
+          className="eq-inspector-head is-draggable"
+          onPointerDown={(e) => startWindowDrag(e, 'insp', resolvedInspectorPos, 278, 420, setInspectorPos)}
+        >
                 <div>
                   <span className="eq-inspector-kicker">
                     {selectedItem ? (replacing ? 'Replace Item' : 'Selected Slot') : 'Empty Slot'}
@@ -1078,7 +1210,13 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     <button
                       type="button"
                       className="live-inv-btn-subtle eq-open-bag-btn"
-                      onClick={() => setOpenBags(prev => (prev.includes(selectedSlot.slotId) ? prev : [...prev, selectedSlot.slotId]))}
+                      onClick={() => {
+                        if (!openBags.includes(selectedSlot.slotId)) {
+                          toggleBagWindow(selectedSlot.slotId);
+                        } else {
+                          bringToFront(`bag-${selectedSlot.slotId}`);
+                        }
+                      }}
                     >
                       <FolderOpenOutlined />
                       {openBags.includes(selectedSlot.slotId) ? 'Bag Window Open' : `Open Bag Contents (${activeBagContentsCount}/${selectedItem.bag_slots})`}
@@ -1305,9 +1443,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                 </div>
               )}
             </aside>
-          )}
-        </div>
-      )}
-    </section>
+    )}
+    </>
   );
 }

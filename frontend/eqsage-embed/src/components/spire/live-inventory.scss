@@ -1,7 +1,6 @@
 @use './scene/spire-theme' as *;
 
-.sage-live-loot.sage-leather,
-.sage-live-paperdoll.eq-classic-window {
+.sage-live-loot.sage-leather {
   position: fixed;
   top: 64px;
   right: 14px;
@@ -12,9 +11,6 @@
   overflow: hidden;
   padding: 0;
   text-align: left;
-}
-
-.sage-live-loot.sage-leather {
   width: min(388px, calc(100vw - 24px));
   color: $text;
   box-shadow: $shadow, 0 18px 44px rgba(0, 0, 0, 0.72);
@@ -22,10 +18,14 @@
   border-radius: 6px;
 }
 
-.sage-live-paperdoll.eq-classic-window {
+.eq-classic-window {
+  position: fixed;
   pointer-events: auto;
-  width: fit-content;
-  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
   color: #edf2f8;
   font-family: Arial, Helvetica, sans-serif;
   background: #050811;
@@ -35,7 +35,18 @@
     inset 1px 1px 0 #6f7c92,
     inset -1px -1px 0 #1f2532,
     0 0 0 1px rgba(105, 118, 140, 0.45),
-    0 18px 46px rgba(0, 0, 0, 0.85);
+    0 18px 44px rgba(0, 0, 0, 0.85);
+}
+
+.sage-live-paperdoll.eq-classic-window {
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 76px);
+}
+
+.is-draggable {
+  cursor: grab;
+  &:active { cursor: grabbing; }
 }
 
 .live-inv-header {
@@ -1216,32 +1227,18 @@
 }
 
 // =========================================================================
-// Open Authentic EverQuest Container / Bag Windows (EQUI_Container.xml)
+// Independent Floating EverQuest Container / Bag Popup (EQUI_Container.xml)
 // =========================================================================
 
-.eq-open-bags {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 8px;
-  padding: 8px;
-  max-width: 340px;
-  max-height: calc(100dvh - 110px);
-  overflow-y: auto;
-  border-left: 1px solid #485468;
-  background: #090d16;
-}
-
-.eq-bag-window {
-  width: 152px;
-  background: #050811;
-  border: 1px solid #000;
+.eq-bag-popup.eq-classic-window {
+  width: 154px;
+  max-height: calc(100dvh - 76px);
   border-radius: 2px;
   box-shadow:
-    inset 1px 1px 0 #6c7990,
-    inset -1px -1px 0 #1f2634,
-    0 6px 16px rgba(0, 0, 0, 0.72);
-  overflow: hidden;
+    inset 1px 1px 0 #707d94,
+    inset -1px -1px 0 #1e2533,
+    0 0 0 1px rgba(105, 118, 140, 0.48),
+    0 14px 34px rgba(0, 0, 0, 0.84);
 }
 
 .eq-bag-titlebar {
@@ -1316,16 +1313,13 @@
 }
 
 // =========================================================================
-// Attached EverQuest Item Display / Editor Window (EQUI_ItemDisplay.xml)
+// Floating EverQuest Item Display / Editor Window (EQUI_ItemDisplay.xml)
 // =========================================================================
 
-.eq-slot-inspector {
-  width: 276px;
-  flex: none;
-  border-left: 1px solid #596578;
+.eq-slot-inspector-popup.eq-classic-window {
+  width: 278px;
+  max-height: calc(100dvh - 76px);
   background: #070b14;
-  display: flex;
-  flex-direction: column;
   overflow-y: auto;
 }
 
