@@ -16,7 +16,8 @@ export function issue(kind, row, reason, action, section = 'Records', point = po
     key: kind + '/' + row.id + '/' + section + '/' + reason };
 }
 
-export function checkScene({ spawns, doors, locations, zones, failures = [], missing = new Set(), models = new Set() }) {
+export function checkScene({ spawns, doors, locations, zones, failures = [], waypointsLoaded = true,
+  missing = new Set(), models = new Set() }) {
   const warnings = [], positions = new Map();
   const numbers = indexDoors(doors);
   const names = new Set(zones.map(z => z.short_name?.toLowerCase()).filter(Boolean));
@@ -57,7 +58,7 @@ export function checkScene({ spawns, doors, locations, zones, failures = [], mis
       if (missing.has(row.id)) problem('Missing NPC model', 'menu', 'Models');
       const g = row.spawngroup;
       if (g && (g.min_x > g.max_x || g.min_y > g.max_y)) problem('Inverted roam bounds', 'roam');
-      if (row.pathgrid > 0 && !failures.includes('waypoints')) {
+      if (row.pathgrid > 0 && waypointsLoaded && !failures.includes('waypoints')) {
         if (!row.grid?.length) problem('No points for grid #' + row.pathgrid, 'patrol');
         else if (row.grid.length === 1) problem('Single waypoint', 'patrol', 'Review');
       }

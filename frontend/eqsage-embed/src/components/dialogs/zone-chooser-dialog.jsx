@@ -220,7 +220,7 @@ export const ZoneChooserDialog = ({ open }) => {
     setRequestedName('');
     const focus = setTimeout(() => autocompleteRef.current?.querySelector('input')?.focus(), 0);
     const getZones = async () => {
-      if (Spire) {
+      if (Spire && Spire.mayReadZoneData?.('zones') !== false) {
         try {
           const zones = await Spire.Zones.getZones();
           if (Array.isArray(zones)) {

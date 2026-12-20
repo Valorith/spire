@@ -35,6 +35,8 @@ const member = {
   connection_id: 8, read_all: false, write_all: false,
   read: ['eqemuserver/live-positions'], write: ['eqemuserver/live-action'],
 };
+const scopedViewer = { ...viewer, readPrefixes: member.read };
+const scopedOperator = { ...operator, readPrefixes: member.read };
 
 async function live({ local = false, loopback = false, auth = true, user = { id: 2 }, grants = member, readOnly = false } = {}) {
   const requests = [];
@@ -125,14 +127,14 @@ test('a late environment or switched login gets its own Live permission snapshot
     assert.deepEqual({ ...await api.getSageLiveAccess(true) }, none);
     assert.equal(reads, 0);
     ready = true;
-    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, operator);
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, scopedOperator);
     assert.equal(api.serverAdminAccess.grants, null);
     assert.equal(reads, 1);
     await api.refreshServerAdminAccess();
-    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, operator);
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, scopedOperator);
     assert.equal(reads, 2);
     id++;
-    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, viewer);
+    assert.deepEqual({ ...await api.getSageLiveAccess(true) }, scopedViewer);
     assert.equal(reads, 3);
   }
 });
@@ -250,16 +252,24 @@ test('expired sessions clear only the matching sign-in and preserve the HTTP rej
 });
 
 test('hosted connection members need both grants for GM actions', async () => {
-  assert.deepEqual(await live(), operator);
-  assert.deepEqual(await live({ readOnly: true }), viewer);
+  assert.deepEqual(await live(), scopedOperator);
+  assert.deepEqual(await live({ readOnly: true }), scopedViewer);
   assert.deepEqual(await live({ grants: { ...member, read_all: true, write_all: true }, readOnly: true }), viewer);
-  assert.deepEqual(await live({ local: true }), operator);
-  assert.deepEqual(await live({ grants: { ...member, write: null } }), viewer);
+  assert.deepEqual(await live({ local: true }), scopedOperator);
+  assert.deepEqual(await live({ grants: { ...member, write: null } }), scopedViewer);
   assert.deepEqual(await live({ grants: { ...member, read: null } }), none);
   assert.deepEqual(await live({ grants: { ...member, read: ['eqemuserver/live'] } }), none);
   assert.deepEqual(await live({ grants: { ...member, read: null, write: null, read_all: true, write_all: true } }), operator);
   assert.deepEqual(await live({ grants: { ...member, read_all: 'false' } }), none);
   assert.deepEqual(await live({ grants: null }), none);
+});
+
+test('scoped Live reads follow the connection even for admins with all writes', async () => {
+  const read = [...member.read, 'doors', 'objects'];
+  const user = { id: 1, is_admin: true };
+  assert.deepEqual(await live({ user, grants: { ...member, read, write_all: true } }),
+    { ...operator, readPrefixes: read });
+  assert.deepEqual(await live({ user, grants: { ...member, read: ['doors'] } }), none);
 });
 
 test('hosted sessions need a named connection and only local administrators may use the default', async () => {

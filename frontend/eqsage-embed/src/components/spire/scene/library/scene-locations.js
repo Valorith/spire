@@ -7,6 +7,8 @@ import { makeMarker } from '../../drawers/location-markers';
 import { useOverlayContext } from '../../provider';
 import { createLocationLayer } from './location-layer';
 
+const readResource = { object: 'objects', groundSpawn: 'ground_spawns', trap: 'traps', zonePoint: 'zone_points' };
+
 // The Locations and Items drawers own their own markers and editable
 // previews. Outside those drawers keep saved, fixed placements visible.
 // Area spawns have no single world position. Never invent one for them.
@@ -21,6 +23,11 @@ function useLayer(kind, hidden) {
   const append = useRef();
   useEffect(() => {
     if (hidden || !selectedZone?.zoneidnumber || !scene || scene.isDisposed) return;
+    if (Spire?.mayReadZoneData?.(readResource[kind]) === false) {
+      setRows([]);
+      setReady(true);
+      return;
+    }
     setRows(null);
     setReady(false);
     const layer = createLocationLayer(kind, zone, setRows, setReady);
@@ -48,6 +55,11 @@ function useRecords(kind, active) {
   const [attempt, reload] = useReducer(n => n + 1, 0);
   useEffect(() => {
     if (!active || !selectedZone?.zoneidnumber || !scene || scene.isDisposed) return;
+    // Optional layers survive Live. Recheck the session before restoring them.
+    if (Spire?.mayReadZoneData?.(readResource[kind]) === false) {
+      set({ failed: true });
+      return;
+    }
     let current = true;
     set({});
     locationApi(Spire, kind, selectedZone).load().then(rows => {

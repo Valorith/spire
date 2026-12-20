@@ -22,11 +22,15 @@ test.use({
   launchOptions: { args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--enable-unsafe-swiftshader'] },
 })
 
-for (const scenario of ['operator', 'viewer', 'account change']) {
-  const operator = scenario !== 'viewer'
-  const title = scenario === 'account change' ? 'hosted Sage drops a pending command when another tab changes accounts'
-    : `hosted Sage loads local assets and streams a scoped ${scenario} session over HTTPS`
-  test(title, async ({ page }) => {
+for (const { scenario, operator, editGrants = [], title } of [
+  { scenario: 'operator', operator: true },
+  { scenario: 'viewer', operator: false },
+  { scenario: 'account change', operator: true, editGrants: ['objects', 'traps', 'zone_points'],
+    title: 'hosted Sage drops a pending command when another tab changes accounts' },
+  { scenario: 'partial', operator: false, editGrants: ['doors', 'ground_spawns'],
+    title: 'hosted Sage retries a failed permitted read without requesting restricted data' },
+]) {
+  test(title || `hosted Sage loads local assets and streams a scoped ${scenario} session over HTTPS`, async ({ page }) => {
     test.skip(!selfsigned || !archives.every(name => fs.existsSync(path.join(client, name))),
       'requires the frontend dependencies and local Befallen and player archives')
     test.setTimeout(150000)
@@ -35,6 +39,7 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
     })
     const preview = createPreviewServer({ databaseBridge: null, isolatedCache: true })
     const requests: string[] = []
+    const editReads: string[] = []
     const violations: string[] = []
     const commands: unknown[] = []
     const errors: string[] = []
@@ -49,7 +54,15 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify(data))
       }
-      if (api.startsWith('app/sage-fs/') || api.startsWith('/__sage-preview-fs/')) {
+      if (editGrants.includes(api)) {
+        if (req.headers.authorization !== 'Bearer ' + token) violations.push(api)
+        const fail = api === 'doors' && !editReads.includes(api)
+        editReads.push(api)
+        if (fail) return res.writeHead(403).end()
+        return json([])
+      }
+      if (api.startsWith('app/sage-fs/') || api.startsWith('/__sage-preview-fs/') ||
+          ['zones', 'spawn_2s', 'grid_entries', 'doors', 'objects', 'ground_spawns', 'traps', 'zone_points'].includes(api)) {
         violations.push(api)
         res.writeHead(403).end()
         return
@@ -66,10 +79,11 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
       }
       if (api === 'me') return json({ id: 7, is_admin: false, user_name: 'Operator', provider: 'github' })
       if (api === 'permissions/me') return json({
-        connection_id: 8, read_all: false, write_all: false, read: ['eqemuserver/live-positions'],
+        connection_id: 8, read_all: false, write_all: false, read: ['eqemuserver/live-positions', ...editGrants],
         write: operator ? ['eqemuserver/live-action'] : [],
       })
       if (api === 'eqemuserver/live-positions') {
+        if (url.searchParams.get('zone') !== '36' || url.searchParams.get('version') !== '0') violations.push('wrong zone')
         if (url.searchParams.get('action') === 'check') return json({ status: 'enabled' })
         if (url.searchParams.get('action') === 'instances') return json({ status: 'ok', instances: [0], actions: true })
         if (denied) return res.writeHead(denied).end()
@@ -158,6 +172,29 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
       await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
       await button('Enter Zone Editor').click()
       await expect(button('Live')).toBeVisible({ timeout: 90000 })
+      const editWarning = page.getByText(/^Could not load (spawns|waypoints|doors)/)
+      if (scenario === 'partial') {
+        await expect(editWarning).toHaveText('Could not load doors')
+        await expect.poll(() => editReads.filter(read => read === 'ground_spawns').length).toBe(2)
+        await button('Retry').click()
+        await button('Sage menu').click()
+        await expect(button('Doors')).toBeEnabled()
+        await expect(editWarning).toHaveCount(0)
+        expect(editReads.sort()).toEqual(['doors', 'doors', 'doors', 'doors', 'ground_spawns', 'ground_spawns'])
+        expect(violations).toEqual([])
+        expect(errors).toEqual([])
+        return
+      }
+      await expect(editWarning).toHaveCount(0)
+      expect(violations).toEqual([])
+      if (scenario === 'account change') {
+        await button('Scene tools').click()
+        await page.getByRole('menuitem', { name: 'Scene layers' }).click()
+        const layers = page.getByRole('complementary', { name: 'Scene layers' })
+        await layers.getByRole('button', { name: 'Traps' }).click()
+        await layers.getByRole('button', { name: 'Zone points' }).click()
+        await layers.getByRole('button', { name: 'Close' }).click()
+      }
       expect(await page.evaluate(async () => {
         const root = await (window as any).showDirectoryPicker()
         const cache = await root.getDirectoryHandle('eqsage')
@@ -222,6 +259,7 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
       expect(streams).toBe(1)
       const expectLiveCleanup = async () => {
         await expect.poll(() => streams).toBe(0)
+        await expect(editWarning).toHaveCount(0)
         await expect.poll(() => page.evaluate(() => {
           const scene = (window as any).gameController.ZoneController.scene
           return [...scene.meshes, ...scene.transformNodes].map(node => node.name)
@@ -229,6 +267,8 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
         })).toEqual([])
       }
       if (scenario === 'account change') {
+        const loaded = [...editReads]
+        expect([...loaded].sort()).toEqual(['objects', 'objects', 'traps', 'zone_points', 'zone_points'])
         await button('Kick').click()
         await expect(page.locator('.live-confirm')).toBeVisible()
         // A click can run before another tab's storage event is delivered.
@@ -248,6 +288,8 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
         await expect(button('Live')).toHaveCount(0)
         await expect(page.locator('.live-confirm')).toHaveCount(0)
         await expectLiveCleanup()
+        // Remounting Edit must not reuse the old grants with the new login.
+        expect(editReads).toEqual(loaded)
         expect(await page.evaluate(() => localStorage.getItem('spire-web-access-token-' + location.host))).toBe('replacement')
         expect(requests.filter(step => step === 'stream')).toHaveLength(1)
         expect(commands).toEqual([])
@@ -269,6 +311,10 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
         await expect(button('Heal')).toHaveCount(0)
         await expect(button('Follow')).toBeVisible()
         expect(commands).toEqual([])
+        await button('Exit Live').click()
+        await expectLiveCleanup()
+        await button('Live').click()
+        await expect(button('Go to Mirae')).toBeVisible()
       }
       // Losing the session and losing access are terminal for this feed.
       denied = operator ? 401 : 403
@@ -284,10 +330,10 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
       await expect(button('Reconnect')).toHaveCount(0)
       await expect(button('Go to Mirae')).toHaveCount(0)
       await expectLiveCleanup()
-      expect(requests).toContain('permissions/me')
+      expect(requests.filter(step => step === 'permissions/me')).toHaveLength(1)
       expect(requests.filter(step => step !== 'permissions/me' && step !== 'me')).toEqual(operator
         ? ['check', 'instances', 'stream', 'eqemuserver/live-action', 'stream', 'stream']
-        : ['check', 'instances', 'stream', 'stream'])
+        : ['check', 'instances', 'stream', 'instances', 'stream', 'stream'])
       expect(violations).toEqual([])
       expect(errors).toEqual([])
     } finally {

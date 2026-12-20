@@ -89,6 +89,7 @@ export function SceneChecks({ locations, close, edit }) {
     const models = new Set(collectTargets(spawns, doors, locations)
       .filter(t => t.mesh && !t.mesh.isDisposed() && !t.mesh.metadata?.workspaceMarker).map(recordKey));
     return checkScene({ spawns, doors, locations, zones: [...zones, selectedZone], failures: recordLoad?.failures,
+      waypointsLoaded: recordLoad?.waypointsLoaded,
       missing: gameController.SpawnController.missingSpawnMarkers, models }).concat(scan.issues);
   }, [spawns, doors, zones, selectedZone, locations.trap, locations.zonePoint, locations.object, locations.groundSpawn,
     locations.ready.object, locations.ready.groundSpawn, recordLoad, scan.issues]);

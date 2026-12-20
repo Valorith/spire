@@ -1176,17 +1176,21 @@ export const ZoneProvider = ({ children }) => {
         delete window.__spireSageLastZoneValidation;
         const zoneVersion = normalizeZoneVersion(selectedZone);
         const zoneId = Number(selectedZone.zoneidnumber ?? selectedZone.id ?? 0);
+        const mayRead = resource => Spire.mayReadZoneData?.(resource) !== false;
+        // A skipped read must not reconcile pending placements as an empty result.
+        const spawnLoad = reuseSpawns ? spawnRows.current :
+          mayRead('spawn_2s') ? loadZoneSpawns(Spire, selectedZone) : null;
         const [spawnResult, gridResult, doorResult] = await Promise.allSettled([
-          reuseSpawns ? spawnRows.current : loadZoneSpawns(Spire, selectedZone),
-          !reuseSpawns && zoneId > 0 ? loadZoneWaypoints(Spire, zoneId) : [],
-          loadDoorsForZone({
+          spawnLoad,
+          !reuseSpawns && zoneId > 0 && mayRead('grid_entries') ? loadZoneWaypoints(Spire, zoneId) : null,
+          mayRead('doors') ? loadDoorsForZone({
             Spire,
             selectedZone: {
               ...selectedZone,
               version: zoneVersion,
             },
             gameController,
-          }),
+          }) : null,
         ]);
 
         if (!isCurrent()) {
@@ -1204,10 +1208,9 @@ export const ZoneProvider = ({ children }) => {
           spawnResult.status === 'fulfilled' && Array.isArray(spawnResult.value)
             ? spawnResult.value
             : [];
-        const gridPoints =
-          gridResult.status === 'fulfilled' && Array.isArray(gridResult.value)
-            ? gridResult.value
-            : [];
+        const waypointsLoaded = reuseSpawns?.waypointsLoaded ??
+          (gridResult.status === 'fulfilled' && Array.isArray(gridResult.value));
+        const gridPoints = waypointsLoaded && !reuseSpawns ? gridResult.value : [];
         const doorPoints =
           doorResult.status === 'fulfilled' && Array.isArray(doorResult.value?.doors)
             ? doorResult.value.doors
@@ -1251,7 +1254,7 @@ export const ZoneProvider = ({ children }) => {
           return;
         }
         const gridPathPoints = reuseSpawns?.gridPathPoints ?? gridPoints.length;
-        setRecordLoad({ generation: zoneController.loadGeneration, failures, gridPathPoints });
+        setRecordLoad({ generation: zoneController.loadGeneration, failures, gridPathPoints, waypointsLoaded });
         await emitZoneValidation({
           isCurrent,
           selectedZone,

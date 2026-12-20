@@ -92,6 +92,9 @@ export async function getSageLiveAccess (loopback: boolean) {
     const view = grants.read_all || !!grants.read?.includes('eqemuserver/live-positions')
     const manage = view && !AppEnv.isHostedReadOnlyModeEnabled() &&
       (grants.write_all || !!grants.write?.includes('eqemuserver/live-action'))
+    // Only a confirmed, scoped Live session can opt out of Edit's background
+    // reads. Keep unknown grants and ordinary editor sessions on the usual path.
+    if (view && !grants.read_all) return { view, manage, readPrefixes: grants.read }
     return { view, manage }
   } catch {
     return denied

@@ -37,7 +37,9 @@ Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a S
 
 Standalone production skips local authentication settings. Configure GitHub sign-in with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, then verify `data.features.github_auth_enabled` in the environment response. Sage hides hosted Live if no authentication provider is advertised. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
 
-Select the operator-managed connection for this World. A member with only **Sage Live Positions** read access can use Live without write access or access to Edit’s zone, spawn, path, door and object data. Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
+Select the operator-managed connection for this World. Viewers need only **Sage Live Positions** read access. Sage skips background requests for Edit data the viewer cannot read. Without zone read access, Sage uses its bundled zone list. Grant zone read access if viewers need a custom zone or version missing from that list.
+
+Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
 
 Set the following variables on the **Spire process**, then restart it. The browser cannot choose a console, proxy or zone address.
 

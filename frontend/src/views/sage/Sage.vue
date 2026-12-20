@@ -84,6 +84,8 @@ export default {
         },
         mayViewLivePositions: () => liveAccess.view && liveSession.isCurrent(),
         mayManageLiveEntities: () => liveAccess.manage,
+        mayReadZoneData: resource => liveSession.isCurrent() &&
+          (!liveAccess.readPrefixes || liveAccess.readPrefixes.includes(resource)),
         liveApi: liveSession,
         signIn: liveSession.signIn,
         SpireApi,
