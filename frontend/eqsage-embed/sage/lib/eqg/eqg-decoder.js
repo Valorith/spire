@@ -9,8 +9,10 @@ import { Eco } from "./eco/eco";
 import { PFSArchive } from "../pfs/pfs";
 import { createAssetWriter, getEQRootDir } from "../util/fileHandler";
 import { archiveYield } from "../util/archive-yield";
+import { globals } from "../globals";
 
 const getImageProcessor = async () => {
+  if (globals.characterWorker) return globals.characterWorker;
   if (typeof window !== 'undefined' && window.imageProcessor) {
     return window.imageProcessor;
   }
@@ -74,7 +76,7 @@ export class EQGDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
-    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
+    this.assetWriter = options.assetWriter ?? createAssetWriter(fileHandle?.rootFileHandle);
     this.yieldIfBusy = archiveYield(this.assetWriter);
     this.#options = options;
   }
@@ -263,6 +265,14 @@ export class EQGDecoder {
           this.files[texture] = shared.getFile(texture);
           images.push({ name: texture, data: this.files[texture].buffer });
         }
+      }
+    }
+    if (globals.characterWorker && !this.zone) {
+      // The character export needs only LAY data and membership checks.
+      // Retain names in the same form as a deferred skin conversion.
+      this.pfsArchive = null;
+      for (const file of Object.keys(this.files)) {
+        if (!file.endsWith('.lay')) this.files[file] = true;
       }
     }
     console.log(`Images queued for conversion: ${images.length}`);

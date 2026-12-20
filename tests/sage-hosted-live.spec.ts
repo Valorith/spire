@@ -123,6 +123,28 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
           await stream.close()
         }, { name, data })
       }
+      // Observe the real worker's output. Only the viewer simulates a browser
+      // refusing this worker, leaving the zone and texture workers alone.
+      const conversion = await page.evaluateHandle(block => {
+        const result = { blocked: 0, completed: [] as string[] }
+        window.Worker = class extends Worker {
+          constructor(url: string | URL, options?: WorkerOptions) {
+            const character = options?.name === 'Sage character conversion'
+            if (character && block) {
+              result.blocked++
+              throw new DOMException('Worker blocked', 'SecurityError')
+            }
+            super(url, options)
+            if (character) this.addEventListener('message', ({ data }) => {
+              if (data.processed && data.assets.some((asset: any) =>
+                asset.folder === 'models' && asset.name === 'huf.glb' && asset.data.byteLength > 0)) {
+                result.completed.push(new URL(url, location.href).origin)
+              }
+            })
+          }
+        }
+        return result
+      }, scenario === 'viewer')
       await button('Select EQ Directory').click()
       await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
       await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
@@ -147,7 +169,18 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
             mesh.material.getActiveTextures().every((texture: any) => texture.isReady()))
           .map((mesh: any) => mesh.material.name.toLowerCase())
       }), { timeout: 45000 }).toEqual(expect.arrayContaining(['hufhesk01', 'hufhnsk01', 'hufch0003']))
+      expect(await conversion.jsonValue()).toEqual(scenario === 'viewer'
+        ? { blocked: 1, completed: [] }
+        : { blocked: 0, completed: [origin] })
       expect(streams).toBe(1)
+      const expectLiveCleanup = async () => {
+        await expect.poll(() => streams).toBe(0)
+        await expect.poll(() => page.evaluate(() => {
+          const scene = (window as any).gameController.ZoneController.scene
+          return [...scene.meshes, ...scene.transformNodes].map(node => node.name)
+            .filter(name => name.startsWith('live-'))
+        })).toEqual([])
+      }
       if (scenario === 'account change') {
         await button('Kick').click()
         await expect(page.locator('.live-confirm')).toBeVisible()
@@ -167,7 +200,7 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
         await expect(button('Exit Live')).toHaveCount(0)
         await expect(button('Live')).toHaveCount(0)
         await expect(page.locator('.live-confirm')).toHaveCount(0)
-        await expect.poll(() => streams).toBe(0)
+        await expectLiveCleanup()
         expect(await page.evaluate(() => localStorage.getItem('spire-web-access-token-' + location.host))).toBe('replacement')
         expect(requests.filter(step => step === 'stream')).toHaveLength(1)
         expect(commands).toEqual([])
@@ -203,7 +236,7 @@ for (const scenario of ['operator', 'viewer', 'account change']) {
       }
       await expect(button('Reconnect')).toHaveCount(0)
       await expect(button('Go to Mirae')).toHaveCount(0)
-      await expect.poll(() => streams).toBe(0)
+      await expectLiveCleanup()
       expect(requests).toContain('permissions/me')
       expect(requests.filter(step => step !== 'permissions/me' && step !== 'me')).toEqual(operator
         ? ['check', 'instances', 'stream', 'eqemuserver/live-action', 'stream', 'stream']

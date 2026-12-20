@@ -42,10 +42,13 @@ test('Live preserves unfamiliar rigs and models without standing animations', ()
   }
 });
 
-async function importLiveRig(names, moving, stale = false) {
+async function importLiveRig(names, moving, stale = false, hydrated = false) {
   const imports = [];
+  const source = names.map(name => ({ name }));
+  const prepared = { animations: source };
+  const fullClips = hydrated && retainLivePoseClips({ json: prepared }) ? source : undefined;
   const load = async (onParsed) => {
-    const json = { animations: names.map(name => ({ name })) };
+    const json = structuredClone(prepared);
     onParsed?.({ json });
     const container = {
       animationGroups: json.animations.map(({ name }) => ({
@@ -61,7 +64,8 @@ async function importLiveRig(names, moving, stale = false) {
     imports.push(container);
     return container;
   };
-  const result = await loadLivePoseContainer(load, () => stale);
+  const result = await loadLivePoseContainer(load, () => stale, fullClips);
+  assert.deepEqual(source.map(clip => clip.name), names);
   return { imports, result };
 }
 
@@ -94,6 +98,18 @@ test('Live preserves the selected moving clip when all named idles are static', 
     assert.equal(result.disposed, false);
     assert.equal(selectPreferredVisualAnimationGroup(result.animationGroups).name, clips[2]);
   }
+});
+
+test('early Live filtering restores omitted clips for a static idle without modifying the source', async () => {
+  const clips = ['pos', 'p04', 'c01', 'o01'];
+  const { imports, result } = await importLiveRig(clips, 'c01', false, true);
+  assert.equal(imports.length, 2);
+  assert.deepEqual(imports[0].animationGroups.map(g => g.name), ['pos', 'p04', 'o01']);
+  assert.equal(imports[0].disposed, true);
+  assert.deepEqual(result.animationGroups.map(g => g.name), clips);
+  assert.equal(selectPreferredVisualAnimationGroup(result.animationGroups).name, 'c01');
+  assert.equal((await importLiveRig(clips, 'o01', false, true)).imports.length, 1);
+  assert.equal((await importLiveRig(clips, 'c01', true, true)).result, null);
 });
 
 test('Live imports moving idles and unfiltered rigs just once', async () => {

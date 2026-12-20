@@ -157,6 +157,7 @@ export function liveModels(controller, scene, positions) {
   const pending = new Set();
   const walkers = new Set();
   let active = 0;
+  let scheduled = false;
   let disposed = false;
   let selected;
 
@@ -183,9 +184,30 @@ export function liveModels(controller, scene, positions) {
 
   // Resolve at most two variants at a time. Check ownership after async
   // archive reads so switching instances cannot leave a model in the scene.
-  function pump() {
-    if (disposed || scene.isDisposed) return;
-    while (active < 2 && pending.size) start(nextGroup());
+  function pump(limit = 2) {
+    if (scheduled || disposed || scene.isDisposed) return;
+    while (active < 2 && pending.size && limit-- > 0) start(nextGroup());
+    if (active < 2) scheduleNext();
+  }
+
+  function refill() {
+    scheduled = false;
+    pump(1);
+  }
+
+  function scheduleNext() {
+    // Cached poses can finish in microtasks between callbacks for the
+    // same frame. Share a single refill and start one more pose per frame
+    // while keeping both slots available for slower archive reads.
+    if (disposed || scheduled || !pending.size) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      if (disposed || scene.isDisposed) return;
+      // Let Babylon draw before cloning another cached rig. A busy scene
+      // still makes progress within two 60 Hz frames.
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(refill, { timeout: 33 });
+      else refill();
+    });
   }
 
   function start(group) {
@@ -211,7 +233,7 @@ export function liveModels(controller, scene, positions) {
         group.dirty = true;
         positions.dirty = true;
       }
-      if (!disposed && pending.size) requestAnimationFrame(pump);
+      scheduleNext();
     });
   }
 

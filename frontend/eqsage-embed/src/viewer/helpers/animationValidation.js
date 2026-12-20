@@ -402,9 +402,11 @@ export function retainLivePoseClips({ json }) {
   return json.animations.length < clips.length;
 }
 
-export async function loadLivePoseContainer(load, isStale) {
-  let reduced = false;
-  const container = await load(data => { reduced = retainLivePoseClips(data); });
+export async function loadLivePoseContainer(load, isStale, fullClips) {
+  // Hydrated GLBs may already be filtered. Self-contained ones still use
+  // the loader hook. Neither path renumbers accessors or binary offsets.
+  let reduced = !!fullClips;
+  const container = await load(fullClips ? undefined : data => { reduced = retainLivePoseClips(data); });
   if (!reduced) return container;
 
   // Only a moving idle is guaranteed to outrank every omitted clip in
@@ -415,7 +417,7 @@ export async function loadLivePoseContainer(load, isStale) {
     inspectAnimationGroupVitality(group).dynamicTargetCount > 0
   )) return container;
   container.dispose();
-  return isStale() ? null : load();
+  return isStale() ? null : load(fullClips ? ({ json }) => { json.animations = fullClips; } : undefined);
 }
 
 // A zone instance only plays its chosen idle. Clone that clip, the authored

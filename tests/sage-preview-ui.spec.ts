@@ -6595,19 +6595,28 @@ test.describe('Sage preview UI', () => {
     expect(rigs.pose).toContain('l01')
     expect(rigs.full.length).toBeGreaterThan(rigs.pose.length)
     expect(rigs.reused).toBe(true)
-    const retained = await page.evaluate(() => {
+    const retained = await page.evaluate(async () => {
       const spawns = (window as any).gameController.SpawnController
-      const cache = Object.create(spawns)
-      cache.resolvedModelAssets = { alias: 'hum' }
-      cache.assetContainers = Object.fromEntries([
-        'models/hum.glb', 'models/hum.glb/live', 'models/hum.glb/skin/2/live',
-        'model/hum/generated/live', 'model/hum/primary', 'model/alias/optional',
+      const cache = new spawns.constructor()
+      cache.setGameController((window as any).gameController)
+      cache.assetCacheScene()
+      // Resolve a real alias so the request records the sources it used.
+      cache.assetContainers['models/ala.glb'] = Promise.resolve(null)
+      cache.assetContainers['models/hum.glb'] = spawns.getAssetContainer('hum')
+      await cache.getAssetContainer('ala', false, { optional: true })
+      const alias = cache.resolvedModelAssets.ala
+      Object.assign(cache.assetContainers, Object.fromEntries([
+        'models/hum.glb/live', 'models/hum.glb/skin/2/live',
+        'model/hum/generated/live', 'model/hum/primary',
         'model/humhe01/secondary', 'model/dam/generated/live', 'objects/hum.glb',
-      ].map(key => [key, {}]))
+      ].map(key => [key, Promise.resolve(null)])))
       cache.invalidateAssetFiles('models', ['hum.glb'])
-      return Object.keys(cache.assetContainers)
+      return { alias, keys: Object.keys(cache.assetContainers) }
     })
-    expect(retained).toEqual(['model/humhe01/secondary', 'model/dam/generated/live', 'objects/hum.glb'])
+    expect(retained).toEqual({
+      alias: 'hum',
+      keys: ['models/ala.glb', 'model/humhe01/secondary', 'model/dam/generated/live', 'objects/hum.glb'],
+    })
     await live.click()
     await expect(page.getByRole('button', {name: 'Players 1'})).toBeVisible()
     await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))
@@ -10232,9 +10241,11 @@ test.describe('Sage preview UI', () => {
         return root?.getChildMeshes().map((m: any) => m.name) ?? []
       })
       expect(await parts()).toContainEqual(expect.stringMatching(/^IKM/i))
+      await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
       await page.getByRole('button', { name: 'Spawns', exact: true }).click()
       await page.getByRole('row').filter({ hasText: 'Sage Validation Iksar' })
         .getByRole('button', { name: 'Edit', exact: true }).click()
+      await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
       await page.getByRole('button', { name: 'Edit NPC', exact: true }).click()
       const dialog = page.getByRole('dialog')
       await dialog.getByRole('combobox').click()
@@ -10295,14 +10306,21 @@ test.describe('Sage preview UI', () => {
       const serveLegacy = () => page.route('**/sage-fs/read-file**hum.glb*',
         route => route.fulfill({ body: legacy, contentType: 'application/octet-stream' }), { times: 1 })
       const reads: string[] = []
+      const writes: string[] = []
       page.on('request', request => {
-        const file = new URL(request.url()).searchParams.get('path')?.split('/').pop()
+        const url = new URL(request.url())
+        const file = url.searchParams.get('path')?.split('/').pop()
         if (file && request.method() === 'GET' && /^(globalhum_chr\.s3d|hum.*\.png)$/i.test(file)) reads.push(file)
+        if (file && request.method() === 'POST' && url.pathname.endsWith('/write-file')) writes.push(file)
       })
       await serveLegacy()
       await open()
       expect(reads[0]).toBe('globalhum_chr.s3d')
-      expect(reads.some(name => name.endsWith('.png'))).toBe(true)
+      // A regenerated texture can be hydrated from the read cache. Check the
+      // actual writes and the restored version instead of requiring another GET.
+      expect(writes).toContain('humch0003.png')
+      expect(writes.indexOf('hum.glb')).toBeGreaterThan(writes.indexOf('humch0003.png'))
+      expect((await previewCacheFile(page, root, 'models', 'hum.glb'))!.includes(tag)).toBe(true)
 
       await fs.promises.unlink(path.join(root, 'globalhum_chr.s3d'))
       reads.length = 0

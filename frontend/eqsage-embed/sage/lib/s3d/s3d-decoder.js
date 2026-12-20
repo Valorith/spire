@@ -44,8 +44,9 @@ const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const isSpirePreview = () =>
-  typeof window !== 'undefined' && !!window.__spireSagePreview;
+const isSpirePreview = () => !!globals.characterWorker || (
+  typeof window !== 'undefined' && !!window.__spireSagePreview
+);
 
 const getActiveSettings = () =>
   globals.gameController?.settings ??
@@ -133,6 +134,7 @@ const shouldSkipPreviewImages = (fileName, zoneName) =>
   !isZoneObjectArchive(fileName);
 
 const getImageProcessor = async () => {
+  if (globals.characterWorker) return globals.characterWorker;
   if (typeof window !== 'undefined' && window.imageProcessor) {
     return window.imageProcessor;
   }
@@ -165,7 +167,7 @@ export class S3DDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
-    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
+    this.assetWriter = options.assetWriter ?? createAssetWriter(fileHandle?.rootFileHandle);
     this.options = options;
     this.targetExported = false;
   }
@@ -324,6 +326,12 @@ export class S3DDecoder {
     for (const image of images) {
       image.shaderType = this.shaderMap[image.sourceName];
     }
+    // A targeted worker job exports from the parsed WLD. Let the raw
+    // archive and bitmaps go before building the animation graph.
+    if (globals.characterWorker) {
+      this.pfsArchive = null;
+      this.files = null;
+    }
     console.log(`Processed - ${file.name}`);
     if (this.options.rawImageWrite) {
       console.log('Using raw image write');
@@ -411,11 +419,9 @@ export class S3DDecoder {
         const existingAnimations =
           wld.skeletons.find((s) => s.modelBase === animationSource)?.animations ??
           (await getSharedAnimations(animationSource, skeleton.skeleton.length)) ??
-          (await getEQFile(
-            'data',
-            `${animationSource}-animations.json`,
-            'json'
-          ));
+          (await (globals.characterWorker
+            ? globals.characterWorker.readAnimations(animationSource)
+            : getEQFile('data', `${animationSource}-animations.json`, 'json')));
         if (existingAnimations) {
           animationCompatibility = getCharacterAnimationCompatibility({
             targetPoseTracks:
@@ -642,7 +648,7 @@ export class S3DDecoder {
       if (!secondary) {
         // A single playable rig can have 70+ clips. Let the editor render
         // between them without dropping tracks from the cached model.
-        const yieldIfBusy = isCharacterAnimation && isSpirePreview() && archiveYield(this.assetWriter);
+        const yieldIfBusy = isCharacterAnimation && isSpirePreview() && !globals.characterWorker && archiveYield(this.assetWriter);
         for (const animationKey of Object.keys(skeleton.animations)) {
           animWriter.applyAnimationToSkeleton(
             skeleton,

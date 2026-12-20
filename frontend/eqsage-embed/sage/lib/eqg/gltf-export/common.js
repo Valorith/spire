@@ -39,8 +39,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     await this.assetWriter.appendObjectMetadata(modelFile, `${this.name}.eqg`);
   }
   if (
-    (await getEQFileExists(destination, diskFileName)) &&
     !this.options?.forceWrite &&
+    (await getEQFileExists(destination, diskFileName)) &&
     !modelFile.includes('et_drbanner') &&
     !modelFile.includes('dest') &&
     !modelFile.includes('ggy') &&
@@ -203,7 +203,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         : prop.name.includes('Diffuse') ? layers?.diffuse : undefined;
       let name = variants?.[0] ?? prop.valueS.toLowerCase().split('.')[0];
       const localMap = localTextures[this.name]?.[name];
-      if (localMap && this.pfsArchive.files.has(`${localMap}.dds`)) name = localMap;
+      if (localMap && (this.pfsArchive?.files.has(`${localMap}.dds`) ?? this.files[`${localMap}.dds`])) name = localMap;
       if (
         !name || name === 'none' ||
         (mat.name.toLowerCase() === 'failsafeshader' && name === 'grid_standard')

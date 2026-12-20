@@ -97,6 +97,55 @@ test('Live prioritizes the nearest member, selection and camera changes with two
   assert.equal(started.length, 4);
 });
 
+test('a warm cache cannot refill both slots repeatedly during the same paint', async t => {
+  const frames = [], started = [];
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  const { apply } = roster(t, {}, async ({ race }) => {
+    started.push(race);
+    return null;
+  });
+  apply([1, 2, 3, 4, 5].map(n => row(n, n, n)));
+  await nextTick();
+  assert.deepEqual(started, [1, 2]);
+  for (let expected = 3; expected <= 5; expected++) {
+    assert.equal(frames.length, 1);
+    frames.shift()();
+    await nextTick();
+    assert.equal(started.length, expected);
+  }
+  assert.equal(frames.length, 0);
+});
+
+test('warm poses yield to paint, prioritize the latest selection and stop after exit', async t => {
+  const frames = [], idle = [], started = [];
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  globalThis.requestIdleCallback = (callback, { timeout }) => {
+    assert.ok(timeout > 0 && timeout <= 33);
+    idle.push(callback);
+  };
+  t.after(() => { delete globalThis.requestAnimationFrame; delete globalThis.requestIdleCallback; });
+  const { apply, actor, models } = roster(t, {}, async ({ race }) => {
+    started.push(race);
+    return null;
+  });
+  apply([1, 2, 3, 4].map(n => row(n, n, n)));
+  await nextTick();
+  frames.shift()();
+  models.prioritize(actor(4));
+  assert.deepEqual(started, [1, 2]);
+  assert.equal(idle.length, 1);
+  idle.shift()();
+  await nextTick();
+  assert.deepEqual(started, [1, 2, 4]);
+  frames.shift()();
+  models.dispose();
+  idle.shift()();
+  await nextTick();
+  assert.deepEqual(started, [1, 2, 4]);
+  assert.equal(frames.length, 0);
+});
+
 test('Live retries a rejected appearance once and discards obsolete work', async t => {
   const frames = [], attempts = [], warn = t.mock.method(console, 'warn', () => {});
   globalThis.requestAnimationFrame = callback => frames.push(callback);

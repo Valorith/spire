@@ -3,6 +3,7 @@ import { PermissionStatusTypes, usePermissions } from 'sage-core/hooks/permissio
 import { useSettingsContext } from '../../context/settings';
 import { getEmbedConfig } from '../../embed-config';
 import { debugSageLog, markStage } from '../../debug-stage';
+import { releaseCharacterWorker } from '../zone/characterConversion.js';
 
 const MainContext = React.createContext({});
 let gameControllerImportPromise = null;
@@ -182,6 +183,7 @@ export const MainProvider = ({
       window.gameController = gameController;
     }
     return () => {
+      releaseCharacterWorker(rootFileSystemHandle);
       if (window.__spireSageRootFileSystemHandle === rootFileSystemHandle) {
         window.__spireSageRootFileSystemHandle = null;
       }

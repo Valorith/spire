@@ -12,6 +12,8 @@ import {
   getEQDir,
   getEQFile,
   getEQFileDirectoryRevision,
+  getEQFileVersion,
+  getEQRootDir,
   getFiles,
 } from 'sage-core/util/fileHandler';
 import { assetUrl } from '../../embed-config';
@@ -359,11 +361,36 @@ const syncViewportCanvas = (canvas, engine) => {
   }
 };
 
-const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
-  if (!/\.glb$/i.test(url)) {
-    return fileBuffer;
+// Diagnostics drive automatic character refresh. An old read can finish
+// after the same file has been replaced or a different client is open.
+const latestTextureReports = new WeakMap();
+const readEQAsset = async (folder, file, skin, refreshModel, prepareModel) => {
+  const root = getEQRootDir();
+  const url = `/eq/${folder}/${file}`;
+  const model = /\.glb$/i.test(file);
+  const version = model && window.__spireSagePreview && getEQFileVersion(folder, file);
+  const missing = [];
+  if (version) latestTextureReports.set(version, missing);
+  const fileBuffer = await getEQFile(folder, file);
+  if (root !== getEQRootDir()) return null;
+  if (!model) return fileBuffer || (await getTextureFileData(url))?.data;
+  if (!fileBuffer) return null;
+  const result = await hydrateMissingGlbImages(url, fileBuffer, {
+    root, skin, refreshModel, prepareModel, missingPreviewTextures: missing,
+  });
+  if (root !== getEQRootDir()) return null;
+  if (result && version && latestTextureReports.get(version) === missing &&
+      version === getEQFileVersion(folder, file)) {
+    const reports = window.__spireSageMissingModelTextures ??= {};
+    if (missing.length) reports[url] = missing;
+    else delete reports[url];
   }
-  const missingPreviewTextures = [];
+  return result;
+};
+
+const hydrateMissingGlbImages = async (url, fileBuffer, {
+  root, skin, refreshModel, prepareModel, missingPreviewTextures,
+}) => {
   const isZone = /\/eq\/zones\//i.test(url);
   // The embedded editor can regenerate an interrupted zone conversion.
   // Keep the original pass-through behavior for other loaders and models.
@@ -429,6 +456,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
   // and allocating a second copy of a model that needs to be replaced.
   if (refreshModel) {
     const replacement = await refreshModel(gltf);
+    if (root !== getEQRootDir()) return null;
     if (replacement) return replacement;
   }
   const images = gltf.images ?? [];
@@ -506,7 +534,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     let nextIndex = 0;
     const workerCount = Math.min(6, groupEntries.length);
     const worker = async () => {
-      while (nextIndex < groupEntries.length) {
+      while (nextIndex < groupEntries.length && root === getEQRootDir()) {
         const idx = nextIndex++;
         resolvedTextures[idx] = await getTextureFileData(groupEntries[idx].name, {
           allowCharacterFallbacks,
@@ -514,6 +542,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
       }
     };
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (root !== getEQRootDir()) return null;
   }
 
   const binParts = [binChunk.data];
@@ -552,15 +581,6 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
     return fileBuffer;
   }
 
-  if (window.__spireSagePreview) {
-    window.__spireSageMissingModelTextures = window.__spireSageMissingModelTextures || {};
-    if (missingPreviewTextures.length > 0) {
-      window.__spireSageMissingModelTextures[url] = missingPreviewTextures;
-    } else {
-      delete window.__spireSageMissingModelTextures[url];
-    }
-  }
-
   const finalPadLength = (4 - (binLength % 4)) % 4;
   if (finalPadLength) {
     binParts.push(new Uint8Array(finalPadLength));
@@ -569,6 +589,9 @@ const hydrateMissingGlbImages = async (url, fileBuffer, skin, refreshModel) => {
   binChunk.length = binLength;
   gltf.buffers[0].byteLength = binLength;
 
+  // Filter the transient Live document before encoding and parsing a second
+  // copy of every emote and combat channel. Never change the file on disk.
+  prepareModel?.(gltf);
   const encoder = new TextEncoder();
   const jsonBytes = encoder.encode(JSON.stringify(gltf));
   const paddedJsonLength = Math.ceil(jsonBytes.byteLength / 4) * 4;
@@ -874,16 +897,16 @@ class EQDatabase extends Database {
     }
     const [, eq, folder, file] = url.split('/');
     if (eq === 'eq') {
-      let fileBuffer =
-        (await getEQFile(folder, file)) ||
-        (!/\.glb$/i.test(file) ? (await getTextureFileData(url))?.data : null);
+      const fileBuffer = await readEQAsset(folder, file).catch(error => {
+        console.warn('Could not read EQ asset', url, error);
+        return null;
+      });
       if (!fileBuffer) {
         console.log('No bytes', url);
         errorCallback();
         return;
       }
       try {
-        fileBuffer = await hydrateMissingGlbImages(url, fileBuffer);
         await yieldToBrowser();
         await sceneLoaded(fileBuffer);
       } catch (e) {
@@ -930,7 +953,7 @@ export class GameController {
   }
 
   showUi = params.ui === 'true';
-  dev = import.meta.env.VITE_DEV === 'true';
+  dev = import.meta.env?.VITE_DEV === 'true';
 
   CameraController = cameraController;
   SkyController = skyController;
@@ -1103,17 +1126,8 @@ export class GameController {
     this.engine.runRenderLoop(this.renderLoop);
   }
 
-  async loadEQGltfFile(folder, file, skin, refreshModel) {
-    const url = `/eq/${folder}/${file}`;
-    let fileBuffer =
-      (await getEQFile(folder, file)) ||
-      (!/\.glb$/i.test(file) ? (await getTextureFileData(url))?.data : null);
-
-    if (!fileBuffer) {
-      return null;
-    }
-
-    return await hydrateMissingGlbImages(url, fileBuffer, skin, refreshModel);
+  async loadEQGltfFile(folder, file, skin, refreshModel, prepareModel) {
+    return readEQAsset(folder, file, skin, refreshModel, prepareModel);
   }
 
   resize() {

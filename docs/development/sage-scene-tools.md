@@ -18,7 +18,7 @@ You can start **Play** while watching **Live**, or open **Live** from Play. In P
 
 Live replaces the visible spawn layer while you watch. Actors with matching race, gender and skin share a model and GPU animation data. Equipment is omitted. A directional marker appears during loading or when a model is unavailable. A repop, recycled ID or illusion updates the body, nameplate and available actions. An active confirmation cannot transfer to a replacement.
 
-The first visit converts missing models on the computer running the editor. A crowd with many different appearances can take tens of seconds to finish loading. Before a busy event, open **Live** on the computer you plan to use and let the models load. Reopening Live in the same scene also reuses compatible walk cycles.
+Sage converts missing models on the computer running the editor. It prioritizes the selected actor and nearby appearances. A crowded zone can take tens of seconds on the first visit. Subsequent visits reuse the converted models and textures. Reopening Live in the same scene also reuses compatible walk cycles. After replacing files in your EverQuest directory, use **Reload** to refresh the file listing.
 
 ### Enable Live
 
@@ -60,6 +60,8 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 **Reverse proxy** — Preserve the bearer header, Host, HTTPS scheme and client forwarding headers. Stream `/api/v1/eqemuserver/live-positions` without response buffering or caching. Spire sends `X-Accel-Buffering: no`. For [nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), set `proxy_buffering off` on that route and allow responses lasting two minutes. Keep `/api/v1/eqemuserver/live-action` out of automatic proxy retries.
 
 **Game assets** — Use a browser that supports the [directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker) in a secure context. Select the EverQuest directory on the machine running the browser. Hosted Sage uses browser file handles and local asset conversion. It ignores saved server paths and does not use Spire’s local filesystem bridge.
+
+Sage starts one same-origin module worker on demand for individual S3D and EQG character conversions. The worker receives file bytes and shuts down after 15 seconds of inactivity. Keep the worker bundle alongside the other Sage assets. If your content security policy restricts workers, allow `'self'` in `worker-src` to enable background conversion. Browsers that block the worker use the foreground converter, which can cause brief pauses.
 
 ### Connections and recovery
 

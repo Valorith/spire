@@ -43,6 +43,9 @@ const silenceSomeSassDeprecationWarnings = {
 };
 
 export default defineConfig(({ mode }) => ({
+  // The host mounts this library under /eqsage-embed/ or a custom subpath.
+  // Resolve module workers relative to the importing chunk.
+  base: './',
   plugins: [
     react(),
     esbuildCommonjs(['spire-api']),

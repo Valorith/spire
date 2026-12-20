@@ -121,13 +121,17 @@ export async function deleteEqFileOrFolder(directory, name) {
     await dir.removeEntry(name, { recursive: true });
   }
   deleteCachedRead(client, getCacheKey(directory, name));
-  advanceEQFileDirectoryRevision(client, directory);
+  advanceEQFileDirectoryRevision(client, directory, name);
   if (directory === 'data' && name === 'objectPaths.json') client.objectPaths = null;
 }
 
 // The embed module survives navigation. Cache by directory handle so reads
 // completing after a switch can only populate the previous client's cache.
 const clients = new WeakMap();
+// Reload can reuse the same browser directory handle after the files on
+// disk changed. An outstanding read still belongs to its old cache.
+export const invalidateClientFiles = root => clients.delete(root);
+
 let nextRevision = 0;
 const getClient = () => {
   const root = getActiveRootHandle();
@@ -137,6 +141,8 @@ const getClient = () => {
       root,
       directories : new Map(),
       reads       : new Map(),
+      pendingReads: new Map(),
+      fileVersions: new Map(),
       bytes       : 0,
       revisions   : new Map(),
       initialRevision: ++nextRevision,
@@ -150,8 +156,9 @@ const MAX_PREVIEW_READ_CACHE_ENTRY_BYTES = 4 * 1024 * 1024;
 
 const getCacheKey = (directory, name) => `${directory}/${name}`;
 
-const shouldCacheReads = () =>
-  typeof window !== 'undefined' && !!window.__spireSagePreview;
+const canCacheFile = (name) =>
+  typeof window !== 'undefined' && !!window.__spireSagePreview &&
+  !/\.(?:glb|s3d|eqg|pfs)$/i.test(name);
 
 const getByteLength = (contents) => {
   if (contents instanceof ArrayBuffer) {
@@ -161,17 +168,6 @@ const getByteLength = (contents) => {
     return contents.byteLength;
   }
   return 0;
-};
-
-const shouldCacheRead = (name, contents) => {
-  const byteLength = getByteLength(contents);
-  return (
-    shouldCacheReads() &&
-    contents instanceof ArrayBuffer &&
-    byteLength > 0 &&
-    byteLength <= MAX_PREVIEW_READ_CACHE_ENTRY_BYTES &&
-    !/\.glb$/i.test(name)
-  );
 };
 
 const deleteCachedRead = (client, key) => {
@@ -199,28 +195,26 @@ const cloneArrayBuffer = (buffer) => {
 };
 
 const shouldCacheBuffer = (name, buffer) => {
-  if (!shouldCacheReads() || /\.glb$/i.test(name)) {
+  if (!canCacheFile(name)) {
     return false;
   }
   const byteLength = typeof buffer === 'string' ? buffer.length : getByteLength(buffer);
   return byteLength > 0 && byteLength <= MAX_PREVIEW_READ_CACHE_ENTRY_BYTES;
 };
 
-const cacheRead = (client, directory, name, contents, cloneForCache = false) => {
+const cacheRead = (client, directory, name, contents) => {
   const key = getCacheKey(directory, name);
   deleteCachedRead(client, key);
-  if (shouldCacheRead(name, contents)) {
-    const stored = cloneForCache ? cloneArrayBuffer(contents) : contents;
-    client.reads.set(key, stored);
-    client.bytes += stored.byteLength;
-    while (client.bytes > MAX_PREVIEW_READ_CACHE_BYTES && client.reads.size) {
-      deleteCachedRead(client, client.reads.keys().next().value);
-    }
+  if (!(contents instanceof ArrayBuffer) || !shouldCacheBuffer(name, contents)) return false;
+  client.reads.set(key, contents);
+  client.bytes += contents.byteLength;
+  while (client.bytes > MAX_PREVIEW_READ_CACHE_BYTES && client.reads.size) {
+    deleteCachedRead(client, client.reads.keys().next().value);
   }
+  return true;
 };
 
 const getCachedRead = (client, directory, name) => {
-  if (!shouldCacheReads()) return null;
   const key = getCacheKey(directory, name);
   const contents = client.reads.get(key);
   if (contents) {
@@ -233,6 +227,8 @@ const getCachedRead = (client, directory, name) => {
 export const clearPreviewReadCache = (client = getClient()) => {
   if (!client) return;
   client.reads.clear();
+  client.pendingReads.clear();
+  client.fileVersions.clear();
   client.bytes = 0;
 };
 
@@ -243,15 +239,39 @@ export const getEQFileDirectoryRevision = (directory) => {
   return client?.revisions.get(directory) ?? client?.initialRevision ?? 0;
 };
 
-const advanceEQFileDirectoryRevision = (client, directory) => {
-  client.revisions.set(directory, ++nextRevision);
+// A texture decoded for one character stays valid when a different
+// character is converted. Use weak keys so derived caches can drop all
+// results for a replaced file, without retaining file contents or clients.
+export const getEQFileVersion = (directory, name) => {
+  const client = getClient();
+  if (!client) return {};
+  const versions = client.fileVersions;
+  const key = getCacheKey(directory, name.toLowerCase());
+  if (!versions.has(key)) {
+    if (versions.size >= 4096) versions.delete(versions.keys().next().value);
+    versions.set(key, {});
+  }
+  return versions.get(key);
 };
 
-const getClientDirectory = async (client) => {
-  if (!client.sage) {
-    client.sage = await client.root.getDirectoryHandle(globals.root, { create: true });
+const advanceEQFileDirectoryRevision = (client, directory, name) => {
+  client.revisions.set(directory, ++nextRevision);
+  if (name) client.fileVersions.delete(getCacheKey(directory, name.toLowerCase()));
+};
+
+// Keep the opening promise, including for the shared Sage parent.
+const getClientDirectory = (client, name) => {
+  if (!client.directories.has(name)) {
+    const parent = name === undefined ? Promise.resolve(client.root) : getClientDirectory(client);
+    const opening = parent
+      .then(dir => dir.getDirectoryHandle(name ?? globals.root, { create: true }))
+      .catch(error => {
+        client.directories.delete(name);
+        throw error;
+      });
+    client.directories.set(name, opening);
   }
-  return client.sage;
+  return client.directories.get(name);
 };
 
 export const getEQSageDir = async () => {
@@ -263,9 +283,9 @@ export const getEQRootDir = () => getActiveRootHandle();
 
 // A conversion can finish after Back and another visit to Sage. Its inputs
 // belong to the client that started it, even if a different root is now open.
-export const createAssetWriter = (root = getActiveRootHandle()) => {
+export const createAssetWriter = (root = getActiveRootHandle(), { isCurrent, requireWrites } = {}) => {
   const assertCurrent = () => {
-    if (getActiveRootHandle() !== root) {
+    if (getActiveRootHandle() !== root || (isCurrent && !isCurrent())) {
       throw new DOMException('The EverQuest directory changed', 'AbortError');
     }
   };
@@ -273,7 +293,12 @@ export const createAssetWriter = (root = getActiveRootHandle()) => {
     assertCurrent,
     write(...args) {
       assertCurrent();
-      return writeEQFile(...args);
+      const pending = writeEQFile(...args);
+      if (!requireWrites) return pending;
+      return pending.then(written => {
+        if (!written) throw new Error('Cannot cache ' + args[1]);
+        return true;
+      });
     },
     appendObjectMetadata(...args) {
       assertCurrent();
@@ -285,16 +310,7 @@ export const createAssetWriter = (root = getActiveRootHandle()) => {
 export const getEQDir = async (name) => {
   const client = getClient();
   if (!client) return;
-  try {
-    if (!client.directories.has(name)) {
-      const parent = await getClientDirectory(client);
-      const handle = await parent.getDirectoryHandle(name, { create: true });
-      client.directories.set(name, handle);
-    }
-    return client.directories.get(name);
-  } catch {
-    return null;
-  }
+  return getClientDirectory(client, name).catch(() => null);
 };
 
 /**
@@ -325,7 +341,7 @@ export const writeEQFile = async (directory, name, buffer, subdir = undefined) =
       } else {
         deleteCachedRead(client, getCacheKey(directory, name));
       }
-      advanceEQFileDirectoryRevision(client, directory);
+      advanceEQFileDirectoryRevision(client, directory, name);
     }
     return true;
   }
@@ -348,6 +364,36 @@ export const writeFile = async (dirHandle, name, data) => {
   return false;
 };
 
+const readFile = async (client, directory, name) => {
+  const dir = directory === 'root' ? client.root : await getClientDirectory(client, directory);
+  const fh = await dir.getFileHandle(name).catch(() => undefined);
+  return fh?.getFile().then(file => file.arrayBuffer());
+};
+
+const getPendingRead = (client, directory, name) => {
+  const key = getCacheKey(directory, name);
+  const revision = client.revisions.get(directory);
+  const pending = client.pendingReads.get(key);
+  if (pending && pending.revision === revision) {
+    pending.shared = true;
+    return pending;
+  }
+
+  // A single caller can take ownership of an oversized, uncached buffer.
+  const read = { revision, shared: false };
+  read.promise = readFile(client, directory, name).then(contents => {
+    // A clear can replace this request even without a directory revision change.
+    if (client.pendingReads.get(key) === read && client.revisions.get(directory) === revision) {
+      if (cacheRead(client, directory, name, contents)) read.shared = true;
+    }
+    return contents;
+  }).finally(() => {
+    if (client.pendingReads.get(key) === read) client.pendingReads.delete(key);
+  });
+  client.pendingReads.set(key, read);
+  return read;
+};
+
 /**
  *
  * @param {string} directory
@@ -357,16 +403,15 @@ export const writeFile = async (dirHandle, name, data) => {
 export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
   const client = getClient();
   if (!client) return false;
-  let contents = getCachedRead(client, directory, name);
-  const fromCache = !!contents;
-  if (!fromCache) {
-    const revision = client.revisions.get(directory);
-    const dir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
-    const fh = await dir.getFileHandle(name).catch(() => undefined);
-    contents = await fh?.getFile().then((f) => f.arrayBuffer());
-    if (revision === client.revisions.get(directory)) {
-      cacheRead(client, directory, name, contents, true);
-    }
+  const preview = canCacheFile(name);
+  let contents = preview && getCachedRead(client, directory, name);
+  let shared = !!contents;
+  if (!preview) {
+    contents = await readFile(client, directory, name);
+  } else if (!contents) {
+    const read = getPendingRead(client, directory, name);
+    contents = await read.promise;
+    shared = read.shared;
   }
   if (!contents) {
     return false;
@@ -376,7 +421,7 @@ export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
     case 'text':
       return textDecoder.decode(new Uint8Array(contents));
     case 'arrayBuffer':
-      return fromCache ? cloneArrayBuffer(contents) : contents;
+      return shared ? cloneArrayBuffer(contents) : contents;
     case 'json': {
       try {
         return contents

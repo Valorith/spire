@@ -34,7 +34,7 @@ import {
 } from '../helpers/appearanceValidation';
 import {
   getEQFile,
-  getEQFileDirectoryRevision,
+  getEQFileVersion,
   getEQFileExists,
 } from 'sage-core/util/fileHandler';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
@@ -64,9 +64,9 @@ export const hairTints = [
 const tintedMaterials = new WeakMap();
 
 const INVISIBLE_SPAWN_MODELS = new Set(['tpf', 'tpm', 'tpn']);
-const textureExistsCache = new Map();
-const transparentSentinelTextureCache = new Map();
-const modelExistsCache = new Map();
+const textureExistsCache = new WeakMap();
+const transparentSentinelTextureCache = new WeakMap();
+const modelExistsCache = new WeakMap();
 const animationSafetyByAsset = new WeakMap();
 const pendingAppearanceMaterialsByScene = new WeakMap();
 const APPEARANCE_TEXTURE_DECODE_ATTEMPTS = 2;
@@ -327,54 +327,52 @@ const isUsableWorldY = (value) =>
 
 const getCachedTextureExists = async (name) => {
   const fileName = name.toLowerCase();
-  const revision = getEQFileDirectoryRevision('textures');
-  const cached = textureExistsCache.get(fileName);
-  if (cached?.revision === revision) {
-    return cached.promise;
-  }
+  const version = getEQFileVersion('textures', fileName);
+  if (textureExistsCache.has(version)) return textureExistsCache.get(version);
   const promise = (async () => {
-    if (!(await getEQFileExists('textures', fileName))) {
-      return false;
-    }
     // A File System Access handle becomes visible when it is created, before
     // its writer necessarily closes. Never classify a zero-byte in-progress
     // texture as ready for Babylon.
     const deadline = performance.now() + 5000;
     do {
-      const data = await getEQFile('textures', fileName).catch(() => false);
-      if ((data?.byteLength ?? 0) > 0) {
-        return true;
-      }
+      const data = await getEQFile('textures', fileName).catch(() => null);
+      if (data === false) return false;
+      if (data?.byteLength > 0) return true;
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (performance.now() < deadline);
     return false;
   })();
-  textureExistsCache.set(fileName, { promise, revision });
+  textureExistsCache.set(version, promise);
   const exists = await promise;
-  if (!exists && textureExistsCache.get(fileName)?.promise === promise) {
+  if (!exists && textureExistsCache.get(version) === promise) {
     // Missing character textures can be produced later by an on-demand
     // archive refresh. Negative cache entries must never outlive that event.
-    textureExistsCache.delete(fileName);
+    textureExistsCache.delete(version);
   }
   return exists;
 };
 
 const getCachedTransparentSentinelTexture = async (name) => {
   const fileName = name.toLowerCase();
-  const revision = getEQFileDirectoryRevision('textures');
-  const cached = transparentSentinelTextureCache.get(fileName);
-  if (cached?.revision === revision) {
-    return cached.promise;
-  }
+  const version = getEQFileVersion('textures', fileName);
+  const alternative = defaultSkinSlot(fileName);
+  const fallback = alternative && getEQFileVersion('textures', alternative);
+  const cached = transparentSentinelTextureCache.get(version);
+  if (cached && cached.fallback === fallback) return cached.promise;
+  const unavailable = () => {
+    if (transparentSentinelTextureCache.get(version)?.promise === promise) {
+      transparentSentinelTextureCache.delete(version);
+    }
+    return false;
+  };
   const promise = getEQFile('textures', fileName)
     .then(async (data) => {
       // Use the same source as GLB hydration when an SK slot is absent.
-      const alternative = !data && defaultSkinSlot(fileName);
-      if (alternative) {
+      if (!data && alternative) {
         data = await getEQFile('textures', alternative);
       }
       if (!data) {
-        return false;
+        return unavailable();
       }
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
       if (
@@ -384,7 +382,7 @@ const getCachedTransparentSentinelTexture = async (name) => {
         bytes[2] !== 0x4e ||
         bytes[3] !== 0x47
       ) {
-        return false;
+        return unavailable();
       }
       const view = new DataView(
         bytes.buffer,
@@ -394,7 +392,7 @@ const getCachedTransparentSentinelTexture = async (name) => {
       const width = view.getUint32(16, false);
       const height = view.getUint32(20, false);
       if (width <= 0 || height <= 0) {
-        return false;
+        return unavailable();
       }
 
       // Character archives use fully transparent PNGs as sentinels for
@@ -432,7 +430,7 @@ const getCachedTransparentSentinelTexture = async (name) => {
             });
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) {
-          return false;
+          return unavailable();
         }
         context.drawImage(bitmap, 0, 0);
         const pixels = context.getImageData(
@@ -454,8 +452,8 @@ const getCachedTransparentSentinelTexture = async (name) => {
         }
       }
     })
-    .catch(() => false);
-  transparentSentinelTextureCache.set(fileName, { promise, revision });
+    .catch(unavailable);
+  transparentSentinelTextureCache.set(version, { promise, fallback });
   return promise;
 };
 
@@ -501,11 +499,10 @@ const getBodyVariantCoverageTextureName = async (
 };
 
 const getCachedModelExists = async (fileName) => {
-  const revision = getEQFileDirectoryRevision('models');
-  const cached = modelExistsCache.get(fileName);
-  if (cached?.revision === revision) return cached.promise;
+  const version = getEQFileVersion('models', fileName);
+  if (modelExistsCache.has(version)) return modelExistsCache.get(version);
   const promise = getEQFileExists('models', fileName).catch(() => false);
-  modelExistsCache.set(fileName, { revision, promise });
+  modelExistsCache.set(version, promise);
   return promise;
 };
 
@@ -866,12 +863,17 @@ export class BabylonSpawn {
     if (!textureData?.byteLength || scene.isDisposed) {
       return null;
     }
-    const MaterialClass =
-      typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
-    const newMat = material.clone?.(newFullName) ?? new MaterialClass(
-      newFullName,
-      scene
-    );
+    // Like Babylon's glTF loader, avoid scanning every submesh in the zone
+    // for every setter on a new, unbound material. Never span an await.
+    const blocked = scene.blockMaterialDirtyMechanism;
+    let newMat;
+    try {
+      scene._forceBlockMaterialDirtyMechanism?.(true);
+      const MaterialClass = typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
+      newMat = material.clone?.(newFullName) ?? new MaterialClass(newFullName, scene);
+    } finally {
+      scene._forceBlockMaterialDirtyMechanism?.(blocked);
+    }
     newMat.name = newFullName.slice(texturePrefixFor(material).length);
     if ('metallic' in newMat) {
       newMat.metallic = 0;
