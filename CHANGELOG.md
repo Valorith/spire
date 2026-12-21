@@ -1,4 +1,4 @@
-## [Unreleased] (Beta) 12/21/2026
+## [6.0.0] (Beta) 12/21/2026
 
 **Game Editor & Norrath map**
 * Renamed Sage to **Game Editor** (`/game-editor`; existing `/sage` bookmarks continue to work) and opened it on an interactive Norrath map with expansion filters, zone search, clickable exits and a home button back to Spire.
