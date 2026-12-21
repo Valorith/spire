@@ -189,7 +189,7 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 	defer server.Close()
 	var hub liveHub
 	source := liveSource{liveZone: liveZone{4, 0, 7}, address: server.Listener.Addr().String()}
-	frames, leave := hub.join(source, streamLiveZone)
+	frames, leave := hub.join(source, false, streamLiveZone)
 	defer leave()
 	select {
 	case <-frames:
@@ -218,7 +218,7 @@ func TestLiveCommandUsesActiveSocketOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no result for an unsent command")
 	}
-	other, leaveOther := hub.join(source, streamLiveZone)
+	other, leaveOther := hub.join(source, false, streamLiveZone)
 	defer leaveOther()
 	if got := feed.act(context.Background(), cmd); got != "failed" {
 		t.Fatalf("method error returned %q", got)
@@ -340,7 +340,7 @@ func TestLiveActionInFlight(t *testing.T) {
 			defer zone.Close()
 			defer reply()
 			src := liveSource{liveZone: liveZone{4, 1, 9}, address: zone.Listener.Addr().String()}
-			frames, leave := a.live.join(src, streamLiveZone)
+			frames, leave := a.live.join(src, false, streamLiveZone)
 			defer leave()
 			select {
 			case _, ok := <-frames:
@@ -462,7 +462,7 @@ func TestLiveActionAuditDeadlines(t *testing.T) {
 func attachLiveAuditFeed(t *testing.T, a *Controller, src liveSource) *atomic.Int32 {
 	t.Helper()
 	var calls atomic.Int32
-	_, leave := a.live.join(src, func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, []byte), commands <-chan liveCommand) {
+	_, leave := a.live.join(src, false, func(ctx context.Context, _ liveSource, _ func() liveDemand, _ func([]byte, []byte), commands <-chan liveCommand) {
 		for {
 			select {
 			case <-ctx.Done():

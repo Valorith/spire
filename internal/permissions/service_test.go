@@ -149,6 +149,7 @@ func TestServerUtilityPermissions(t *testing.T) {
 		{"Sage Live Positions", "/api/v1/eqemuserver/live-inspect", http.MethodGet},
 		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-action", http.MethodPost},
 		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-inventory", http.MethodPost},
+		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-zone-start", http.MethodPost},
 		{"Server Database Backup", "/api/v1/backup/mysql-dump-download/test.sql", http.MethodGet},
 		{"Server Process Management", "/api/v1/admin/launcherconfig", http.MethodGet},
 		{"Server Process Management", "/api/v1/admin/launcherconfig", http.MethodPost},
@@ -192,7 +193,7 @@ func TestGameEditorPreservesLiveGrants(t *testing.T) {
 }
 
 func TestLiveActionsRequireTheirOwnWriteGrant(t *testing.T) {
-	for _, path := range []string{"/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory"} {
+	for _, path := range []string{"/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory", "/api/v1/eqemuserver/live-zone-start"} {
 		for _, tc := range []struct {
 			observe, manage, want bool
 		}{
@@ -205,6 +206,8 @@ func TestLiveActionsRequireTheirOwnWriteGrant(t *testing.T) {
 			cache.Set("user-permissions-2", userPermissions{connectionID: 1, permissions: []Resource{
 				{RouteMatchPrefixes: resources["Sage Live Positions"], CanRead: tc.observe, CanWrite: true},
 				{RouteMatchPrefixes: resources["Sage Live GM Actions"], CanRead: true, CanWrite: tc.manage},
+				{RouteMatchPrefixes: resources["Server Zone Servers"], CanRead: true, CanWrite: true},
+				{RouteMatchPrefixes: resources["Server Process Management"], CanRead: true, CanWrite: true},
 			}}, gocache.NoExpiration)
 			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, path, nil), httptest.NewRecorder())
 			c.SetPath(path)

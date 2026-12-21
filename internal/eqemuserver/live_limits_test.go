@@ -43,7 +43,7 @@ func TestLiveAdmissionLocalViewers(t *testing.T) {
 }
 
 func TestLiveAdmissionConcurrency(t *testing.T) {
-	for class, action := range []string{"instances", "stream", "command"} {
+	for class, action := range []string{"instances", "stream", "command", "zone-start"} {
 		t.Run(action, func(t *testing.T) {
 			var l liveLimits
 			now := time.Unix(1, 0)
@@ -77,7 +77,7 @@ func TestLiveAdmissionConcurrency(t *testing.T) {
 }
 
 func TestLiveAdmissionStartRates(t *testing.T) {
-	for class, action := range []string{"check", "stream", "command"} {
+	for class, action := range []string{"check", "stream", "command", "zone-start"} {
 		t.Run(action, func(t *testing.T) {
 			var l liveLimits
 			now := time.Unix(1, 0)
@@ -101,7 +101,12 @@ func TestLiveAdmissionStartRates(t *testing.T) {
 				other = "command"
 			}
 			admitLiveAt(t, &l, now, 1, other, true)()
-			admitLiveAt(t, &l, now.Add(time.Second), 1, action, true)()
+			refill := time.Second
+			if class == liveZoneStarts {
+				refill = 5 * time.Second
+				admitLiveAt(t, &l, now.Add(refill-time.Millisecond), 1, action, false)
+			}
+			admitLiveAt(t, &l, now.Add(refill), 1, action, true)()
 		})
 	}
 }

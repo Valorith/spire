@@ -31,6 +31,50 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestLivePlayDemandFollowsOnlyCurrentManagers(t *testing.T) {
+	var hub liveHub
+	source := liveSource{liveZone: liveZone{Zone: 54}}
+	ready := make(chan func() liveDemand, 1)
+	starts := atomic.Int32{}
+	run := func(ctx context.Context, _ liveSource, demand func() liveDemand, _ func([]byte, []byte), _ <-chan liveCommand) {
+		starts.Add(1)
+		ready <- demand
+		<-ctx.Done()
+	}
+	view, leaveMap := hub.join(source, false, run)
+	defer leaveMap()
+	demand := <-ready
+	if d := demand(); !d.snapshot || d.play {
+		t.Fatalf("a map subscription requested Play: %+v", d)
+	}
+	first, leaveFirst := hub.join(source, true, run)
+	second, leaveSecond := hub.join(source, true, run)
+	defer leaveFirst()
+	defer leaveSecond()
+	if hub.extendPlay(source, view) || !hub.extendPlay(source, first) {
+		t.Fatal("only an existing Play holder can extend")
+	}
+	if !demand().play {
+		t.Fatal("Play never joined the existing map feed")
+	}
+	leaveFirst()
+	if hub.extendPlay(source, first) || !demand().play {
+		t.Fatal("one Play viewer disconnected the other")
+	}
+	// Simulate a blocked HTTP writer / grant check without waiting for a
+	// long timeout. The producer must stop renewing on its own.
+	hub.mu.Lock()
+	hub.feeds[source].viewers[second].playUntil = time.Now().Add(-time.Second)
+	hub.mu.Unlock()
+	if demand().play || hub.extendPlay(source, second) {
+		t.Fatal("an expired Play lease was retained or revived")
+	}
+	leaveSecond()
+	if demand().play || starts.Load() != 1 {
+		t.Fatal("a map kept the zone awake or another feed was opened")
+	}
+}
+
 func TestLiveRuleOn(t *testing.T) {
 	for _, value := range []string{
 		"", "false", "no", "off", "not enabled", "TRUE", "True", "On", "YES", " ENABLED ",
@@ -139,14 +183,14 @@ func TestLiveRenewalAtCapacity(t *testing.T) {
 	var hub liveHub
 	var limits liveLimits
 	source := liveSource{liveZone: liveZone{Zone: 4}}
-	run := func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, []byte), _ <-chan liveCommand) {
+	run := func(ctx context.Context, _ liveSource, _ func() liveDemand, _ func([]byte, []byte), _ <-chan liveCommand) {
 		<-ctx.Done()
 	}
 	join := func(user uint, at time.Time) (leave, release func()) {
 		t.Helper()
 		release = admitLiveAt(t, &limits, at, user, "stream", true)
 		t.Cleanup(release)
-		_, leave = hub.join(source, run)
+		_, leave = hub.join(source, false, run)
 		if leave == nil {
 			t.Fatal("viewer rejected at the zone limit")
 		}
@@ -162,7 +206,7 @@ func TestLiveRenewalAtCapacity(t *testing.T) {
 	assertFull := func() {
 		t.Helper()
 		admitLiveAt(t, &limits, renewal, 1, "stream", false)
-		if _, extra := hub.join(source, run); extra != nil {
+		if _, extra := hub.join(source, false, run); extra != nil {
 			extra()
 			t.Fatal("unexpected spare zone slot")
 		}
@@ -502,7 +546,7 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 	var starts atomic.Int32
 	send := make(chan bool)
 	stopped := make(chan struct{}, 2)
-	run := func(ctx context.Context, _ liveSource, waiting func() bool, publish func([]byte, []byte), _ <-chan liveCommand) {
+	run := func(ctx context.Context, _ liveSource, waiting func() liveDemand, publish func([]byte, []byte), _ <-chan liveCommand) {
 		starts.Add(1)
 		defer func() { stopped <- struct{}{} }()
 		for {
@@ -511,7 +555,7 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 				return
 			case ready := <-send:
 				var fresh []byte
-				if ready && waiting() {
+				if ready && waiting().snapshot {
 					fresh = []byte("reset")
 				}
 				publish([]byte("delta"), fresh)
@@ -519,7 +563,7 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 		}
 	}
 	source := liveSource{liveZone: liveZone{1, 2, 3}, address: "127.0.0.1:7777"}
-	first, leave := h.join(source, run)
+	first, leave := h.join(source, false, run)
 	defer leave()
 	check := func(ch <-chan []byte, want string) {
 		t.Helper()
@@ -534,7 +578,7 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 	}
 	send <- true
 	check(first, "reset")
-	next, leaveNext := h.join(source, run)
+	next, leaveNext := h.join(source, false, run)
 	defer leaveNext()
 	send <- false // in flight before the join
 	check(first, "delta")
@@ -570,7 +614,7 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 	release := make(chan struct{}, 1)
 	retired := make(chan struct{})
 	defer close(release)
-	_, leave := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, []byte), _ <-chan liveCommand) {
+	_, leave := h.join(source, false, func(ctx context.Context, _ liveSource, _ func() liveDemand, publish func([]byte, []byte), _ <-chan liveCommand) {
 		// Overflow the queue, then hold the producer in socket teardown.
 		for i := 0; i <= liveViewerQueue; i++ {
 			publish([]byte("old"), []byte("old"))
@@ -587,7 +631,7 @@ func TestLiveRejoinWhileDroppedFeedCloses(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("slow viewer did not shut down producer")
 	}
-	frames, leaveNext := h.join(source, func(ctx context.Context, _ liveSource, _ func() bool, publish func([]byte, []byte), _ <-chan liveCommand) {
+	frames, leaveNext := h.join(source, false, func(ctx context.Context, _ liveSource, _ func() liveDemand, publish func([]byte, []byte), _ <-chan liveCommand) {
 		publish([]byte("fresh"), []byte("fresh"))
 		<-ctx.Done()
 	})
@@ -639,7 +683,7 @@ func TestLiveRejoinWhileFailedZoneCloses(t *testing.T) {
 	defer close(release)
 	var hub liveHub
 	src := liveSource{liveZone: liveZone{Zone: 4}, address: server.Listener.Addr().String()}
-	old, leave := hub.join(src, streamLiveZone)
+	old, leave := hub.join(src, false, streamLiveZone)
 	defer leave()
 	select {
 	case <-closing:
@@ -654,7 +698,7 @@ func TestLiveRejoinWhileFailedZoneCloses(t *testing.T) {
 	default:
 		t.Error("failed feed still attached during socket close")
 	}
-	frames, leaveNext := hub.join(src, streamLiveZone)
+	frames, leaveNext := hub.join(src, false, streamLiveZone)
 	defer leaveNext()
 	leave() // Cleanup from the old viewer must not affect the replacement.
 	select {
@@ -769,7 +813,7 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 	defer cancel()
 	go func() {
 		defer close(done)
-		streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() bool { return true },
+		streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() liveDemand { return liveDemand{snapshot: true} },
 			func([]byte, []byte) { cancelled = time.Now(); cancel() }, nil)
 		stopped = time.Now()
 	}()
@@ -794,7 +838,7 @@ func checkLiveDisconnect(t *testing.T, acknowledge bool) {
 func TestLiveWebsocketStopsOnRuleChange(t *testing.T) {
 	target := liveZone{4, 2, 9}
 	var h liveHub
-	frames, leave := h.join(liveSource{liveZone: target, address: liveAddress("", strconv.Itoa(serveLiveTestZone(t, target)))}, streamLiveZone)
+	frames, leave := h.join(liveSource{liveZone: target, address: liveAddress("", strconv.Itoa(serveLiveTestZone(t, target)))}, false, streamLiveZone)
 	defer leave()
 	for _, want := range []string{"ok", "disabled", ""} {
 		select {

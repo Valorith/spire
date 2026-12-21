@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/EQEmuTools/spire/internal/logger"
 	"github.com/EQEmuTools/spire/internal/telnet"
+	"io"
 	"strings"
 	"sync"
 )
@@ -73,6 +74,8 @@ type WorldZoneList struct {
 	} `json:"data"`
 	ExecutionTime string `json:"execution_time"`
 	Method        string `json:"method"`
+	// Keep the console capability private to Live's per-viewer checks.
+	spireZoneStart bool
 }
 
 func (c *Client) GetZoneList() (WorldZoneList, error) {
@@ -87,13 +90,50 @@ func readZoneList(console *telnet.Client) (WorldZoneList, error) {
 		return WorldZoneList{}, err
 	}
 
-	var zoneList WorldZoneList
-	err = json.Unmarshal([]byte(o), &zoneList)
-	if err != nil {
-		return WorldZoneList{}, err
+	var list WorldZoneList
+	var start, failure json.RawMessage
+	if !decodeLiveObject(strings.NewReader(o), map[string]any{
+		"data": &list.Data, "method": &list.Method, "execution_time": &list.ExecutionTime,
+		"spire_zone_start": &start, "error": &failure,
+	}, false) {
+		return WorldZoneList{}, fmt.Errorf("invalid get_zone_list response")
 	}
+	list.spireZoneStart = string(start) == "true" && len(failure) == 0
+	return list, nil
+}
 
-	return zoneList, nil
+// Match top-level keys exactly and reject duplicates. A struct decoder would
+// accept conflicting capability flags, targets or acknowledgements. Discovery
+// tolerates additional World metadata. Start requests and replies are exact.
+func decodeLiveObject(r io.Reader, fields map[string]any, exact bool) bool {
+	d := json.NewDecoder(r)
+	if open, err := d.Token(); err != nil || open != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool, len(fields))
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return false
+		}
+		dest, known := fields[name]
+		if !known {
+			if exact {
+				return false
+			}
+			dest = new(json.RawMessage)
+		}
+		if err := d.Decode(dest); err != nil {
+			return false
+		}
+		seen[name] = true
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim('}') {
+		return false
+	}
+	_, err := d.Token()
+	return err == io.EOF && (!exact || len(seen) == len(fields))
 }
 
 type ServerCountsResponse struct {

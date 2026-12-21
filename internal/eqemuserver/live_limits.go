@@ -11,6 +11,7 @@ const (
 	liveDiscovery = iota
 	liveStreams
 	liveCommands
+	liveZoneStarts
 	liveClasses
 )
 
@@ -32,6 +33,9 @@ var liveBudgets = [liveClasses]struct{ account, global liveBudget }{
 	liveDiscovery: {liveBudget{8, 6, 24}, liveBudget{32, 24, 64}},
 	liveStreams:   {liveBudget{16, 4, 16}, liveBudget{256, 16, 64}},
 	liveCommands:  {liveBudget{2, 5, 8}, liveBudget{16, 16, 24}},
+	// Serialize explicit boots for the single configured World. Give each
+	// operator one attempt per five seconds, independent of ordinary GM actions.
+	liveZoneStarts: {liveBudget{1, rate.Every(5 * time.Second), 1}, liveBudget{1, 1, 2}},
 }
 
 type liveQuota struct {
@@ -80,6 +84,8 @@ func (l *liveLimits) acquireLocked(userID uint, action string, now time.Time) (f
 		class = liveStreams
 	case "command":
 		class = liveCommands
+	case "zone-start":
+		class = liveZoneStarts
 	default:
 		return nil, false
 	}

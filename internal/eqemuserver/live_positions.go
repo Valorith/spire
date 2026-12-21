@@ -104,6 +104,12 @@ func (a *Controller) authorizeLive(c echo.Context, atlas bool) *liveConnection {
 	if c.QueryParam("jwt") != "" || !liveRequestOrigin(c) || (user.ID == 0 && !env.IsAppEnvLocal()) {
 		return nil
 	}
+	// Deny writes before opening the game pools, even if the middleware
+	// cached an older grant or the operator owns a named connection.
+	write := c.Request().Method == http.MethodPost
+	if write && env.IsHostedReadOnlyModeEnabled() {
+		return nil
+	}
 	var conn models.UserServerDatabaseConnection
 	canWrite := true
 	if user.ID != 0 {
@@ -128,7 +134,7 @@ func (a *Controller) authorizeLive(c echo.Context, atlas bool) *liveConnection {
 	}
 	if user.ID != 0 {
 		grants := liveGrants(c.Request().Context(), a.db.GetSpireDb(), user.ID, conn, hosted)
-		if !grants.read || (atlas && !grants.atlas) {
+		if !grants.read || (atlas && !grants.atlas) || (write && !grants.write) {
 			return nil
 		}
 		canWrite = grants.write
@@ -313,7 +319,11 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 			ids = append(ids, id)
 		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		return c.JSON(http.StatusOK, echo.Map{"status": "ok", "instances": ids, "actions": manage})
+		reply := echo.Map{"status": "ok", "instances": ids, "actions": manage}
+		if manage && liveStartOrigin(c) && snapshot.startStatus(zone) == "" {
+			reply["can_start"] = true
+		}
+		return c.JSON(http.StatusOK, reply)
 	}
 	port := ports[zone.Instance]
 	if port == 0 {
@@ -327,7 +337,10 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
 	source := liveSource{liveZone: zone, address: net.JoinHostPort(host, strconv.Itoa(port)), liveRoute: route}
-	frames, leave := a.live.join(source, streamLiveZone)
+	// A read-only subscriber can never extend Play. The zone itself only
+	// accepts renewals for a still-active, explicitly initiated World boot.
+	play := manage && zone.Instance == 0 && zone.Version == 0 && c.QueryParam("play") == "1" && liveStartOrigin(c)
+	frames, leave := a.live.join(source, play, streamLiveZone)
 	if frames == nil {
 		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live viewer limit reached"})
 	}
@@ -344,12 +357,24 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 	// Bound the lifetime of a permission check, even on an idle map.
 	lease := time.NewTimer(2*time.Minute - rand.N(15*time.Second))
 	defer lease.Stop()
+	// Recheck only the explicit Play holder. A successful check needs no
+	// reconnect, extra World request or full zone snapshot.
+	var playCheck <-chan time.Time
+	if play {
+		playCheck = time.After(livePlayRecheck)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-lease.C:
 			return renewLive(res, leave, release)
+		case <-playCheck:
+			current, _, allowed := a.liveAccess(c, zone)
+			if !allowed || current != route || !a.live.extendPlay(source, frames) {
+				return renewLive(res, leave, release)
+			}
+			playCheck = time.After(livePlayRecheck)
 		case data, ok := <-frames:
 			if !ok {
 				return nil

@@ -76,7 +76,7 @@ func TestLiveSnapshotFrameLimit(t *testing.T) {
 
 func TestLiveSnapshotSubscriptionLimits(t *testing.T) {
 	var hub liveHub
-	run := func(ctx context.Context, _ liveSource, _ func() bool, _ func([]byte, []byte), _ <-chan liveCommand) {
+	run := func(ctx context.Context, _ liveSource, _ func() liveDemand, _ func([]byte, []byte), _ <-chan liveCommand) {
 		<-ctx.Done()
 	}
 	source := func(n int) liveSource { return liveSource{liveZone: liveZone{Zone: uint32(n + 1)}} }
@@ -87,18 +87,18 @@ func TestLiveSnapshotSubscriptionLimits(t *testing.T) {
 		}
 	}()
 	for i := 0; i < liveTotalViewers; i++ {
-		stream, leave := hub.join(source(i/liveZoneViewers), run)
+		stream, leave := hub.join(source(i/liveZoneViewers), false, run)
 		if stream == nil || leave == nil {
 			t.Fatalf("viewer %d rejected", i)
 		}
 		leaves = append(leaves, leave)
 		if i+1 == liveZoneViewers {
-			if ch, _ := hub.join(source(0), run); ch != nil {
+			if ch, _ := hub.join(source(0), false, run); ch != nil {
 				t.Fatal("per-zone limit not applied")
 			}
 		}
 	}
-	if ch, _ := hub.join(source(999), run); ch != nil {
+	if ch, _ := hub.join(source(999), false, run); ch != nil {
 		t.Fatal("total limit not applied")
 	}
 	hub.mu.Lock()
@@ -109,12 +109,12 @@ func TestLiveSnapshotSubscriptionLimits(t *testing.T) {
 	}
 	leaves[0]()
 	leaves[0]() // repeated cleanup must not free someone else's slot
-	stream, leave := hub.join(source(999), run)
+	stream, leave := hub.join(source(999), false, run)
 	if stream == nil {
 		t.Fatal("slot not released")
 	}
 	defer leave()
-	if ch, _ := hub.join(source(0), run); ch != nil {
+	if ch, _ := hub.join(source(0), false, run); ch != nil {
 		t.Fatal("double release")
 	}
 }
@@ -190,7 +190,7 @@ func TestLiveCommandOnDelayedSamples(t *testing.T) {
 	for i := 0; i < count; i++ {
 		commands <- liveCommand{ctx: ctx, request: liveActionRequest{Action: "heal"}, reply: replies}
 	}
-	streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() bool { return false }, func([]byte, []byte) {}, commands)
+	streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() liveDemand { return liveDemand{} }, func([]byte, []byte) {}, commands)
 	if len(replies) != count {
 		t.Fatalf("expected one action per delayed sample, received %d", len(replies))
 	}
@@ -198,6 +198,60 @@ func TestLiveCommandOnDelayedSamples(t *testing.T) {
 		if status := <-replies; status != "ok" {
 			t.Fatalf("action %d failed: %s", i, status)
 		}
+	}
+}
+
+func TestLivePlayAcknowledgements(t *testing.T) {
+	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		defer conn.Close()
+		var login any
+		if websocket.JSON.Receive(conn, &login) != nil {
+			return
+		}
+		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
+		active := true
+		for i := range 4 {
+			var request struct{ Params struct{ Play bool } }
+			if websocket.JSON.Receive(conn, &request) != nil {
+				return
+			}
+			if request.Params.Play != (i > 0) {
+				t.Errorf("unexpected Play flag on sample %d", i)
+			}
+			frame := liveFrame{Status: "ok", Full: i == 0, Seq: uint32(i + 1), Rows: "[]", Removed: json.RawMessage("[]")}
+			// No acknowledgement from an older zone, then an active one,
+			// then an expired grant. No actor moved between samples.
+			if i == 2 || i == 3 {
+				active = i == 2
+				frame.PlayActive = &active
+			}
+			websocket.JSON.Send(conn, map[string]any{"method": "get_live_positions", "data": frame})
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	samples, received := 0, 0
+	streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() liveDemand {
+		samples++
+		return liveDemand{snapshot: true, play: samples > 1}
+	}, func(data, fresh []byte) {
+		if data == nil && fresh == nil {
+			return
+		}
+		received++
+		for _, bytes := range [][]byte{data, fresh} {
+			var frame liveFrame
+			if err := json.Unmarshal(bytes, &frame); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if received == 1 && frame.PlayActive != nil || received > 1 && (frame.PlayActive == nil || *frame.PlayActive != (received == 3)) {
+				t.Fatalf("sample %d: %s", received, bytes)
+			}
+		}
+	}, nil)
+	if received != 4 {
+		t.Fatalf("received %d Play transitions", received)
 	}
 }
 
@@ -244,14 +298,14 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 	// Keep the two joins at their intended sample boundaries even when
 	// the test goroutine is descheduled for more than one interval.
 	joined := make(chan struct{}, 2)
-	first, leave := hub.join(source, func(ctx context.Context, src liveSource, waiting func() bool, publish func([]byte, []byte), commands <-chan liveCommand) {
+	first, leave := hub.join(source, false, func(ctx context.Context, src liveSource, waiting func() liveDemand, publish func([]byte, []byte), commands <-chan liveCommand) {
 		sample := 0
-		streamLiveZone(ctx, src, func() bool {
+		streamLiveZone(ctx, src, func() liveDemand {
 			sample++
 			if sample == 2 || sample == 3 {
 				select {
 				case <-ctx.Done():
-					return false
+					return liveDemand{}
 				case <-joined:
 				}
 			}
@@ -262,7 +316,7 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 	if got := read(first); !got.Full || got.Seq != 1 {
 		t.Fatal(got)
 	}
-	second, leaveSecond := hub.join(source, streamLiveZone)
+	second, leaveSecond := hub.join(source, false, streamLiveZone)
 	defer leaveSecond()
 	joined <- struct{}{}
 	if got := read(first); got.Full || got.Seq != 2 || string(got.Changes) != "[[8,7,6,5,4]]" {
@@ -272,7 +326,7 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 	if got := read(second); !got.Full || got.Seq != 2 || string(got.Changes) != moved {
 		t.Fatal(got)
 	}
-	third, leaveThird := hub.join(source, streamLiveZone)
+	third, leaveThird := hub.join(source, false, streamLiveZone)
 	defer leaveThird()
 	joined <- struct{}{}
 	if got := read(third); !got.Full || got.Seq != 3 || string(got.Changes) != moved {

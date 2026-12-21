@@ -68,9 +68,9 @@ func TestLiveSampleCadence(t *testing.T) {
 	defer cancel()
 	var starts []time.Time
 	// Observe each request at the sender, excluding network jitter on receipt.
-	streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() bool {
+	streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() liveDemand {
 		starts = append(starts, time.Now())
-		return true
+		return liveDemand{snapshot: true}
 	}, func([]byte, []byte) {}, nil)
 	if len(starts) != len(latency)+1 {
 		t.Fatalf("got %d requests, expected %d", len(starts), len(latency)+1)

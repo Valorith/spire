@@ -7,10 +7,38 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EQEmuTools/spire/internal/http/routes"
 	"github.com/EQEmuTools/spire/internal/user"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 )
+
+func TestLiveZoneStartRejectsQueryBeforeLogsAndAuth(t *testing.T) {
+	e := echo.New()
+	var logged []string
+	log := func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			logged = append(logged, c.Request().RequestURI)
+			return next(c)
+		}
+	}
+	BootstrapMiddleware(e, routes.NewHttpRouter(nil, []echo.MiddlewareFunc{log}, nil))
+	e.POST(liveZoneStartPath, func(c echo.Context) error {
+		return c.NoContent(http.StatusNoContent)
+	}, user.NewContextMiddleware(nil, nil).HandleQuerystring())
+	for _, query := range []string{"?jwt=private", "?%6a%77%74=private", "?zone=7"} {
+		res := httptest.NewRecorder()
+		e.ServeHTTP(res, httptest.NewRequest(http.MethodPost, liveZoneStartPath+query, nil))
+		if res.Code != http.StatusForbidden || strings.TrimSpace(res.Body.String()) != `{"status":"disabled"}` || len(logged) != 0 {
+			t.Fatal("query reached request log or authentication")
+		}
+	}
+	res := httptest.NewRecorder()
+	e.ServeHTTP(res, httptest.NewRequest(http.MethodPost, liveZoneStartPath, nil))
+	if res.Code != http.StatusNoContent || len(logged) != 1 || logged[0] != liveZoneStartPath {
+		t.Fatal("ordinary start bypassed middleware")
+	}
+}
 
 func TestLiveExpiredSession(t *testing.T) {
 	const key = "test-session-key"
@@ -31,6 +59,7 @@ func TestLiveExpiredSession(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/eqemuserver/live-positions", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/eqemuserver/live-action", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/eqemuserver/live-zone-start", http.StatusUnauthorized},
 		{http.MethodGet, "/api/v1/eqemuserver/zoneserver-list", http.StatusUnprocessableEntity},
 	} {
 		e.Add(tc.method, tc.path, func(echo.Context) error {

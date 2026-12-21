@@ -12,8 +12,16 @@ const liveFrameLimit = 4 << 20
 // The producer alone owns this state. Reconstruct a baseline only for new
 // viewers, without resetting the zone's cursor or holding the hub lock.
 type liveSnapshot struct {
-	actors map[uint16]*liveRow
-	size   int
+	actors     map[uint16]*liveRow
+	size       int
+	playActive *bool
+}
+
+func (s *liveSnapshot) samePlayState(active *bool) bool {
+	if active == nil || s.playActive == nil {
+		return active == s.playActive
+	}
+	return *active == *s.playActive
 }
 
 // Keep the original numeric spelling and escaped name. A movement frame
@@ -43,12 +51,16 @@ func (s *liveSnapshot) fits(seq uint32) bool {
 	const envelope = len(`{"status":"ok","seq":0,"full":true,"changes":[],"removed":[]}`+"\n") - 1
 	var digits [10]byte
 	n := len(strconv.AppendUint(digits[:0], uint64(seq), 10))
+	if s.playActive != nil {
+		n += len(`,"play_active":`) + len(strconv.FormatBool(*s.playActive))
+	}
 	return envelope+n+s.size+max(len(s.actors)-1, 0) <= liveFrameLimit
 }
 
 // Called after json.Marshal validates the JSON. Both the snapshot and
 // socket are discarded if a row violates the zone protocol.
 func (s *liveSnapshot) apply(frame liveFrame) bool {
+	s.playActive = frame.PlayActive
 	if frame.Full {
 		clear(s.actors)
 		s.size = 0
@@ -199,7 +211,7 @@ func (s *liveSnapshot) full(seq uint32) ([]byte, error) {
 		rows = append(rows, row.suffix...)
 	}
 	return encodeLiveFrame(liveFrame{
-		Status: "ok", Seq: seq, Full: true,
+		Status: "ok", Seq: seq, Full: true, PlayActive: s.playActive,
 		Changes: append(rows, ']'), Removed: json.RawMessage("[]"),
 	})
 }

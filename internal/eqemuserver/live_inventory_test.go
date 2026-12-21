@@ -125,7 +125,7 @@ func TestLiveFeedCallRelaysInspectAndEditPayloads(t *testing.T) {
 
 	var hub liveHub
 	source := liveSource{liveZone: liveZone{4, 0, 0}, address: server.Listener.Addr().String()}
-	frames, leave := hub.join(source, streamLiveZone)
+	frames, leave := hub.join(source, false, streamLiveZone)
 	defer leave()
 	select {
 	case <-frames:

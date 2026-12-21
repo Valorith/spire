@@ -80,7 +80,7 @@ func (s *Service) RegisterManualResources() map[string][]string {
 			"eqemuserver/version",
 		},
 		"Sage Live Positions":      {"eqemuserver/live-positions", "eqemuserver/live-inspect"},
-		"Sage Live GM Actions":     {"eqemuserver/live-action", "eqemuserver/live-inventory"},
+		"Sage Live GM Actions":     {"eqemuserver/live-action", "eqemuserver/live-inventory", "eqemuserver/live-zone-start"},
 		"Server Players Online":    {"eqemuserver/client-list"},
 		"Server Dashboard Stats":   {"eqemuserver/dashboard-stats"},
 		"Server File Logs":         {"eqemuserver/log"},
@@ -377,9 +377,8 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 	// The editor shares the corresponding CRUD grants. Its handler checks
 	// all additional tables on the same connection before starting work.
 	switch c.Path() {
-	case "/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory":
-		// The shared zone socket may belong to another viewer. Require
-		// this operator to be allowed to see the feed and to act on it.
+	case "/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory", "/api/v1/eqemuserver/live-zone-start":
+		// Even a command sent directly to World requires both Live grants.
 		return s.CanAccessRoute(c, user, connectionId, "/api/v1/eqemuserver/live-positions", false) &&
 			s.CanAccessRoute(c, user, connectionId, c.Path(), true)
 	case "/api/v1/sage-edit/:resource", "/api/v1/sage-edit/:resource/:id":

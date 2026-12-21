@@ -15,6 +15,8 @@ const (
 	liveCloseGrace      = 150 * time.Millisecond
 	liveZoneViewers     = 64
 	liveTotalViewers    = 256
+	livePlayRecheck     = 10 * time.Second
+	livePlayGrantTTL    = livePlayRecheck + 3*time.Second
 	// Frames are shared across viewers. Absorb short network pauses (1.6 s
 	// at 5 Hz) without ever dropping an individual movement or removal.
 	liveViewerQueue = 8
@@ -40,8 +42,9 @@ type liveFeed struct {
 }
 
 type liveViewer struct {
-	waiting bool // no baseline delivered yet
-	sizes   [liveViewerQueue]int
+	waiting   bool      // no baseline delivered yet
+	playUntil time.Time // a blocked HTTP writer or permission lookup cannot keep a zone awake
+	sizes     [liveViewerQueue]int
 }
 
 // One publisher writes to each FIFO, so its pending entries are precisely
@@ -66,7 +69,12 @@ func (v *liveViewer) enqueue(ch chan []byte, data []byte) bool {
 }
 
 // Publishing two nil frames ends the feed before any socket close handshake.
-type liveProducer func(context.Context, liveSource, func() bool, func([]byte, []byte), <-chan liveCommand)
+type liveDemand struct {
+	snapshot bool
+	play     bool
+}
+
+type liveProducer func(context.Context, liveSource, func() liveDemand, func([]byte, []byte), <-chan liveCommand)
 
 func (h *liveHub) retireLocked(source liveSource, f *liveFeed) {
 	if h.feeds[source] != f {
@@ -83,7 +91,7 @@ func (h *liveHub) retireLocked(source liveSource, f *liveFeed) {
 
 // Serialize only membership and non-blocking sends. A dropped delta would
 // leave ghost actors, so terminate lagging streams rather than queue history.
-func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func()) {
+func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []byte, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	f := h.feeds[source]
@@ -97,15 +105,22 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 		ctx, cancel := context.WithCancel(context.Background())
 		f = &liveFeed{cancel: cancel, viewers: make(map[chan []byte]*liveViewer), commands: make(chan liveCommand), done: ctx.Done()}
 		h.feeds[source] = f
-		needsSnapshot := func() bool {
+		// Aggregate both flags under the existing membership lock. A map
+		// viewer can share this socket without keeping an empty zone awake.
+		demand := func() liveDemand {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			var d liveDemand
 			for _, viewer := range f.viewers {
-				if viewer.waiting {
-					return true
+				d.snapshot = d.snapshot || viewer.waiting
+				if !d.play && !viewer.playUntil.IsZero() && time.Now().Before(viewer.playUntil) {
+					d.play = true
+				}
+				if d.snapshot && d.play {
+					break
 				}
 			}
-			return false
+			return d
 		}
 		publish := func(frame, snapshot []byte) {
 			h.mu.Lock()
@@ -137,11 +152,15 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 		}
 		go func() {
 			defer publish(nil, nil) // Covers failures before the WebSocket upgrade.
-			run(ctx, source, needsSnapshot, publish, f.commands)
+			run(ctx, source, demand, publish, f.commands)
 		}()
 	}
 	ch := make(chan []byte, liveViewerQueue)
-	f.viewers[ch] = &liveViewer{waiting: true}
+	viewer := &liveViewer{waiting: true}
+	if play {
+		viewer.playUntil = time.Now().Add(livePlayGrantTTL)
+	}
+	f.viewers[ch] = viewer
 	h.viewers++
 	return ch, func() {
 		h.mu.Lock()
@@ -157,16 +176,32 @@ func (h *liveHub) join(source liveSource, run liveProducer) (<-chan []byte, func
 	}
 }
 
-type liveFrame struct {
-	Status  string          `json:"status"`
-	Seq     uint32          `json:"seq"`
-	Full    bool            `json:"full"`
-	Rows    string          `json:"rows,omitempty"`
-	Changes json.RawMessage `json:"changes,omitempty"`
-	Removed json.RawMessage `json:"removed"`
+// A successful recheck may extend an existing grant, never promote a
+// viewer, revive a closed request or transfer a grant to a new feed.
+func (h *liveHub) extendPlay(source liveSource, ch chan []byte) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if f := h.feeds[source]; f != nil {
+		now := time.Now()
+		if v := f.viewers[ch]; v != nil && now.Before(v.playUntil) {
+			v.playUntil = now.Add(livePlayGrantTTL)
+			return true
+		}
+	}
+	return false
 }
 
-func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func() bool, publish func([]byte, []byte), commands <-chan liveCommand) {
+type liveFrame struct {
+	Status     string          `json:"status"`
+	Seq        uint32          `json:"seq"`
+	Full       bool            `json:"full"`
+	Rows       string          `json:"rows,omitempty"`
+	Changes    json.RawMessage `json:"changes,omitempty"`
+	Removed    json.RawMessage `json:"removed"`
+	PlayActive *bool           `json:"play_active,omitempty"`
+}
+
+func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDemand, publish func([]byte, []byte), commands <-chan liveCommand) {
 	addr := source.address
 	config, err := websocket.NewConfig("ws://"+addr+"/", "http://"+addr)
 	if err != nil {
@@ -268,6 +303,7 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 	req := struct {
 		liveZone
 		Since uint32 `json:"since"`
+		Play  bool   `json:"play,omitempty"`
 	}{liveZone: source.liveZone}
 	var lastSent time.Time
 	var snapshot liveSnapshot
@@ -278,7 +314,9 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 		interval = 230 * time.Millisecond
 	}
 	for ctx.Err() == nil {
-		waiting := needsSnapshot()
+		d := demand()
+		waiting := d.snapshot
+		req.Play = d.play
 		// Count the round trip toward this sample's budget. Start a
 		// fresh interval on every request so a slow zone never builds up
 		// missed ticks to replay. The zone also enforces its 180 ms limit.
@@ -304,9 +342,17 @@ func streamLiveZone(ctx context.Context, source liveSource, needsSnapshot func()
 				return
 			}
 			req.Since = frame.Seq
+			// An older worker can serve positions but cannot acknowledge
+			// Play. A socket opened for a map alone has no Play state.
+			if !req.Play {
+				frame.PlayActive = nil
+			} else if frame.PlayActive == nil {
+				frame.PlayActive = new(bool)
+			}
 			// An idle join still needs a baseline, but other viewers need
 			// only a periodic heartbeat to detect disconnects.
-			quiet := !frame.Full && string(frame.Changes) == "[]" && string(frame.Removed) == "[]" && time.Since(lastSent) < 2*time.Second
+			quiet := !frame.Full && string(frame.Changes) == "[]" && string(frame.Removed) == "[]" &&
+				snapshot.samePlayState(frame.PlayActive) && time.Since(lastSent) < 2*time.Second
 			if quiet && !waiting {
 				break
 			}

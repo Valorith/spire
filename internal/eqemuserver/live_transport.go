@@ -20,6 +20,8 @@ type liveRoute struct {
 	tunnel string
 }
 
+func (r liveRoute) discoveryKey() string { return r.world + "/" + r.tunnel }
+
 // Keep the original request boundary with the rows, including for callers
 // that join an in-flight request or reuse the result after it completes.
 type liveWorldSnapshot struct {
@@ -30,11 +32,24 @@ type liveWorldSnapshot struct {
 // Keep one short-lived World reply per controller. Joining users still
 // resolve grants, rules and instance versions against their own databases.
 type liveWorldCache struct {
-	group    singleflight.Group
-	mu       sync.Mutex
-	route    liveRoute
-	snapshot liveWorldSnapshot
-	expires  time.Time
+	group      singleflight.Group
+	mu         sync.Mutex
+	route      liveRoute
+	snapshot   liveWorldSnapshot
+	expires    time.Time
+	generation uint64
+}
+
+// After an explicit start, even an in-flight lookup can be too old. Let its
+// original readers finish, but never reuse it or offer a start from its rows.
+func (d *liveWorldCache) invalidateStart(route liveRoute) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.generation++
+	if d.route == route {
+		d.expires = time.Time{}
+	}
+	d.group.Forget(route.discoveryKey())
 }
 
 func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWorldSnapshot, error) {
@@ -42,13 +57,14 @@ func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWor
 		return liveWorldSnapshot{}, err
 	}
 	d := &a.liveWorld
-	result := d.group.DoChan(route.world+"/"+route.tunnel, func() (any, error) {
+	result := d.group.DoChan(route.discoveryKey(), func() (any, error) {
 		d.mu.Lock()
 		if d.route == route && time.Now().Before(d.expires) {
 			snapshot := d.snapshot
 			d.mu.Unlock()
 			return snapshot, nil
 		}
+		generation := d.generation
 		d.mu.Unlock()
 		// No viewer owns the shared call. Dial and console deadlines bound
 		// its lifetime even if the original viewer closes the tab.
@@ -61,7 +77,11 @@ func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWor
 		snapshot := liveWorldSnapshot{WorldZoneList: zones, started: started}
 		if err == nil {
 			d.mu.Lock()
-			d.route, d.snapshot, d.expires = route, snapshot, time.Now().Add(2*time.Second)
+			if generation == d.generation {
+				d.route, d.snapshot, d.expires = route, snapshot, time.Now().Add(2*time.Second)
+			} else {
+				snapshot.spireZoneStart = false
+			}
 			d.mu.Unlock()
 		}
 		return snapshot, err
