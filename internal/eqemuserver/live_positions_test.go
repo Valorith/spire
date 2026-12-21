@@ -697,7 +697,8 @@ func TestLiveDiscovery(t *testing.T) {
 func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 	var h liveHub
 	var starts atomic.Int32
-	send := make(chan bool)
+	requests := make(chan bool)
+	published := make(chan struct{}, 1)
 	stopped := make(chan struct{}, 2)
 	run := func(ctx context.Context, _ liveSource, waiting func() liveDemand, publish func([]byte, []byte), _ <-chan liveCommand) {
 		starts.Add(1)
@@ -706,18 +707,35 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				return
-			case ready := <-send:
+			case ready := <-requests:
 				var fresh []byte
 				if ready && waiting().snapshot {
 					fresh = []byte("reset")
 				}
 				publish([]byte("delta"), fresh)
+				published <- struct{}{}
 			}
 		}
 	}
 	source := liveSource{liveZone: liveZone{1, 2, 3}, address: "127.0.0.1:7777"}
 	first, leave := h.join(source, false, run)
 	defer leave()
+	send := func(ready bool) {
+		t.Helper()
+		timeout := time.After(time.Second)
+		select {
+		case requests <- ready:
+		case <-timeout:
+			t.Fatal("upstream did not accept frame")
+		}
+		// Receiving on first can precede the slow viewer's enqueue. Wait
+		// for the entire publish before inspecting either queue.
+		select {
+		case <-published:
+		case <-timeout:
+			t.Fatal("upstream did not finish publishing")
+		}
+	}
 	check := func(ch <-chan []byte, want string) {
 		t.Helper()
 		select {
@@ -729,25 +747,36 @@ func TestLiveSharesSnapshotAndDropsSlowViewer(t *testing.T) {
 			t.Fatal("timed out")
 		}
 	}
-	send <- true
+	send(true)
 	check(first, "reset")
 	next, leaveNext := h.join(source, false, run)
 	defer leaveNext()
-	send <- false // in flight before the join
+	send(false) // in flight before the join
 	check(first, "delta")
 	select {
 	case <-next:
 		t.Fatal("delta before snapshot")
 	default:
 	}
-	send <- true
+	send(true)
 	check(first, "delta")
 	check(next, "reset")
-	for i := 0; i <= liveViewerQueue; i++ {
-		send <- false
+	for range liveViewerQueue {
+		send(false)
 		check(first, "delta")
 	}
-	for range next {
+	if len(next) != liveViewerQueue {
+		t.Fatal("slow viewer queue did not fill")
+	}
+	send(false)
+	check(first, "delta")
+	select {
+	case data, open := <-next:
+		if open {
+			t.Fatalf("slow viewer retained a frame after overflow: %q", data)
+		}
+	default:
+		t.Fatal("slow viewer was not disconnected")
 	}
 	if starts.Load() != 1 {
 		t.Fatal("duplicate upstream")
