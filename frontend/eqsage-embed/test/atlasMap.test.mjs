@@ -4,7 +4,7 @@ import {
   contains, frameFor, labelSpace, minimapFrame, nearestPin, panLimits, pinPosition, project, unproject, worldBounds, zoomTo,
 } from '../src/components/spire/atlas/projection.js';
 import { activeZones, worldPins, zoneExits, zoneId } from '../src/components/spire/atlas/world.js';
-import { compassAngle, editorPosition, landingEye } from '../src/components/spire/atlas/arrival.js';
+import { compassAngle, editorPosition, landingPose } from '../src/components/spire/atlas/arrival.js';
 import { makeSheet, sheetKey, safePoint, dropHeight, returnPlan } from '../src/components/spire/atlas/sheet.js';
 import { liquidInk } from '../src/components/spire/atlas/map-style.js';
 
@@ -228,14 +228,18 @@ function column(floors) {
 test('mannequin drops preserve X/Y and choose a walkable storey with headroom near the survey elevation', () => {
   const point = { x: 12, y: -80, z: 1 };
   const zone = column([{ y: 16 }, { y: 4, normal: 0.2 }, { y: 0, clearance: 3.8 }, { y: -10 }]);
-  const eye = landingEye(zone, point);
+  const { eye, feet } = landingPose(zone, point);
+  assert.deepEqual(feet.asArray(), [-80, 0, 12]);
   near(eye.x, -80);
   near(eye.y, 2.66);
   near(eye.z, 12);
-  near(landingEye(zone, { ...point, z: 15 }).y, 20.8);
-  near(landingEye(zone, { ...point, z: -10 }).y, -5.2);
-  assert.equal(landingEye(column([{ y: 0, clearance: 2 }]), point), null);
-  assert.equal(landingEye(column([]), point), null);
-  assert.equal(landingEye(zone, { ...point, y: Infinity }), null);
-  assert.equal(landingEye(zone, { ...point, x: 65536 }), null);
+  for (const [z, floor] of [[15, 16], [-10, -10]]) {
+    const landing = landingPose(zone, { ...point, z });
+    near(landing.feet.y, floor);
+    near(landing.eye.y, floor + 4.8);
+  }
+  assert.equal(landingPose(column([{ y: 0, clearance: 2 }]), point), null);
+  assert.equal(landingPose(column([]), point), null);
+  assert.equal(landingPose(zone, { ...point, y: Infinity }), null);
+  assert.equal(landingPose(zone, { ...point, x: 65536 }), null);
 });

@@ -31,7 +31,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       return;
     }
     setPlacing(false);
-    open({ x, y, z: dropHeight(sheet, x, y) });
+    open({ x, y, z: dropHeight(sheet, x, y) }, 'play');
   };
   const nav = useMapNavigation({
     world: false, bounds: sheet.bounds, limits, memory: plan, onZoomOut: back,
@@ -146,7 +146,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       <strong>{selection.name} · {selection.level}</strong>
       <button onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>
       <output>{coordinates(selection)}</output>
-      <button className="atlas-action" onClick={() => open(selection)}>View in 3D</button>
+      <button className="atlas-action" onClick={() => open(selection, 'play')}>View in 3D</button>
     </section>}
     <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus} />
     <Rose />
@@ -177,7 +177,7 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
       plan.instance = live.instance;
     }
   }, [live.instance, live.instances, plan]);
-  const open = point => openZone(zone, point);
+  const open = (point, mode) => openZone(zone, point, mode);
   return <>
     {sheet ? <Plan {...ui} sheet={sheet} plan={plan} live={live} back={back} open={open} root={root} /> :
       <Delayed><div className="atlas-chrome atlas-reading" role="status">

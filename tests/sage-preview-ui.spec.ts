@@ -721,6 +721,22 @@ test.describe('Sage preview UI', () => {
     }
   })
 
+  test('world map keeps major cities selectable when eight other zones are occupied', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const zones = [17, 36, 68, 65, 59, 78, 110, 37].map(zone => ({ zone, version: 0, instance: 0, players: 2 }))
+    await page.route('**/eqemuserver/live-positions?*', route =>
+      route.fulfill({ json: new URL(route.request().url()).searchParams.get('action') === 'atlas'
+        ? { status: 'enabled', zones } : { status: 'disabled' } }))
+    await page.goto(previewBaseUrl + '/game-editor')
+    const world = gameEditor(page).getByRole('region', { name: 'Norrath' })
+    await expect(world.locator('.atlas-pin.populated')).toHaveCount(zones.length)
+    for (const name of ['South Qeynos', 'The Greater Faydark', 'The City of Thurgadin']) {
+      await expect(world.getByRole('button', { name, exact: true })).toBeInViewport()
+    }
+    await world.getByRole('button', { name: 'South Qeynos', exact: true }).click()
+    await expect(gameEditor(page).getByRole('region', { name: 'South Qeynos map' })).toBeVisible()
+  })
+
   test('Game Editor startup shows one quiet wait, then a visible retry on bundle failure', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     let release!: () => void
@@ -6717,19 +6733,95 @@ test.describe('Sage preview UI', () => {
       .toEqual(['start-31', 'stop-31', 'start-0', 'stop-0'])
   })
 
-  async function openPlayerMap(page: Page, players: (number | string)[][]) {
+  async function openPlayerMap(page: Page, players: (number | string)[][],
+    survey = 'L -3000, -1500, 0, 3000, 1500, 0, 0, 0, 0') {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await mockLiveFeed(page, players)
     await page.route('**/assets/eq-maps/*.txt', route => route.fulfill({
-      contentType: 'text/plain', body: route.request().url().endsWith('/befallen.txt') ?
-        'L -3000, -1500, 0, 3000, 1500, 0, 0, 0, 0' : '',
+      contentType: 'text/plain', body: route.request().url().endsWith('/befallen.txt') ? survey : '',
     }))
     await page.goto(previewBaseUrl + '/game-editor')
     await zoneSearch(page).fill('befallen')
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
     return gameEditor(page).getByRole('region', { name: 'Befallen map', exact: true })
   }
+
+  test('zone map mannequin follows the pointer and Escape cancels the drag without leaving the zone', async ({ page }) => {
+    const map = await openPlayerMap(page, [])
+    const figure = gameEditor(page).getByRole('button', { name: 'Drop into 3D' })
+    const ghost = page.locator('.atlas-ghost')
+    await figure.hover()
+    await page.mouse.down()
+    try {
+      await page.mouse.move(670, 380, { steps: 4 })
+      await expect(ghost).toBeAttached()
+      const box = (await ghost.boundingBox())!
+      expect.soft(Math.abs(box.x + box.width / 2 - 670)).toBeLessThan(6)
+      expect.soft(Math.abs(box.y + box.height - 380)).toBeLessThan(6)
+      await expect(ghost).not.toHaveClass(/\binvalid\b/)
+      await page.mouse.move(160, 46)
+      await expect(ghost).toHaveClass(/\binvalid\b/)
+      await page.mouse.move(540, 390)
+      await expect(ghost).not.toHaveClass(/\binvalid\b/)
+      await page.keyboard.press('Escape')
+      await expect(ghost).toHaveCount(0)
+    } finally {
+      await page.mouse.up()
+    }
+    await expect(map).toBeVisible()
+    await expect(figure).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('#renderCanvas')).toHaveCount(0)
+  })
+
+  test('zone map finishes a pan over the toolbar after the original player disappears', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [7, 0, 1000, 500, 3, 64, 'Bryn', 0, 0, 1, 0, 0, 6, 3, 25, 101],
+      [8, 0, -1350, -500, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 26, 102],
+    ])
+    const origin = map.getByRole('button', { name: 'Select Bryn' })
+    const other = map.getByRole('button', { name: 'Select Mirae' })
+    await origin.hover()
+    const start = (await other.boundingBox())!
+    await page.mouse.down()
+    try {
+      await page.mouse.move(425, 270)
+      await expect(map).toHaveClass(/\bpanning\b/)
+      await page.evaluate(() => (window as any).liveFrame({ changes: [], removed: [7] }))
+      await expect(origin).toHaveCount(0)
+      // A final move outside the pan surface must still reach the map.
+      await page.mouse.move(230, 46)
+    } finally {
+      await page.mouse.up()
+    }
+    await expect(map).not.toHaveClass(/\bpanning\b/)
+    const end = (await other.boundingBox())!
+    expect(start.x - end.x).toBeGreaterThan(180)
+    expect(start.y - end.y).toBeGreaterThan(200)
+    await other.click()
+    await expect(gameEditor(page).getByRole('region', { name: 'Mirae' })).toBeVisible()
+  })
+
+  test('zone map keeps grid coordinates left aligned across repeated pans without a survey', async ({ page }) => {
+    const map = await openPlayerMap(page, [], '')
+    await expect(map.locator('canvas')).toBeVisible()
+    await map.evaluate(plane => {
+      const ctx = plane.querySelector('canvas')!.getContext('2d')!
+      const draw = ctx.fillText.bind(ctx)
+      const alignments: string[] = []
+      ;(window as any).gridAlignments = alignments
+      ctx.fillText = (...args) => {
+        if (args[1] === 16) alignments.push(ctx.textAlign)
+        draw(...args)
+      }
+    })
+    await map.press('ArrowRight')
+    await map.press('ArrowDown')
+    await expect.poll(() => page.evaluate(() => (window as any).gridAlignments.length)).toBeGreaterThan(1)
+    expect(await page.evaluate(() => (window as any).gridAlignments.every((a: string) =>
+      a === 'left' || a === 'start'))).toBe(true)
+  })
 
   test('zone map player names stay visible at the edges and overlapping dots split on zoom', async ({ page }) => {
     const map = await openPlayerMap(page, [
@@ -6918,7 +7010,7 @@ test.describe('Sage preview UI', () => {
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
       'requires the local Befallen zone')
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    // Two walkable floors in Befallen share this column. The camera sits above each floor.
+    // Two walkable floors share this column. Play reports feet and Edit reports eyes.
     await mockLiveFeed(page, [
       [7, 0, -161, -522, -39, 64, 'Linnet', 0, 0, 1, 0, 0, 6, 3, 22, 101, 119],
       [8, 0, -161, -522, -67, 64, 'Orion', 0, 0, 1, 0, 0, 6, 3, 26, 102, 119],
@@ -6928,21 +7020,28 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
     const editor = gameEditor(page)
     const stack = editor.getByRole('button', { name: 'Choose from 2 players' })
-    for (const [name, eye] of [['Linnet', -37.2], ['Orion', -65.2]] as const) {
+    for (const [name, feet, eye] of [['Linnet', '-42.0', -37.2], ['Orion', '-70.0', -65.2]] as const) {
       await stack.click()
       const picker = editor.getByRole('region', { name: 'Players here' })
       await picker.getByRole('button', { name: 'Select ' + name }).click()
       await editor.getByRole('button', { name: 'View in 3D' }).click()
       await waitForRealZoneReadiness(page)
       const mini = page.getByRole('complementary', { name: 'Zone minimap' })
-      await expect(mini.locator('output')).toContainText(`-522.0, -161.0, ${eye}`)
+      const exit = page.getByRole('button', { name: 'Exit Play' })
+      await expect(exit).toBeVisible()
+      await expect(mini.locator('output')).toContainText(`-522.0, -161.0, ${feet}`)
+      if (name === 'Linnet') {
+        await exit.click()
+        await expect(mini.locator('output')).toContainText(`-522.0, -161.0, ${eye}`)
+        await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+      }
       await page.getByRole('button', { name: 'Back to map' }).press('Enter')
       await expect(editor.locator('.atlas-last')).toBeVisible()
       await expect(stack).toBeVisible()
     }
   })
 
-  test('the keyboard mannequin, minimap and return marker share the same EQ position', async ({ page }) => {
+  async function centerOnBefallenEntry(page: Page) {
     test.setTimeout(150000)
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
       'requires the local Befallen zone')
@@ -6953,17 +7052,51 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
     await gameEditor(page).getByRole('button', { name: 'Players online · 1' }).press('Enter')
     await gameEditor(page).getByRole('button', { name: /^Mirae/ }).press('Enter')
+  }
+
+  test('a dragged mannequin starts Play once, then Open 3D still opens Edit', async ({ page }) => {
+    await centerOnBefallenEntry(page)
+    const editor = gameEditor(page)
+    const plane = editor.getByRole('region', { name: 'Befallen map' })
+    const rect = (await plane.boundingBox())!
+    await editor.getByRole('button', { name: 'Drop into 3D' }).hover()
+    await page.mouse.down()
+    try {
+      await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2, { steps: 6 })
+      await expect(page.locator('.atlas-ghost')).toBeAttached()
+    } finally {
+      await page.mouse.up()
+    }
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect(page.locator('.atlas-mini output')).toContainText('-82.0, 35.0,')
+    await page.getByRole('button', { name: 'Back to map' }).click()
+    await expect(plane).toBeVisible()
+    await open3DButton(page).click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toHaveCount(0)
+  })
+
+  test('the keyboard mannequin, minimap and return marker share the same EQ position', async ({ page }) => {
+    await centerOnBefallenEntry(page)
     await gameEditor(page).getByRole('button', { name: 'Drop into 3D' }).press('Space')
     await page.keyboard.press('Enter')
     await waitForRealZoneReadiness(page)
     const mini = page.getByRole('complementary', { name: 'Zone minimap' })
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
     await expect(mini.locator('output')).toContainText('-82.0, 35.0,')
-    await page.evaluate(() => {
-      const p = (window as any).gameController.CameraController.camera.position
-      p.z += 2
-      p.x -= 3
-    })
-    await expect(mini.locator('output')).toContainText('-85.0, 37.0,')
+    const feet = () => page.evaluate(() => (window as any).gameController.CameraController.play.player.feet.asArray())
+    await page.locator('#renderCanvas').focus()
+    const start = await feet()
+    await page.keyboard.down('w')
+    try {
+      await expect.poll(feet).not.toEqual(start)
+    } finally {
+      await page.keyboard.up('w')
+    }
+    const [y, z, x] = await feet()
+    await expect(mini.locator('output')).toContainText([y, x, z].map(n => n.toFixed(1)).join(', '))
     await page.getByRole('button', { name: 'Back to map' }).press('Enter')
     await expect(gameEditor(page).getByRole('region', { name: 'Befallen map' })).toBeVisible()
     await expect(page.locator('#renderCanvas')).toHaveCount(0)

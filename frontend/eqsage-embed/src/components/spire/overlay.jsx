@@ -130,7 +130,7 @@ function zoneTitle(current) {
     : 'Select a Zone';
 }
 
-export const SpireOverlay = ({ inZone }) => {
+export const SpireOverlay = ({ inZone, playArrival }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
@@ -176,6 +176,14 @@ export const SpireOverlay = ({ inZone }) => {
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
   const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
+  // Use the same door, water and collision checks as a manual player drop.
+  // Consume the request before starting so Exit, Cancel and Reload stay in Edit.
+  useLayoutEffect(() => {
+    if (!play.start || !playArrival?.current) return;
+    const { generation, feet } = playArrival.current;
+    playArrival.current = null;
+    if (recordLoad.generation === generation) play.start(feet);
+  }, [play.start, playArrival, recordLoad]);
   const [liveZone, setLiveZone] = useLiveZone(Spire, selectedZone, inZone && !loadingRecords ? recordLoad.generation : null);
   const [watching, setWatching] = useState(null);
   const feedback = useLiveFeedback();

@@ -57,11 +57,11 @@ export const ZoneChooserDialog = () => {
     return () => abort.abort();
   }, [Spire, setZones, zones.length]);
 
-  const openZone = useCallback((zone, point = null) => {
+  const openZone = useCallback((zone, point = null, mode = 'edit') => {
     if (!zone?.short_name) return;
     const key = zoneKey(zone);
     if (key !== zoneKey(atlas.current.plan?.zone)) atlas.current.plan = { zone };
-    atlas.current.arrival = point ? { key, x: point.x, y: point.y, z: point.z } : null;
+    atlas.current.arrival = point ? { key, x: point.x, y: point.y, z: point.z, play: mode === 'play' } : null;
     if (zone.id !== -1) {
       setRecentList(prev => [zone, ...prev.filter(item => zoneKey(item) !== key)].slice(0, 10));
     }

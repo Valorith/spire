@@ -6,7 +6,7 @@ import { OverlayProvider } from '../spire/provider';
 import { LoadingOverlay } from '../spire/sage-loading';
 import { useSettingsContext, zoneReloadSettings } from '../../context/settings';
 import { debugSageLog, markStage } from '../../debug-stage';
-import { landingEye } from '../spire/atlas/arrival.js';
+import { landingPose } from '../spire/atlas/arrival.js';
 import { zoneKey } from '../spire/atlas/world.js';
 
 const SpireOverlay = React.lazy(() =>
@@ -37,6 +37,7 @@ export const BabylonZone = () => {
   const [viewerReady, setViewerReady] = useState(false);
   const [viewerError, setViewerError] = useState(null);
   const zoneLoadRunRef = useRef(0);
+  const playArrival = useRef(null);
   const settingsView = useRef(null);
   const [retry, setRetry] = useState(0);
 
@@ -146,9 +147,15 @@ export const BabylonZone = () => {
         } else if (atlas.current.arrival?.key === zoneKey(selectedZone)) {
           // loadModel frames the zone more than once. Apply this only after
           // it has finished and before the first frame, including on Retry.
-          const eye = landingEye(gameController.ZoneController, atlas.current.arrival);
-          if (eye) gameController.CameraController.goToSafePoint(eye);
-          else gameController.openAlert?.('No clear floor at that point. Showing the zone overview.', 'warning');
+          const arrival = atlas.current.arrival;
+          const zone = gameController.ZoneController;
+          const pose = landingPose(zone, arrival);
+          if (pose) {
+            gameController.CameraController.goToSafePoint(pose.eye);
+            if (arrival.play) playArrival.current = { generation: zone.loadGeneration, feet: pose.feet };
+          } else {
+            gameController.openAlert?.('No clear floor at that point. Showing the zone overview.', 'warning');
+          }
           atlas.current.arrival = null;
         }
         if (geometry && geometry.byteLength <= 32 * 1024 * 1024) {
@@ -194,6 +201,7 @@ export const BabylonZone = () => {
 
     return () => {
       current = false;
+      playArrival.current = null;
       atlas.current.geometry = null;
       abortController.abort();
       zoneLoadRunRef.current += 1;
@@ -250,7 +258,7 @@ export const BabylonZone = () => {
       >
         <Suspense fallback={null}>
           <Box sx={{ width: '100%', height: '100%', pointerEvents: 'none' }}>
-            <SpireOverlay inZone={viewerReady && !!selectedZone} />
+            <SpireOverlay inZone={viewerReady && !!selectedZone} playArrival={playArrival} />
           </Box>
         </Suspense>
       </Box>

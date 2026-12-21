@@ -17,7 +17,7 @@ export function compassAngle(direction) {
 // Map height can describe the top of a wall, a walkway or a different
 // storey entirely. Check the actual scene column and prefer the nearest
 // clear floor. Never move the destination horizontally to force a hit.
-export function landingEye(zone, point) {
+export function landingPose(zone, point) {
   if (![point?.x, point?.y].every(n => Number.isFinite(n) && Math.abs(n) < 65536)) {
     return null;
   }
@@ -47,7 +47,13 @@ export function landingEye(zone, point) {
       continue;
     }
     score = distance;
-    best = new Vector3(point.y, floor.y + (above?.hit ? Math.min(4.8, above.distance * 0.7) : 4.8), point.x);
+    // Play checks the exact floor. The Edit camera can sit lower than
+    // usual under an overhang, so its height cannot recover that floor.
+    const headroom = above?.hit ? Math.min(4.8, above.distance * 0.7) : 4.8;
+    best = {
+      feet: new Vector3(point.y, floor.y, point.x),
+      eye : new Vector3(point.y, floor.y + headroom, point.x),
+    };
     if (distance <= 2) {
       break;
     }

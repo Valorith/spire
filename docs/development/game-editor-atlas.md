@@ -9,7 +9,8 @@ Open **Game Editor** at `/game-editor`. Bookmarks under `/sage` still work. Sele
 - For a zone without a map or world pin, choose **3D** beside the desired version. You can also highlight a result with the arrow keys and press **Shift+Enter**. An exact short name followed by **Enter** still opens the base version directly.
 - The expansion menu uses the loaded zone catalog. It filters world pins, player totals, search results and linked exits. Select **All expansions** to clear it.
 - On a zone map, select a labeled exit to visit its destination. An exit becomes clickable only when its name resolves to a unique base zone. Zoom out past the full zone or choose **Norrath** to return to the world.
-- **Open 3D** opens the scene overview. The diamond at the zone’s safe point opens that location. Drag the gold figure onto a position or click it and choose a point. With the keyboard, focus **Drop into 3D**, press **Space**, pan with the arrow keys, zoom with **+** or **−**, then press **Enter**. **Esc** cancels.
+- **Open 3D** opens the scene overview in Edit. The diamond opens Edit at the zone’s safe point.
+- To start **Play**, drag the gold figure onto the map and release it where you want to stand. You can also click the figure and then a destination. With the keyboard, focus **Drop into 3D**, press **Space**, pan with the arrow keys, zoom with **+** or **−**, then press **Enter**. **Esc** cancels placement.
 - In 3D, the top-right minimap tracks your camera or Play character. The arrow follows the camera heading. Use **Map** to return to the zone with the previous view marked. The editor checks unsaved edits before leaving.
 
 The world illustration covers Antonica, Odus, Faydwer, Kunark and Velious. It focuses on Classic, The Ruins of Kunark and The Scars of Velious. Some later destinations on the same continents share a marker with their earlier versions. Other realms, including Luclin and the Planes, are available through search. World pins are navigation points. Only zone maps use EQ coordinates.
@@ -22,7 +23,7 @@ The navigator shows a coordinate grid when no local terrain or usable map lines 
 
 See [Live setup and hosted connections](sage-scene-tools.md) for the game rules, grants and deployment settings. The map and 3D camera work without Live.
 
-- Zone player dots require **Game Editor Live Positions** read permission and the zone’s `Zone:EnableSpireLivePositions` rule. Choose an instance, then select a dot or name and choose **View in 3D**. This moves the editor camera. It leaves the live character in place.
+- Zone player dots require **Game Editor Live Positions** read permission and the zone’s `Zone:EnableSpireLivePositions` rule. Select an instance and a player, then choose **View in 3D** to start Play at that player’s last reported location. This places your local editor avatar and leaves the live character in place.
 - When players overlap, the map shows one name and the number of other players at that spot. Select the group to choose an individual by name and level, including players on different floors. Use the arrow keys and **Enter** to choose, or **Esc** to close. Zoom in to separate nearby positions.
 - The browser places names and animates the teal rings using the existing player stream. The rings stay still with reduced motion enabled. The map reuses name measurements and terrain artwork as players move.
 - World counts additionally require **Server Zone Servers** read permission. They use World’s zone totals, which can include hidden GMs and offline traders. Only players visible in the selected zone stream get names and dots. Counts can differ.
@@ -40,7 +41,7 @@ A raster is capped at 2,048 pixels on either side and 3,145,728 pixels overall. 
 
 The renderer checks local `maps/*.txt` and numbered layers, then optionally looks for a matching survey under the same origin’s `/eq-asset-preview-master/assets/eq-maps/`. It keeps at most eight layers per name, 65,536 line segments and 4,096 labels. Unrelated revisions can disagree. A rejected survey contributes no labels or elevation hints. The renderer checks the sign of heights against local geometry separately for each layer.
 
-A single drawing can combine multiple storeys. The closest mapped line or terrain height supplies a hint. The 3D scene tests for an accessible floor and headroom at the requested horizontal coordinates. If the column has no clear landing, the editor opens the overview with a warning. For stacked rooms, verify the final floor in 3D.
+A single drawing can combine multiple storeys. A mannequin placement uses a mapped line or terrain height as a hint. A player selection uses the live character’s elevation. The 3D scene checks the floor and headroom at the requested horizontal coordinates. If there is no clear landing, it opens the overview with a warning. If Play cannot stand on that floor, you stay in Edit. For stacked rooms, verify the final floor in 3D.
 
 ## Check another installation
 
