@@ -912,11 +912,6 @@ export class S3DDecoder {
       // }
 
       const bytes = await io.writeBinary(document);
-      // A character skeleton can own alternate body meshes such as HUM01
-      // (robes). Writing every mesh under the skeleton name silently
-      // overwrites hum.glb and makes the requested hum01.glb impossible to
-      // resolve at runtime. `baseName` preserves the primary skeleton alias
-      // while keeping distinct appearance meshes addressable.
       await this.assetWriter.write(path, `${skeleton.modelBase}.glb`, bytes);
     }
   }
