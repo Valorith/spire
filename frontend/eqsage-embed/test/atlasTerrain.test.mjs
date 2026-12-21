@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import { loadTerrain, terrainElevation } from '../src/components/spire/atlas/terrain.js';
-import { rasterizeGeometry, rasterizeTerrain } from '../src/components/spire/atlas/terrain-raster.js';
+import { classifyMaterial, rasterizeGeometry, rasterizeTerrain } from '../src/components/spire/atlas/terrain-raster.js';
+import { mapStyle } from '../src/components/spire/atlas/map-style.js';
 import { readTerrainGeometry } from '../src/components/spire/atlas/terrain-glb.js';
 
 const rectangle = (name, z, left = 0, right = 20) => ({
@@ -368,4 +369,126 @@ test('abort, worker errors and a time limit all release the worker and listener'
     } } });
     assert.equal(read, false);
   }
+});
+
+test('classifyMaterial prevents dungeon green/ground mispaints, outdoor stone checkerboards and missed trails', () => {
+  const stoneInk = classifyMaterial('stone');
+  const rockInk = classifyMaterial('rock');
+  const roadInk = classifyMaterial('road');
+  const snowInk = classifyMaterial('snow');
+  const forestInk = classifyMaterial('jungle');
+  const grassInk = classifyMaterial('grass');
+  const fallbackInk = classifyMaterial('opaque_unknown_tex');
+
+  // Temple of Veeshan & dungeon colored stonework must remain architectural stone.
+  for (const m of ['GreenDarkTile', 'GreenDarkBrikSm', 'GreenMarb', 'GreenStepside', 'LizGreenWal',
+    'cob_floor_green', 'JPINEBRICK01', 'JPINEPIL02', 'Cywleav2', 'VTRAILTRIM01']) {
+    assert.equal(classifyMaterial(m), stoneInk, m);
+  }
+  // Generic ground/field names must fall back to zone biome rather than lush green meadow.
+  for (const m of ['DEEPGRND01', 'di_war_dryground', 'BONEFIELD01A', 'dragoncrypt_ground_c']) {
+    assert.equal(classifyMaterial(m), fallbackInk, m);
+  }
+  // Natural outdoor boulder/canyon ground quads must classify as blendable rock, not floor tiles.
+  for (const m of ['CAULSTONE', 'KSTONE', 'KSTONEISLE', 'NSTONE', 'CANWALL1', 'cave_ground01', 'lava_rock_ground01']) {
+    assert.equal(classifyMaterial(m), rockInk, m);
+  }
+  // Outdoor woodland floors containing "floor" or zone prefixes stay forest floor.
+  for (const m of ['JUNGFLOOR01', 'JUNGLEFLOOR', 'JPINEBASE2D']) {
+    assert.equal(classifyMaterial(m), forestInk, m);
+  }
+  // Icy cobblestones stay frosty; classic & Kunark trails classify as road; grass-dirt stays grass.
+  assert.equal(classifyMaterial('IceCobbl'), snowInk);
+  for (const m of ['SPATH45', 'PQ2HHPATH', 'TR01A', 'TRANG01A', 'JPINETRAILDET01', 'hw_rd01_c']) {
+    assert.equal(classifyMaterial(m), roadInk, m);
+  }
+  for (const m of ['XGRASSDIRT2', 'PGRASSDIRT', 'SFRG1', 'tranqbase01', 'airgrnd01']) {
+    assert.equal(classifyMaterial(m), grassInk, m);
+  }
+  // Guard English words containing "ice" (pumice) and "snd" (prsndirt), river trenches (SGD/POG),
+  // natural ruin/flatstone floors, dead grass, and Luclin/PoP base surfaces.
+  assert.equal(classifyMaterial('di_crystal_rock_pumice01'), rockInk);
+  assert.equal(classifyMaterial('arthicrex_flatstone01'), rockInk);
+  assert.equal(classifyMaterial('umbralbase01'), rockInk);
+  assert.equal(classifyMaterial('prsndirt01'), classifyMaterial('dirt'));
+  assert.equal(classifyMaterial('droflr01'), classifyMaterial('dirt'));
+  assert.equal(classifyMaterial('di_dead_grass01'), classifyMaterial('dirt'));
+  assert.equal(classifyMaterial('scardes01'), classifyMaterial('sand'));
+  assert.equal(classifyMaterial('TR01_01SGD'), fallbackInk);
+  assert.equal(classifyMaterial('ruin_grnd01'), fallbackInk);
+  assert.equal(classifyMaterial('keep1'), stoneInk);
+});
+
+test('dungeon rendering skips roofs, clips protruding unsupported liquids and preserves enclosed pits', () => {
+  const box = (name, z, x0, x1, y0, y1) => ({
+    name, points: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+    indices: [0, 1, 2, 0, 2, 3],
+  });
+  // Build a synthetic dungeon: a solid stone ring (x=[0,40], y=[0,40]) enclosing a deep
+  // interior water pit (x=[12,28], y=[12,28], no solid underneath) PLUS a leaking outer water
+  // sheet extending to x=[40,80] with no solid floor underneath, plus an overhead roof.
+  const ring = [
+    box('stone', 10, 0, 12, 0, 40),
+    box('stone', 10, 28, 40, 0, 40),
+    box('stone', 10, 12, 28, 0, 12),
+    box('stone', 10, 12, 28, 28, 40),
+  ];
+  const innerPit = box('water', 0, 10, 30, 10, 30);
+  const outerLeak = box('water', 0, 38, 80, 10, 30);
+  const roof = box('roof', 30, 0, 40, 0, 40);
+  const geom = readTerrainGeometry(glb([...ring, innerPit, outerLeak, roof]));
+  const dungeon = rasterizeGeometry(geom, null, 'testdung', null, { dungeon: true });
+  // Roof must be skipped inside dungeons so stone floor elevation (10) stays visible.
+  assert.equal(terrainElevation(dungeon, 6, 20), 10);
+  // Enclosed deep interior water pit (no floor underneath, surrounded by walls) stays intact.
+  assert.equal(terrainElevation(dungeon, 20, 20), 0);
+  // Protruding liquid box leaking outside the dungeon walls into void is clipped.
+  assert.equal(terrainElevation(dungeon, 65, 20), null);
+
+  // Plane of Water skips the opaque top water sheet while preserving the solid reef beneath.
+  const powGeom = readTerrainGeometry(glb([box('stone', 5, 0, 40, 0, 40), box('water', 50, 0, 40, 0, 40)]));
+  const pow = rasterizeGeometry(powGeom, null, 'powater', null, mapStyle({ short_name: 'powater' }));
+  assert.equal(terrainElevation(pow, 20, 20), 5);
+});
+
+test('GLB parser strips developer coord origin boxes while keeping visible textured M000 slots', () => {
+  const bytes = glb([
+    rectangle('Xgrasdir', 0, 0, 20),
+    rectangle('coord', 5, 500, 520),
+    rectangle('nurcoord', 5, -500, -480),
+  ], {
+    edit: json => {
+      json.nodes[1].name = 'M0005_MDF';
+    },
+  });
+  const geom = readTerrainGeometry(bytes);
+  assert.deepEqual(geom.bounds, { minX: 0, maxX: 20, minY: 0, maxY: 10 });
+  assert.deepEqual(geom.groups.map(g => g.name), ['Xgrasdir']);
+});
+
+test('forest ground avoids overhead canopy quadrant 0 and uses seamless non-mirrored swatches', () => {
+  // Build a synthetic 2x2 terrain swatch where quadrant 0 (canopy) is bright magenta
+  // and quadrant 1 (meadow ground) is muted green. Forest ground must never pull magenta.
+  const size = 128;
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const p = (y * size + x) * 4;
+      const q0 = x < size / 2 && y < size / 2;
+      const q1 = x >= size / 2 && y < size / 2;
+      data[p] = q0 ? 255 : q1 ? 110 : 90;
+      data[p + 1] = q0 ? 0 : q1 ? 140 : 120;
+      data[p + 2] = q0 ? 255 : q1 ? 80 : 130;
+      data[p + 3] = 255;
+    }
+  }
+  const swatch = { data, width: size, height: size };
+  const forestMap = rasterizeTerrain(
+    glb([rectangle('SGRASS', 0, 0, 100)]),
+    swatch, 'gfaydark', swatch, mapStyle({ short_name: 'gfaydark' })
+  );
+  const center = (Math.floor(forestMap.height / 2) * forestMap.width + Math.floor(forestMap.width / 2)) * 4;
+  // Green channel stays dominant over blue/red (never tainted by quadrant 0 magenta).
+  assert.ok(forestMap.pixels[center + 1] > forestMap.pixels[center + 2] + 20);
+  assert.ok(forestMap.pixels[center + 1] > forestMap.pixels[center]);
 });

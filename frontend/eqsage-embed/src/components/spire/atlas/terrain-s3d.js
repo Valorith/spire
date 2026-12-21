@@ -1,5 +1,5 @@
 import { decodeString } from '../../../../sage/lib/util/util.js';
-import { liquidInk } from './map-style.js';
+import { isRoofMaterial, liquidInk } from './map-style.js';
 
 // Read the zone WLD directly. The full Wld loader also constructs the BSP,
 // actors, lights, animation tracks and one object per vertex and polygon.
@@ -11,7 +11,11 @@ function check(ok) {
 
 // Raw WLD material types for boundary, invisible and sky shaders, respectively.
 const hiddenTypes = new Set([0, 0x03, 0x4b, 0x53, 0x0d, 0x0f, 0x10]);
-const hiddenName = /^m000\d+|-boundary$/i;
+// Auto-generated WLD material slot keys like M0005_MDF often reference real
+// visible bitmaps (e.g. Xgrasdir in Unrest, Coldmnt1 in Halas, w1 in Highpass).
+// Only drop ^m000\d+ when the resolved bitmap/material name itself is m000*.
+const hiddenKey = /-boundary$|(?:^|_)coord(?:s|\d)*$|^coor$|^nurcoord$/i;
+const hiddenName = /^m000\d+|-boundary$|(?:^|_)coord(?:s|\d)*$|^coor$|^nurcoord$/i;
 const passName = /-passthrough(?:$|[._-])/i;
 
 function readWorld(bytes) {
@@ -70,12 +74,12 @@ function readWorld(bytes) {
       animated = !!(flags & 8) && frames > 1;
     }
     let result = null;
-    if (!hiddenTypes.has(u32(p + 8) & 0x7fffffff) && !hiddenName.test(key) && !hiddenName.test(name)) {
+    if (!hiddenTypes.has(u32(p + 8) & 0x7fffffff) && !hiddenKey.test(key) && !hiddenName.test(name)) {
       // Match terrain-glb's ink names, including older animated water sheets.
       const liquid = liquidInk(name);
       const pass = liquid || (animated && !/fire|flame|torch|smoke/i.test(name) ? 'water' : null);
       const solid = passName.test(key) || passName.test(name) ? pass :
-        liquid || (/roof|thatch|shingle|ceil/i.test(name) ? 'roof' : name);
+        liquid || (isRoofMaterial(name) ? 'roof' : name);
       result = { key, solid, pass };
     }
     materials.set(id, result);

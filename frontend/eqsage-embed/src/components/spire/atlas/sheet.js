@@ -179,7 +179,7 @@ export function useSheet(atlas, zone, root, scene = false) {
   const zoneRef = useRef(zone);
   zoneRef.current = zone;
   const [last, setLast] = useState(null);
-  const dungeon = mapStyle(zone).dungeon;
+  const { dungeon, ice, underwater } = mapStyle(zone);
   const [paper, setPaper] = useState(null);
   useEffect(() => {
     setPaper(null);
@@ -187,7 +187,7 @@ export function useSheet(atlas, zone, root, scene = false) {
       return;
     }
     let current = true;
-    loadPaper(dungeon).then(image => {
+    loadPaper(dungeon, ice, underwater).then(image => {
       if (current) {
         setPaper(image);
       }
@@ -195,7 +195,7 @@ export function useSheet(atlas, zone, root, scene = false) {
     return () => {
       current = false;
     };
-  }, [key, dungeon, scene]);
+  }, [key, dungeon, ice, underwater, scene]);
   const matches = entry => entry && entry.key === key && entry.root === root;
   const cached = atlas.current.sheet;
   useEffect(() => {

@@ -133,12 +133,13 @@ test('material runs retain visible terrain and liquids, drop effects and put roo
     { bitmap: 'TownShingle' }, { bitmap: 'DirtRoad' }, { bitmap: 'W1', faces: [pass] },
     { bitmap: 'Agua1', animated: true, faces: [solid, pass] }, { bitmap: 'Magma', faces: [pass] },
     { bitmap: 'torch', animated: true, faces: [pass] }, { bitmap: 'fog', faces: [solid, pass] },
-    { bitmap: 'M0007' }, { bitmap: 'box-boundary' }, { key: 'M0001_MDF', bitmap: 'River' },
+    { bitmap: 'M0007' }, { bitmap: 'box-boundary' }, { key: 'M0001_MDF' },
+    { key: 'M0005_MDF', bitmap: 'Xgrasdir' },
     { bitmap: 'snow-passthrough' }, { bitmap: 'Pine' },
     ...[0, 3, 0x4b, 0x53, 0x0d, 0x0f, 0x10].map(shader => ({ shader, bitmap: 'sky', faces: [[0, 3, 1, 2]] })),
   ];
   const result = read(wld({ materials, meshes: [{ points: [...triangle, [30000, 30000, 30000]] }] }));
-  assert.deepEqual(result.groups.map(g => g.name), ['DirtRoad', 'water', 'water', 'lava', 'Pine', 'roof']);
+  assert.deepEqual(result.groups.map(g => g.name), ['DirtRoad', 'water', 'water', 'lava', 'Xgrasdir', 'Pine', 'roof']);
   assert.deepEqual([...result.groups[2].indices], [0, 1, 2, 0, 1, 2]);
   assert.deepEqual(result.bounds, { minX: -12.5, maxX: -9.5, minY: 37.5, maxY: 41.5 });
   assert.equal(read(wld({ materials: [{ shader: 0 }] })), null);

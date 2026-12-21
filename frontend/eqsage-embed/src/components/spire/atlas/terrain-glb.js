@@ -1,4 +1,4 @@
-import { liquidInk } from './map-style.js';
+import { isRoofMaterial, liquidInk } from './map-style.js';
 
 // Read only the static, indexed triangle layout written by Sage's zone
 // exporters. Images, external buffers and extension decoders are never loaded.
@@ -52,13 +52,14 @@ function glb(bytes) {
 function surface(node, mesh, material) {
   const parts = [node, mesh, material];
   check(parts.every(part => part.name === undefined || (typeof part.name === 'string' && part.name.length <= 256)));
-  const hidden = parts.some(p => p.extras?.boundary || p.extras?.invisible || /^m000\d+|-boundary$/i.test(p.name));
+  const name = material.name || mesh.name || node.name || '';
+  const hidden = parts.some(p => p.extras?.boundary || p.extras?.invisible || /-boundary$|(?:^|_)coord(?:s|\d)*$|^coor$|^nurcoord$/i.test(p.name)) ||
+    /^m000\d+/i.test(name);
   const shader = material.extras?.eqShader;
   // Sage WLD shader types 7 through 11 are sky, invisible and boundary.
   if (hidden || (shader >= 7 && shader <= 11) || material.pbrMetallicRoughness?.baseColorFactor?.[3] === 0) {
     return null;
   }
-  const name = material.name || mesh.name || node.name || '';
   const liquid = liquidInk(name);
   if (liquid) {
     return liquid;
@@ -71,7 +72,7 @@ function surface(node, mesh, material) {
     const frames = material.extras?.frames;
     return Array.isArray(frames) && frames.length > 1 && !/fire|flame|torch|smoke/i.test(name) ? 'water' : null;
   }
-  if (/roof|thatch|shingle|ceil/i.test(name)) {
+  if (isRoofMaterial(name)) {
     return 'roof';
   }
   return name;

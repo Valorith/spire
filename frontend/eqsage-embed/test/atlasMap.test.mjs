@@ -6,7 +6,7 @@ import {
 import { activeZones, worldPins, zoneExits, zoneId } from '../src/components/spire/atlas/world.js';
 import { compassAngle, editorPosition, landingPose } from '../src/components/spire/atlas/arrival.js';
 import { makeSheet, sheetKey, safePoint, dropHeight, returnPlan } from '../src/components/spire/atlas/sheet.js';
-import { liquidInk } from '../src/components/spire/atlas/map-style.js';
+import { isRoofMaterial, liquidInk, mapStyle } from '../src/components/spire/atlas/map-style.js';
 
 const size = { width: 1440, height: 900 };
 const map = { minX: -470, maxX: 120, minY: -820, maxY: 160 };
@@ -96,14 +96,53 @@ test('only correct inverted height hints on a layer with clear local evidence', 
   assert.equal(survey.lines[0].z1, 400);
 });
 
-test('volcanic rock and riverbanks do not become liquid surfaces', () => {
-  for (const name of ['SLAVA', 'lava_rock_01', 'rock_lava', 'riverbank', 'waterwall']) {
-    assert.equal(liquidInk(name), null);
+test('volcanic rock, lava masonry and riverbanks do not become liquid surfaces', () => {
+  for (const name of ['SLAVA', 'lava_rock_01', 'rock_lava', 'riverbank', 'waterwall',
+    'LavaBrick', 'Lavabrickfloor', 'LavaBrickRoof', 'WtrWall1', 'lava_rock_ground01']) {
+    assert.equal(liquidInk(name), null, name);
   }
-  for (const name of ['lava001', 'magma', 'lava_lake01']) {
-    assert.equal(liquidInk(name), 'lava');
+  for (const name of ['lava001', 'magma', 'lava_lake01', 'HLFALL01', 'NEWLAV1']) {
+    assert.equal(liquidInk(name), 'lava', name);
   }
-  assert.equal(liquidInk('sea_water'), 'water');
+  for (const name of ['sea_water', 'ICYWAT1', 'GNEWWAT1', 'BWAT1', 'w2anim1', 'WF00S', 'CD_FALLS01']) {
+    assert.equal(liquidInk(name), 'water', name);
+  }
+  for (const name of ['roof', 'TownShingle', 'FPCLING2', '4celinga', 'et_sp_cieling', 'brownrf1']) {
+    assert.equal(isRoofMaterial(name), true, name);
+  }
+  assert.equal(isRoofMaterial('SGRASS'), false);
+});
+
+test('mapStyle assigns accurate biome flags across icy, swamp, dark forest, jungle, desert and dungeon zones', () => {
+  assert.equal(mapStyle({ short_name: 'cobaltscar' }).ice, true);
+  assert.equal(mapStyle({ short_name: 'kael' }).ice, true);
+  assert.equal(mapStyle({ short_name: 'skyshrine' }).ice, true);
+  assert.equal(mapStyle({ short_name: 'grelleth' }).lava, false);
+  assert.equal(mapStyle({ short_name: 'paineel' }).desert, false);
+  assert.equal(mapStyle({ short_name: 'overthere' }).desert, false);
+  assert.equal(mapStyle({ short_name: 'fieldofbone' }).desert, true);
+  assert.equal(mapStyle({ short_name: 'innothule' }).swamp, true);
+  assert.equal(mapStyle({ short_name: 'feerrott' }).swamp, true);
+  assert.equal(mapStyle({ short_name: 'nektulos' }).darkForest, true);
+  assert.equal(mapStyle({ short_name: 'kithicor' }).darkForest, true);
+  assert.equal(mapStyle({ short_name: 'emeraldjungle' }).jungle, true);
+  for (const name of ['templeveeshan', 'pellucid', 'thedeep', 'ssratemple', 'thulehouse1', 'cazicthule', 'ashengate']) {
+    assert.equal(mapStyle({ short_name: name }).dungeon, true, name);
+  }
+  assert.equal(mapStyle({ short_name: 'unrest' }).dungeon, false);
+  assert.equal(mapStyle({ short_name: 'unrest' }).darkForest, true);
+  for (const name of ['kedge', 'powater', 'sirens', 'thalassius']) {
+    assert.equal(mapStyle({ short_name: name }).underwater, true, name);
+  }
+  assert.equal(mapStyle({ short_name: 'potorment' }).blood, true);
+  assert.equal(mapStyle({ short_name: 'scarlet' }).redDesert, true);
+  assert.equal(mapStyle({ short_name: 'mesa' }).redDesert, true);
+  assert.equal(mapStyle({ short_name: 'devastation' }).ashen, true);
+  assert.equal(mapStyle({ short_name: 'umbral' }).ashen, true);
+  assert.equal(mapStyle({ short_name: 'pellucid' }).crystal, true);
+  assert.equal(mapStyle({ short_name: 'burningwood' }).lava, true);
+  assert.equal(mapStyle({ short_name: 'citymist' }).jungle, true);
+  assert.equal(isRoofMaterial('rooc1'), true);
 });
 
 test('map exits only link exact destinations in the current catalog', () => {

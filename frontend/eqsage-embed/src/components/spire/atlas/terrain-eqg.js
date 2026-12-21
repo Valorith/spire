@@ -1,6 +1,6 @@
 import { terrainPrimitives } from '../../../../sage/lib/eqg/gltf-export/terrain.js';
 import { waterPrimitives } from '../../../../sage/lib/eqg/gltf-export/water.js';
-import { liquidInk } from './map-style.js';
+import { isRoofMaterial, liquidInk } from './map-style.js';
 import { addPlacement, addTileObjects, isBackdrop, readStructures, structureFile, tileReferences } from './terrain-structures.js';
 
 // Use Sage's pure tile tessellator and water rules. The full EQG decoder also
@@ -78,7 +78,7 @@ function ink(name, shader = '', label = '') {
   if (/-passthrough(?:$|[._-])/.test(name) || /-passthrough(?:$|[._-])/.test(label)) {
     return null;
   }
-  if (/roof|thatch|shingle|ceil/.test(name)) {
+  if (isRoofMaterial(name)) {
     return 'roof';
   }
   return name;
