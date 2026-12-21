@@ -4,6 +4,8 @@ Open **Game Editor** at `/game-editor`. Bookmarks under `/sage` still work. Sele
 
 Choose the house beside **Spire Game Editor** to return to the Spire homepage from the atlas, Edit, Play or Live. The editor checks for unsaved changes before leaving.
 
+![Norrath in the Spire Game Editor](images/sage/game-editor-norrath.png)
+
 ## Find a zone
 
 - Zoom in over a name or marker, or select it directly. Click a continent to move closer. Drag to pan, use a wheel or pinch to zoom and press **Home** to fit the map.
@@ -21,6 +23,8 @@ A connection with zone read access supplies its own catalog. The bundled fallbac
 
 The navigator shows a coordinate grid when no local terrain or usable map lines are available. A survey without geometry can be viewed in 2D. Entering 3D requires a compatible zone asset in the linked client.
 
+On the test installation, 460 of the 481 names had both terrain and survey lines, eight had terrain alone, five had survey lines alone and eight used a coordinate grid. These counts describe that client’s files. Use the [local audit](#check-another-installation) to measure your own coverage.
+
 ## Players, NPCs and permissions
 
 See [Live setup and hosted connections](sage-scene-tools.md) for the game rules, grants and deployment settings. The map and 3D camera work without Live.
@@ -35,11 +39,16 @@ See [Live setup and hosted connections](sage-scene-tools.md) for the game rules,
 - The **NPCs** layer shares the zone feed. It starts off and retains your choice through reconnection and a round trip to 3D in the same zone. If the feed drops, the map clears stale dots and selections and retries up to four times.
 - During a scheduled renewal, the map keeps the previous NPC image for up to 500 ms while the view stays still. It clears player locations, selections and hit targets immediately. Only a fresh snapshot restores interaction.
 - [Zone controls](sage-scene-tools.md#zone-controls) work on the zone map and in 3D. Use **Refresh zone** beside **Start zone** to check whether another operator has started the base. Viewers without zone controls can use **Reconnect Live**. Refreshing never starts a zone.
-- **Start zone** requires confirmation. A zone you start stays active when you return to its map. Select **Online** to keep an existing dynamic base active or confirm a stop or restart on an empty one. Viewing dots alone never requests a hold.
+- **Start zone** requires confirmation. If a zone shuts down between discovery and the first map update, the editor checks once more for a running instance. It never starts a replacement automatically.
+- A zone you start stays active when you return to its map. On the base instance, select **Online** to keep a dynamic zone active or confirm a stop or restart on an empty one. Viewing dots alone never requests a hold. When you return to a hidden tab, the controls remember your instance while the map reconnects.
 - World counts additionally require **Server Zone Servers** read permission. They use World’s zone totals, which can include hidden GMs and offline traders. Only players visible in the selected zone stream get names and dots. Counts can differ.
 - The stored permission identifiers remain `SAGE_LIVE_POSITIONS` and `SAGE_LIVE_GM_ACTIONS`. Map navigation requires no GM action grant. The atlas adds no game-server rule.
 - Only a visible world map requests the summary. Spire checks grants and saved rule overrides before querying World, filters out disabled zone versions and validates the lifetime of running instances. When no zone is enabled, the check stops before World discovery. Spire still performs its own permission and rule checks.
 - The overview refreshes at most once per 15 seconds per mounted login and uses the shared World discovery cache. A selected zone uses one existing Live subscription for one instance. The map coalesces movement at 500 ms, updates roster changes immediately, and discards stale identities when an entity ID is reused. Hiding the tab cancels map traffic.
+
+| Players together in Greater Faydark (simulated feed) | Finding an orc in a running Oasis of Marr |
+| --- | --- |
+| ![A group of four with one player in combat](images/sage/game-editor-faydark-players.png) | ![First of 32 matching NPCs, with View in 3D](images/sage/game-editor-oasis-search.png) |
 
 ## How a map is drawn
 
