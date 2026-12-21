@@ -206,13 +206,17 @@ func TestLivePersistedRule(t *testing.T) {
 	exec("CREATE TEMPORARY TABLE rule_sets (ruleset_id INT, name VARCHAR(32))")
 	exec("CREATE TEMPORARY TABLE rule_values (ruleset_id INT, rule_name VARCHAR(64), rule_value VARCHAR(8))")
 	exec("CREATE TEMPORARY TABLE variables (varname VARCHAR(32), value VARCHAR(32))")
-	exec("CREATE TEMPORARY TABLE instance_list (id INT PRIMARY KEY, zone INT, version INT)")
-	exec("INSERT INTO instance_list VALUES (7,5,1),(8,4,0),(9,4,1),(11,4,2)")
+	exec(`CREATE TEMPORARY TABLE instance_list (
+		id INT PRIMARY KEY, zone INT, version INT, start_time INT UNSIGNED,
+		duration INT UNSIGNED DEFAULT 3600, never_expires TINYINT DEFAULT 0)`)
+	exec(`INSERT INTO instance_list (id, zone, version, start_time) VALUES
+		(7,5,1,UNIX_TIMESTAMP()-60),(8,4,0,UNIX_TIMESTAMP()-60),
+		(9,4,1,UNIX_TIMESTAMP()-60),(11,4,2,UNIX_TIMESTAMP()-60)`)
 	exec("INSERT INTO zone VALUES (4,0,2),(4,1,1),(4,2,0)")
 	exec("INSERT INTO rule_sets VALUES (1,'default'),(2,'custom')")
 	exec("INSERT INTO variables VALUES ('RuleSet','custom')")
 
-	t.Setenv("APP_ENV", "local")
+	useLocalLiveTestConfig(t)
 	world, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -256,6 +260,7 @@ func TestLivePersistedRule(t *testing.T) {
 		}
 	}
 	check("0", "check", "disabled")
+	checkLiveAtlasHTTP(t, &a, nil, liveAtlasDisabled)
 	exec("INSERT INTO rule_values VALUES (1,'Zone:EnableSpireLivePositions','true')")
 	check("0", "check", "enabled")
 	exec("INSERT INTO rule_values VALUES (2,'Zone:EnableSpireLivePositions','false')")
@@ -303,6 +308,7 @@ func TestLivePersistedRule(t *testing.T) {
 	// versions, a reassigned instance (7) and an expired one (12).
 	// A slow run can span multiple World cache lifetimes.
 	serveLiveTestWorld(t, listener, zonePort)
+	checkLiveAtlasHTTP(t, &a, nil, `{"status":"enabled","zones":[{"zone":4,"version":1,"instance":9,"players":10}]}`)
 	instances := func(version int, want ...uint32) {
 		t.Helper()
 		res, err := client.Get(fmt.Sprintf("%s/?zone=4&version=%d&instance=0&action=instances", web.URL, version))
@@ -332,6 +338,11 @@ func TestLivePersistedRule(t *testing.T) {
 	}
 	instances(0, 0, 8)
 	instances(2, 11)
+	checkLiveAtlasHTTP(t, &a, nil, `{"status":"enabled","zones":[`+
+		`{"zone":4,"version":0,"instance":0,"players":1},`+
+		`{"zone":4,"version":0,"instance":8,"players":9},`+
+		`{"zone":4,"version":1,"instance":9,"players":10},`+
+		`{"zone":4,"version":2,"instance":11,"players":12}]}`)
 	for _, id := range []int{0, 11, 12} {
 		res, err := client.Get(fmt.Sprintf("%s/?zone=4&version=1&instance=%d&action=stream", web.URL, id))
 		if err != nil {
@@ -361,6 +372,19 @@ func TestLivePersistedRule(t *testing.T) {
 	if err := decoder.Decode(&liveFrame{}); err != io.EOF {
 		t.Fatalf("stream did not close after disable: %v", err)
 	}
+
+	// Keep the original reply even on a slow test run. The new version of
+	// ID 8 cannot inherit its old population, ID 9 expired and ID 11 is
+	// permanent. Recheck real SQL fields and the response together.
+	a.liveWorld.mu.Lock()
+	a.liveWorld.expires = time.Now().Add(time.Minute)
+	a.liveWorld.mu.Unlock()
+	exec("UPDATE instance_list SET version = 1, start_time = UNIX_TIMESTAMP() WHERE id = 8")
+	exec("UPDATE instance_list SET duration = 1 WHERE id = 9")
+	exec("UPDATE instance_list SET duration = 0, never_expires = 1 WHERE id = 11")
+	checkLiveAtlasHTTP(t, &a, nil, `{"status":"enabled","zones":[`+
+		`{"zone":4,"version":0,"instance":0,"players":1},`+
+		`{"zone":4,"version":2,"instance":11,"players":12}]}`)
 }
 
 func serveLiveTestWorld(t *testing.T, listener *net.TCPListener, zonePort int) {
@@ -382,7 +406,7 @@ func serveLiveTestWorld(t *testing.T, listener *net.TCPListener, zonePort int) {
 			if cmd == "api get_zone_list" {
 				var rows []string
 				for _, id := range []int{0, 7, 8, 9, 11, 12} {
-					rows = append(rows, fmt.Sprintf(`{"zone_id":4,"instance_id":%d,"client_port":%d}`, id, zonePort))
+					rows = append(rows, fmt.Sprintf(`{"zone_id":4,"instance_id":%d,"client_port":%d,"number_players":%d}`, id, zonePort, id+1))
 				}
 				fmt.Fprint(conn, `{"data":[`+strings.Join(rows, ",")+`]}`+"\n\r")
 			}

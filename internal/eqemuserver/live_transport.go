@@ -20,27 +20,34 @@ type liveRoute struct {
 	tunnel string
 }
 
+// Keep the original request boundary with the rows, including for callers
+// that join an in-flight request or reuse the result after it completes.
+type liveWorldSnapshot struct {
+	WorldZoneList
+	started time.Time
+}
+
 // Keep one short-lived World reply per controller. Joining users still
 // resolve grants, rules and instance versions against their own databases.
 type liveWorldCache struct {
-	group   singleflight.Group
-	mu      sync.Mutex
-	route   liveRoute
-	zones   WorldZoneList
-	expires time.Time
+	group    singleflight.Group
+	mu       sync.Mutex
+	route    liveRoute
+	snapshot liveWorldSnapshot
+	expires  time.Time
 }
 
-func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (WorldZoneList, error) {
+func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWorldSnapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return WorldZoneList{}, err
+		return liveWorldSnapshot{}, err
 	}
 	d := &a.liveWorld
 	result := d.group.DoChan(route.world+"/"+route.tunnel, func() (any, error) {
 		d.mu.Lock()
 		if d.route == route && time.Now().Before(d.expires) {
-			zones := d.zones
+			snapshot := d.snapshot
 			d.mu.Unlock()
-			return zones, nil
+			return snapshot, nil
 		}
 		d.mu.Unlock()
 		// No viewer owns the shared call. Dial and console deadlines bound
@@ -49,22 +56,24 @@ func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (WorldZo
 			return dialLive(context.Background(), route.world, route.tunnel)
 		})
 		defer console.Close()
+		started := time.Now()
 		zones, err := readZoneList(console)
+		snapshot := liveWorldSnapshot{WorldZoneList: zones, started: started}
 		if err == nil {
 			d.mu.Lock()
-			d.route, d.zones, d.expires = route, zones, time.Now().Add(2*time.Second)
+			d.route, d.snapshot, d.expires = route, snapshot, time.Now().Add(2*time.Second)
 			d.mu.Unlock()
 		}
-		return zones, err
+		return snapshot, err
 	})
 	select {
 	case <-ctx.Done():
-		return WorldZoneList{}, ctx.Err()
+		return liveWorldSnapshot{}, ctx.Err()
 	case r := <-result:
 		if r.Err != nil {
-			return WorldZoneList{}, r.Err
+			return liveWorldSnapshot{}, r.Err
 		}
-		return r.Val.(WorldZoneList), nil
+		return r.Val.(liveWorldSnapshot), nil
 	}
 }
 

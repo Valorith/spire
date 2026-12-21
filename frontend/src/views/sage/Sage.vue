@@ -40,7 +40,7 @@ export default {
       tornDown: false,
       unmount: null,
       canLeaveEditor: null,
-      startupStage: "Opening Sage",
+      startupStage: "Opening Game Editor",
       startupUiVisible: false,
       startupTimeout: null,
     }
@@ -73,6 +73,13 @@ export default {
 
   methods: {
     getSpireBridge(liveAccess, liveSession) {
+      // A zone ID is only meaningful on the active game server. Give this
+      // mount its own catalog, including the lookup tables used by 3D edits.
+      class EditorZones extends Zones {
+        static zones = []
+        static zonesByShortName = Object.create(null)
+        static zonesById = Object.create(null)
+      }
       return {
         previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
         dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
@@ -92,7 +99,7 @@ export default {
         SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
         Grid,
-        Zones,
+        Zones: EditorZones,
         Spawn,
         Npcs,
       }
@@ -128,7 +135,7 @@ export default {
     this.startupUiVisible = false
     this.startupTimeout = window.setTimeout(() => {
       if (!this.tornDown && !this.startupUiVisible && !this.loadError) {
-        this.startupStage = "Still opening Sage…"
+        this.startupStage = "Still opening Game Editor…"
       }
     }, 8000)
 
@@ -171,7 +178,7 @@ export default {
         return
       }
       console.error("Failed to mount EQ Sage embed", error)
-      this.loadError = "Unable to load the EQ Sage zone editor bundle."
+      this.loadError = "Unable to load Game Editor."
       this.startupUiVisible = false
       Navbar.expand()
     }

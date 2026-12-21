@@ -292,8 +292,16 @@ func (s *Service) GetResources(routes []*echo.Route) []Resource {
 	// list of resources
 	var res []Resource
 	for resource, val := range resources {
+		// Keep the identifiers used by existing grants and connection pins.
+		name := resource
+		switch resource {
+		case "Sage Live Positions":
+			name = "Game Editor Live Positions"
+		case "Sage Live GM Actions":
+			name = "Game Editor Live GM Actions"
+		}
 		res = append(res, Resource{
-			Name:               resource,
+			Name:               name,
 			RouteMatchPrefixes: val,
 			Identifier:         strcase.ToScreamingSnake(resource),
 		})

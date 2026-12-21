@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PermissionStatusTypes, usePermissions } from 'sage-core/hooks/permissions';
 import { useSettingsContext } from '../../context/settings';
 import { getEmbedConfig } from '../../embed-config';
@@ -38,7 +38,6 @@ const modelReviewRequested = () => {
  * @property {boolean} zoneDialogOpen - Whether the zone dialog is open.
  * @property {React.Dispatch<React.SetStateAction<boolean>>} setZoneDialogOpen - Function to set the zone dialog open state.
  * @property {boolean} statusDialogOpen - Whether the status dialog is open.
- * @property {React.Dispatch<React.SetStateAction<boolean>>} setStatusDialogOpen - Function to set the status dialog open state.
  * @property {boolean} modelExporter - Whether the model exporter is enabled.
  * @property {React.Dispatch<React.SetStateAction<boolean>>} setModelExporter - Function to set the model exporter state.
  * @property {any} rootFileSystemHandle - The file system handle for the root.
@@ -80,17 +79,16 @@ export const MainProvider = ({
   ] = usePermissions();
   const { remoteUrl } = useSettingsContext();
   const [selectedZone, setSelectedZone] = useState(null);
+  // Survives editor teardown, but never outlives this Spire connection. Keep
+  // viewport and one-shot camera requests out of the zone record and recents.
+  const atlas = useRef({});
   // Reload remounts the zone provider before we know which reads succeeded.
   const [unconfirmedPlacements, setUnconfirmedPlacements] = useState({});
   const [modelExporter, setModelExporter] = useState(modelReviewRequested);
-  const [zoneDialogOpen, setZoneDialogOpen] = useState(
-    () =>
-      permissionStatus === PermissionStatusTypes.Ready &&
-      !modelReviewRequested()
-  );
-  const [statusDialogOpen, setStatusDialogOpen] = useState(
-    () => permissionStatus !== PermissionStatusTypes.Ready
-  );
+  const [zoneDialogOpen, setZoneDialogOpen] = useState(() => !modelReviewRequested());
+  const [requestDirectory, setRequestDirectory] = useState(false);
+  const statusDialogOpen = permissionStatus !== PermissionStatusTypes.Ready &&
+    (requestDirectory || modelExporter || (!!selectedZone && !zoneDialogOpen));
   const [zoneBuilderDialogOpen, setZoneBuilderDialogOpen] = useState(false);
   const [audioDialogOpen, setAudioDialogOpen] = useState(false);
   const [quailWorkspace, setQuailWorkspace] = useState(false);
@@ -112,15 +110,17 @@ export const MainProvider = ({
   const [recentList, setRecentList] = useState(() => {
     try {
       const recent = JSON.parse(localStorage.getItem('recent-zones') || '[]');
-      return Array.isArray(recent) ? recent.filter((zone) => zone?.short_name) : [];
+      return Array.isArray(recent) ? recent.filter(zone => typeof zone?.short_name === 'string' &&
+        zone.short_name && (!zone.long_name || typeof zone.long_name === 'string')).slice(0, 10) : [];
     } catch {
       return [];
     }
   });
   const reset = useCallback(() => {
+    atlas.current.arrival = null;
     setSelectedZone(null);
     setZoneDialogOpen(true);
-    setStatusDialogOpen(false);
+    setRequestDirectory(false);
     setZoneBuilderDialogOpen(false);
     setAudioDialogOpen(false);
     setModelExporter(false);
@@ -133,19 +133,8 @@ export const MainProvider = ({
   }, []);
 
   useEffect(() => {
-    const needsStatusDialog = permissionStatus !== PermissionStatusTypes.Ready;
-    if (statusDialogOpen !== needsStatusDialog) {
-      setStatusDialogOpen(needsStatusDialog);
-    }
-
-    if (!selectedZone) {
-      const needsZoneDialog =
-        permissionStatus === PermissionStatusTypes.Ready && !modelExporter;
-      if (zoneDialogOpen !== needsZoneDialog) {
-        setZoneDialogOpen(needsZoneDialog);
-      }
-    }
-  }, [modelExporter, permissionStatus, selectedZone, statusDialogOpen, zoneDialogOpen]);
+    if (permissionStatus === PermissionStatusTypes.Ready) setRequestDirectory(false);
+  }, [permissionStatus]);
 
   useEffect(() => {
     markStage('main-provider:permission-effect', {
@@ -252,26 +241,6 @@ export const MainProvider = ({
     if (
       permissionStatus !== PermissionStatusTypes.Ready ||
       statusDialogOpen ||
-      !zoneDialogOpen ||
-      !!gameController
-    ) {
-      return;
-    }
-    void ensureBabylonRuntime().catch((error) => {
-      console.error('[SageMainProvider] failed to preload Babylon runtime', error);
-    });
-  }, [
-    ensureBabylonRuntime,
-    gameController,
-    permissionStatus,
-    statusDialogOpen,
-    zoneDialogOpen,
-  ]);
-
-  useEffect(() => {
-    if (
-      permissionStatus !== PermissionStatusTypes.Ready ||
-      statusDialogOpen ||
       zoneDialogOpen ||
       (!selectedZone && !modelExporter) ||
       !!gameController ||
@@ -346,7 +315,8 @@ export const MainProvider = ({
       zoneDialogOpen,
       setZoneDialogOpen,
       statusDialogOpen,
-      setStatusDialogOpen,
+      setRequestDirectory,
+      atlas,
       audioDialogOpen,
       setAudioDialogOpen,
       zoneBuilderDialogOpen,

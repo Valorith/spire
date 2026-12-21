@@ -48,7 +48,7 @@
   align-items: center;
   padding: 0 14px;
   gap: 8px;
-  > button:first-child { color: $focus; font-size: 24px; letter-spacing: 2px; }
+  > button:first-child { color: $focus; font-size: 18px; white-space: nowrap; }
   .sage-record-wait { margin-left: auto; color: $focus; font-size: 15px; }
   .sage-zone {
     position: absolute;
@@ -457,7 +457,13 @@
 @media (max-width: 600px) {
   .sage-ribbon.spire-left-nav {
     padding: 0 4px;
-    > button:first-child { font-size: 15px; letter-spacing: 0; }
+    > button:first-child {
+      width: 36px;
+      min-height: 34px;
+      padding: 4px;
+      justify-content: center;
+      span { display: none; }
+    }
     .sage-active-mode { display: none; }
     .sage-play-controls {
       min-width: 0;

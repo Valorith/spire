@@ -26,7 +26,7 @@ type liveBudget struct {
 }
 
 // Limit both outstanding work and starts. Discovery includes the scene
-// preflight and instance list. A busy discovery or command path must leave
+// preflight, atlas, instance list and inspections. Busy requests must leave
 // room for stream renewals, including several viewers in local mode.
 var liveBudgets = [liveClasses]struct{ account, global liveBudget }{
 	liveDiscovery: {liveBudget{8, 6, 24}, liveBudget{32, 24, 64}},
@@ -74,7 +74,7 @@ func (l *liveLimits) acquire(userID uint, action string) (func(), bool) {
 func (l *liveLimits) acquireLocked(userID uint, action string, now time.Time) (func(), bool) {
 	var class int
 	switch action {
-	case "check", "instances", "inspect":
+	case "check", "instances", "inspect", "atlas":
 		class = liveDiscovery
 	case "stream":
 		class = liveStreams

@@ -63,6 +63,7 @@ export const ROUTE = {
   BOT_SPELL_EDIT: "/bot-spell/%s",
   PLAYER_ANIMATION_VIEWER: "/player-animation-viewer",
   QUEST_API_EXPLORER: "/quest-api-explorer",
+  GAME_EDITOR: "/game-editor",
   SAGE: "/sage",
   RELEASES: "/dev/releases",
   RELEASE: "/dev/release/%s",
@@ -86,3 +87,9 @@ export const ROUTE = {
   USER_MANAGEMENT: "/users",
   ZONES: "/zones",
 };
+
+// Existing bookmarks and hosted integrations still open /sage.
+export const isGameEditorPath = (path = "") => {
+  const normalized = path.replace(/\/$/, "").toLowerCase()
+  return normalized === ROUTE.GAME_EDITOR || normalized === ROUTE.SAGE
+}

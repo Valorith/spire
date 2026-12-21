@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -29,15 +29,15 @@ import { NavHeader } from '../common/nav/nav-header';
 import { useZoneContext } from '../zone/zone-context';
 import { invalidateArchiveListing } from '../zone/processZone';
 import { useMainContext } from '../main/context';
+import { Minimap } from './atlas/minimap';
+import { editorPosition } from './atlas/arrival.js';
+import { returnPlan } from './atlas/sheet.js';
 import { assetUrl } from '../../embed-config';
 
 import './overlay.scss';
 import './scene/encounter.scss';
 import { debugSageLog, markStage } from '../../debug-stage';
 
-const Compass = React.lazy(() =>
-  import('../common/compass/component').then((module) => ({ default: module.Compass }))
-);
 const Drawer = React.lazy(() =>
   import('./drawer').then((module) => ({ default: module.Drawer }))
 );
@@ -135,7 +135,7 @@ export const SpireOverlay = ({ inZone }) => {
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
   const {
-    Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen, rootFileSystemHandle,
+    Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen, rootFileSystemHandle, atlas, gameController,
   } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
   const [locked, setLocked] = useState(false);
@@ -290,19 +290,41 @@ export const SpireOverlay = ({ inZone }) => {
     </PanelBoundary>
   );
   const headerText = zoneTitle(current);
+  const leaving = useRef(false);
+  const busy = feedback.pending || !!play.dialog;
+  const blocked = useRef(false);
+  useLayoutEffect(() => {
+    blocked.current = busy || !inZone;
+    return () => { blocked.current = true; };
+  }, [busy, inZone]);
+  const backToMap = async () => {
+    if (leaving.current || blocked.current || play.isStarting()) return;
+    const scene = gameController.ZoneController.scene;
+    leaving.current = true;
+    try {
+      if (!await leaveEditor() || blocked.current || play.isStarting() ||
+        gameController.ZoneController.scene !== scene ||
+        (gameController.CameraController.play ?? null) !== session) return;
+      // Play restores the old Edit camera when it exits. Capture feet first.
+      const position = editorPosition(gameController.CameraController);
+      atlas.current.plan = returnPlan(atlas.current, current, rootFileSystemHandle, position);
+      atlas.current.arrival = null;
+      session?.exit();
+      setSelectedZone(null);
+      setZoneDialogOpen(true);
+    } finally {
+      leaving.current = false;
+    }
+  };
   const ribbon = {
     zone: current?.long_name ?? headerText,
     headerText,
     navigation,
     onMenu: () => setNavigation(!navigation),
-    onZone: async () => {
-      if (await leaveEditor()) {
-        session?.exit();
-        setZoneDialogOpen(true);
-      }
-    },
+    onZone: backToMap,
   };
   if (live) return <LiveMode api={Spire.liveApi ?? Spire.SpireApi} target={liveZone} title={ribbon.zone}
+    plan={atlas.current.plan} backToMap={backToMap}
     canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
     exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
@@ -321,7 +343,9 @@ export const SpireOverlay = ({ inZone }) => {
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
       </SageRibbon>}
       {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} onLive={enterLive} />}
-      {inZone && session && inspecting == null && <Suspense fallback={null}><Compass playing /></Suspense>}
+      {inZone && !panelOpen && !placement && inspecting == null && (
+        <Minimap back={backToMap} playing={!!session} blocked={busy} navigation={navigation} />
+      )}
       {((!session && !editing) || navigation) && <>
       <img
         alt=""
@@ -343,12 +367,6 @@ export const SpireOverlay = ({ inZone }) => {
           width        : '100vw',
           pointerEvents: 'none',
         }}>
-        {/** Compass */}
-        {inZone && !session && !panelOpen && (
-          <Suspense fallback={null}>
-            <Compass />
-          </Suspense>
-        )}
         <NavHeader
           width={45}
           offset={panelOpen}
@@ -407,13 +425,9 @@ export const SpireOverlay = ({ inZone }) => {
                 justifyContent={'space-evenly'}
                 direction="row"
               >
-                <Button title="Main Menu" aria-label="Main Menu" onClick={async () => {
-                  if (await leaveEditor()) {
-                    setZoneDialogOpen(true);
-                  }
-                }} size="small">
+                <Button title="Back to map" aria-label="Back to map" onClick={backToMap} disabled={busy} size="small">
                   <HomeIcon />
-                  <Typography>Main Menu</Typography>
+                  <Typography>Map</Typography>
                 </Button>
                 <Button title="Reload" aria-label="Reload" onClick={reload} size="small">
                   <RefreshIcon />

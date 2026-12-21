@@ -1,0 +1,196 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import ArrowBack from '@mui/icons-material/ArrowBack';
+import Close from '@mui/icons-material/Close';
+import ViewInAr from '@mui/icons-material/ViewInAr';
+import { useAtlasLive } from './atlas-live.js';
+import { contains, onScreen, panLimits, project } from './projection.js';
+import { useMapNavigation } from './use-map-navigation.js';
+import { drawPlan, gridStep, planLabels } from './draw-plan.js';
+import { dropHeight, useSheet } from './sheet.js';
+import { zoneExits, zoneName } from './world.js';
+import { Players, PlayerDots, PlayersHere, coordinates, playerPanel, useMarkerObstacles } from './players';
+import { playerNames, playerKey, playerMarkers, playerStack } from './player-markers.js';
+import { Mannequin, Rose, ZoomTools } from './tools';
+import { Delayed } from '../sage-loading';
+
+function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, directory, zones, choose, filter }) {
+  const canvas = useRef(null);
+  const measure = useMemo(() => document.createElement('canvas').getContext('2d'), []);
+  const roster = useRef([]);
+  const readout = useRef(null);
+  const targets = useRef(new Map()).current;
+  const links = useMemo(() => zoneExits(sheet.labels, zones, plan.zone), [sheet.labels, zones, plan.zone]);
+  const [choice, setChoice] = useState(null);
+  const [placing, setPlacing] = useState(false);
+  const selection = live.players.find(p => playerKey(p) === choice);
+  const pins = live.players;
+  const limits = useMemo(() => panLimits(sheet.bounds, [...pins, sheet.safe, plan.position]),
+    [pins, sheet, plan.position]);
+  const drop = ({ x, y }) => {
+    if (!contains(sheet.bounds, { x, y })) {
+      return;
+    }
+    setPlacing(false);
+    open({ x, y, z: dropHeight(sheet, x, y) });
+  };
+  const nav = useMapNavigation({
+    world: false, bounds: sheet.bounds, limits, memory: plan, onZoomOut: back,
+    onTap(point) {
+      close();
+      setChoice(null);
+      if (placing) {
+        drop(point);
+      }
+    },
+    onHover(point) {
+      if (readout.current) {
+        readout.current.textContent = contains(sheet.bounds, point) ?
+          `${point.y.toFixed(1)}, ${point.x.toFixed(1)}` : '';
+      }
+    },
+  });
+  const { frame: f } = nav;
+  const safe = useMemo(() => sheet.safe && project(f, sheet.safe), [sheet.safe, f]);
+  const landmarks = useMemo(() => planLabels(measure, f, sheet), [measure, f, sheet]);
+  const names = useMemo(() => playerNames(pins, measure, roster.current), [pins, measure]);
+  useLayoutEffect(() => { roster.current = names; }, [names]);
+  const controls = useMarkerObstacles(nav.plane, f, !!pins.length);
+  const markers = useMemo(() => playerMarkers(f, names, choice, landmarks, safe, controls),
+    [f, names, choice, landmarks, safe, controls]);
+  const groupKey = panel.startsWith('stack:') ? panel.slice(6) : null;
+  const previous = useRef(null);
+  const stack = groupKey && playerStack(markers, groupKey, previous.current);
+  useLayoutEffect(() => {
+    previous.current = stack ? { trigger: groupKey, marker: stack } : null;
+  }, [groupKey, stack]);
+  const select = player => {
+    close();
+    setChoice(playerKey(player));
+  };
+  const focus = player => {
+    select(player);
+    nav.travel({ x: player.x, y: player.y, zoom: Math.max(2.5, f.zoom) });
+  };
+  const toggle = marker => {
+    // Keep the current anchor while the picker is open. Clearing it can
+    // reassign a neighbour to another stack before the user can choose.
+    setPanel(stack === marker ? '' : 'stack:' + marker.key);
+  };
+  useEffect(() => {
+    if (groupKey && !stack) setPanel('');
+  }, [groupKey, stack, setPanel]);
+  useLayoutEffect(() => {
+    // Position hit targets only where a label passed collision detection.
+    // Neither this pass nor the terrain drawing runs on player movement.
+    for (const node of targets.values()) {
+      node.hidden = true;
+    }
+    drawPlan(canvas.current, f, sheet, false, (label, x, y, w) => {
+      const node = targets.get(label);
+      if (!node) {
+        return;
+      }
+      node.hidden = false;
+      node.style.width = `${w + 12}px`;
+      node.style.left = `${x}px`;
+      node.style.top = `${y}px`;
+    }, landmarks);
+  }, [f, sheet, targets, links, filter, landmarks]);
+  useEffect(() => {
+    if (!selection) {
+      setChoice(null);
+    }
+  }, [selection]);
+  useEffect(() => {
+    const cancel = event => {
+      if (event.key !== 'Escape' || panel || (!placing && !choice)) {
+        return;
+      }
+      event.preventDefault();
+      setChoice(null);
+      setPlacing(false);
+    };
+    window.addEventListener('keydown', cancel, true);
+    return () => window.removeEventListener('keydown', cancel, true);
+  }, [panel, placing, choice]);
+  const anchor = selection && project(f, selection);
+  const scale = gridStep(f.scale);
+  const fallback = !sheet.terrain && !sheet.survey;
+  return <>
+    <div {...nav.bind} className={`atlas-plane atlas-paper${placing ? ' placing' : ''}${nav.dragging ? ' panning' : ''}`}
+      role="region" aria-label={`${zoneName(plan.zone)} map`} tabIndex={0}>
+      <canvas ref={canvas} className="atlas-plan" aria-hidden="true" />
+      {[...links].map(([label, zone], i) => filter.length && !filter.includes(Number(zone.expansion)) ? null :
+        <button type="button" key={i} className="atlas-exit" aria-label={`Map of ${zoneName(zone)}`}
+          ref={node => {
+            if (node) {
+              targets.set(label, node);
+            } else {
+              targets.delete(label);
+            }
+          }}
+          title={zoneName(zone)} onClick={() => choose(zone)} />)}
+      {safe && onScreen(f, safe) && <button type="button" className="atlas-safe" aria-label="Open 3D at safe point"
+        title="Safe point" style={{ left: safe.x, top: safe.y }} onClick={() => open(sheet.safe)} />}
+      <PlayerDots markers={markers} choice={choice} stack={stack} toggle={toggle} select={select} />
+      {plan.position && <div className="atlas-last" title="Last view"
+        style={{ left: project(f, plan.position).x, top: project(f, plan.position).y }} />}
+      {placing && <div className="atlas-crosshair" aria-hidden="true" />}
+    </div>
+    {stack && <PlayersHere key={groupKey} marker={stack} frame={f} select={select} close={() => {
+      nav.plane.current.querySelector('.atlas-player-stack[aria-expanded="true"]')?.focus({ preventScroll: true });
+      close();
+    }} />}
+    {!stack && selection && onScreen(f, anchor, 8) && <section className="atlas-chrome atlas-person" aria-label={selection.name}
+      style={playerPanel(f, markers.find(m => m.key === choice) ?? anchor)}>
+      <strong>{selection.name} · {selection.level}</strong>
+      <button onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>
+      <output>{coordinates(selection)}</output>
+      <button className="atlas-action" onClick={() => open(selection)}>View in 3D</button>
+    </section>}
+    <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus} />
+    <Rose />
+    <div className="atlas-scale">
+      <output ref={readout} />
+      <span style={{ width: scale * f.scale }}>{scale}</span>
+    </div>
+    {fallback && <div className="atlas-chrome atlas-missing">
+      {root ? <span role="status">No map file · {plan.zone.short_name}</span> :
+        <button type="button" onClick={directory}>Link EQ maps</button>}
+    </div>}
+    <ZoomTools nav={nav}>
+      <Mannequin nav={nav} bounds={sheet.bounds} placing={placing}
+        setPlacing={v => {
+          setChoice(null); setPlacing(v);
+        }} drop={drop} />
+    </ZoomTools>
+  </>;
+}
+
+export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back, ...ui }) {
+  const { zone } = plan;
+  const [preferred] = useState(plan.instance);
+  const live = useAtlasLive(Spire, zone, preferred, liveEnabled);
+  const sheet = useSheet(atlas, zone, root);
+  useEffect(() => {
+    if (live.instances.length) {
+      plan.instance = live.instance;
+    }
+  }, [live.instance, live.instances, plan]);
+  const open = point => openZone(zone, point);
+  return <>
+    {sheet ? <Plan {...ui} sheet={sheet} plan={plan} live={live} back={back} open={open} root={root} /> :
+      <Delayed><div className="atlas-chrome atlas-reading" role="status">
+        <span className="sage-wait" />Loading map
+      </div></Delayed>}
+    <div className="atlas-chrome atlas-location">
+      <button type="button" aria-label="Back to Norrath" title="Back to Norrath" onClick={back}>
+        <ArrowBack fontSize="small" /><span>Norrath</span>
+      </button>
+      <strong title={zoneName(zone)}>{zoneName(zone)}</strong>
+      <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)}>
+        <ViewInAr fontSize="small" />Open 3D
+      </button>
+    </div>
+  </>;
+}

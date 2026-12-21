@@ -265,7 +265,7 @@ func (cc *ConnectionsController) delete(c echo.Context) error {
 
 	// Removing a pinned connection would also erase its GM action history.
 	if pinned, _ := env.LiveConnectionID(); pinned != 0 && pinned == connectionId {
-		return c.JSON(http.StatusConflict, echo.Map{"error": "Unpin this Sage Live connection and restart Spire before deleting it."})
+		return c.JSON(http.StatusConflict, echo.Map{"error": "Unpin this Game Editor Live connection and restart Spire before deleting it."})
 	}
 
 	// delete users associated to connection

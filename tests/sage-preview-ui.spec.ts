@@ -13,6 +13,40 @@ const webgpuChannel = process.env.SPIRE_SAGE_WEBGPU_CHANNEL
 // Use bundled Chromium's full headless mode for real drag and release events.
 test.use({ channel: webgpuChannel || process.env.SPIRE_SAGE_BROWSER_CHANNEL || 'chromium' })
 
+const gameEditor = (page: Page) => page.getByRole('main', { name: 'Game Editor', exact: true })
+const zoneSearch = (page: Page) => gameEditor(page).getByRole('combobox', { name: 'Zone', exact: true })
+const open3DButton = (page: Page) => gameEditor(page).getByRole('button', { name: 'Open 3D editor', exact: true })
+
+async function openGameEditorMenu(page: Page) {
+  const menu = page.getByRole('button', { name: 'Game Editor menu', exact: true })
+  if (await menu.getAttribute('aria-expanded') !== 'true') await menu.click()
+}
+
+async function chooseGameEditorMenuItem(page: Page, name: string) {
+  const item = page.getByRole('button', { name, exact: true })
+  // The scene keeps the tool rail visible while a drawer is docked.
+  if (!await item.isVisible()) await openGameEditorMenu(page)
+  await item.click()
+}
+
+async function directoryPicker(page: Page) {
+  await chooseGameEditorMenuItem(page, 'Link EQ Directory')
+  const dialog = page.getByRole('dialog', { name: 'Game Editor', exact: true })
+  const select = dialog.getByRole('button', { name: 'Select EQ Directory', exact: true })
+  await expect(select).toBeVisible()
+  return select
+}
+
+async function selectOriginalBefallen(page: Page) {
+  const filter = gameEditor(page).getByRole('combobox', { name: 'Expansion Filter' })
+  await filter.click()
+  await page.getByRole('option', { name: 'Original', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await zoneSearch(page).click()
+  await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+  await expect(gameEditor(page).getByText('Befallen', { exact: true })).toBeVisible()
+}
+
 async function withArchiveFixture(page: Page, archives: string[], run: (root: string) => Promise<void>) {
   test.skip(!archives.every(name => fs.existsSync(path.join(clientFixture, name))),
     'requires the local EQ character and prop archives')
@@ -32,17 +66,19 @@ async function withArchiveFixture(page: Page, archives: string[], run: (root: st
 
 async function enterDoorArchive(page: Page, root: string, zone: string, count: number) {
   await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-  await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(zone)
+  await zoneSearch(page).fill(zone)
   await page.getByRole('option', { name: new RegExp(' - ' + zone + '$') }).click()
-  await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+  await open3DButton(page).click()
   await waitForRealZoneReadiness(page)
   expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
     pass: true, requested: count, sceneDoorCount: count, missingModels: [], duplicateVisualIdCount: 0,
   })
 }
 
-async function seedEqDirectory(page: Page) {
-  await page.addInitScript(() => {
+async function seedEqDirectory(page: Page, recent = [{
+  expansion: 0, id: 183, long_name: 'The Mines of Gloomingdeep', short_name: 'tutorial', version: 0, zoneidnumber: 183,
+}]) {
+  await page.addInitScript(recent => {
     const encodeJson = (value: unknown) =>
       new TextEncoder().encode(JSON.stringify(value)).buffer
 
@@ -173,20 +209,8 @@ async function seedEqDirectory(page: Page) {
     }
 
     localStorage.setItem('eqdir', 'C:/EQEmuCW-Live')
-    localStorage.setItem(
-      'recent-zones',
-      JSON.stringify([
-        {
-          expansion   : 0,
-          id          : 183,
-          long_name   : 'The Mines of Gloomingdeep',
-          short_name  : 'tutorial',
-          version     : 0,
-          zoneidnumber: 183,
-        },
-      ])
-    )
-  })
+    localStorage.setItem('recent-zones', JSON.stringify(recent))
+  }, recent)
 }
 
 async function expectElementTopmost(locator: Locator) {
@@ -321,6 +345,16 @@ async function selectSpawnFromScene(page: Page, spawnId: number) {
       pickInfo: { hit: true, pickedMesh },
     })
   }, spawnId)
+}
+
+async function openSpawnDetails(page: Page) {
+  await page.getByRole('complementary', { name: 'Spawn editor' })
+    .getByRole('button', { name: 'Advanced ›', exact: true }).click()
+}
+
+async function selectAdvancedSpawn(page: Page, spawnId: number) {
+  await selectSpawnFromScene(page, spawnId)
+  await openSpawnDetails(page)
 }
 
 const readSpawnSceneState = (page: Page, spawnId: number) =>
@@ -544,6 +578,13 @@ function inspectZoneGlb(bytes: Buffer) {
   return { triangles, instances: instances.length, meshes: json.meshes.length }
 }
 
+async function enterZoneByName(page: Page, shortName: string, optionName: string) {
+  const search = zoneSearch(page)
+  await search.fill(shortName)
+  await expect(gameEditor(page).getByRole('option', { name: optionName, exact: true })).toBeVisible()
+  await search.press('Enter')
+}
+
 async function openBefallen(page: Page, { fromHome = false } = {}) {
   test.setTimeout(150000)
   const eqRoot = clientFixture
@@ -555,33 +596,23 @@ async function openBefallen(page: Page, { fromHome = false } = {}) {
     // Follow the Vue router link. A direct load exercises beforeunload instead.
     await page.goto(previewBaseUrl + '/')
     await page.evaluate(root => localStorage.setItem('eqdir', root), eqRoot)
-    await page.getByRole('link', { name: /\bSage$/ }).click()
+    await page.getByRole('link', { name: /\bGame Editor$/ }).click()
   } else {
     await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}`)
   }
-  await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
-  await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-  await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+  // The exact short name goes straight to 3D. Keep the scene's Live stream
+  // assertions independent of the separate feed opened by a zone map.
+  await enterZoneByName(page, 'befallen', 'Befallen - befallen')
   await waitForRealZoneReadiness(page)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   page.setDefaultTimeout(10000)
   return errors
 }
 
-async function openSageMenu(page: Page) {
-  const menu = page.getByRole('button', { name: 'Sage menu', exact: true })
-  if (await menu.getAttribute('aria-expanded') !== 'true') await menu.click()
-}
-
-async function chooseSageMenuItem(page: Page, name: string) {
-  await openSageMenu(page)
-  await page.getByRole('button', { name, exact: true }).click()
-}
-
 async function locationsPanel(page: Page, tab: string) {
   const base = previewBaseUrl + '/api/v1'
   const panel = page.getByRole('complementary', { name: 'Locations' })
-  const open = () => page.getByRole('button', { name: 'Locations', exact: true }).click()
+  const open = () => chooseGameEditorMenuItem(page, 'Locations')
   const btn = (name: string) => panel.getByRole('button', { name, exact: true })
   const num = (name: string) => panel.getByRole('spinbutton', { name, exact: true })
   const list = panel.getByRole('combobox', { name: new RegExp('^' + tab + ' \\(') })
@@ -660,24 +691,37 @@ test.describe('Sage preview UI', () => {
     await expect(alert).toHaveCount(0)
   })
 
-  test('loads the native sage startup without the quests dialog popping open', async ({ page }) => {
+  test('loads the Game Editor map without opening quests or a directory prompt', async ({ page }) => {
     await page.goto(`${previewBaseUrl}/sage`, { waitUntil: 'load' })
 
+    await expect(gameEditor(page).getByRole('region', { name: 'Norrath' })).toBeVisible()
+    await expect(zoneSearch(page)).toBeEditable()
     await expect(page.locator('iframe')).toHaveCount(0)
-    await expect(page.locator('text=Unable to load the EQ Sage zone editor bundle.')).toHaveCount(0)
-    await expect(page.getByRole('dialog', { name: 'DotNet Quests' })).toHaveCount(0)
-    await expect(page.getByRole('dialog')).toBeVisible()
-    const bridgeResolvedDefaultRoot = await page
-      .getByRole('dialog', { name: 'EQ Sage: Zone Editor' })
-      .isVisible()
-    if (!bridgeResolvedDefaultRoot) {
-      await expect(page.getByRole('dialog', { name: 'Spire Zone Editor' })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
-    }
-    await expect(page.getByRole('dialog', { name: 'Update Spire' })).toHaveCount(0)
+    await expect(page.locator('text=Unable to load Game Editor.')).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('#renderCanvas')).toHaveCount(0)
   })
 
-  test('Sage startup shows one quiet wait, then a visible retry on bundle failure', async ({ page }) => {
+  test('world map city pins stay clear of the continent titles', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(previewBaseUrl + '/game-editor')
+    const pins = gameEditor(page).locator('.atlas-pin')
+    await expect(pins.first()).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: width * 5 / 8 })
+      await expect.poll(() => pins.evaluateAll(markers => {
+        const titles = Array.from(document.querySelectorAll('.atlas-continent'), title => title.getBoundingClientRect())
+        if (titles.length !== 5 || markers.length < 5) return ['waiting for the world map']
+        return markers.filter(marker => {
+          const r = marker.getBoundingClientRect()
+          return titles.some(t => r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top)
+        }).map(marker => marker.getAttribute('aria-label'))
+      })).toEqual([])
+    }
+  })
+
+  test('Game Editor startup shows one quiet wait, then a visible retry on bundle failure', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     let release!: () => void
     const hold = new Promise<void>(resolve => { release = resolve })
@@ -685,7 +729,7 @@ test.describe('Sage preview UI', () => {
       await hold
       await route.abort()
     }, { times: 1 })
-    const bar = page.getByRole('progressbar', { name: 'Opening Sage' })
+    const bar = page.getByRole('progressbar', { name: 'Opening Game Editor' })
     try {
       await page.goto(previewBaseUrl + '/sage', { waitUntil: 'domcontentloaded' })
       await expect(bar).toBeInViewport()
@@ -698,7 +742,7 @@ test.describe('Sage preview UI', () => {
     await expect(retry).toBeInViewport()
     await expect(bar).toHaveCount(0)
     await retry.click()
-    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(gameEditor(page)).toBeVisible()
     await expect(retry).toHaveCount(0)
   })
 
@@ -739,7 +783,7 @@ test.describe('Sage preview UI', () => {
     await expect(selection).resolves.toBe('')
   })
 
-  test('opening the zone chooser preserves existing files without a current cache marker', async ({ page }) => {
+  test('opening a zone map preserves existing files without a current cache marker', async ({ page }) => {
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-cache-'))
     try {
       await fs.promises.writeFile(path.join(root, 'eqclient.ini'), '')
@@ -755,9 +799,10 @@ test.describe('Sage preview UI', () => {
         await fs.promises.writeFile(path.join(data, 'objectPaths.json'), '{}')
         if (version) await fs.promises.writeFile(path.join(data, 'version.json'), JSON.stringify({ version }))
         await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+        await zoneSearch(page).fill('befallen')
         await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-        await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+        await expect(gameEditor(page).getByRole('region', { name: 'Befallen map' })).toBeVisible()
+        await expect(open3DButton(page)).toBeEnabled()
         expect(writes).toEqual([])
         expect((await previewCacheFile(page, root, 'data', 'objectPaths.json'))?.toString()).toBe('{}')
       }
@@ -767,7 +812,7 @@ test.describe('Sage preview UI', () => {
     }
   })
 
-  test('confirming unlink forgets the client and keeps the picker open until a new choice', async ({ page }) => {
+  test('confirming unlink forgets the client across reloads until a new choice', async ({ page }) => {
     const first = 'C:/ClientA'
     const next = 'C:/ClientB'
     const validated: string[] = []
@@ -778,22 +823,28 @@ test.describe('Sage preview UI', () => {
     })
     await page.route('**/api/v1/app/sage-fs/select-directory', route => route.fulfill({ json: { root: next } }))
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(first) + '&other=1')
-    const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
-    const select = page.getByRole('button', { name: 'Select EQ Directory' })
+    const zone = zoneSearch(page)
     await expect(zone).toBeVisible()
-    await page.getByRole('button', { name: 'Unlink EQ Directory' }).click()
+    await chooseGameEditorMenuItem(page, 'Unlink EQ Directory')
     const prompt = page.getByRole('dialog', { name: 'Unlink EQ Directory' })
-    await prompt.getByRole('button', { name: 'Unlink', exact: true }).click()
-    await expect(select).toBeVisible()
+    await Promise.all([
+      page.waitForEvent('load'),
+      prompt.getByRole('button', { name: 'Unlink', exact: true }).click(),
+    ])
+    await expect(zone).toBeVisible()
+    await openGameEditorMenu(page)
+    await expect(gameEditor(page).getByRole('button', { name: 'Link EQ Directory', exact: true })).toBeVisible()
     expect(new URL(page.url()).search).toBe('?other=1')
-    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBeFalsy()
+    expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe('')
     await page.reload()
-    await expect(select).toBeVisible()
+    const select = await directoryPicker(page)
     expect(validated).toEqual([first])
     await select.click()
     await expect(zone).toBeVisible()
     await page.reload()
     await expect(zone).toBeVisible()
+    await openGameEditorMenu(page)
+    await expect(gameEditor(page).getByRole('button', { name: 'Unlink EQ Directory' })).toBeVisible()
     expect(validated).toEqual([first, next, next])
     expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(next)
   })
@@ -808,8 +859,8 @@ test.describe('Sage preview UI', () => {
       return route.fulfill({ json: { root } })
     })
     await page.goto(previewBaseUrl + '/')
-    const home = page.getByRole('link', { name: /\bSage$/ })
-    const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+    const home = page.getByRole('link', { name: /\bGame Editor$/ })
+    const zone = zoneSearch(page)
     for (const root of [first, second]) {
       // Another tab can choose a new installation between visits.
       await page.evaluate(value => localStorage.setItem('eqdir', value), root)
@@ -825,8 +876,7 @@ test.describe('Sage preview UI', () => {
   test('a file drop cannot masquerade as a client or bypass directory validation', async ({ page }) => {
     await page.route('**/api/v1/app/sage-fs/validate', route => route.fulfill({ status: 400, json: {} }))
     await page.goto(previewBaseUrl + '/sage?sageEqDir=invalid')
-    const select = page.getByRole('button', { name: 'Select EQ Directory' })
-    await expect(select).toBeVisible()
+    const select = await directoryPicker(page)
     await select.evaluate(button => {
       const dataTransfer = new DataTransfer()
       dataTransfer.items.add(new File(['ignored'], 'not-a-directory.txt'))
@@ -835,13 +885,16 @@ test.describe('Sage preview UI', () => {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBeNull()
     await expect(select).toBeVisible()
-    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toHaveCount(0)
+    await expect(zoneSearch(page)).toHaveCount(0)
+    await page.getByRole('button', { name: 'Back to map', exact: true }).click()
+    await expect(zoneSearch(page)).toBeVisible()
+    await openGameEditorMenu(page)
+    await expect(gameEditor(page).getByRole('button', { name: 'Link EQ Directory', exact: true })).toBeVisible()
   })
 
   test('leaving the directory picker closes its notice and ignores a late selection', async ({ page }) => {
     await page.goto(previewBaseUrl + '/')
-    const home = page.getByRole('link', { name: /\bSage$/ })
-    const select = page.getByRole('button', { name: 'Select EQ Directory' })
+    const home = page.getByRole('link', { name: /\bGame Editor$/ })
     await page.route('**/api/v1/app/sage-fs/validate', route => {
       const { root } = route.request().postDataJSON()
       return root === 'C:/Moved' ? route.fulfill({ status: 400, json: {} }) : route.fulfill({ json: { root } })
@@ -850,6 +903,7 @@ test.describe('Sage preview UI', () => {
     const picker = '**/api/v1/app/sage-fs/select-directory'
     await page.route(picker, route => route.fulfill({ status: 503, json: { error: 'Directory unavailable' } }))
     await home.click()
+    const select = await directoryPicker(page)
     await select.click()
     const notice = page.getByRole('dialog', { name: 'EverQuest Directory' })
     await expect(notice).toBeVisible()
@@ -857,7 +911,7 @@ test.describe('Sage preview UI', () => {
     await expect(home).toBeVisible()
     await expect(notice).toHaveCount(0)
     await home.click()
-    await expect(select).toBeVisible()
+    await directoryPicker(page)
     let release!: () => void
     const wait = new Promise<void>(resolve => { release = resolve })
     await page.route(picker, async route => {
@@ -881,7 +935,7 @@ test.describe('Sage preview UI', () => {
     const first = 'C:/FirstClient'
     const second = 'C:/NextClient'
     await page.goto(previewBaseUrl + '/')
-    const home = page.getByRole('link', { name: /\bSage$/ })
+    const home = page.getByRole('link', { name: /\bGame Editor$/ })
     const validated: string[] = []
     let release!: () => void
     const wait = new Promise<void>(resolve => { release = resolve })
@@ -904,7 +958,7 @@ test.describe('Sage preview UI', () => {
       await page.goBack()
       await expect(home).toBeVisible()
       await open(second)
-      await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
+      await expect(zoneSearch(page)).toBeVisible()
     } finally {
       release()
     }
@@ -928,9 +982,20 @@ test.describe('Sage preview UI', () => {
         : route.fulfill({ json: { root } })
     })
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(rejected))
-    await expect(page.getByRole('dialog').first()).toBeVisible()
+    await expect(zoneSearch(page)).toBeEditable()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await directoryPicker(page)
+    const back = page.getByRole('button', { name: 'Back to map', exact: true })
+    await back.click()
+    await chooseGameEditorMenuItem(page, 'Open Model Review')
+    const picker = page.getByRole('dialog', { name: 'Game Editor', exact: true })
+    await expect(picker.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('sageModelReview')).toBe('1')
+    await back.click()
+    await expect(gameEditor(page).getByRole('region', { name: 'Norrath' })).toBeVisible()
+    expect(new URL(page.url()).searchParams.has('sageModelReview')).toBe(false)
     expect(validated).toEqual([rejected])
-    await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+    expect(await page.evaluate(() => (window as any).electronAPI.getActiveEqDirectory())).toBeNull()
     expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(saved)
   })
 
@@ -961,18 +1026,28 @@ test.describe('Sage preview UI', () => {
     await page.goto(`${previewBaseUrl}/sage`, { waitUntil: 'load' })
 
     await expect(page.locator('iframe')).toHaveCount(0)
-    await expect(page.locator('text=Unable to load the EQ Sage zone editor bundle.')).toHaveCount(0)
+    await expect(page.locator('text=Unable to load Game Editor.')).toHaveCount(0)
     await expect(page.getByRole('dialog', { name: 'DotNet Quests' })).toHaveCount(0)
-    await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+    await expect(gameEditor(page)).toBeVisible()
+    await openGameEditorMenu(page)
     await expect(page.getByRole('button', { name: 'Open Model Review' })).toBeVisible()
 
-    await page.getByText('The Mines of Gloomingdeep').click()
+    // A saved label can be stale. Resolve the recent short name against the catalog.
+    await zoneSearch(page).click()
+    const zones = gameEditor(page).getByRole('listbox', { name: 'Zones' })
+    const recent = zones.getByRole('option').first()
+    await expect(recent).toHaveAccessibleName('EverQuest Tutorial - tutorial')
+    await expect(zones.getByRole('button', { name: 'Remove EverQuest Tutorial from recent zones' })).toBeVisible()
+    await recent.click()
+    await expect(gameEditor(page).getByText('EverQuest Tutorial', { exact: true })).toBeVisible()
+    await expect(page.locator('canvas#renderCanvas')).toHaveCount(0)
+    await open3DButton(page).click()
 
     await expect(page.locator('canvas#renderCanvas')).toHaveCount(1)
     await expect(page.locator('iframe')).toHaveCount(0)
   })
 
-  test('opens the zone chooser when the local Spire filesystem bridge validates an EQ directory', async ({ page }) => {
+  test('shows a linked directory on the map when the local Spire filesystem bridge validates it', async ({ page }) => {
     const eqRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
 
     try {
@@ -984,7 +1059,9 @@ test.describe('Sage preview UI', () => {
         { waitUntil: 'load' }
       )
 
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+      await expect(gameEditor(page)).toBeVisible()
+      await openGameEditorMenu(page)
+      await expect(gameEditor(page).getByRole('button', { name: 'Unlink EQ Directory' })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toHaveCount(0)
       expect(await page.evaluate(() => localStorage.getItem('eqdir'))).toBe(
         eqRoot.replace(/\\/g, '/')
@@ -1046,7 +1123,7 @@ test.describe('Sage preview UI', () => {
         `${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}&sageCacheBust=delete-idempotency-test`,
         { waitUntil: 'load' }
       )
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+      await expect(gameEditor(page)).toBeVisible()
 
       await expect(
         page.evaluate(() =>
@@ -1123,7 +1200,7 @@ test.describe('Sage preview UI', () => {
     await withArchiveFixture(page, [], async root => {
       await fs.promises.writeFile(path.join(root, 'tutorial.s3d'), new Uint8Array([1, 2, 3]))
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+      await expect(gameEditor(page)).toBeVisible()
       const model = path.join(root, 'eqsage', 'models', 'sample.glb').replace(/\\/g, '/')
       const animations = path.join(root, 'eqsage', 'data', 'sample-animations.json').replace(/\\/g, '/')
       const upload = (file: string) => page.waitForRequest(request =>
@@ -1160,8 +1237,8 @@ test.describe('Sage preview UI', () => {
           await route.continue()
         })
         const loaded = page.waitForResponse(response => catalog(new URL(response.url())))
-        const chooser = page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })
-        const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+        const atlas = gameEditor(page)
+        const zone = zoneSearch(page)
         try {
           await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
           await zone.fill('BEFALLEN')
@@ -1171,27 +1248,167 @@ test.describe('Sage preview UI', () => {
           if (action === 'edit') await zone.fill('blackburrow')
           if (action === 'escape') await zone.press('Escape')
           if (action === 'blur') await zone.press('Tab')
-          await expect(chooser).toBeVisible()
+          await expect(atlas).toBeVisible()
+          await expect(open3DButton(page)).toHaveCount(0)
         } finally {
           release()
         }
         await loaded
         await expect(page.getByRole('progressbar', { name: 'Loading zones' })).toHaveCount(0)
         if (action === 'open') {
+          await expect(atlas).toHaveCount(0)
           await expect.poll(() => page.evaluate(() =>
             JSON.parse(localStorage.getItem('recent-zones') || '[]')[0]
           )).toMatchObject({ short_name: 'befallen', zoneidnumber: 36 })
         } else {
-          await expect(chooser).toBeVisible()
+          await expect(atlas).toBeVisible()
+          await expect(open3DButton(page)).toHaveCount(0)
           if (action !== 'edit') await zone.fill('blackburrow')
           await page.getByRole('option', { name: 'Blackburrow - blackburrow', exact: true }).click()
-          await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+          await expect(atlas.getByText('Blackburrow', { exact: true })).toBeVisible()
+          await expect(open3DButton(page)).toBeEnabled()
         }
       })
     })
   }
 
-  test('keeps zone chooser popups clickable above the Sage dialog', async ({ page }) => {
+  for (const method of ['button', 'keyboard']) {
+    test('opens an unpinned zone version directly without a map by ' + method, async ({ page }) => {
+      const zone = { id: 901, short_name: 'customruj', long_name: 'Rujarkian Hills', zoneidnumber: 61001,
+        expansion: 6, version: 50, file_name: 'rujd' }
+      const reads: string[] = []
+      await page.route(url => url.pathname === '/api/v1/zones', route => route.fulfill({ json: [
+        { ...zone, id: 900, version: 0 }, zone,
+      ] }))
+      await page.route('**/static/atlas/norrath.webp', route => route.abort())
+      await page.route('**/assets/eq-maps/*.txt', route => {
+        reads.push(route.request().url())
+        return route.fulfill({ status: 404 })
+      })
+      if (method === 'button') await page.setViewportSize({ width: 320, height: 568 })
+      await page.goto(previewBaseUrl + '/game-editor')
+      const atlas = gameEditor(page)
+      const search = zoneSearch(page)
+      await expect(atlas.getByText('World illustration unavailable')).toBeAttached()
+      await search.fill(method === 'button' ? '61001' : 'Rujarkian')
+      const target = atlas.getByRole('button', { name: 'Open Rujarkian Hills - customruj [v50] in 3D' })
+      await expect(target).toBeInViewport({ ratio: 1 })
+      if (method === 'button') {
+        await target.click()
+      } else {
+        await search.press('ArrowDown')
+        await search.press('ArrowDown')
+        await expect(atlas.getByRole('option', { selected: true })).toHaveAccessibleName('Rujarkian Hills - customruj [v50]')
+        await search.press('Shift+Enter')
+      }
+      await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+      expect(reads).toEqual([])
+      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('recent-zones') || '[]')[0]))
+        .toMatchObject(zone)
+      await page.getByRole('button', { name: 'Back to map' }).click()
+      await expect(atlas.getByRole('region', { name: 'Rujarkian Hills [v50] map' })).toBeVisible()
+      await expect(open3DButton(page)).toBeEnabled()
+    })
+  }
+
+  test('falls back to the bundled zone picker for an unusable server catalog', async ({ page }) => {
+    await page.route(url => url.pathname === '/api/v1/zones', route => route.fulfill({ json: [null, { short_name: ' ' }] }))
+    await page.goto(previewBaseUrl + '/game-editor')
+    await zoneSearch(page).fill('befallen')
+    const atlas = gameEditor(page)
+    await expect(atlas.getByRole('option', { name: 'Befallen - befallen', exact: true })).toHaveText('Befallen (befallen)')
+    await expect(atlas.getByRole('option', { name: 'Befallen - befallenb' })).toHaveText('Befallen (befallenb)')
+    await atlas.getByRole('button', { name: 'Open Befallen - befallen in 3D' }).click()
+    await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('recent-zones') || '[]')[0]))
+      .toMatchObject({ short_name: 'befallen', zoneidnumber: 36 })
+  })
+
+  test('does not substitute a partial zone for a filtered name or another version for a zone ID', async ({ page }) => {
+    await page.goto(previewBaseUrl + '/game-editor')
+    const atlas = gameEditor(page)
+    const search = zoneSearch(page)
+    const filter = atlas.getByRole('combobox', { name: 'Expansion Filter' })
+    await expect(search).toHaveAttribute('aria-busy', 'false')
+    await filter.click()
+    await atlas.getByRole('option', { name: 'Original', exact: true }).click()
+    await search.fill('tutorial')
+    await expect(atlas.getByRole('option', { name: / - tutoriala$/ })).toBeVisible()
+    await search.press('Shift+Enter')
+    await search.press('Enter')
+    await expect(search).toHaveValue('tutorial')
+    await expect(atlas.getByRole('region', { name: 'Norrath' })).toBeVisible()
+    await filter.click()
+    await atlas.getByRole('option', { name: 'All expansions' }).click()
+    await search.fill('242')
+    await expect(atlas.getByRole('option').first()).toHaveAccessibleName('The Spider Den - mirc')
+    await search.press('Shift+Enter')
+    await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('recent-zones') || '[]')[0]))
+      .toMatchObject({ short_name: 'mirc', zoneidnumber: 242, version: 0 })
+  })
+
+  test('requires an explicit local file choice when both zone catalogs fail', async ({ page }) => {
+    await page.route(url => url.pathname === '/api/v1/zones', route => route.fulfill({ json: [] }))
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/static/zoneData.json*', async route => {
+      await pending
+      await route.fulfill({ status: 404 })
+    })
+    const search = zoneSearch(page)
+    const atlas = gameEditor(page)
+    try {
+      await page.goto(previewBaseUrl + '/game-editor')
+      await search.fill('customzone')
+      await search.press('Enter')
+      await expect(search).toHaveAttribute('aria-busy', 'true')
+    } finally {
+      release()
+    }
+    await expect(atlas.getByText('Zone catalog unavailable')).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await search.fill('../customzone')
+    await search.press('ArrowUp')
+    await expect(search).not.toHaveAttribute('aria-activedescendant')
+    await expect(atlas.getByRole('button', { name: /in 3D$/ })).toHaveCount(0)
+    await search.fill('CustomZone')
+    await atlas.getByRole('button', { name: 'Open customzone in 3D' }).click()
+    await expect(page.getByRole('button', { name: 'Select EQ Directory' })).toBeVisible()
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('recent-zones') || '[]'))).toEqual([])
+  })
+
+  test('recovers from missing client geometry and opens a custom server zone with no map or pin', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['befallen.s3d', 'befallen_obj.s3d'], async root => {
+      const zone = { id: 911, zoneidnumber: 61011, long_name: 'New Befallen', short_name: 'copyzone',
+        expansion: 0, version: 3, file_name: 'befallen' }
+      await page.route(url => url.pathname === '/api/v1/zones', route => route.fulfill({ json: [
+        { ...zone, id: 912, zoneidnumber: 61012, long_name: 'Missing', short_name: 'absentzone', file_name: '' }, zone,
+      ] }))
+      await page.route('**/assets/eq-maps/*.txt', route => route.fulfill({ status: 404 }))
+      await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(root))
+      const atlas = gameEditor(page)
+      await zoneSearch(page).fill('absentzone')
+      await atlas.getByRole('button', { name: /Open Missing .* in 3D/ }).click()
+      const error = page.getByRole('alert').filter({ hasText: 'absentzone.s3d' })
+      await expect(error).toBeVisible({ timeout: 35000 })
+      await error.getByRole('button', { name: 'Back to map' }).click()
+      await expect(page.locator('canvas#renderCanvas')).toHaveCount(0)
+      await zoneSearch(page).fill('copyzone')
+      await atlas.getByRole('button', { name: 'Open New Befallen - copyzone [v3] in 3D' }).click()
+      // The scene effect clears the last diagnostic when the next canvas mounts.
+      await expect(page.locator('canvas#renderCanvas')).toHaveCount(1)
+      await expect.poll(() => page.evaluate(() => (window as any).__spireSageViewerError)).toBeUndefined()
+      await waitForRealZoneReadiness(page)
+      expect(await page.evaluate(() => (window as any).__spireSageLastZoneValidation?.zone)).toBe('copyzone')
+      expect(await page.evaluate(() => (window as any).gameController.ZoneController.scene
+        .getMeshByName('zone').getTotalVertices())).toBeGreaterThan(0)
+      await expect(page.getByRole('complementary', { name: 'Zone minimap' })).toBeVisible()
+    })
+  })
+
+  test('keeps zone and expansion options clickable above the map', async ({ page }) => {
     const eqRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
 
     try {
@@ -1203,54 +1420,68 @@ test.describe('Sage preview UI', () => {
         { waitUntil: 'load' }
       )
 
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+      await expect(gameEditor(page)).toBeVisible()
 
-      await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-      const originalExpansionOption = page.getByRole('option', { name: 'Original' })
+      const filter = gameEditor(page).getByRole('combobox', { name: 'Expansion Filter' })
+      await filter.click()
+      const originalExpansionOption = page.getByRole('option', { name: 'Original', exact: true })
       await expectElementTopmost(originalExpansionOption)
       await originalExpansionOption.click()
+      await expect(originalExpansionOption).toHaveAttribute('aria-selected', 'true')
       await page.keyboard.press('Escape')
+      await expect(filter).toHaveAttribute('aria-expanded', 'false')
 
-      await page.locator('[role="combobox"][aria-label="Zone"]').click()
-      const blackburrowOption = page.getByRole('option', { name: 'Blackburrow - blackburrow' })
+      await zoneSearch(page).click()
+      const blackburrowOption = page.getByRole('option', { name: 'Blackburrow - blackburrow', exact: true })
+      await blackburrowOption.scrollIntoViewIfNeeded()
       await expectElementTopmost(blackburrowOption)
       await blackburrowOption.click()
 
-      await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+      const plan = gameEditor(page).getByRole('region', { name: 'Blackburrow map' })
+      await expect(plan).toBeVisible()
+      await expect(open3DButton(page)).toBeEnabled()
 
-      // Retain a valid choice if the filter is widened. Clear its label too
-      // when narrowing the list to an expansion that excludes it.
-      const filter = page.locator('[role="combobox"][aria-label="Expansion Filter"]')
+      // A wider filter retains the plan. An incompatible one returns to Norrath.
       await filter.click()
       await originalExpansionOption.click()
+      await expect(page.getByRole('option', { name: 'All expansions' })).toHaveAttribute('aria-selected', 'true')
       await page.keyboard.press('Escape')
-      await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+      await expect(plan).toBeVisible()
+      await expect(open3DButton(page)).toBeEnabled()
       await filter.click()
       await page.getByRole('option', { name: 'The Ruins of Kunark', exact: true }).click()
       await page.keyboard.press('Escape')
-      await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toHaveValue('')
-      await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeDisabled()
+      await expect(gameEditor(page).getByRole('region', { name: 'Norrath' })).toBeVisible()
+      await expect(plan).toHaveCount(0)
+      await expect(zoneSearch(page)).toHaveValue('')
+      await expect(open3DButton(page)).toHaveCount(0)
+      await zoneSearch(page).fill('blackburrow')
+      await expect(blackburrowOption).toHaveCount(0)
+      await expect(gameEditor(page).getByRole('button', { name: /Blackburrow.*in 3D/ })).toHaveCount(0)
+      await expect(gameEditor(page).getByText('No matching zones')).toBeVisible()
     } finally {
       await fs.promises.rm(eqRoot, { force: true, recursive: true })
     }
   })
 
-  test('fits the zone chooser actions and keyboard links on narrow screens', async ({ page }) => {
+  test('fits the Game Editor menu and keyboard links on narrow screens', async ({ page }) => {
     await seedEqDirectory(page)
     await page.goto(previewBaseUrl + '/sage')
-    const chooser = page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })
-    const about = chooser.getByRole('button', { name: 'About / Contact' })
-    const unlink = chooser.getByRole('button', { name: 'Unlink EQ Directory' })
-    const review = chooser.getByRole('button', { name: 'Open Model Review' })
+    const atlas = gameEditor(page)
+    const menu = atlas.getByRole('button', { name: 'Game Editor menu' })
+    const about = atlas.getByRole('button', { name: 'About Game Editor' })
+    const unlink = atlas.getByRole('button', { name: 'Unlink EQ Directory' })
+    const review = atlas.getByRole('button', { name: 'Open Model Review' })
+    await menu.click()
     for (const width of [320, 390, 768, 1024, 1280]) {
       await page.setViewportSize({ width, height: 720 })
-      for (const action of [chooser, about, unlink, review]) {
+      for (const action of [atlas, menu, zoneSearch(page), about, unlink, review]) {
         await expect(action).toBeInViewport({ ratio: 1 })
       }
     }
     await page.setViewportSize({ width: 320, height: 568 })
     await about.click()
-    const info = page.getByRole('dialog', { name: 'About the Spire Zone Editor' })
+    const info = page.getByRole('dialog', { name: 'About Game Editor' })
     await expect(info.getByRole('link')).toHaveCount(2)
     const repo = info.getByRole('link', { name: 'Spire GitHub' })
     const maps = info.getByRole('link', { name: 'EQ Advanced Maps' })
@@ -1263,11 +1494,14 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Tab')
     await expect(maps).toBeFocused()
     await done.click()
+    await expect(info).not.toBeVisible()
+    await menu.click()
     await unlink.click()
     const confirm = page.getByRole('dialog', { name: 'Unlink EQ Directory' })
     await confirm.getByRole('button', { name: 'Cancel' }).click()
     await expect(confirm).not.toBeVisible()
     await page.setViewportSize({ width: 568, height: 280 })
+    await menu.click()
     await review.scrollIntoViewIfNeeded()
     await expect(review).toBeInViewport({ ratio: 1 })
     await expectElementTopmost(review)
@@ -1275,7 +1509,7 @@ test.describe('Sage preview UI', () => {
     await expectElementTopmost(about)
   })
 
-  test('keeps unlink confirmation clickable above the zone chooser', async ({ page }) => {
+  test('keeps unlink confirmation clickable above the map', async ({ page }) => {
     const eqRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'spire-sage-eq-'))
 
     try {
@@ -1287,8 +1521,8 @@ test.describe('Sage preview UI', () => {
         { waitUntil: 'load' }
       )
 
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
-      await page.getByRole('button', { name: 'Unlink EQ Directory' }).click()
+      await expect(gameEditor(page)).toBeVisible()
+      await chooseGameEditorMenuItem(page, 'Unlink EQ Directory')
 
       const confirmDialog = page.getByRole('dialog', { name: 'Unlink EQ Directory' })
       await expect(confirmDialog).toBeVisible()
@@ -1296,7 +1530,9 @@ test.describe('Sage preview UI', () => {
       await expectElementTopmost(cancelButton)
       await cancelButton.click()
       await expect(confirmDialog).not.toBeVisible()
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
+      await expect(gameEditor(page)).toBeVisible()
+      await openGameEditorMenu(page)
+      await expect(gameEditor(page).getByRole('button', { name: 'Unlink EQ Directory' })).toBeVisible()
     } finally {
       await fs.promises.rm(eqRoot, { force: true, recursive: true })
     }
@@ -1340,7 +1576,7 @@ test.describe('Sage preview UI', () => {
       { waitUntil: 'load' }
     )
 
-    await expect(page.getByRole('main', { name: 'Sage Model Review' })).toBeVisible()
+    await expect(page.getByRole('main', { name: 'Game Editor Model Review' })).toBeVisible()
     await expect(page.locator('canvas#modelReviewCanvas')).toHaveCount(1)
 
     const waitForReady = async (
@@ -2605,8 +2841,8 @@ test.describe('Sage preview UI', () => {
       { waitUntil: 'load' }
     )
 
-    await expect(page.getByRole('main', { name: 'Sage Model Review' })).toBeVisible()
-    await expect(page.getByText('Sage Model Validation')).toBeVisible()
+    await expect(page.getByRole('main', { name: 'Game Editor Model Review' })).toBeVisible()
+    await expect(page.getByText('Game Editor Model Validation')).toBeVisible()
     await expect.poll(() => page.evaluate(() => {
       const summary = (window as any).__spireSageValidationSummary
       return summary && {
@@ -2689,8 +2925,8 @@ test.describe('Sage preview UI', () => {
     test.setTimeout(180000)
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
       'requires the Befallen zone')
-    // The chooser remounts for less than a frame between scenes. A catalog
-    // request can outlive that dialog. It must not clear the previous list.
+    // The map remounts for less than a frame between scenes. A catalog
+    // request can outlive that map. It must not clear the previous list.
     let catalogLoaded = false
     await page.route(/\/api\/v1\/zones(\?|$)/, async route => {
       if (catalogLoaded) await new Promise(resolve => setTimeout(resolve, 300))
@@ -2736,18 +2972,14 @@ test.describe('Sage preview UI', () => {
       { waitUntil: 'load' }
     )
 
-    await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
-    await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-    await page.getByRole('option', { name: 'Original' }).click()
-    await page.keyboard.press('Escape')
-    await page.locator('[role="combobox"][aria-label="Zone"]').click()
-    await page.getByRole('option', { name: 'Befallen - befallen' }).click()
+    await expect(gameEditor(page)).toBeVisible()
+    await selectOriginalBefallen(page)
     await page.evaluate(() => {
       const url = new URL(window.location.href)
       url.searchParams.set('sageValidation', '1')
       window.history.replaceState(null, '', url.toString())
     })
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
 
     const readiness = await waitForRealZoneReadiness(page)
     expect((readiness.cameraFraming as { mode?: string })?.mode).toBe('overview')
@@ -2866,15 +3098,11 @@ test.describe('Sage preview UI', () => {
       `${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}&sageCacheBust=door-alert-layer-test`,
       { waitUntil: 'load' }
     )
-    await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-    await page.getByRole('option', { name: 'Original' }).click()
-    await page.keyboard.press('Escape')
-    await page.locator('[role="combobox"][aria-label="Zone"]').click()
-    await page.getByRole('option', { name: 'Befallen - befallen' }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await selectOriginalBefallen(page)
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
 
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     const doorSelector = page.getByRole('combobox', { name: 'Select Door' })
     await expect(doorSelector).toBeVisible()
     await doorSelector.click()
@@ -2912,13 +3140,9 @@ test.describe('Sage preview UI', () => {
     )
 
     const enterBefallen = async () => {
-      await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
-      await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-      await page.getByRole('option', { name: 'Original' }).click()
-      await page.keyboard.press('Escape')
-      await page.locator('[role="combobox"][aria-label="Zone"]').click()
-      await page.getByRole('option', { name: 'Befallen - befallen' }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await expect(gameEditor(page)).toBeVisible()
+      await selectOriginalBefallen(page)
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
     }
     const fetchDoors = async () => {
@@ -2973,7 +3197,7 @@ test.describe('Sage preview UI', () => {
       },
     })
 
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     const doorSelector = page.getByRole('combobox', { name: 'Select Door' })
     await doorSelector.click()
     const doorOptions = page.getByRole('option')
@@ -3054,7 +3278,7 @@ test.describe('Sage preview UI', () => {
       const doorsButton = page.getByRole('button', { name: 'Doors', exact: true })
       await doorsButton.click()
       await expect(doorX).toHaveCount(0)
-      await doorsButton.click()
+      await chooseGameEditorMenuItem(page, 'Doors')
       await expect(doorX).toBeVisible()
       await selectDoorFromScene(createdDoor.id)
       await expect(doorX).toHaveValue('10')
@@ -3203,23 +3427,19 @@ test.describe('Sage preview UI', () => {
       `${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}&sageCacheBust=rapid-reload-test`,
       { waitUntil: 'load' }
     )
-    await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-    await page.getByRole('option', { name: 'Original' }).click()
-    await page.keyboard.press('Escape')
-    await page.locator('[role="combobox"][aria-label="Zone"]').click()
-    await page.getByRole('option', { name: 'Befallen - befallen' }).click()
+    await selectOriginalBefallen(page)
     await page.evaluate(() => {
       const url = new URL(window.location.href)
       url.searchParams.set('sageValidation', '1')
       window.history.replaceState(null, '', url.toString())
     })
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     const initialReportCount = await page.evaluate(() => (
       (window as any).__spireSageValidationReports?.length ?? 0
     ))
 
-    const menu = page.getByRole('button', { name: 'Sage menu', exact: true })
+    const menu = page.getByRole('button', { name: 'Game Editor menu', exact: true })
     const reload = page.getByRole('button', { name: 'Reload', exact: true })
     for (let attempt = 0; attempt < 5; attempt++) {
       if (await menu.getAttribute('aria-expanded') === 'false') await menu.click()
@@ -3277,17 +3497,14 @@ test.describe('Sage preview UI', () => {
       `${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}&sageCacheBust=grid-enter-test`,
       { waitUntil: 'load' }
     )
-    await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-    await page.getByRole('option', { name: 'Original' }).click()
-    await page.keyboard.press('Escape')
-    await page.locator('[role="combobox"][aria-label="Zone"]').click()
-    await page.getByRole('option', { name: 'Befallen - befallen' }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await selectOriginalBefallen(page)
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await expect.poll(() => page.evaluate(() => (
       Object.keys((window as any).gameController?.SpawnController?.spawns ?? {}).length
     )), { timeout: 20000 }).toBe(3)
 
+    await openGameEditorMenu(page)
     await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeEnabled()
     const selectedGridSpawn = await page.evaluate(async () => {
       const spawnController = (window as any).gameController?.SpawnController
@@ -3299,6 +3516,7 @@ test.describe('Sage preview UI', () => {
       return { id: spawn.id, pathgrid: spawn.pathgrid }
     })
     expect(selectedGridSpawn).not.toBeNull()
+    await openSpawnDetails(page)
 
     const heading = page.getByRole('spinbutton', { name: 'Heading' })
     await expect(heading).toBeVisible()
@@ -3338,13 +3556,9 @@ test.describe('Sage preview UI', () => {
       `${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(eqRoot)}&sageCacheBust=spawn-create-test`,
       { waitUntil: 'load' }
     )
-    await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
-    await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-    await page.getByRole('option', { name: 'Original' }).click()
-    await page.keyboard.press('Escape')
-    await page.locator('[role="combobox"][aria-label="Zone"]').click()
-    await page.getByRole('option', { name: 'Befallen - befallen' }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await expect(gameEditor(page)).toBeVisible()
+    await selectOriginalBefallen(page)
+    await open3DButton(page).click()
 
     await waitForRealZoneReadiness(page)
     page.setDefaultTimeout(20_000)
@@ -3397,7 +3611,7 @@ test.describe('Sage preview UI', () => {
       positionMismatchCount  : 0,
       staleReferenceCount    : 0,
     })
-    await page.getByText('Spawns', { exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const spawnDialog = page.locator('[role="dialog"]').filter({
       hasText: 'Spawns (3)',
     })
@@ -3457,12 +3671,12 @@ test.describe('Sage preview UI', () => {
         requested: 4,
       },
     })
-    await page.getByText('Spawns', { exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await expect(page.getByText('Spawns (4)')).toBeVisible()
     await expect(page.getByText('No associated spawns')).toHaveCount(0)
     await page.keyboard.press('Escape')
 
-    await selectSpawnFromScene(page, createdSpawn.id)
+    await selectAdvancedSpawn(page, createdSpawn.id)
     await expect(page.getByRole('heading', { name: `Spawn #${createdSpawn.id}` })).toBeVisible()
     const spawnX = page.getByRole('spinbutton', { name: 'Spawn X' })
     const spawnY = page.getByRole('spinbutton', { name: 'Spawn Y' })
@@ -3499,7 +3713,7 @@ test.describe('Sage preview UI', () => {
     ]))
 
     await page.keyboard.press('Escape')
-    await selectSpawnFromScene(page, createdSpawn.id)
+    await selectAdvancedSpawn(page, createdSpawn.id)
     await expect(spawnX).toHaveValue('12')
     await expect(spawnY).toHaveValue('13')
     await expect(spawnZ).toHaveValue('3')
@@ -3653,18 +3867,14 @@ test.describe('Sage preview UI', () => {
     )
     expect(await deletedSpawnList.json()).toEqual([])
 
-    await page.getByText('Spawns', { exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await expect(page.getByText('Spawns (3)')).toBeVisible()
     await page.keyboard.press('Escape')
 
     await page.reload({ waitUntil: 'load' })
-    await expect(page.getByRole('dialog', { name: 'EQ Sage: Zone Editor' })).toBeVisible()
-    await page.locator('[role="combobox"][aria-label="Expansion Filter"]').click()
-    await page.getByRole('option', { name: 'Original' }).click()
-    await page.keyboard.press('Escape')
-    await page.locator('[role="combobox"][aria-label="Zone"]').click()
-    await page.getByRole('option', { name: 'Befallen - befallen' }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await expect(gameEditor(page)).toBeVisible()
+    await selectOriginalBefallen(page)
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await expect.poll(() => readSpawnSceneState(page, createdSpawn.id)).toMatchObject({
       controllerCount: 3,
@@ -3692,7 +3902,7 @@ test.describe('Sage preview UI', () => {
     await page.route(base + '/sage-edit/spawn_2', route => ++creates === 1
       ? route.fulfill({ status: 409, json: { error: 'Selected NPC no longer exists' } })
       : route.abort('failed'))
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const input = page.getByRole('combobox', { name: 'NPC for New Spawn' })
     await input.fill(String(npc.id))
     await page.getByRole('option', { name: new RegExp('#' + npc.id) }).click()
@@ -3713,7 +3923,7 @@ test.describe('Sage preview UI', () => {
     expect(creates).toBe(2)
     await page.getByRole('button', { name: 'Done', exact: true }).click()
 
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
     const dialog = page.getByRole('dialog', { name: 'Add/Edit Spawn Entries' })
     const chance = dialog.getByLabel(npc.name + ' chance', { exact: true })
@@ -3734,8 +3944,7 @@ test.describe('Sage preview UI', () => {
     const base = previewBaseUrl + '/api/v1'
     const [first, second] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
     const settings = page.getByRole('dialog', { name: 'Settings' })
-    await page.getByRole('button', { name: 'Sage menu' }).click()
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Settings')
     const show = settings.getByRole('checkbox', { name: 'Show Spawns' })
     await show.uncheck()
     await page.evaluate(async (rows) => {
@@ -3755,11 +3964,10 @@ test.describe('Sage preview UI', () => {
       await show.check()
       await settings.getByRole('button', { name: 'Done' }).click()
       await page.waitForFunction(() => (window as any).gameController.SpawnController.waitingForModels)
-      await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Spawns')
       const row = page.getByRole('row').filter({ hasText: '#' + first.id })
       await row.getByRole('button', { name: 'Edit' }).click()
-      await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+      await openSpawnDetails(page)
       const x = page.getByLabel('Spawn X', { exact: true })
       const saved = page.waitForResponse(base + '/sage-edit/spawn_2/' + first.id)
       await x.fill('-37.25')
@@ -3831,10 +4039,11 @@ test.describe('Sage preview UI', () => {
     const x = page.getByRole('spinbutton', { name: 'Spawn X' })
     await page.keyboard.press('r')
     await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
-    await page.getByText('Spawns', { exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const row = page.getByRole('row').filter({ hasText: `#${first.id}` })
     await expect(row).toContainText(`X: ${first.x}, Y: ${first.y}, Z: ${first.z}`)
     await row.getByRole('button', { name: 'Edit' }).click()
+    await openSpawnDetails(page)
     await expect(x).toHaveValue(String(first.x))
     await expect(page.getByRole('combobox', { name: new RegExp('Group #' + first.spawngroup_id) })).toBeVisible()
     await x.focus()
@@ -3842,14 +4051,14 @@ test.describe('Sage preview UI', () => {
     await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
     await x.fill('')
     await x.pressSequentially('-33.75')
-    await selectSpawnFromScene(page, second.id)
+    await selectAdvancedSpawn(page, second.id)
     await expect(x).toHaveValue(String(second.x))
     await expect.poll(getSpawn).toMatchObject({ x: -33.75, y: first.y })
     await expect.poll(() => readSpawnSceneState(page, first.id)).toMatchObject({
       position: { x: first.y, z: -33.75 },
     })
 
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await expect(x).toHaveValue('-33.75')
     let release: () => void
     const blocked = new Promise<void>(resolve => { release = resolve })
@@ -3915,13 +4124,13 @@ test.describe('Sage preview UI', () => {
     const baseline = await resources()
     const waypoint = page.getByLabel('Waypoint X', { exact: true })
     for (let i = 0; i < 4; i++) {
-      await selectSpawnFromScene(page, gridSpawn.id)
+      await selectAdvancedSpawn(page, gridSpawn.id)
       await expect(waypoint).toBeVisible()
       await expect.poll(resources).toMatchObject({ labels: 2, path: 1 })
       await page.keyboard.press('Escape')
       await expect.poll(resources).toEqual(baseline)
     }
-    await selectSpawnFromScene(page, gridSpawn.id)
+    await selectAdvancedSpawn(page, gridSpawn.id)
     const update = page.waitForRequest(request =>
       request.method() === 'PATCH' && request.url().includes('/grid_entry/'))
     await waypoint.fill('-17.625')
@@ -3992,7 +4201,7 @@ test.describe('Sage preview UI', () => {
       expect(before.names).toEqual(['zone'])
     }
     const gridId = await page.evaluate(() => Number(Object.keys((window as any).gameController.SpawnController.spawns)[0]))
-    await selectSpawnFromScene(page, gridId)
+    await selectAdvancedSpawn(page, gridId)
     await expect(page.getByLabel('Waypoint X')).toBeVisible()
     for (const format of ['STL', 'GLB']) {
       const [download] = await Promise.all([
@@ -4037,7 +4246,7 @@ test.describe('Sage preview UI', () => {
     for (const version of [9, -1]) {
       await page.request.put(`${base}/ground_spawn`, { data: { ...seed, version } })
     }
-    const open = () => chooseSageMenuItem(page, 'Items')
+    const open = () => chooseGameEditorMenuItem(page, 'Items')
     const panel = page.getByRole('complementary', { name: 'Ground Items' })
     const button = (name: string) => panel.getByRole('button', { name, exact: true })
     const num = (name: string) => panel.getByRole('spinbutton', { name, exact: true })
@@ -4134,7 +4343,7 @@ test.describe('Sage preview UI', () => {
         position: mesh?.position.asArray(), heading: mesh?.rotation.y,
       }
     })
-    await page.getByText('Items', { exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Items')
     const panel = page.getByRole('complementary', { name: 'Ground Items' })
     const number = (name: string) => panel.getByRole('spinbutton', { name, exact: true })
     await panel.getByRole('button', { name: 'New Ground Item' }).click()
@@ -4185,10 +4394,10 @@ test.describe('Sage preview UI', () => {
           !button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
       }).map(button => [innerWidth, button.getAttribute('aria-label'), button.clientWidth, button.scrollWidth]))).toEqual([])
     }
-    await page.getByRole('button', { name: 'Sage menu' }).click()
+    await page.getByRole('button', { name: 'Game Editor menu', exact: true }).click()
     const buttons = page.locator('.zone-buttons button')
     await expect(buttons).toHaveCount(4)
-    for (const name of ['Main Menu', 'Reload', 'Export GLB', 'Export STL']) {
+    for (const name of ['Back to map', 'Reload', 'Export GLB', 'Export STL']) {
       await expect(page.getByRole('button', { name, exact: true })).toBeVisible()
     }
     const actionsFit = () => buttons.evaluateAll(nodes => {
@@ -4206,7 +4415,7 @@ test.describe('Sage preview UI', () => {
       await page.setViewportSize({ width, height })
       await expect.poll(actionsFit).toBe(true)
     }
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     await expect(page.getByRole('complementary', { name: 'Doors' })).toBeVisible()
     for (const [width, height] of [[761, 640], [320, 568], [568, 320], [812, 375]]) {
       await page.setViewportSize({ width, height })
@@ -4218,8 +4427,7 @@ test.describe('Sage preview UI', () => {
   test('keeps the scene, list actions and placement picks usable above a narrow editor', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 })
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Sage menu' }).click()
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const table = page.getByRole('table', { name: 'Zone spawns' })
     const row = table.getByRole('row').filter({ hasText: 'Erudite' })
     for (const width of [320, 390]) {
@@ -4230,7 +4438,7 @@ test.describe('Sage preview UI', () => {
       await expect(row.getByRole('button', { name: 'Teleport' })).toBeInViewport({ ratio: 1 })
     }
     await row.getByRole('button', { name: 'Edit' }).click()
-    await page.getByRole('button', { name: 'Advanced ›' }).click()
+    await openSpawnDetails(page)
     const canvas = page.locator('#renderCanvas')
     const stage = () => canvas.evaluate(node => {
       const { canvas, engine } = (window as any).gameController
@@ -4254,8 +4462,7 @@ test.describe('Sage preview UI', () => {
     for (const axis of ['x', 'y', 'z'] as const) expect(changes[axis]).toBeCloseTo(hit[axis], 3)
     await page.getByRole('button', { name: 'Close spawn editor' }).click()
     await expect.poll(() => canvas.evaluate(node => node.clientHeight)).toBe(800)
-    await page.getByRole('button', { name: 'Sage menu' }).click()
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     const doors = page.getByRole('complementary', { name: 'Doors' })
     await doors.getByRole('combobox', { name: /Placed Doors/ }).click()
     await page.getByRole('option', { name: /DOOR1/ }).click()
@@ -4310,7 +4517,7 @@ test.describe('Sage preview UI', () => {
 
     test('rounds the docked canvas once in device pixels', async ({ page }) => {
       const errors = await openBefallen(page)
-      await page.getByRole('button', { name: 'Doors', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Doors')
       const canvas = page.locator('#renderCanvas')
       for (const [width, height] of [[768, 1024], [390, 896], [1280, 720]]) {
         await page.setViewportSize({ width, height })
@@ -4337,7 +4544,7 @@ test.describe('Sage preview UI', () => {
     })
     await page.setViewportSize({ width: 390, height: 800 })
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     await page.getByRole('combobox', { name: /Placed Doors/ }).click()
     await page.getByRole('option', { name: /accldrn301/i }).click()
     await page.getByRole('button', { name: 'Teleport' }).click()
@@ -4378,6 +4585,7 @@ test.describe('Sage preview UI', () => {
 
     test('moves, rotates, scales, cancels and saves a door without a keyboard', async ({ page }) => {
       const errors = await openBefallen(page)
+      await page.getByRole('button', { name: 'Game Editor menu', exact: true }).tap()
       await page.getByRole('button', { name: 'Doors', exact: true }).tap()
       await page.getByRole('combobox', { name: /Placed Doors/ }).tap()
       await page.getByRole('option', { name: /DOOR1/ }).tap()
@@ -4455,8 +4663,7 @@ test.describe('Sage preview UI', () => {
       return hidden && actors.spawns[id].nameplateMesh.metadata.stackOffset > 0
     }, extraId)
     expect(initiallyHidden).toBe(true)
-    await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
     await expect(page.getByRole('complementary', { name: 'Spawn editor' })).toBeVisible()
     const label = () => page.evaluate(([id, originalId]) => {
@@ -4492,7 +4699,7 @@ test.describe('Sage preview UI', () => {
     expect(before.onCanvas).toBe(true)
     await page.mouse.click(before.x, before.y)
     await expect(page.getByRole('heading', { name: 'Spawn #' + extraId })).toBeVisible()
-    await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+    await openSpawnDetails(page)
     await page.getByLabel('Spawn X', { exact: true }).fill('49')
     await expect.poll(async () => (await label()).pickable).toEqual([false, false])
     expect((await label()).offset).toBe(0)
@@ -4513,7 +4720,7 @@ test.describe('Sage preview UI', () => {
   test('preserves terrain contact through timer and heading edits and a rejected move', async ({ page }) => {
     const errors = await openBefallen(page)
     const [spawn] = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()
-    await selectSpawnFromScene(page, spawn.id)
+    await selectAdvancedSpawn(page, spawn.id)
     const placement = () => page.evaluate(id => {
       const visual = (window as any).gameController.SpawnController.spawns[id]
       const { position, metadata } = visual.rootNode
@@ -4521,7 +4728,8 @@ test.describe('Sage preview UI', () => {
         originalZ: position.y - metadata.groundOffsetY,
         floor: metadata.spawnGroundY,
         feet: visual.getGroundReferenceWorldY(),
-        ring: (window as any).gameController.SpawnController.targetRing.getBoundingInfo().boundingBox.centerWorld.y,
+        // The selection ribbon has a raised ridge. Its lower edge sits on this flat floor.
+        ring: (window as any).gameController.SpawnController.targetRing.getBoundingInfo().boundingBox.minimumWorld.y,
       }
     }, spawn.id)
     const initial = await placement()
@@ -4628,8 +4836,9 @@ test.describe('Sage preview UI', () => {
     const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
     Object.assign(npc, { name: 'Warret_Darklight', race: 12, gender: 0, size: 3 })
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('row').filter({ hasText: 'Warret' }).getByRole('button', { name: 'Edit' }).click()
+    await openSpawnDetails(page)
     await page.getByRole('button', { name: 'Focus spawn' }).click()
 
     for (const [width, height] of [[1280, 800], [320, 800], [390, 844], [768, 1024], [1280, 560]]) {
@@ -4727,7 +4936,7 @@ test.describe('Sage preview UI', () => {
       await move(9000)
       await expect.poll(status).toMatchObject({ mesh, retained: true, evaluated: false, drawn: false, playing: false })
       if (select) {
-        await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+        await chooseGameEditorMenuItem(page, 'Spawns')
         await page.getByRole('row').filter({ hasText: 'Iceblock' }).getByRole('button', { name: 'Edit' }).click()
       } else {
         await move(25)
@@ -4783,9 +4992,10 @@ test.describe('Sage preview UI', () => {
       return tracks.size
     })
     expect(active).toBeGreaterThan(0)
-    await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-    await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
-    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
+    await page.getByRole('complementary', { name: 'Zone minimap' })
+      .getByRole('button', { name: 'Back to map', exact: true }).click()
+    await expect(zoneSearch(page)).toBeVisible()
+    await expect(gameEditor(page).getByRole('region', { name: 'Befallen map', exact: true })).toBeVisible()
     const counts = await page.evaluate(() => (window as any).__tracksOnDispose)
     expect(counts.length).toBeGreaterThan(0)
     expect(Math.max(...counts)).toBe(0)
@@ -4799,8 +5009,9 @@ test.describe('Sage preview UI', () => {
     const npc = preview.state.npcTypes.find((n: any) => n.id === entry.npc_id)
     Object.assign(npc, { name: 'Befallen_Spider', race: 38, size: 3, gender: 2 })
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('row').filter({ hasText: 'Spider' }).getByRole('button', { name: 'Edit' }).click()
+    await openSpawnDetails(page)
     await page.getByRole('button', { name: 'Focus spawn' }).click()
     const label = () => page.evaluate(id => {
       const { SpawnController: actors, currentScene: scene } = (window as any).gameController
@@ -4833,8 +5044,9 @@ test.describe('Sage preview UI', () => {
 
   test('finds a clear view of the selected spawn in a narrow dungeon room', async ({ page }) => {
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('row').filter({ hasText: 'Dwarf' }).getByRole('button', { name: 'Edit' }).click()
+    await openSpawnDetails(page)
     await page.getByRole('button', { name: 'Focus spawn' }).click()
     const sightLines = () => page.evaluate(() => {
       const { SpawnController: actors, ZoneController: zone, currentScene: scene } = (window as any).gameController
@@ -4987,9 +5199,9 @@ test.describe('Sage preview UI', () => {
     await expect(editor).toBeVisible()
     await expect(btn('Add loot')).toBeEnabled()
     await btn('Close spawn editor').click()
-    await btn('Sage menu').click()
+    await btn('Game Editor menu').click()
     await expect(btn('Spawns')).toBeVisible()
-    await btn('Sage menu').click()
+    await btn('Game Editor menu').click()
     await expect(btn('Spawns')).toHaveCount(0)
     expect(errors).toEqual([])
   })
@@ -5225,6 +5437,8 @@ test.describe('Sage preview UI', () => {
 
   for (const playing of [false, true]) {
     test('Ctrl ghost copies the selected NPC in ' + (playing ? 'Play' : 'Edit'), async ({ page }) => {
+      // These picks hit the floor below the far wall at this viewport.
+      await page.setViewportSize({ width: 1280, height: 720 })
       const { target, source, btn, errors } = await openSceneTools(page)
       const original = { ...source }
       const count = preview.state.spawns.length
@@ -5308,6 +5522,9 @@ test.describe('Sage preview UI', () => {
     await btn('Cancel').click()
     await expect(btn('Cancel')).toBeHidden()
     await expect(btn('Close spawn editor')).toBeVisible()
+    await expect(btn('Close spawn editor')).toBeEnabled()
+    await expect(page.getByLabel('Aggro radius', { exact: true })).toHaveValue('15')
+    await page.locator('#renderCanvas').focus()
     await page.mouse.move(707, 475)
     await page.keyboard.down('Control')
     await page.keyboard.down('Shift')
@@ -5722,6 +5939,7 @@ test.describe('Sage preview UI', () => {
     await expect(tool('Save')).toBeEnabled()
     expect(preview.state.doors).toHaveLength(count)
     await tool('Save').click()
+    await expect(toolbar).toHaveCount(0)
     await expect(drawer).toBeVisible()
     expect(preview.state.doors).toHaveLength(count + 1)
     const saved = preview.state.doors.at(-1)
@@ -5815,7 +6033,7 @@ test.describe('Sage preview UI', () => {
     await btn('Close library').click()
     await btn('Exit Play').click()
     await page.route('**/api/v1/spawn_2s?*', route => route.fulfill({ status: 503, json: [] }), { times: 1 })
-    await chooseSageMenuItem(page, 'Reload')
+    await chooseGameEditorMenuItem(page, 'Reload')
     await expect(page.getByText('Could not load spawns', { exact: true })).toBeVisible({ timeout: 30000 })
     await waitForRealZoneReadiness(page)
     await page.evaluate(() => {
@@ -5829,9 +6047,9 @@ test.describe('Sage preview UI', () => {
     await page.keyboard.press('Escape')
     await btn('Close library').click()
     await btn('Retry').click()
-    await openSageMenu(page)
+    await openGameEditorMenu(page)
     await expect(btn('Spawns')).toBeEnabled({ timeout: 30000 })
-    await btn('Sage menu').click()
+    await btn('Game Editor menu').click()
     await stage()
     await expect(place).toBeEnabled({ timeout: 15000 })
     expect(inserts).toBe(1)
@@ -5852,7 +6070,7 @@ test.describe('Sage preview UI', () => {
       })
     }
     const warning = /Save unconfirmed.*Reload the zone/
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     const panel = page.getByRole('complementary', { name: 'Doors' })
     await panel.getByRole('combobox', { name: 'Select Door' }).click()
     await page.getByRole('option').first().click()
@@ -6289,13 +6507,13 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
-  test('Play keeps the session through the Sage menu and full spawn editor', async ({ page }) => {
+  test('Play keeps the session through the Game Editor menu and full spawn editor', async ({ page }) => {
     const { errors, btn } = await openSceneTools(page)
     await btn('Play').click()
     await expect(btn('Exit Play')).toBeVisible()
-    await btn('Sage menu').click()
+    await btn('Game Editor menu').click()
     await expect(btn('Spawns')).toBeVisible()
-    await expect(btn('Sage menu')).toHaveAttribute('aria-expanded', 'true')
+    await expect(btn('Game Editor menu')).toHaveAttribute('aria-expanded', 'true')
     await btn('Spawns').click()
     await btn('Edit').first().click()
     await expect(btn('Close spawn editor')).toBeVisible()
@@ -6396,18 +6614,19 @@ test.describe('Sage preview UI', () => {
       return route.fulfill({ json: {status: 'disabled'} })
     })
     const errors = await openBefallen(page)
-    await expect.poll(() => actions).toEqual(['check'])
+    await expect.poll(() => actions).toEqual(['atlas', 'check'])
     await expect(page.getByRole('button', {name: 'Live', exact: true})).toHaveCount(0)
     await page.getByRole('button', {name: 'Play', exact: true}).click()
     await expect(page.getByRole('button', {name: 'Exit Play'})).toBeVisible()
     await expect(page.getByRole('button', {name: 'Live', exact: true})).toHaveCount(0)
-    expect(actions).toEqual(['check'])
+    expect(actions).toEqual(['atlas', 'check'])
     expect(errors).toEqual([])
   })
 
   async function mockLiveFeed(page: Page, changes: (number | string)[][], actions = false, { heartbeats = true } = {}) {
     await page.route('**/eqemuserver/live-positions?*', route => {
       const action = new URL(route.request().url()).searchParams.get('action')
+      if (action === 'atlas') return route.fulfill({ json: { status: 'enabled', zones: [] } })
       return route.fulfill({ json: action === 'check' ? {status: 'enabled'} : {status: 'ok', instances: [0, 31], actions} })
     })
     await page.addInitScript(({ changes, heartbeats, actions }) => {
@@ -6452,6 +6671,307 @@ test.describe('Sage preview UI', () => {
       }
     }, { changes, heartbeats, actions })
   }
+
+  test('world zoom selects a populated instance and follows a surveyed exit without opening 3D', async ({ page }) => {
+    await mockLiveFeed(page, [
+      [7, 0, -70, 105, 20, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119],
+      [8, 1, 20, 50, 0, 0, 'Guard', 0, 0, 1, 0, 0, 6, 3, 22, 107, 119],
+    ])
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      const action = new URL(route.request().url()).searchParams.get('action')
+      return action === 'atlas' ? route.fulfill({ json: {
+        status: 'enabled', zones: [{ zone: 54, version: 0, players: 1, instance: 31 }],
+      } }) : route.fallback()
+    })
+    await page.route('**/assets/eq-maps/*.txt', route => route.fulfill({
+      contentType: 'text/plain', body: route.request().url().endsWith('/gfaydark.txt') ?
+        'L -2600, -2600, 0, 2600, 2600, 0, 0, 0, 0\nP -700, -900, 3, 0, 0, 0, 2, to_Crushbone' : '',
+    }))
+    await page.goto(previewBaseUrl + '/game-editor')
+    const pin = gameEditor(page).getByRole('button', { name: /Greater Faydark · 1 player/ })
+    await expect(pin).toBeVisible()
+    for (let i = 0; i < 3; i++) {
+      await pin.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -260,
+          clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }))
+      })
+    }
+    const map = gameEditor(page).getByRole('region', { name: 'The Greater Faydark map' })
+    await expect(map).toBeVisible()
+    await expect(page.getByLabel('Zone instance')).toHaveValue('31')
+    await expect(map.getByRole('button', { name: 'Select Guard' })).toHaveCount(0)
+    await map.getByRole('button', { name: 'Select Mirae' }).press('Enter')
+    const player = gameEditor(page).getByRole('region', { name: 'Mirae' })
+    await expect(player).toContainText('105.0, -70.0, 20.0')
+    await page.evaluate(() => (window as any).liveFrame({ changes: [[7, 12, 150, 30, 64]], removed: [] }))
+    await expect(player).toContainText('150.0, 12.0, 30.0')
+    await page.evaluate(() => (window as any).liveFrame({ changes: [], removed: [7] }))
+    await expect(player).toHaveCount(0)
+    await map.getByRole('button', { name: 'Map of Crushbone' }).press('Enter')
+    await expect(gameEditor(page).getByRole('region', { name: 'Crushbone map' })).toBeVisible()
+    await expect(page.locator('#renderCanvas')).toHaveCount(0)
+    await gameEditor(page).getByRole('button', { name: 'Back to Norrath' }).press('Enter')
+    await expect(gameEditor(page).getByRole('region', { name: 'Norrath' })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => (window as any).connections))
+      .toEqual(['start-31', 'stop-31', 'start-0', 'stop-0'])
+  })
+
+  async function openPlayerMap(page: Page, players: (number | string)[][]) {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await mockLiveFeed(page, players)
+    await page.route('**/assets/eq-maps/*.txt', route => route.fulfill({
+      contentType: 'text/plain', body: route.request().url().endsWith('/befallen.txt') ?
+        'L -3000, -1500, 0, 3000, 1500, 0, 0, 0, 0' : '',
+    }))
+    await page.goto(previewBaseUrl + '/game-editor')
+    await zoneSearch(page).fill('befallen')
+    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
+    return gameEditor(page).getByRole('region', { name: 'Befallen map', exact: true })
+  }
+
+  test('zone map player names stay visible at the edges and overlapping dots split on zoom', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [7, 0, -20, 0, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119],
+      [8, 0, 20, 0, 7, 64, 'Wylin', 0, 0, 1, 0, 0, 6, 3, 36, 102, 119],
+      [9, 0, -2100, 500, 4, 64, 'Ravenshadow', 0, 0, 1, 0, 0, 6, 3, 42, 103, 119],
+      [10, 0, 2100, 500, 5, 64, 'Silverthorn', 0, 0, 1, 0, 0, 6, 3, 47, 104, 119],
+    ])
+    const stack = map.getByRole('button', { name: 'Choose from 2 players', exact: true })
+    await expect(stack).toBeVisible()
+    const edgeNames = ['Ravenshadow', 'Silverthorn']
+    for (const name of edgeNames) {
+      await expect(map.getByText(name, { exact: true })).toBeVisible()
+      await expect(map.getByRole('button', { name: 'Select ' + name, exact: true })).toBeVisible()
+    }
+    // One step puts the outside dots within 27 px of opposite edges of the map.
+    await map.press('=')
+    for (const name of edgeNames) {
+      await expect(map.getByText(name, { exact: true })).toBeInViewport({ ratio: 1 })
+    }
+    for (let i = 0; i < 5; i++) await map.press('=')
+    await expect(map.locator('.atlas-player-stack')).toHaveCount(0)
+    for (const name of ['Mirae', 'Wylin']) {
+      await expect(map.getByText(name, { exact: true })).toBeVisible()
+      await map.getByRole('button', { name: 'Select ' + name, exact: true }).click()
+      const detail = gameEditor(page).getByRole('region', { name, exact: true })
+      await detail.getByRole('button', { name: 'Close player' }).click()
+    }
+    await map.press('Home')
+    await expect(stack).toBeVisible()
+  })
+
+  test('zone map pulses only visible markers and respects reduced motion and keyboard focus', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [7, 0, 200, 200, 3, 64, 'Alder', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119],
+      [8, 0, 200, 200, 7, 64, 'Wylin', 0, 0, 1, 0, 0, 6, 3, 36, 102, 119],
+      [9, 0, -500, -500, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 47, 103, 119],
+    ])
+    const stack = map.getByRole('button', { name: 'Choose from 2 players', exact: true })
+    await expect(stack).toBeVisible()
+    const pulses = () => map.locator('.atlas-player').evaluateAll(pins =>
+      pins.map(pin => getComputedStyle(pin, '::before').animationName))
+    await expect.poll(pulses).toEqual(['none', 'none'])
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect.poll(pulses).toEqual([expect.stringMatching(/atlas-pulse/), expect.stringMatching(/atlas-pulse/)])
+    await stack.press('Enter')
+    const list = gameEditor(page).getByRole('region', { name: 'Players here' })
+    await expect(list.getByRole('button', { name: 'Select Alder' })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(list.getByRole('button', { name: 'Select Wylin' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(stack).toBeFocused()
+    await expect(list).toHaveCount(0)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect.poll(pulses).toEqual(['none', 'none'])
+    await map.getByText('Mirae', { exact: true }).click()
+    await expect(gameEditor(page).getByRole('region', { name: 'Mirae' })).toBeVisible()
+  })
+
+  test('zone map keeps a selected stack open when its neighbour also touches another player', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [1, 0, 220, 0, 0, 64, 'Alder', 0, 0, 1, 0, 0, 6, 3, 22, 71],
+      [2, 0, 100, 0, 0, 64, 'Bryn', 0, 0, 1, 0, 0, 6, 3, 24, 72],
+      [3, 0, 0, 0, 0, 64, 'Cora', 0, 0, 1, 0, 0, 6, 3, 26, 73],
+    ])
+    await map.getByRole('button', { name: 'Select Cora' }).click()
+    await expect(gameEditor(page).getByRole('region', { name: 'Cora' })).toBeVisible()
+    await map.getByRole('button', { name: 'Choose from 2 players' }).click()
+    const list = gameEditor(page).getByRole('region', { name: 'Players here' })
+    await expect(list.getByRole('button', { name: 'Select Cora' })).toBeVisible()
+    await list.getByRole('button', { name: 'Select Bryn' }).click()
+    await expect(gameEditor(page).getByRole('region', { name: 'Bryn' })).toBeVisible()
+  })
+
+  test('zone map keeps focus when an anchor leaves and resets it on a deliberate switch', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [1, 0, -1400, 100, 4, 64, 'Alder', 0, 0, 1, 0, 0, 6, 3, 20, 71],
+      [2, 0, -1400, 100, 3, 64, 'Bryn', 0, 0, 1, 0, 0, 6, 3, 21, 72],
+      [3, 0, -1400, 100, 0, 64, 'Cora', 0, 0, 1, 0, 0, 6, 3, 22, 73],
+      [4, 0, 1400, 100, 4, 64, 'Dawn', 0, 0, 1, 0, 0, 6, 3, 23, 74],
+      [5, 0, 1400, 100, 8, 64, 'Elowen', 0, 0, 1, 0, 0, 6, 3, 24, 75],
+    ])
+    const list = gameEditor(page).getByRole('region', { name: 'Players here' })
+    const option = (name: string) => list.getByRole('button', { name: 'Select ' + name })
+    await map.getByRole('button', { name: 'Choose from 3 players' }).press('Enter')
+    await page.keyboard.press('ArrowDown')
+    await expect(option('Bryn')).toBeFocused()
+    await page.evaluate(() => (window as any).liveFrame({ changes: [], removed: [1] }))
+    await expect(option('Alder')).toHaveCount(0)
+    await expect(option('Bryn')).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(option('Cora')).toBeFocused()
+    const other = map.locator('.atlas-player-stack').filter({ hasText: 'Dawn' })
+    await other.click()
+    await expect(option('Dawn')).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(option('Elowen')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(other).toBeFocused()
+  })
+
+  test('zone map restores focus after a departure and keeps edge labels selectable without repainting', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [1, 0, 100, 100, 4, 64, 'Alder', 0, 0, 1, 0, 0, 6, 3, 20, 71],
+      [2, 0, 100, 100, 3, 64, 'Bryn', 0, 0, 1, 0, 0, 6, 3, 21, 72],
+      [3, 0, 100, 100, 0, 64, 'Cora', 0, 0, 1, 0, 0, 6, 3, 22, 73],
+      [4, 0, 3531, 100, 4, 64, 'Edge', 0, 0, 1, 0, 0, 6, 3, 23, 74],
+      [5, 0, 2956, 1860, 8, 64, 'Underbar', 0, 0, 1, 0, 0, 6, 3, 24, 75],
+    ])
+    const editor = gameEditor(page)
+    await map.getByRole('button', { name: 'Choose from 3 players' }).press('Enter')
+    const list = editor.getByRole('region', { name: 'Players here' })
+    await list.getByRole('button', { name: 'Select Bryn' }).focus()
+    await page.evaluate(() => (window as any).liveFrame({ changes: [], removed: [2] }))
+    await expect(list.getByRole('button', { name: 'Select Cora' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await map.getByText('Underbar', { exact: true }).click()
+    await editor.getByRole('region', { name: 'Underbar' }).getByRole('button', { name: 'Close player' }).click()
+    await map.getByText('Edge', { exact: true }).click()
+    const detail = editor.getByRole('region', { name: 'Edge' })
+    await expect(detail).toContainText('100.0, 3531.0')
+    await page.evaluate(() => {
+      const ctx = document.querySelector<HTMLCanvasElement>('.atlas-plan')!.getContext('2d')!
+      const clear = ctx.clearRect.bind(ctx)
+      const w = window as any
+      w.terrainClears = 0
+      ctx.clearRect = (...args) => { w.terrainClears++; clear(...args) }
+      w.liveFrame({ changes: [[4, 3525, 104, 4, 64]], removed: [] })
+    })
+    await expect(detail).toContainText('104.0, 3525.0')
+    expect(await page.evaluate(() => (window as any).terrainClears)).toBe(0)
+  })
+
+  test('zone map stacked players are individually selectable through movement and ID reuse', async ({ page }) => {
+    const map = await openPlayerMap(page, [
+      [7, 0, -70.5, 105.5, 20, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119],
+      [8, 0, -70.5, 105.5, 20, 64, 'Alder', 0, 0, 1, 0, 0, 6, 3, 36, 102, 119],
+      [9, 0, -70.5, 105.5, 41.5, 64, 'Wylin', 0, 0, 1, 0, 0, 6, 3, 47, 103, 119],
+    ])
+    const editor = gameEditor(page)
+    const stack = map.getByRole('button', { name: 'Choose from 3 players', exact: true })
+    await expect(map.locator('.atlas-player-stack')).toHaveCount(1)
+    await expect(map.getByRole('button', { name: /^Select / })).toHaveCount(0)
+    await expect(map.getByText(/Alder|Mirae|Wylin/)).toBeVisible()
+    await expect(map.getByText(/\+2/)).toBeVisible()
+    await stack.press('Enter')
+    const choices = editor.getByRole('region', { name: 'Players here', exact: true })
+    const option = (name: string) => choices.getByRole('button', { name: 'Select ' + name, exact: true })
+    await expect(choices.getByRole('button', { name: /^Select / })).toHaveCount(3)
+    for (const [name, level] of Object.entries({ Mirae: 25, Alder: 36, Wylin: 47 })) {
+      await expect(option(name)).toBeVisible()
+      await expect(option(name)).toContainText(String(level))
+    }
+    await option('Mirae').press('Enter')
+    const mirae = editor.getByRole('region', { name: 'Mirae', exact: true })
+    await mirae.getByRole('button', { name: 'Close player' }).click()
+    await stack.click()
+    await option('Wylin').click()
+    await expect(choices).toHaveCount(0)
+    const player = editor.getByRole('region', { name: 'Wylin', exact: true })
+    await expect(player).toContainText('105.5, -70.5, 41.5')
+    await expect(player.getByRole('button', { name: 'View in 3D', exact: true })).toBeVisible()
+
+    await page.evaluate(() => (window as any).liveFrame({ changes: [[9, 1400, -750, 12.5, 64]], removed: [] }))
+    await expect(player).toContainText('-750.0, 1400.0, 12.5')
+    await expect(map.getByText('Wylin', { exact: true })).toBeVisible()
+    const pair = map.getByRole('button', { name: 'Choose from 2 players', exact: true })
+    await expect(pair).toBeVisible()
+    await page.evaluate(() => (window as any).liveFrame({
+      changes: [[9, 0, 1400, -750, 12.5, 64, 'Cora', 0, 0, 1, 0, 0, 6, 3, 28, 104, 119]], removed: [],
+    }))
+    await expect(map.getByRole('button', { name: 'Select Cora', exact: true })).toBeVisible()
+    await expect(map.getByRole('button', { name: 'Select Wylin', exact: true })).toHaveCount(0)
+    await expect(player).toHaveCount(0)
+    await expect(editor.getByRole('region', { name: 'Cora', exact: true })).toHaveCount(0)
+    await pair.click()
+    await expect(choices.getByRole('button', { name: /^Select / })).toHaveCount(2)
+    await expect(option('Wylin')).toHaveCount(0)
+    await option('Alder').press('Enter')
+    await expect(editor.getByRole('region', { name: 'Alder', exact: true })).toContainText('105.5, -70.5, 20.0')
+    await expect(page.locator('#renderCanvas')).toHaveCount(0)
+  })
+
+  test('zone map opens the selected floor of a stack and returns to the same players', async ({ page }) => {
+    test.setTimeout(150000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
+      'requires the local Befallen zone')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    // Two walkable floors in Befallen share this column. The camera sits above each floor.
+    await mockLiveFeed(page, [
+      [7, 0, -161, -522, -39, 64, 'Linnet', 0, 0, 1, 0, 0, 6, 3, 22, 101, 119],
+      [8, 0, -161, -522, -67, 64, 'Orion', 0, 0, 1, 0, 0, 6, 3, 26, 102, 119],
+    ])
+    await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(clientFixture))
+    await zoneSearch(page).fill('befallen')
+    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
+    const editor = gameEditor(page)
+    const stack = editor.getByRole('button', { name: 'Choose from 2 players' })
+    for (const [name, eye] of [['Linnet', -37.2], ['Orion', -65.2]] as const) {
+      await stack.click()
+      const picker = editor.getByRole('region', { name: 'Players here' })
+      await picker.getByRole('button', { name: 'Select ' + name }).click()
+      await editor.getByRole('button', { name: 'View in 3D' }).click()
+      await waitForRealZoneReadiness(page)
+      const mini = page.getByRole('complementary', { name: 'Zone minimap' })
+      await expect(mini.locator('output')).toContainText(`-522.0, -161.0, ${eye}`)
+      await page.getByRole('button', { name: 'Back to map' }).press('Enter')
+      await expect(editor.locator('.atlas-last')).toBeVisible()
+      await expect(stack).toBeVisible()
+    }
+  })
+
+  test('the keyboard mannequin, minimap and return marker share the same EQ position', async ({ page }) => {
+    test.setTimeout(150000)
+    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
+      'requires the local Befallen zone')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await mockLiveFeed(page, [[7, 0, 35, -82, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119]])
+    await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(clientFixture))
+    await zoneSearch(page).fill('befallen')
+    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
+    await gameEditor(page).getByRole('button', { name: 'Players online · 1' }).press('Enter')
+    await gameEditor(page).getByRole('button', { name: /^Mirae/ }).press('Enter')
+    await gameEditor(page).getByRole('button', { name: 'Drop into 3D' }).press('Space')
+    await page.keyboard.press('Enter')
+    await waitForRealZoneReadiness(page)
+    const mini = page.getByRole('complementary', { name: 'Zone minimap' })
+    await expect(mini.locator('output')).toContainText('-82.0, 35.0,')
+    await page.evaluate(() => {
+      const p = (window as any).gameController.CameraController.camera.position
+      p.z += 2
+      p.x -= 3
+    })
+    await expect(mini.locator('output')).toContainText('-85.0, 37.0,')
+    await page.getByRole('button', { name: 'Back to map' }).press('Enter')
+    await expect(gameEditor(page).getByRole('region', { name: 'Befallen map' })).toBeVisible()
+    await expect(page.locator('#renderCanvas')).toHaveCount(0)
+    await expect.poll(() => page.locator('.atlas-last').evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return Math.hypot(r.left + r.width / 2 - innerWidth / 2, r.top + r.height / 2 - innerHeight / 2)
+    })).toBeLessThan(1)
+  })
 
   test('Live model loading counts distinct appearances and stays clear of controls until exit', async ({ page }) => {
     await mockLiveFeed(page, [
@@ -6549,7 +7069,7 @@ test.describe('Sage preview UI', () => {
     await button('Exit Play').click()
 
     // A second Live session must preserve an operator's hidden Edit layer.
-    await button('Sage menu').click()
+    await button('Game Editor menu').click()
     await button('Settings').click()
     const settings = page.getByRole('dialog', {name: 'Settings'})
     await settings.getByRole('checkbox', {name: 'Show Spawns'}).click()
@@ -7212,8 +7732,10 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('alert')).toContainText('permission')
     await expect(heal).toHaveCount(0)
     await expect(summon).toHaveCount(0)
-    await expect(target.getByRole('button')).toHaveCount(2)
-    await button('Follow').click()
+    await expect(target.getByRole('button')).toHaveCount(3)
+    await expect(target.getByRole('button', {name: 'Close target', exact: true})).toBeEnabled()
+    await expect(target.getByRole('button', {name: 'Equipment & bags', exact: true})).toBeEnabled()
+    await target.getByRole('button', {name: 'Follow', exact: true}).click()
     await expect(page.getByLabel('Follow entity')).toHaveValue('7')
     // Another full snapshot still carries the original HTTP response header.
     await snapshot()
@@ -7590,7 +8112,7 @@ test.describe('Sage preview UI', () => {
   test('scene tools replace a clean Locations draft and respect a canceled switch', async ({ page }) => {
     const { btn, action, errors } = await openSceneTools(page)
     const panel = page.getByRole('complementary', { name: 'Locations' })
-    await btn('Locations').click()
+    await chooseGameEditorMenuItem(page, 'Locations')
     await expect(btn('New Zone Point')).toBeEnabled()
     const place = async (name: string, x: number) => {
       await page.mouse.click(x, 538, { button: 'right' })
@@ -7633,10 +8155,11 @@ test.describe('Sage preview UI', () => {
       const { camera } = (window as any).gameController.CameraController
       return [camera.position.asArray(), camera.rotation.asArray()]
     })
-    await btn('Spawns').click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const list = page.getByRole('dialog')
     await list.getByLabel('Spawn Filter', { exact: true }).fill(String(source.id))
     await list.getByRole('button', { name: 'Edit', exact: true }).click()
+    // An empty group opens the properties directly, without an encounter.
     const timer = page.getByLabel('Respawn (s)')
     try {
       const write = page.waitForRequest(endpoint)
@@ -7813,6 +8336,27 @@ test.describe('Sage preview UI', () => {
 
   test('scene tools restore a model preview, save appearance and draw ranges and roam boxes', async ({ page }) => {
     const { source, npc, target, btn, action, errors } = await openSceneTools(page)
+    // The panel accepts upward-facing ground only. Canvas size changes as
+    // tools dock, so fixed viewport coordinates can land on a wall.
+    const pickFloor = (corner?: { x: number, y: number }) => page.evaluate(({ spawn, corner }) => {
+      const { ZoneController: zone, canvas } = (window as any).gameController
+      const rect = canvas.getBoundingClientRect()
+      for (const ry of [0.7, 0.84, 0.61, 0.91]) {
+        for (const rx of [0.44, 0.26, 0.54, 0.33, 0.19, 0.65]) {
+          const clientX = Math.round(rect.left + rect.width * rx)
+          const clientY = Math.round(rect.top + rect.height * ry)
+          if (document.elementFromPoint(clientX, clientY) !== canvas) continue
+          const hit = zone.pickZoneSurface({ clientX, clientY }, { objects: true })
+          if (!(hit?.getNormal(true, false)?.y >= 0.5)) continue
+          const { z: x, x: y } = hit.pickedPoint
+          const radius = Math.round(Math.hypot(x - spawn.x, y - spawn.y))
+          if (!radius || radius === 15) continue
+          if (corner && (Math.abs(corner.x - x) < 1 || Math.abs(corner.y - y) < 1)) continue
+          return { clientX, clientY, x, y, radius }
+        }
+      }
+      throw new Error('No distinct visible floor for scene tools')
+    }, { spawn: { x: source.x, y: source.y }, corner })
     const number = (name: string) => page.getByRole('spinbutton', { name, exact: true })
     const camera = () => page.evaluate(() => {
       const controller = (window as any).gameController.CameraController
@@ -7877,8 +8421,9 @@ test.describe('Sage preview UI', () => {
     await target()
     await action('Aggro & assist')
     await expect.poll(visual).toMatchObject({ paths: 2 })
-    await page.mouse.click(562, 497)
-    await expect(number('Aggro')).not.toHaveValue('15')
+    const floor = await pickFloor()
+    await page.mouse.click(floor.clientX, floor.clientY)
+    await expect(number('Aggro')).toHaveValue(String(floor.radius))
     await number('Assist').fill('17')
     await btn('Save').click()
     await expect.poll(visual).toMatchObject({ paths: 0 })
@@ -7887,9 +8432,11 @@ test.describe('Sage preview UI', () => {
     await action('Spawn settings')
     await action('Roam area')
     await btn('Draw on ground').click()
-    await page.mouse.click(351, 488)
+    const first = await pickFloor()
+    await page.mouse.click(first.clientX, first.clientY)
     await expect(btn('Pick opposite corner')).toBeVisible()
-    await page.mouse.click(714, 587)
+    const second = await pickFloor(first)
+    await page.mouse.click(second.clientX, second.clientY)
     await expect.poll(visual).toMatchObject({ paths: 1 })
     const border = await page.evaluate(() => {
       const mesh = (window as any).gameController.currentScene.getMeshByName('spawn-footprint')
@@ -8947,7 +9494,7 @@ test.describe('Sage preview UI', () => {
       return { visible: mesh.rotation.y, play: c.play?.player.world.doors.leaves.get(mesh)?.yaw }
     }, door.id)
     const initial = (await yaw()).visible
-    await btn('Doors').click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     await page.getByRole('combobox', { name: /Placed Doors/ }).click()
     await page.getByRole('option', { name: new RegExp('\\(' + door.id + '\\)') }).click()
     const url = `**/api/v1/sage-edit/door/${door.id}`
@@ -9068,9 +9615,9 @@ test.describe('Sage preview UI', () => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
-    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('butcher')
+    await zoneSearch(page).fill('butcher')
     await page.getByRole('option', { name: 'Butcherblock Mountains - butcher', exact: true }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     const drop = page.getByRole('button', { name: 'Drop player' })
     await expect(drop).toBeVisible({ timeout: 90000 })
     await page.evaluate(async () => {
@@ -9241,7 +9788,7 @@ test.describe('Sage preview UI', () => {
     await keyboard.press('q')
     expect((await camera()).position[1]).toBeLessThan(raised.position[1])
 
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Settings')
     await page.getByRole('slider', { name: 'Mouse Sensitivity' }).press('Home')
     await page.getByRole('button', { name: 'Done', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -9382,8 +9929,8 @@ test.describe('Sage preview UI', () => {
   test('places a spawn on rendered terrain by mouse, cancels a second move and releases camera input', async ({ page }) => {
     const errors = await openBefallen(page)
     const [spawn] = await (await page.request.get(`${previewBaseUrl}/api/v1/spawn_2s?where=zone__befallen`)).json()
-    await selectSpawnFromScene(page, spawn.id)
-    const canvas = page.locator('canvas').filter({ visible: true }).first()
+    await selectAdvancedSpawn(page, spawn.id)
+    const canvas = page.locator('canvas#renderCanvas')
     const editor = page.getByRole('complementary', { name: 'Spawn editor' })
     await editor.getByRole('button', { name: 'Move [R]' }).click()
     const tip = page.locator('.raycast-tooltip')
@@ -9449,7 +9996,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     const gridSpawn = await page.evaluate(() => Object.values((window as any).gameController.SpawnController.spawns)
       .map((visual: any) => visual.spawnEntry).find((spawn: any) => spawn.pathgrid))
-    await selectSpawnFromScene(page, gridSpawn.id)
+    await selectAdvancedSpawn(page, gridSpawn.id)
     await page.waitForFunction(() => (window as any).gameController.SpawnController.dynamicPlanes.length === 2)
     const pick = await page.evaluate(async () => {
       const { ZoneController: zone, SpawnController: spawns, CameraController: { camera }, canvas } =
@@ -9551,12 +10098,12 @@ test.describe('Sage preview UI', () => {
         json: [record, ...neighbors].map(row => ({ ...row, version: 0, size: 100, incline: 0 })),
       }))
       await page.goto(`${previewBaseUrl}/sage?sageEqDir=${encodeURIComponent(clientFixture)}`)
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(door.zone)
+      await zoneSearch(page).fill(door.zone)
       await page.getByRole('option', { name: new RegExp(' - ' + door.zone + '$', 'i') }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       expect(await page.evaluate(() => (window as any).gameController.engine.isWebGPU)).toBe(Boolean(webgpuChannel))
-      await page.getByText('Doors', { exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Doors')
       await page.getByRole('combobox', { name: /Placed Doors/ }).click()
       await page.getByRole('option', { name: new RegExp(door.name) }).click()
       await page.getByRole('button', { name: 'Teleport' }).click()
@@ -9603,10 +10150,10 @@ test.describe('Sage preview UI', () => {
         await expect.poll(marked).toEqual([door.id])
         await page.getByRole('button', { name: 'Close Doors' }).click()
         await expect.poll(marked).toEqual([])
-        await page.getByRole('button', { name: 'Settings', exact: true }).click()
+        await chooseGameEditorMenuItem(page, 'Settings')
         await page.getByRole('checkbox', { name: 'NPC Glow' }).check()
         await page.getByRole('button', { name: 'Done' }).click()
-        await page.getByText('Doors', { exact: true }).click()
+        await chooseGameEditorMenuItem(page, 'Doors')
         await expect.poll(marked).toEqual([door.id])
         await expectWarmPixels(page, clip)
       }
@@ -9680,7 +10227,7 @@ test.describe('Sage preview UI', () => {
     }
     await expect.poll(resources).toEqual(before)
     await panel.getByRole('button', { name: 'Close Doors' }).click()
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     const placed = panel.getByRole('combobox', { name: /Placed Doors/ })
     await placed.click()
     await page.getByRole('option', { name: /#1 · DOOR1/ }).click()
@@ -9706,7 +10253,7 @@ test.describe('Sage preview UI', () => {
   test('edits the selected zone version, rejects incomplete values, and copies only checked records', async ({ page }) => {
     const base = `${previewBaseUrl}/api/v1`
     const [source] = await (await page.request.get(`${base}/zones?where=short_name__befallen`)).json()
-    // Place a different version first in the same cache used by the chooser.
+    // Place a different version first in the same cache used by the map.
     await page.route(/\/api\/v1\/zones(\?|$)/, async route => {
       const response = await route.fetch()
       const rows = await response.json()
@@ -9717,7 +10264,7 @@ test.describe('Sage preview UI', () => {
     })
     const errors = await openBefallen(page)
     const lookup = page.waitForRequest(req => req.url().includes('/zones?') && req.url().includes('zoneidnumber'))
-    await page.getByRole('button', { name: 'Zone', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Zone')
     const where = new URL((await lookup).url()).searchParams.get('where')
     expect(where).toContain('version__0')
     const zone = page.getByRole('dialog', { name: 'Zone · befallen v0' })
@@ -9766,7 +10313,7 @@ test.describe('Sage preview UI', () => {
     const response = await updated
     expect(response.request().postDataJSON().changes).toEqual({ safe_x: -19.25, long_name: 'New Befallen' })
     expect(await response.json()).toMatchObject({ safe_x: -19.25, safe_y: 185, long_name: 'New Befallen' })
-    await expect(page.getByText('New Befallen - befallen', { exact: true })).toBeVisible()
+    await expect(page.getByTitle('New Befallen - befallen', { exact: true })).toBeVisible()
     await zone.getByRole('button', { name: 'Duplicate Zone' }).click()
     const duplicate = page.getByRole('dialog', { name: /Duplicate Zone/ })
     const copy = duplicate.getByRole('button', { name: 'Start Duplication' })
@@ -9809,11 +10356,11 @@ test.describe('Sage preview UI', () => {
     expect(npcIds(copies)).toEqual(npcIds(originals))
     await duplicate.getByRole('button', { name: 'Done' }).click()
     await zone.getByRole('button', { name: 'Done' }).click()
-    await page.getByRole('button', { name: 'Main Menu' }).click()
-    const chooser = page.getByRole('combobox', { name: 'Zone', exact: true })
-    await chooser.fill('copyzone')
+    await page.getByRole('banner').getByRole('button', { name: /^New Befallen\b/ }).click()
+    await expect(gameEditor(page).getByRole('region', { name: 'New Befallen map', exact: true })).toBeVisible()
+    await zoneSearch(page).fill('copyzone')
     await page.getByRole('option', { name: 'New Befallen - copyzone', exact: true }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     await expect.poll(() => page.evaluate(() => (window as any).__spireSageLastZoneValidation?.zone),
       { timeout: 35000 }).toBe('copyzone')
     const scene = await page.evaluate(() => {
@@ -9834,12 +10381,13 @@ test.describe('Sage preview UI', () => {
     test.skip(!fs.existsSync(map), 'requires the Toxxulia Forest archive')
     await withArchiveFixture(page, ['tox_chr.s3d'], async root => {
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('tox')
+      await zoneSearch(page).fill('tox')
       await page.getByRole('option', { name: / - tox$/ }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await expect(page.getByText(/missing.*tox/i)).toBeVisible({ timeout: 60000 })
       await fs.promises.copyFile(map, path.join(root, 'tox.s3d'))
       await page.getByRole('button', { name: 'Retry', exact: true }).click()
+      await openGameEditorMenu(page)
       await expect(page.getByRole('button', { name: 'Export GLB', exact: true })).toBeEnabled({ timeout: 30000 })
       await waitForRealZoneReadiness(page)
       expect(await visibleTerrain(page)).toBeTruthy()
@@ -9858,9 +10406,9 @@ test.describe('Sage preview UI', () => {
         // The PFS header remains intact, but its directory is missing.
         await fs.promises.truncate(map, 12)
         await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(zone)
+        await zoneSearch(page).fill(zone)
         await page.getByRole('option', { name: new RegExp(' - ' + zone + '$') }).click()
-        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await open3DButton(page).click()
         const repair = async (message: string, file: string, truncate = false) => {
           const error = page.getByText(message, { exact: true })
           await expect(error).toBeVisible({ timeout: 45000 })
@@ -10075,9 +10623,9 @@ test.describe('Sage preview UI', () => {
           return handle
         }
       })
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('iceclad')
+      await zoneSearch(page).fill('iceclad')
       await page.getByRole('option', { name: / - iceclad$/ }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       const writes: string[] = await page.evaluate(() => (window as any).actorWrites)
       expect(writes.slice(0, 4).sort()).toEqual(names.map(n => n.toLowerCase() + '.glb'))
@@ -10146,9 +10694,8 @@ test.describe('Sage preview UI', () => {
       })
       const enter = async () => {
         await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('tox')
-        await page.getByRole('option', { name: / - tox$/ }).click()
-        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        // Exercise the 3D cache without starting a separate zone map read.
+        await enterZoneByName(page, 'tox', 'Toxxulia Forest - tox')
         await waitForRealZoneReadiness(page)
         expect(await visibleTerrain(page)).toBeTruthy()
       }
@@ -10179,7 +10726,7 @@ test.describe('Sage preview UI', () => {
     await withArchiveFixture(page, ['global_obj.s3d', 'befallen.s3d'], async first => {
       await withArchiveFixture(page, ['tox.s3d', 'tox_chr.s3d'], async second => {
         // Only the first client has the shared object archive. Delay it until
-        // the second client's chooser is open to simulate a slow disk.
+        // the second client's map is open to simulate a slow disk.
         const mutations: string[] = []
         const errors: string[] = []
         let release!: () => void
@@ -10199,14 +10746,14 @@ test.describe('Sage preview UI', () => {
           const url = new URL(request.url())
           if (url.pathname.endsWith('/write-file')) mutations.push((url.searchParams.get('path') ?? '').replaceAll('\\', '/'))
         })
-        const home = page.getByRole('link', { name: /\bSage$/ })
-        const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+        const home = page.getByRole('link', { name: /\bGame Editor$/ })
+        const zone = zoneSearch(page)
         try {
           await page.evaluate(value => localStorage.setItem('eqdir', value), first)
           await home.click()
           await zone.fill('befallen')
           await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-          await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+          await open3DButton(page).click()
           await reached
           await page.goBack()
           await expect(home).toBeVisible()
@@ -10218,7 +10765,7 @@ test.describe('Sage preview UI', () => {
         }
         await zone.fill('tox')
         await page.getByRole('option', { name: /Toxxulia Forest - tox$/ }).click()
-        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await open3DButton(page).click()
         await waitForRealZoneReadiness(page)
         expect(mutations.filter(name => /\/(?:poktele\d+\.png|global-objects\.json)$/i.test(name))).toEqual([])
         expect(await previewCacheFile(page, second, 'data', 'global-objects.json')).toBeNull()
@@ -10234,7 +10781,7 @@ test.describe('Sage preview UI', () => {
     ], async root => {
       const errors = await openBefallen(page, { fromHome: true })
       await page.goBack()
-      const home = page.getByRole('link', { name: /\bSage$/ })
+      const home = page.getByRole('link', { name: /\bGame Editor$/ })
       await expect(home).toBeVisible()
       const reads = new Set<string>()
       const writes = new Set<string>()
@@ -10248,9 +10795,9 @@ test.describe('Sage preview UI', () => {
       })
       await page.evaluate(value => localStorage.setItem('eqdir', value), root)
       await home.click()
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      await zoneSearch(page).fill('befallen')
       await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       expect([...reads]).toEqual([root.replaceAll('\\', '/')])
       expect([...writes]).toEqual([root.replaceAll('\\', '/')])
@@ -10274,9 +10821,9 @@ test.describe('Sage preview UI', () => {
         if (request.method() === 'GET' && file?.endsWith('.s3d')) reads.push(file)
       })
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      await zoneSearch(page).fill('befallen')
       await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       expect(reads).not.toContain('globalgnm_chr.s3d')
       expect(await previewCacheFile(page, root, 'data', 'global.json')).toBeNull()
@@ -10330,9 +10877,9 @@ test.describe('Sage preview UI', () => {
       'globalikm_chr.s3d', 'globalikf_chr.s3d', 'globaldwf_chr.s3d', 'globalhum_chr.s3d',
     ], async root => {
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('kaesora')
+      await zoneSearch(page).fill('kaesora')
       await page.getByRole('option', { name: / - kaesora$/ }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       // This client has no Befallen assets. The preview must use a local door.
       expect(await page.evaluate(() => (window as any).__spireSageDoorStats)).toMatchObject({
@@ -10346,11 +10893,10 @@ test.describe('Sage preview UI', () => {
         return root?.getChildMeshes().map((m: any) => m.name) ?? []
       })
       expect(await parts()).toContainEqual(expect.stringMatching(/^IKM/i))
-      await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Spawns')
       await page.getByRole('row').filter({ hasText: 'Sage Validation Iksar' })
         .getByRole('button', { name: 'Edit', exact: true }).click()
-      await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+      await openSpawnDetails(page)
       await page.getByRole('button', { name: 'Edit NPC', exact: true }).click()
       const dialog = page.getByRole('dialog')
       await dialog.getByRole('combobox').click()
@@ -10373,9 +10919,9 @@ test.describe('Sage preview UI', () => {
       })
       for (let visit = 0; visit < 2; visit++) {
         await page.goto(url)
-        await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('tox')
+        await zoneSearch(page).fill('tox')
         await page.getByRole('option', { name: / - tox$/ }).click()
-        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await open3DButton(page).click()
         await waitForRealZoneReadiness(page)
         await expect(page.getByRole('dialog')).toHaveCount(0)
         expect(reads).not.toContain('globalhum_chr.s3d')
@@ -10442,9 +10988,9 @@ test.describe('Sage preview UI', () => {
         localStorage.setItem('eqsage-embed-options', JSON.stringify({ loadStaticObjects: true }))
       })
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('arcstone')
+      await zoneSearch(page).fill('arcstone')
       await page.getByRole('option', { name: / - arcstone$/ }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       const rendered = await page.evaluate(() => {
         const editor = (window as any).gameController.ZoneController
@@ -10479,9 +11025,9 @@ test.describe('Sage preview UI', () => {
         })
         const enter = async () => {
           await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-          await page.getByRole('combobox', { name: 'Zone', exact: true }).fill(zone)
+          await zoneSearch(page).fill(zone)
           await page.getByRole('option', { name: new RegExp(' - ' + zone + '$') }).click()
-          await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+          await open3DButton(page).click()
           await waitForRealZoneReadiness(page)
           await expect(page.getByRole('dialog')).toHaveCount(0)
           return page.evaluate(() => {
@@ -10533,9 +11079,9 @@ test.describe('Sage preview UI', () => {
     const files = ['erudsxing.s3d', 'erudsxing_sndbnk.eff', 'erudsxing_sounds.eff']
     await withArchiveFixture(page, files, async root => {
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
+      await zoneSearch(page).fill('erudsxing')
       await page.getByRole('option', { name: / - erudsxing$/ }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       expect(await visibleTerrain(page)).toBeTruthy()
       const metadata = await previewCacheFile(page, root, 'zones', 'erudsxing.json')
@@ -10555,9 +11101,9 @@ test.describe('Sage preview UI', () => {
       localStorage.setItem('eqsage-embed-options', JSON.stringify({ webgpu: true }))
     })
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
-    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
+    await zoneSearch(page).fill('erudsxing')
     await page.getByRole('option', { name: / - erudsxing$/ }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const surface = () => page.evaluate(() => {
@@ -10577,7 +11123,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(async () => (await surface()).frame).not.toBe(first.frame)
     const terrain = await visibleTerrain(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
-    const open = () => page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const open = () => chooseGameEditorMenuItem(page, 'Settings')
     const water = settings.getByRole('checkbox', { name: 'Water and Effects' })
     const done = () => settings.getByRole('button', { name: 'Done' }).click()
     await open()
@@ -10646,9 +11192,9 @@ test.describe('Sage preview UI', () => {
       'requires Crushbone with its sky collision mesh')
     test.setTimeout(120000)
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
-    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('crushbone')
+    await zoneSearch(page).fill('crushbone')
     await page.getByRole('option', { name: / - crushbone$/ }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const state = await page.evaluate(() => {
@@ -10669,7 +11215,7 @@ test.describe('Sage preview UI', () => {
 
   test('preserves the distant NPC glow without washing out a focused character', async ({ page }) => {
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Settings')
     const settings = page.getByRole('dialog', { name: 'Settings' })
     await settings.getByRole('checkbox', { name: 'NPC Glow' }).check()
     await settings.getByRole('button', { name: 'Done' }).click()
@@ -10688,8 +11234,9 @@ test.describe('Sage preview UI', () => {
     })
     await expect.poll(async () => (await brightness()).length).toBeGreaterThan(1)
     expect(new Set(await brightness())).toEqual(new Set([1]))
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('row').filter({ hasText: 'Dwarf' }).getByRole('button', { name: 'Edit' }).click()
+    await openSpawnDetails(page)
     await page.getByRole('button', { name: 'Focus spawn' }).click()
     await expect.poll(async () => Math.max(...await brightness())).toBeLessThan(0.25)
     const close = await brightness()
@@ -10710,8 +11257,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
     const open = async () => {
-      await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Settings')
     }
     const toggle = (name: string) => settings.getByRole('checkbox', { name, exact: true }).click()
     const slider = (name: string) => settings.getByRole('slider', { name, exact: true })
@@ -10753,9 +11299,9 @@ test.describe('Sage preview UI', () => {
     await settings.getByRole('button', { name: 'Done' }).click()
     const engine = await page.evaluateHandle(() => (window as any).gameController.engine)
     expect(await engine.evaluate(e => e.activeRenderLoops.length)).toBe(1)
-    await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-    await page.getByRole('button', { name: 'Main Menu' }).click()
-    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Game Editor menu', exact: true }).click()
+    await page.getByRole('button', { name: 'Back to map', exact: true }).click()
+    await expect(zoneSearch(page)).toBeVisible()
     await expect.poll(() => page.evaluate(() => {
       const runtime = (window as any).gameController
       return [runtime.engine, runtime.currentScene, runtime.CameraController.camera, runtime.canvas]
@@ -10763,9 +11309,9 @@ test.describe('Sage preview UI', () => {
     expect(await engine.evaluate(e => e.activeRenderLoops.length)).toBe(0)
     await engine.dispose()
     await page.reload()
-    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+    await zoneSearch(page).fill('befallen')
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await open()
     await expect(slider('Spawn Distance')).toHaveValue('49999')
@@ -10784,19 +11330,20 @@ test.describe('Sage preview UI', () => {
       } } })
     })
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Settings')
     await page.getByRole('checkbox', { name: 'WebGPU' }).click()
     await page.getByRole('button', { name: 'Apply and Reload' }).click()
     await page.waitForFunction(() => (window as any).adapterChecked)
     await waitForRealZoneReadiness(page)
     await expect(page.locator('#renderCanvas')).toBeVisible()
+    await openGameEditorMenu(page)
     await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeEnabled()
     expect(await page.evaluate(() => {
       const gc = (window as any).gameController
       return [gc.engine.isWebGPU, gc.settings.webgpu, gc.engine.constructor.Instances.length,
         Object.keys(gc.SpawnController.spawns).length]
     })).toEqual([false, false, 1, 3])
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Settings')
     await expect(page.getByRole('checkbox', { name: 'WebGPU' })).not.toBeChecked()
     expect(errors).toEqual([])
   })
@@ -10807,7 +11354,7 @@ test.describe('Sage preview UI', () => {
     trackGpuErrors(page, errors)
     for (const webgpu of webgpuChannel ? [true, false] : [false]) {
       if (webgpuChannel) {
-        await page.getByRole('button', { name: 'Settings', exact: true }).click()
+        await chooseGameEditorMenuItem(page, 'Settings')
         await page.getByRole('checkbox', { name: 'WebGPU' }).setChecked(webgpu)
         await page.getByRole('button', { name: 'Apply and Reload' }).click()
         await page.waitForFunction(expected => (window as any).gameController?.engine?.isWebGPU === expected, webgpu)
@@ -10815,8 +11362,9 @@ test.describe('Sage preview UI', () => {
         expect(await page.evaluate(() => (window as any).gameController.engine.activeRenderLoops.length)).toBe(1)
         expect(await page.evaluate(() => JSON.parse(localStorage.getItem('eqsage-embed-options')!).webgpu)).toBe(webgpu)
       }
-      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Spawns')
       await page.getByRole('row').filter({ hasText: 'Dwarf' }).getByRole('button', { name: 'Edit' }).click()
+      await openSpawnDetails(page)
       await page.getByRole('button', { name: 'Focus spawn' }).click()
       await page.evaluate(() => {
         const w = window as any
@@ -10898,9 +11446,9 @@ test.describe('Sage preview UI', () => {
         __spireZoneEditorSettingsVersion: 3, loadStaticObjects: false, flySpeed: 3.5, spawnLOD: 750,
       })))
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('butcher')
+      await zoneSearch(page).fill('butcher')
       await page.getByRole('option', { name: 'Butcherblock Mountains - butcher', exact: true }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await page.waitForFunction(() => (window as any).gameController?.ZoneController?.zoneLoaded,
         null, { timeout: 90000 })
       const docks = await page.evaluate(async () => {
@@ -10924,7 +11472,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
     const toggle = (name: string) => settings.getByRole('checkbox', { name, exact: true }).click()
-    const open = () => chooseSageMenuItem(page, 'Settings')
+    const open = () => chooseGameEditorMenuItem(page, 'Settings')
     const state = () => page.evaluate(() => {
       const zone = (window as any).gameController.ZoneController
       const objects = zone.objectContainer?.getChildMeshes()?.filter((m: any) => m.getTotalVertices()) ?? []
@@ -10947,7 +11495,7 @@ test.describe('Sage preview UI', () => {
     })
     const overview = await pose()
     const point = await visibleTerrain(page)
-    await chooseSageMenuItem(page, 'View')
+    await chooseGameEditorMenuItem(page, 'View')
     await page.getByRole('button', { name: 'Pick terrain' }).click()
     await page.mouse.click(point.clientX, point.clientY)
     await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
@@ -10961,7 +11509,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(async () => (await state()).ready, { timeout: 30000 }).toBe(true)
     const loaded = await state()
     expect(await pose()).toEqual(closeUp)
-    await chooseSageMenuItem(page, 'View')
+    await chooseGameEditorMenuItem(page, 'View')
     await page.getByRole('button', { name: 'Previous view' }).click()
     expect(await page.evaluate(() => {
       const { ZoneController: zone, CameraController: { camera } } = (window as any).gameController
@@ -10970,7 +11518,7 @@ test.describe('Sage preview UI', () => {
     const triangles = async () => {
       const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 60000 }),
-        chooseSageMenuItem(page, 'Export STL'),
+        chooseGameEditorMenuItem(page, 'Export STL'),
       ])
       const bytes = await fs.promises.readFile(await download.path())
       await download.delete()
@@ -10979,7 +11527,7 @@ test.describe('Sage preview UI', () => {
     expect(await triangles()).toBe(loaded.terrain + loaded.objectTriangles)
     const [glb] = await Promise.all([
       page.waitForEvent('download', { timeout: 60000 }),
-      chooseSageMenuItem(page, 'Export GLB'),
+      chooseGameEditorMenuItem(page, 'Export GLB'),
     ])
     const exported = inspectZoneGlb(await fs.promises.readFile(await glb.path()))
     await glb.delete()
@@ -11024,7 +11572,7 @@ test.describe('Sage preview UI', () => {
     expect(await page.evaluate(() => (window as any).__spireSageLastZoneValidation)).toMatchObject({
       loadFailures: ['spawns'], pass: { records: false, spawns: false, all: false },
     })
-    await openSageMenu(page)
+    await openGameEditorMenu(page)
     await expect(spawns).toBeDisabled()
     const scene = await page.evaluateHandle(() => (window as any).gameController.currentScene)
     const camera = await page.evaluate(() => {
@@ -11043,7 +11591,7 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('row').filter({ hasText: '#' + otherZone.id })).toHaveCount(0)
     await expect(page.getByRole('row').filter({ hasText: '#' + otherVersion.id })).toHaveCount(0)
     await page.getByRole('row').filter({ hasText: '#' + shared.id }).getByText('Edit').click()
-    await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+    await openSpawnDetails(page)
     const x = page.getByLabel('Spawn X', { exact: true })
     await x.fill('38')
     await x.press('Enter')
@@ -11054,24 +11602,54 @@ test.describe('Sage preview UI', () => {
   })
 
   test('keeps recent zones version-specific and clears stale choices when the search changes', async ({ page }) => {
-    await seedEqDirectory(page)
-    await page.addInitScript(() => localStorage.setItem('recent-zones', JSON.stringify([
-      { id: 19, zoneidnumber: 36, long_name: 'Befallen', short_name: 'befallen', version: 8 },
-    ])))
+    const befallen = { id: 19, zoneidnumber: 36, long_name: 'Befallen', short_name: 'befallen', expansion: 0 }
+    await seedEqDirectory(page, [{ ...befallen, version: 8 }, { ...befallen, version: 0 }])
     await page.goto(previewBaseUrl + '/sage')
-    const old = page.getByRole('button', { name: 'Befallen [v8]' })
+    const zone = zoneSearch(page)
+    const old = gameEditor(page).getByRole('option', { name: 'Befallen - befallen [v8]', exact: true })
+    const current = gameEditor(page).getByRole('option', { name: 'Befallen - befallen', exact: true })
+    const unavailable = page.getByRole('dialog', { name: 'Remove unavailable zone befallen from recents?' })
+    const versions = () => page.evaluate(() =>
+      JSON.parse(localStorage.getItem('recent-zones')!).map((item: { version: number }) => item.version))
+    await zone.click()
+    await expect(gameEditor(page).getByRole('button', { name: 'Open Befallen - befallen [v8] in 3D' })).toHaveCount(0)
     await old.click()
-    await page.getByRole('button', { name: 'Cancel' }).click()
+    await unavailable.getByRole('button', { name: 'Cancel' }).click()
+    await expect(unavailable).toHaveCount(0)
+    await expect.poll(versions).toEqual([8, 0])
+    await expect(open3DButton(page)).toHaveCount(0)
+    await zone.click()
     await expect(old).toBeVisible()
     await old.click()
-    await page.getByRole('button', { name: 'Remove' }).click()
+    await unavailable.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(unavailable).toHaveCount(0)
+    await expect.poll(versions).toEqual([0])
+    await zone.click()
+    await expect(current).toBeVisible()
     await expect(old).toHaveCount(0)
-    const zone = page.getByRole('combobox', { name: 'Zone', exact: true })
+    await expect(gameEditor(page).getByRole('button', { name: 'Remove Befallen from recent zones' })).toBeVisible()
     await zone.fill('befallen')
-    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeEnabled()
+    await current.click()
+    await expect(gameEditor(page).getByText('Befallen', { exact: true })).toBeVisible()
+    await expect(open3DButton(page)).toBeEnabled()
+
+    // The open map persists while searching, but a highlighted result must
+    // never carry over to the next query or open the previous zone in 3D.
+    await zone.fill('befallen')
+    await zone.press('ArrowDown')
+    await expect(current).toHaveAttribute('aria-selected', 'true')
     await zone.fill('tutorial')
-    await expect(page.getByRole('button', { name: 'Enter Zone Editor' })).toBeDisabled()
+    await expect(zone).not.toHaveAttribute('aria-activedescendant')
+    await expect(gameEditor(page).getByRole('option', { selected: true })).toHaveCount(0)
+    await expect(current).toHaveCount(0)
+    await zone.press('ArrowDown')
+    await expect(gameEditor(page).getByRole('option', { selected: true })).toHaveAccessibleName('EverQuest Tutorial - tutorial')
+    await zone.press('Enter')
+    await expect(gameEditor(page).getByText('EverQuest Tutorial', { exact: true })).toBeVisible()
+    await expect(zone).toHaveValue('')
+    await expect(zone).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('#renderCanvas')).toHaveCount(0)
+    await expect.poll(versions).toEqual([0])
   })
 
   test('recovers in place when the Play placement drawer fails to load', async ({ page }) => {
@@ -11101,14 +11679,14 @@ test.describe('Sage preview UI', () => {
   test('recovers the zone after an editor panel bundle fails to load', async ({ page }) => {
     await page.route(/\/settings-dialog-[^/]+\.js$/, route => route.abort('failed'))
     await openBefallen(page)
-    const canvas = page.locator('canvas').first()
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const canvas = page.locator('canvas#renderCanvas')
+    await chooseGameEditorMenuItem(page, 'Settings')
     const notice = page.getByRole('alert').filter({ hasText: 'Could not open panel' })
     await expect(notice).toBeVisible()
     await notice.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(notice).toBeHidden()
     await expect(canvas).toBeVisible()
-    await page.getByRole('button', { name: 'View', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'View')
     await expect(page.getByRole('dialog', { name: 'Camera' })).toBeVisible()
   })
 
@@ -11116,7 +11694,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     const position = () => page.evaluate(() => (window as any).gameController.CameraController.camera.position.asArray())
     const open = async () => {
-      await page.getByRole('button', { name: 'View', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'View')
       return page.getByRole('dialog', { name: 'Camera' })
     }
     const initial = await position()
@@ -11153,8 +11731,9 @@ test.describe('Sage preview UI', () => {
     })
     expect(clearance).toBeGreaterThan(12)
     expect(await nearPlane()).toBeGreaterThan(originalNearPlane)
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
+    await openSpawnDetails(page)
     const focused = await position()
     expect(focused).not.toEqual(initial)
     await expect.poll(nearPlane).toBe(originalNearPlane)
@@ -11183,7 +11762,7 @@ test.describe('Sage preview UI', () => {
         nameplate: Boolean(visual?.nameplateMesh && !visual.nameplateMesh.isDisposed()),
       }
     }, row.id)
-    await selectSpawnFromScene(page, row.id)
+    await selectAdvancedSpawn(page, row.id)
     const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
     const dialog = page.getByRole('dialog')
     const save = dialog.getByRole('button', { name: 'Save', exact: true })
@@ -11284,7 +11863,7 @@ test.describe('Sage preview UI', () => {
     const original = await pieces(second.id)
     expect(original).toEqual([expect.objectContaining({ name: 'IT1120', attached: true })])
     expect(await pieces(first.id)).toEqual(original)
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await page.getByRole('button', { name: 'Focus spawn' }).click()
     const focus = () => page.evaluate(id => {
       const { CameraController: camera, SpawnController: actors } = (window as any).gameController
@@ -11352,7 +11931,7 @@ test.describe('Sage preview UI', () => {
     preview.state.spawnentries.unshift({ ...entry, npc_id: 999999, chance: 0 })
     preview.state.spawnentries.push({ ...entry, npc_id: otherNpc.id, chance: 10 })
     const errors = await openBefallen(page)
-    const openList = () => page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    const openList = () => chooseGameEditorMenuItem(page, 'Spawns')
     const row = page.getByRole('row').filter({ hasText: '#' + spawn.id })
     const current = () => page.evaluate(id =>
       (window as any).gameController.SpawnController.spawns[id].spawnEntry.npcTypeId, spawn.id)
@@ -11374,6 +11953,7 @@ test.describe('Sage preview UI', () => {
     await row.getByRole('button', { name: 'Show spawn entries' }).click()
     await expect(page.getByText(/999999 ·/)).toBeVisible()
     await row.getByRole('button', { name: 'Edit', exact: true }).click()
+    await openSpawnDetails(page)
     const group = page.getByRole('combobox', { name: new RegExp('Group #' + spawn.spawngroup_id) })
     await expect(group).toContainText(firstNpc.name)
     await group.click()
@@ -11401,13 +11981,13 @@ test.describe('Sage preview UI', () => {
       await input.press('Escape')
       await expect(page.getByRole('listbox')).toHaveCount(0)
     }
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await search('NPC for New Spawn', 'Dr. G', 'Dr. Green - Level 7 (#99501)')
     await search('NPC for New Spawn', 'St. N', 'Dr. Green - Level 7 (#99501)')
     await search('NPC for New Spawn', 'Trail\\.E', 'Trail\\.End - Level 9 (#99503)')
     await search('NPC for New Spawn', '99502', 'Drake - Level 8 (#99502)')
     await page.getByRole('button', { name: 'Done', exact: true }).click()
-    await page.getByRole('button', { name: 'Items', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Items')
     await page.getByRole('button', { name: 'New Ground Item' }).click()
     await search('Item', 'Mk.II', 'Ruby Mk.II (#99504)')
     await page.getByRole('button', { name: 'Close Ground Items' }).click()
@@ -11537,7 +12117,7 @@ test.describe('Sage preview UI', () => {
     const detach = page.getByRole('button', { name: 'Detach grid' })
     const add = page.getByRole('button', { name: 'Add grid waypoint' })
     await page.route(path, route => route.fulfill({ status: 404, json: { error: 'Route not found' } }), { times: 1 })
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     const retry = page.getByRole('button', { name: 'Retry grid' })
     await expect(retry).toBeEnabled()
     await expect(detach).toBeDisabled()
@@ -11570,7 +12150,7 @@ test.describe('Sage preview UI', () => {
     const warning = page.getByText(failure.error, { exact: true })
     const add = page.getByRole('button', { name: 'Add grid waypoint' })
     await page.route(path, route => route.fulfill({ status: 500, json: failure }), { times: 1 })
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await expect(warning).toBeVisible()
     await expect(add).toBeDisabled()
     await expect(page.getByRole('button', { name: 'Detach grid' })).toBeDisabled()
@@ -11601,7 +12181,7 @@ test.describe('Sage preview UI', () => {
     const shared = await readPoints(second.pathgrid)
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const confirm = () => page.getByRole('dialog').getByRole('button', { name: /OK|Confirm/i }).click()
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await button('Detach grid').click()
     await confirm()
     const list = page.getByRole('combobox', { name: 'Attach grid' })
@@ -11625,7 +12205,7 @@ test.describe('Sage preview UI', () => {
     await button('Cancel').click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     expect(await readPoints(second.pathgrid)).toEqual(after)
-    await selectSpawnFromScene(page, second.id)
+    await selectAdvancedSpawn(page, second.id)
     await expect(picker).toContainText('Waypoint 1')
     await page.route('**/sage-edit/grid_entry', route => {
       const req = route.request()
@@ -11827,7 +12407,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     await page.route('**/traps?*', route => route.fulfill({ status: 503, json: { error: 'retry' } }), { times: 1 })
     const nav = page.getByRole('button', { name: 'Locations', exact: true })
-    await nav.click()
+    await chooseGameEditorMenuItem(page, 'Locations')
     await page.getByRole('button', { name: 'Traps', exact: true }).click()
     await expect(page.getByText('Could not load traps')).toBeVisible()
     await page.getByRole('button', { name: 'Retry' }).click()
@@ -11904,7 +12484,7 @@ test.describe('Sage preview UI', () => {
     const row = await read()
     const entry = row.spawnentries[0]
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, row.id)
+    await selectAdvancedSpawn(page, row.id)
     const edit = () => page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
     const dialog = page.getByRole('dialog', { name: 'Add/Edit Spawn Entries' })
     const save = dialog.getByRole('button', { name: 'Save', exact: true })
@@ -11956,7 +12536,7 @@ test.describe('Sage preview UI', () => {
     const read = async () => (await page.request.get(url)).json()
     expect((await page.request.patch(url, { data: { ...door, opentype: 50 } })).ok()).toBe(true)
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     const panel = page.getByRole('complementary', { name: 'Doors' })
     const field = (name: string) => panel.getByRole('spinbutton', { name: 'Door ' + name, exact: true })
     const markerCount = () => page.evaluate(() => (window as any).gameController.currentScene.meshes
@@ -12027,21 +12607,32 @@ test.describe('Sage preview UI', () => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.stack || error.message))
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(eqRoot))
-    const chooser = page.getByRole('combobox', { name: 'Zone', exact: true })
-    await chooser.waitFor()
+    const search = zoneSearch(page)
+    await search.waitFor()
     await page.evaluate(() => {
       const url = new URL(window.location.href)
       url.searchParams.set('sageValidation', '1')
       history.replaceState(null, '', url)
     })
+    // A restored plan, a newly selected plan and the Live scene each own a
+    // separate feed. Wait for each transition so even short visits are counted.
+    const expected: string[] = []
+    const expectConnections = async (...events: string[]) => {
+      expected.push(...events)
+      await expect.poll(() => page.evaluate(() => (window as any).connections)).toEqual(expected)
+    }
     let baseline: number[] | undefined
     for (const [index, zone] of zones.entries()) {
       if (index) {
-        await page.getByRole('button', { name: 'Sage menu', exact: true }).click()
-        await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
+        await page.getByRole('button', { name: 'Game Editor menu', exact: true }).click()
+        await page.getByRole('button', { name: 'Back to map', exact: true }).click()
+        await expect(open3DButton(page)).toBeVisible()
+        await expectConnections('start-0')
       }
-      await chooser.fill(zone)
-      await page.getByRole('option', { name: new RegExp(' - ' + zone + '$', 'i') }).first().click()
+      await search.fill(zone)
+      await page.getByRole('option', { name: new RegExp(' - ' + zone + '$', 'i') }).click()
+      if (index) await expectConnections('stop-0', 'start-0')
+      else await expectConnections('start-0')
       // Slow down the cache check so the first dialog is visible before
       // the renderer replaces it. It used to name the previous zone.
       let resume: (() => void) | undefined
@@ -12053,12 +12644,13 @@ test.describe('Sage preview UI', () => {
         }, { times: 1 })
       }
       try {
-        await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+        await open3DButton(page).click()
         if (zone === 'arena') await expect(page.getByRole('dialog', { name: 'Loading arena' })).toBeVisible()
       } finally {
         resume?.()
       }
       await waitForRealZoneReadiness(page)
+      await expectConnections('stop-0')
       await expect.poll(() => page.evaluate(() => (window as any).__spireSageLastZoneValidation?.zone)).toBe(zone)
       const state = await page.evaluate(() => {
         const { ZoneController: z, SpawnController: spawns, engine } = (window as any).gameController
@@ -12085,12 +12677,10 @@ test.describe('Sage preview UI', () => {
       if (index === zones.length - 1) expect(state.resources).toEqual(baseline)
       // Each new scene must own its stream, including an empty zone and
       // a return to the first zone. No old listener should reopen a feed.
-      const connections = () => page.evaluate(() => (window as any).connections)
-      const closed = Array(index).fill(['start-0', 'stop-0']).flat()
       await page.getByRole('button', { name: 'Live', exact: true }).click()
-      await expect.poll(connections).toEqual([...closed, 'start-0'])
+      await expectConnections('start-0')
       await page.getByRole('button', { name: 'Edit', exact: true }).click()
-      await expect.poll(connections).toEqual([...closed, 'start-0', 'stop-0'])
+      await expectConnections('stop-0')
       if (zone !== 'iceclad') continue
 
       const cameraPosition = () => page.evaluate(() =>
@@ -12146,7 +12736,7 @@ test.describe('Sage preview UI', () => {
       const point = await page.evaluate(({ x, y }) => (window as any).gameController.ZoneController
         .pickZonePoint({ clientX: x, clientY: y })?.asArray(), { x, y })
       expect(point, `Expected terrain at (${x}, ${y})`).toHaveLength(3)
-      await page.getByRole('button', { name: 'View', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'View')
       await page.getByRole('button', { name: 'Pick terrain' }).click()
       await page.mouse.click(x, y)
       await expect(page.locator('.raycast-tooltip')).toHaveCount(0)
@@ -12171,10 +12761,11 @@ test.describe('Sage preview UI', () => {
     expect(dungeon.distance).toBeGreaterThan(6)
     expect(dungeon.distance).toBeLessThanOrEqual(12.1)
 
-    await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
-    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('erudsxing')
+    await page.getByRole('banner').getByRole('button', { name: /^Befallen\b/ }).click()
+    await expect(open3DButton(page)).toBeVisible()
+    await zoneSearch(page).fill('erudsxing')
     await page.getByRole('option', { name: / - erudsxing$/ }).click()
-    await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+    await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const island = await jump(...await project(1426.354, -1036.295, 115.278))
@@ -12206,7 +12797,7 @@ test.describe('Sage preview UI', () => {
     await expect.poll(distance).toBeCloseTo(originalRange, 0)
 
     const viewAction = async (name: string) => {
-      await page.getByRole('button', { name: 'View', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'View')
       await page.getByRole('dialog', { name: 'Camera' }).getByRole('button', { name, exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)
     }
@@ -12247,7 +12838,7 @@ test.describe('Sage preview UI', () => {
     first.x = second.x
     first.y = second.y + 27
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, spawn.id)
+    await selectAdvancedSpawn(page, spawn.id)
     const x = page.getByLabel('Waypoint X', { exact: true })
     const y = page.getByLabel('Waypoint Y', { exact: true })
     await expect(y).toHaveValue(String(first.y))
@@ -12288,7 +12879,7 @@ test.describe('Sage preview UI', () => {
     const base = previewBaseUrl + '/api/v1/'
     const rows = await (await page.request.get(base + 'spawn_2s?where=zone__befallen')).json()
     const spawn = rows.find((row: any) => row.pathgrid)
-    await selectSpawnFromScene(page, spawn.id)
+    await selectAdvancedSpawn(page, spawn.id)
     const field = page.getByLabel('Waypoint X', { exact: true })
     await expect(field).toBeEnabled()
     const pointUrl = base + 'grid_entry/' + spawn.pathgrid +
@@ -12329,9 +12920,9 @@ test.describe('Sage preview UI', () => {
     const [spawn] = await (await page.request.get(api + '/spawn_2s?where=zone__befallen')).json()
     await withArchiveFixture(page, ['befallen.s3d'], async root => {
       await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(root))
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      await zoneSearch(page).fill('befallen')
       await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-      await page.getByRole('button', { name: 'Enter Zone Editor' }).click()
+      await open3DButton(page).click()
       await waitForRealZoneReadiness(page)
       const markers = () => page.evaluate(() => {
         const gc = (window as any).gameController
@@ -12350,7 +12941,7 @@ test.describe('Sage preview UI', () => {
         models: 0, loaded: 0, requested: 3, missing: 3, textures: 1, ids: expect.arrayContaining([spawn.id]),
       })
       expect((await markers()).ids).toHaveLength(3)
-      await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Spawns')
       await page.getByLabel('Spawn Filter', { exact: true }).fill(String(spawn.id))
       await page.getByRole('button', { name: 'Edit', exact: true }).click()
       const pin = () => page.evaluate(id => {
@@ -12371,6 +12962,7 @@ test.describe('Sage preview UI', () => {
       await page.mouse.click(point.x, point.y)
       await expect(page.getByRole('heading', { name: 'Spawn #' + spawn.id })).toBeVisible()
       await expect(page.getByText('NPC model unavailable', { exact: true })).toBeVisible()
+      await openSpawnDetails(page)
       const field = page.getByLabel('Spawn X', { exact: true })
       await field.fill('14.625')
       await field.press('Enter')
@@ -12387,7 +12979,7 @@ test.describe('Sage preview UI', () => {
         await fs.promises.copyFile(path.join(clientFixture, file), path.join(root, file))
       }
       const generation = await page.evaluate(() => (window as any).gameController.ZoneController.loadGeneration)
-      await page.getByRole('button', { name: 'Reload', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Reload')
       await expect.poll(() => page.evaluate(() => (window as any).gameController.ZoneController.loadGeneration),
         { timeout: 30000 }).toBeGreaterThan(generation)
       await waitForRealZoneReadiness(page)
@@ -12436,7 +13028,7 @@ test.describe('Sage preview UI', () => {
     expect((await sceneState()).swaps).toBeGreaterThan(0)
     await selectSpawnFromScene(page, 90017)
     await expect.poll(sceneState).toMatchObject({ ringId: 90017, rings: 1 })
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const list = page.getByRole('dialog')
     await list.getByLabel('Spawn Filter', { exact: true }).fill(String(original.id))
     await list.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -12507,7 +13099,7 @@ test.describe('Sage preview UI', () => {
       const z = (window as any).gameController.ZoneController
       return z.doorNode?.getChildren().map((child: any) => child.dataReference.id) ?? null
     })
-    await chooseSageMenuItem(page, 'Reload')
+    await chooseGameEditorMenuItem(page, 'Reload')
     await expect(page.getByText('Could not load doors', { exact: true })).toBeVisible({ timeout: 30000 })
     await waitForRealZoneReadiness(page)
     expect(await page.evaluate(() => (window as any).__spireSageLastZoneValidation)).toMatchObject({
@@ -12518,7 +13110,7 @@ test.describe('Sage preview UI', () => {
     const actor = await page.evaluateHandle(() => Object.values((window as any).gameController.SpawnController.spawns)[0])
     const spawnId = await actor.evaluate((a: any) => a.spawnEntry.id)
     await selectSpawnFromScene(page, spawnId)
-    await page.getByRole('button', { name: 'Advanced ›', exact: true }).click()
+    await openSpawnDetails(page)
     const spawnX = page.getByLabel('Spawn X', { exact: true })
     await expect(spawnX).toBeEnabled()
     const row = await (await page.request.get(base + '/spawn_2/' + spawnId)).json()
@@ -12535,9 +13127,9 @@ test.describe('Sage preview UI', () => {
     await actor.dispose()
     expect(errors).toEqual([])
   })
-  test('recovers a failed scene load with Retry or Main Menu and leaves one working renderer', async ({ page }) => {
+  test('recovers a failed scene load with Retry or Back to map and leaves one working renderer', async ({ page }) => {
     const errors = await openBefallen(page)
-    const menu = page.getByRole('button', { name: 'Sage menu', exact: true })
+    const menu = page.getByRole('button', { name: 'Game Editor menu', exact: true })
     const failReload = async () => {
       if (await menu.getAttribute('aria-expanded') === 'false') await menu.click()
       await page.evaluate(() => {
@@ -12559,8 +13151,9 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('button', { name: 'Spawns', exact: true })).toBeEnabled({ timeout: 30000 })
     expect(await page.evaluate(() => (window as any).gameController.currentScene.getEngine().scenes.length)).toBe(1)
     await failReload()
-    await page.getByRole('alert').getByRole('button', { name: 'Main Menu', exact: true }).click()
-    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible()
+    await page.getByRole('alert').getByRole('button', { name: 'Back to map', exact: true }).click()
+    await expect(zoneSearch(page)).toBeVisible()
+    await expect(gameEditor(page).getByRole('region', { name: 'Befallen map', exact: true })).toBeVisible()
     await expect(page.locator('#renderCanvas')).toHaveCount(0)
     expect(errors).toEqual([])
   })
@@ -12593,9 +13186,10 @@ test.describe('Sage preview UI', () => {
       await saving
       await expect(num('Width')).toBeDisabled()
       await selectSpawnFromScene(page, spawn.id)
-      await page.getByRole('button', { name: 'Main Menu', exact: true }).click()
+      await page.getByRole('button', { name: 'Back to map', exact: true }).click()
       await expect(panel).toBeVisible()
       await expect(page.getByRole('dialog')).toHaveCount(0)
+      await expect(gameEditor(page)).toHaveCount(0)
       expect(await selected()).toBeNull()
     } finally {
       resume()
@@ -12645,7 +13239,7 @@ test.describe('Sage preview UI', () => {
     expect((await report()).points).toBeGreaterThan(0)
     await expect(warning).toHaveCount(0)
     await page.route('**/api/v1/grid_entries?*', route => route.fulfill({ json: [] }), { times: 1 })
-    await chooseSageMenuItem(page, 'Reload')
+    await chooseGameEditorMenuItem(page, 'Reload')
     await expect.poll(report, { timeout: 15000 }).toMatchObject({
       failures: [], points: 0, pass: { records: true, all: true },
     })
@@ -12659,7 +13253,7 @@ test.describe('Sage preview UI', () => {
     const url = base + '/spawn_2/' + row.id
     const write = base + '/sage-edit/spawn_2/' + row.id
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, row.id)
+    await selectAdvancedSpawn(page, row.id)
     const x = page.getByLabel('Spawn X', { exact: true })
     const writes: number[] = []
     page.on('request', req => {
@@ -12703,7 +13297,7 @@ test.describe('Sage preview UI', () => {
     const url = base + '/spawn_2/' + row.id
     const write = base + '/sage-edit/spawn_2/' + row.id
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, row.id)
+    await selectAdvancedSpawn(page, row.id)
     const x = page.getByLabel('Spawn X', { exact: true })
     const writes: Record<string, number>[] = []
     await page.route(write, async route => {
@@ -12740,7 +13334,7 @@ test.describe('Sage preview UI', () => {
     preview.state.spawnentries = preview.state.spawnentries.filter((e: any) => e.spawngroup_id !== row.spawngroup_id)
     const originalX = row.x
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     await page.getByRole('row').filter({ hasText: '#' + row.id }).getByRole('button', { name: 'Edit' }).click()
     const x = page.getByLabel('Spawn X', { exact: true })
     const add = page.getByRole('button', { name: 'Add grid waypoint' })
@@ -12775,7 +13369,7 @@ test.describe('Sage preview UI', () => {
     preview.state.spawnentries = preview.state.spawnentries.filter((e: any) => e.spawngroup_id !== original.spawngroup_id)
     const read = async () => (await page.request.get(base + '/spawn_2/' + original.id)).json()
     const errors = await openBefallen(page)
-    await page.getByRole('button', { name: 'Spawns', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Spawns')
     const list = page.getByRole('dialog')
     await list.getByLabel('Spawn Filter', { exact: true }).fill(String(original.id))
     await list.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -12821,7 +13415,7 @@ test.describe('Sage preview UI', () => {
   test('restores Spire scrolling, fonts and responsive zoom on browser Back and Forward', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(previewBaseUrl + '/')
-    const home = page.getByRole('link', { name: /\bSage$/ })
+    const home = page.getByRole('link', { name: /\bGame Editor$/ })
     const layout = () => page.evaluate(() => {
       const body = getComputedStyle(document.body)
       return [body.fontFamily, body.zoom, body.overflowY, getComputedStyle(document.documentElement).overflowY]
@@ -12835,7 +13429,7 @@ test.describe('Sage preview UI', () => {
       if (visit) await page.goForward()
       await expect(page.locator('.sage-root')).toBeVisible()
       await expect(page.locator('#eqsage-embed-style')).toHaveCount(1)
-      await expect(page.getByRole('dialog').first()).toBeVisible({ timeout: 30000 })
+      await expect(gameEditor(page)).toBeVisible({ timeout: 30000 })
       await page.goBack()
       await expect(home).toBeVisible()
       await expect.poll(layout).toEqual(original)
@@ -12870,8 +13464,8 @@ test.describe('Sage preview UI', () => {
 
   test('browser Back preserves a zone draft until discarded and clears the guard on exit', async ({ page }) => {
     const errors = await openBefallen(page, { fromHome: true })
-    const home = page.getByRole('link', { name: /\bSage$/ })
-    await page.getByRole('button', { name: 'Zone', exact: true }).click()
+    const home = page.getByRole('link', { name: /\bGame Editor$/ })
+    await chooseGameEditorMenuItem(page, 'Zone')
     const name = page.getByRole('textbox', { name: 'Long Name', exact: true })
     await name.fill('Befallen Review')
     const keep = page.getByRole('button', { name: 'Keep editing' })
@@ -12892,7 +13486,7 @@ test.describe('Sage preview UI', () => {
     await expect(home).toBeVisible()
     await expect(page.locator('.sage-root')).toHaveCount(0)
     await page.goForward()
-    await expect(page.getByRole('combobox', { name: 'Zone', exact: true })).toBeVisible({ timeout: 30000 })
+    await expect(zoneSearch(page)).toBeVisible({ timeout: 30000 })
     await page.goBack()
     await expect(home).toBeVisible()
     expect(errors).toEqual([])
@@ -12901,7 +13495,7 @@ test.describe('Sage preview UI', () => {
   test('browser Back checks unsaved spawn properties and group entries', async ({ page }) => {
     const errors = await openBefallen(page, { fromHome: true })
     const [row] = await (await page.request.get(previewBaseUrl + '/api/v1/spawn_2s?where=zone__befallen')).json()
-    await selectSpawnFromScene(page, row.id)
+    await selectAdvancedSpawn(page, row.id)
     const keep = async (field: Locator) => {
       await field.fill('37')
       await page.goBack()
@@ -12916,7 +13510,7 @@ test.describe('Sage preview UI', () => {
     await keep(page.getByRole('spinbutton', { name: / chance$/ }))
     await page.goBack()
     await page.getByRole('button', { name: 'Discard', exact: true }).click()
-    await expect(page.getByRole('link', { name: /\bSage$/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /\bGame Editor$/ })).toBeVisible()
     expect(errors).toEqual([])
   })
 
@@ -12925,7 +13519,7 @@ test.describe('Sage preview UI', () => {
     const base = previewBaseUrl + '/api/v1/'
     const [door] = await (await page.request.get(base + 'doors?where=zone__befallen')).json()
     const read = async () => (await page.request.get(base + 'door/' + door.id)).json()
-    await page.getByRole('button', { name: 'Doors', exact: true }).click()
+    await chooseGameEditorMenuItem(page, 'Doors')
     await page.getByRole('combobox', { name: /Placed Doors/ }).click()
     await page.getByRole('option', { name: /DOOR1/ }).click()
     const x = page.getByRole('spinbutton', { name: 'Door X', exact: true })
@@ -12933,7 +13527,7 @@ test.describe('Sage preview UI', () => {
     await expect(x).toBeFocused()
     expect((await read()).pos_x).toBe(door.pos_x)
     await page.goBack()
-    await expect(page.getByRole('link', { name: /\bSage$/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /\bGame Editor$/ })).toBeVisible()
     expect((await read()).pos_x).toBe(door.pos_x + 3)
     expect(errors).toEqual([])
   })
@@ -12942,7 +13536,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page, { fromHome: true })
     const base = previewBaseUrl + '/api/v1'
     const [row] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
-    await selectSpawnFromScene(page, row.id)
+    await selectAdvancedSpawn(page, row.id)
     const x = page.getByRole('spinbutton', { name: 'Spawn X', exact: true })
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
@@ -12964,7 +13558,7 @@ test.describe('Sage preview UI', () => {
     await expect(x).toHaveValue(String(row.x))
     await x.fill(String(row.x + 7))
     await page.goBack()
-    await expect(page.getByRole('link', { name: /\bSage$/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /\bGame Editor$/ })).toBeVisible()
     expect((await (await page.request.get(base + '/spawn_2/' + row.id)).json()).x).toBe(row.x + 7)
     expect(writes).toBe(2)
     expect(errors).toEqual([])
@@ -12975,7 +13569,7 @@ test.describe('Sage preview UI', () => {
     const base = previewBaseUrl + '/api/v1'
     const [first, second] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
     const read = async (id: number) => (await page.request.get(base + '/spawn_2/' + id)).json()
-    const menu = page.getByRole('button', { name: 'Main Menu', exact: true })
+    const backToMap = page.getByRole('button', { name: 'Back to map', exact: true })
     const x = page.getByRole('spinbutton', { name: 'Spawn X', exact: true })
     const blocked = [0, 1, 2, 3].map(() => {
       let release!: () => void
@@ -12984,7 +13578,7 @@ test.describe('Sage preview UI', () => {
     })
     let writes = 0
     let secondWrites = 0
-    const chooser = page.getByRole('combobox', { name: 'Zone', exact: true })
+    const search = zoneSearch(page)
     await page.route('**/api/v1/sage-edit/spawn_2/' + second.id, async route => {
       const attempt = secondWrites++
       if (attempt === 0) return route.fulfill({ status: 503, json: { error: 'second save failed' } })
@@ -12998,22 +13592,23 @@ test.describe('Sage preview UI', () => {
       if (attempt === 0) return route.fulfill({ status: 503, json: { error: 'write failed' } })
       return route.continue()
     })
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     try {
       await x.fill(String(first.x + 8))
       await expect.poll(() => writes).toBe(1)
-      await menu.click()
+      await backToMap.click()
       await expect(x).toHaveValue(String(first.x + 8))
       blocked[0].release()
       await expect(page.getByText(/Restored saved values/)).toBeVisible()
       await expect(x).toHaveValue(String(first.x))
       await expect.poll(() => readSpawnSceneState(page, first.id)).toMatchObject({ position: { z: first.x } })
+      await expect(gameEditor(page)).toHaveCount(0)
       expect((await read(first.id)).x).toBe(first.x)
 
       await x.fill('32.25')
       await expect.poll(() => writes).toBe(2)
-      await menu.click()
-      await selectSpawnFromScene(page, second.id)
+      await backToMap.click()
+      await selectAdvancedSpawn(page, second.id)
       await expect(x).toHaveValue(String(second.x))
       await x.fill('44.5')
       await expect.poll(() => secondWrites).toBe(1)
@@ -13021,21 +13616,22 @@ test.describe('Sage preview UI', () => {
       blocked[1].release()
       await expect.poll(() => read(first.id)).toMatchObject({ x: 32.25 })
       await expect(x).toBeVisible()
-      await expect(chooser).not.toBeVisible()
+      await expect(search).not.toBeVisible()
 
-      await selectSpawnFromScene(page, first.id)
+      await selectAdvancedSpawn(page, first.id)
       await x.fill('33.25')
       await expect.poll(() => writes).toBe(3)
-      await menu.click()
-      await selectSpawnFromScene(page, second.id)
+      await backToMap.click()
+      await selectAdvancedSpawn(page, second.id)
       await x.fill('64.5')
       blocked[2].release()
       await expect.poll(() => secondWrites).toBe(2)
       await expect.poll(() => read(first.id)).toMatchObject({ x: 33.25 })
-      await expect(chooser).not.toBeVisible()
+      await expect(search).not.toBeVisible()
       await expect(x).toHaveValue('64.5')
       blocked[3].release()
-      await expect(chooser).toBeVisible()
+      await expect(search).toBeVisible()
+      await expect(gameEditor(page).getByRole('region', { name: 'Befallen map' })).toBeVisible()
       expect((await read(first.id)).x).toBe(33.25)
       expect((await read(second.id)).x).toBe(64.5)
       expect(writes).toBe(3)
@@ -13049,7 +13645,7 @@ test.describe('Sage preview UI', () => {
     const errors = await openBefallen(page)
     const base = previewBaseUrl + '/api/v1'
     const [spawn] = await (await page.request.get(base + '/spawn_2s?where=zone__befallen')).json()
-    await selectSpawnFromScene(page, spawn.id)
+    await selectAdvancedSpawn(page, spawn.id)
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     const endpoint = base + '/sage-edit/spawn_2/' + spawn.id
@@ -13069,7 +13665,7 @@ test.describe('Sage preview UI', () => {
     try {
       await x.fill(String(spawn.x + 50))
       await incoming
-      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await chooseGameEditorMenuItem(page, 'Settings')
       await objects.uncheck()
       await apply.click()
       await expect(apply).toBeDisabled()
@@ -13094,6 +13690,9 @@ test.describe('Sage preview UI', () => {
 
   test('exports the replacement scene while an old GLB is still being optimized', async ({ page }) => {
     const errors = await openBefallen(page)
+    await openGameEditorMenu(page)
+    const reload = page.locator('button[aria-label="Reload"]')
+    await expect(reload).toBeVisible()
     const names: string[] = []
     page.on('download', file => names.push(file.suggestedFilename()))
     await page.evaluate(() => {
@@ -13120,7 +13719,8 @@ test.describe('Sage preview UI', () => {
     })
     try {
       await page.waitForFunction(() => (window as any).oldExport.waiting, null, { timeout: 30000 })
-      await page.locator('button[aria-label="Reload"]').evaluate(button => (button as HTMLElement).click())
+      // The loading dialog hides the underlying toolbar from the accessibility tree.
+      await reload.click()
       await page.waitForFunction(() => {
         const zone = (window as any).gameController.ZoneController
         return zone.scene !== (window as any).oldExport.scene && zone.zoneLoaded
@@ -13173,7 +13773,7 @@ test.describe('Sage preview UI', () => {
       spawnentries.push({ ...entry, spawngroup_id: spawn.spawngroup_id, npc_id: 99201, chance: 10 })
     }
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
     const dialog = page.getByRole('dialog', { name: 'Add/Edit Spawn Entries' })
     const zone = dialog.getByRole('button', { name: 'This zone' })
@@ -13229,7 +13829,7 @@ test.describe('Sage preview UI', () => {
       })
     }
     const errors = await openBefallen(page)
-    await selectSpawnFromScene(page, first.id)
+    await selectAdvancedSpawn(page, first.id)
     await page.getByRole('button', { name: /Add\/Edit Spawn Entries/ }).click()
     await page.locator('#add-new-spawn').fill('Quartermaster')
     const matches = page.getByRole('option')

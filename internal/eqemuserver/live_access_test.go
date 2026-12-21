@@ -119,28 +119,34 @@ func TestLiveNamedPoolBinding(t *testing.T) {
 func TestLiveCurrentPermissions(t *testing.T) {
 	view := liveGrant{ResourceName: strcase.ToScreamingSnake("Sage Live Positions"), CanRead: 1, CanWrite: 1}
 	act := liveGrant{ResourceName: strcase.ToScreamingSnake("Sage Live GM Actions"), CanRead: 1, CanWrite: 1}
+	zones := liveGrant{ResourceName: strcase.ToScreamingSnake("Server Zone Servers"), CanRead: 1}
 	for _, tc := range []struct {
-		name        string
-		grants      []liveGrant
-		read, write bool
+		name               string
+		grants             []liveGrant
+		read, write, atlas bool
 	}{
-		{"no membership", nil, false, false},
-		{"owner", []liveGrant{{Owner: 2}}, true, true},
-		{"other owner", []liveGrant{{Owner: 3}}, false, false},
-		{"positions only", []liveGrant{view}, true, false},
-		{"actions only", []liveGrant{act}, false, false},
-		{"both", []liveGrant{act, view}, true, true},
-		{"all read", []liveGrant{{ResourceName: "ALL", CanRead: 1}}, true, false},
-		{"all write", []liveGrant{{ResourceName: "ALL", CanWrite: 1}}, false, false},
-		{"all read and scoped write", []liveGrant{{ResourceName: "ALL", CanRead: 1}, act}, true, true},
-		{"scoped read and all write", []liveGrant{view, {ResourceName: "ALL", CanWrite: 1}}, true, true},
-		{"invalid flag", []liveGrant{view, {ResourceName: liveWriteGrant, CanWrite: 2}}, true, false},
+		{"no membership", nil, false, false, false},
+		{"owner", []liveGrant{{Owner: 2}}, true, true, true},
+		{"other owner", []liveGrant{{Owner: 3}}, false, false, false},
+		{"positions only", []liveGrant{view}, true, false, false},
+		{"actions only", []liveGrant{act}, false, false, false},
+		{"both Live grants", []liveGrant{act, view}, true, true, false},
+		{"zone list only", []liveGrant{zones}, false, false, false},
+		{"positions and zone list", []liveGrant{view, zones}, true, false, true},
+		{"zone list write only", []liveGrant{view, {ResourceName: liveZoneListGrant, CanWrite: 1}}, true, false, false},
+		{"client list", []liveGrant{view, {ResourceName: "SERVER_PLAYERS_ONLINE", CanRead: 1}}, true, false, false},
+		{"all read", []liveGrant{{ResourceName: "ALL", CanRead: 1}}, true, false, true},
+		{"all write", []liveGrant{{ResourceName: "ALL", CanWrite: 1}}, false, false, false},
+		{"all read and scoped write", []liveGrant{{ResourceName: "ALL", CanRead: 1}, act}, true, true, true},
+		{"scoped read and all write", []liveGrant{view, {ResourceName: "ALL", CanWrite: 1}}, true, true, false},
+		{"invalid flag", []liveGrant{view, {ResourceName: liveWriteGrant, CanWrite: 2}, {ResourceName: liveZoneListGrant, CanRead: 2}}, true, false, false},
 	} {
-		if read, write := effectiveLiveGrants(2, tc.grants); read != tc.read || write != tc.write {
-			t.Errorf("%s: got read=%v write=%v", tc.name, read, write)
+		want := livePermissions{read: tc.read, write: tc.write, atlas: tc.atlas}
+		if got := effectiveLiveGrants(2, tc.grants); got != want {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, want)
 		}
 	}
-	if read, write := liveGrants(context.Background(), nil, 2, models.UserServerDatabaseConnection{}, false); read || write {
+	if got := liveGrants(context.Background(), nil, 2, models.UserServerDatabaseConnection{}, false); got != (livePermissions{}) {
 		t.Fatal("granted access without the Spire database")
 	}
 }
@@ -186,55 +192,60 @@ func checkLiveAccessRevocation(t *testing.T, db *gorm.DB) {
 	exec("INSERT INTO spire_server_database_connections VALUES (7,1,NULL,'localhost','3306','game',NULL,NULL,NULL,NULL)")
 	// Keep the same cached identity and connection while changing live grants.
 	var conn models.UserServerDatabaseConnection
-	check := func(view, act bool) {
+	check := func(view, act, atlas bool) {
 		t.Helper()
-		if read, write := liveGrants(context.Background(), db, 2, conn, false); read != view || write != act {
-			t.Fatalf("expected read=%v write=%v, got read=%v write=%v", view, act, read, write)
+		want := livePermissions{read: view, write: act, atlas: atlas}
+		if got := liveGrants(context.Background(), db, 2, conn, false); got != want {
+			t.Fatalf("expected %+v, got %+v", want, got)
 		}
 	}
-	check(true, true)
+	check(true, true, true)
 	exec("INSERT INTO spire_user_server_database_connections VALUES (99,2,7,1,NULL)")
-	check(false, false)
+	check(false, false, false)
 	conn = models.UserServerDatabaseConnection{ID: 99, UserId: 2, ServerDatabaseConnectionId: 7, Active: 1,
 		ServerDatabaseConnection: models.ServerDatabaseConnection{ID: 7, DbHost: "localhost", DbPort: "3306", DbName: "game"}}
-	check(false, false) // local admin needs grants on a selected connection
+	check(false, false, false) // local admin needs grants on a selected connection
 	exec("INSERT INTO spire_user_server_resource_permissions VALUES (1,7,'ALL',1,1),(2,8,'ALL',1,1),(2,7,'SAGE_LIVE_POSITIONS',1,0),(2,7,'SAGE_LIVE_GM_ACTIONS',0,1)")
-	check(true, true)
+	check(true, true, false)
+	exec("INSERT INTO spire_user_server_resource_permissions VALUES (2,7,'SERVER_ZONE_SERVERS',1,0)")
+	check(true, true, true)
+	exec("UPDATE spire_user_server_resource_permissions SET can_read = 0 WHERE resource_name = 'SERVER_ZONE_SERVERS'")
+	check(true, true, false)
 	// Concurrent switches may leave two active memberships. Never use a
 	// cached selection until only one remains, even if it is pinned.
 	exec("INSERT INTO spire_user_server_database_connections VALUES (100,2,8,1,NULL),(101,1,7,1,NULL)")
-	check(false, false)
-	if read, write := liveGrants(context.Background(), db, 2, conn, true); read || write {
+	check(false, false, false)
+	if got := liveGrants(context.Background(), db, 2, conn, true); got != (livePermissions{}) {
 		t.Fatal("ambiguous selection retained pinned access")
 	}
 	exec("UPDATE spire_user_server_database_connections SET deleted_at = NOW() WHERE id = 100")
-	check(true, true)
+	check(true, true, false)
 	exec("DELETE FROM spire_user_server_resource_permissions WHERE resource_name = 'SAGE_LIVE_GM_ACTIONS'")
-	check(true, false)
+	check(true, false, false)
 	exec("UPDATE spire_server_database_connections SET created_by = 2")
-	check(true, true)
+	check(true, true, true)
 	exec("UPDATE spire_users SET is_admin = 0 WHERE id=2")
-	check(false, false)
-	if read, write := liveGrants(context.Background(), db, 2, conn, true); !read || !write {
+	check(false, false, false)
+	if got := liveGrants(context.Background(), db, 2, conn, true); !got.read || !got.write || !got.atlas {
 		t.Fatal("owner of the explicitly pinned connection lost access")
 	}
 	exec("UPDATE spire_users SET is_admin = 1 WHERE id=2")
 	exec("UPDATE spire_server_database_connections SET db_name = 'GAME'")
-	check(false, false)
+	check(false, false, false)
 	exec("UPDATE spire_server_database_connections SET db_name = 'game', content_db_username = 'test', content_db_host = 'localhost', content_db_port = '3306', content_db_name = 'content'")
-	check(false, false)
+	check(false, false, false)
 	target := &conn.ServerDatabaseConnection
 	target.ContentDbUsername, target.ContentDbHost, target.ContentDbPort, target.ContentDbName = "test", "localhost", "3306", "content"
-	check(true, true)
+	check(true, true, true)
 	exec("UPDATE spire_server_database_connections SET content_db_host = 'other'")
-	check(false, false)
+	check(false, false, false)
 	exec("UPDATE spire_server_database_connections SET content_db_host = 'localhost'")
-	check(true, true)
+	check(true, true, true)
 	exec("UPDATE spire_user_server_database_connections SET active = 0")
-	check(false, false)
+	check(false, false, false)
 	exec("DELETE FROM spire_user_server_database_connections")
-	check(false, false)
+	check(false, false, false)
 	conn = models.UserServerDatabaseConnection{}
 	exec("UPDATE spire_users SET is_admin = 0")
-	check(false, false)
+	check(false, false, false)
 }

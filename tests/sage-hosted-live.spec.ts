@@ -22,12 +22,12 @@ test.use({
   launchOptions: { args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--enable-unsafe-swiftshader'] },
 })
 
-for (const { scenario, operator, editGrants = [], title } of [
-  { scenario: 'operator', operator: true },
+for (const { scenario, operator, worldCounts = false, editGrants = [], title } of [
+  { scenario: 'operator', operator: true, worldCounts: true },
   { scenario: 'viewer', operator: false },
   { scenario: 'account change', operator: true, editGrants: ['objects', 'traps', 'zone_points'],
     title: 'hosted Sage drops a pending command when another tab changes accounts' },
-  { scenario: 'partial', operator: false, editGrants: ['doors', 'ground_spawns'],
+  { scenario: 'partial', operator: false, worldCounts: true, editGrants: ['doors', 'ground_spawns'],
     title: 'hosted Sage retries a failed permitted read without requesting restricted data' },
 ]) {
   test(title || `hosted Sage loads local assets and streams a scoped ${scenario} session over HTTPS`, async ({ page }) => {
@@ -79,10 +79,16 @@ for (const { scenario, operator, editGrants = [], title } of [
       }
       if (api === 'me') return json({ id: 7, is_admin: false, user_name: 'Operator', provider: 'github' })
       if (api === 'permissions/me') return json({
-        connection_id: 8, read_all: false, write_all: false, read: ['eqemuserver/live-positions', ...editGrants],
+        connection_id: 8, read_all: false, write_all: false,
+        read: ['eqemuserver/live-positions', ...editGrants, ...(worldCounts ? ['eqemuserver/zone-list'] : [])],
         write: operator ? ['eqemuserver/live-action'] : [],
       })
       if (api === 'eqemuserver/live-positions') {
+        if (url.searchParams.get('action') === 'atlas') {
+          if (!worldCounts) violations.push('unauthorized world totals request')
+          if (['zone', 'version', 'instance'].some(key => url.searchParams.has(key))) violations.push('scoped world map')
+          return json({ status: 'enabled', zones: [{ zone: 36, version: 0, instance: 0, players: 1 }] })
+        }
         if (url.searchParams.get('zone') !== '36' || url.searchParams.get('version') !== '0') violations.push('wrong zone')
         if (url.searchParams.get('action') === 'check') return json({ status: 'enabled' })
         if (url.searchParams.get('action') === 'instances') return json({ status: 'ok', instances: [0], actions: true })
@@ -126,8 +132,17 @@ for (const { scenario, operator, editGrants = [], title } of [
       }, token)
       await page.goto(origin + '/sage?sageEqDir=C:/OldPath')
       const button = (name: string) => page.getByRole('button', { name, exact: true })
-      await expect(button('Select EQ Directory')).toBeVisible({ timeout: 30000 })
+      const atlas = page.getByRole('main', { name: 'Game Editor', exact: true })
+      const liveRequests = () => requests.filter(step => step !== 'permissions/me' && step !== 'me')
+      await expect(atlas.getByRole('region', { name: 'Norrath' })).toBeVisible({ timeout: 30000 })
+      if (worldCounts) await expect(button('Players online · 1')).toBeVisible()
+      else await expect(button('Players online · 1')).toHaveCount(0)
+      expect(liveRequests()).toEqual(worldCounts ? ['atlas'] : [])
+      await expect(button('Select EQ Directory')).toHaveCount(0)
       expect(await page.evaluate(() => window.isSecureContext && !(window as any).electronFS)).toBe(true)
+      await button('Game Editor menu').click()
+      await button('Link EQ Directory').click()
+      await expect(button('Select EQ Directory')).toBeVisible()
       for (const name of ['eqclient.ini', ...archives]) {
         const data = name === 'eqclient.ini' ? '' : (await fs.promises.readFile(path.join(client, name))).toString('base64')
         await page.evaluate(async ({ name, data }) => {
@@ -168,16 +183,28 @@ for (const { scenario, operator, editGrants = [], title } of [
         return result
       }, scenario)
       await button('Select EQ Directory').click()
-      await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
-      await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-      await button('Enter Zone Editor').click()
+      await expect(atlas.getByRole('region', { name: 'Norrath' })).toBeVisible()
+      await atlas.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+      const direct = scenario === 'viewer'
+      if (!direct) {
+        await atlas.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+        await expect(atlas.getByRole('region', { name: 'Befallen map' })).toBeVisible()
+        await expect(button('Players online · 1')).toBeVisible()
+      }
+      // The Live-only viewer can use the bundled catalog without starting a map stream.
+      expect(streams).toBe(direct ? 0 : 1)
+      expect(liveRequests().filter(step => step !== 'atlas')).toEqual(direct ? [] : ['check', 'instances', 'stream'])
+      const sceneStart = liveRequests().length
+      const sceneRequests = () => liveRequests().slice(sceneStart)
+      await button(direct ? 'Open Befallen - befallen in 3D' : 'Open 3D editor').click()
+      await expect.poll(() => streams).toBe(0)
       await expect(button('Live')).toBeVisible({ timeout: 90000 })
       const editWarning = page.getByText(/^Could not load (spawns|waypoints|doors)/)
       if (scenario === 'partial') {
         await expect(editWarning).toHaveText('Could not load doors')
         await expect.poll(() => editReads.filter(read => read === 'ground_spawns').length).toBe(2)
         await button('Retry').click()
-        await button('Sage menu').click()
+        await button('Game Editor menu').click()
         await expect(button('Doors')).toBeEnabled()
         await expect(editWarning).toHaveCount(0)
         expect(editReads.sort()).toEqual(['doors', 'doors', 'doors', 'doors', 'ground_spawns', 'ground_spawns'])
@@ -291,7 +318,7 @@ for (const { scenario, operator, editGrants = [], title } of [
         // Remounting Edit must not reuse the old grants with the new login.
         expect(editReads).toEqual(loaded)
         expect(await page.evaluate(() => localStorage.getItem('spire-web-access-token-' + location.host))).toBe('replacement')
-        expect(requests.filter(step => step === 'stream')).toHaveLength(1)
+        expect(sceneRequests().filter(step => step === 'stream')).toHaveLength(1)
         expect(commands).toEqual([])
         expect(violations).toEqual([])
         expect(errors).toEqual([])
@@ -304,7 +331,7 @@ for (const { scenario, operator, editGrants = [], title } of [
         // Simulate an operator losing the write grant at the next lease.
         allowActions = false
         renew()
-        await expect.poll(() => requests.filter(step => step === 'stream').length).toBe(2)
+        await expect.poll(() => sceneRequests().filter(step => step === 'stream').length).toBe(2)
         await expect(button('Heal')).toHaveCount(0)
         await expect(button('Follow')).toBeVisible()
       } else {
@@ -331,7 +358,7 @@ for (const { scenario, operator, editGrants = [], title } of [
       await expect(button('Go to Mirae')).toHaveCount(0)
       await expectLiveCleanup()
       expect(requests.filter(step => step === 'permissions/me')).toHaveLength(1)
-      expect(requests.filter(step => step !== 'permissions/me' && step !== 'me')).toEqual(operator
+      expect(sceneRequests()).toEqual(operator
         ? ['check', 'instances', 'stream', 'eqemuserver/live-action', 'stream', 'stream']
         : ['check', 'instances', 'stream', 'instances', 'stream', 'stream'])
       expect(violations).toEqual([])

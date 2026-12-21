@@ -60,6 +60,7 @@ func TestLiveAdmissionConcurrency(t *testing.T) {
 					admitLiveAt(t, &l, now, user, action, false)
 					if class == liveDiscovery {
 						admitLiveAt(t, &l, now, user, "check", false)
+						admitLiveAt(t, &l, now, user, "atlas", false)
 					}
 				}
 			}

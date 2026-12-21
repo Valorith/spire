@@ -16,7 +16,8 @@ export const StatusDialog = ({
   requestPermissions,
   onDrop,
   fsHandle,
-  onFolderSelected
+  onFolderSelected,
+  onCancel,
 }) => {
   debugSageLog('[SageStatusDialogRender]', {
     open,
@@ -100,7 +101,7 @@ export const StatusDialog = ({
             marginBottom: 2,
           }}
         >
-          Spire Zone Editor
+          Game Editor
         </Typography>
         <div>
           {permissionStatus === PermissionStatusTypes.ApiUnavailable && (
@@ -193,6 +194,9 @@ export const StatusDialog = ({
             </Stack>
           )}
         </div>
+        {onCancel && <Stack alignItems="center" mt={2}>
+          <Button onClick={onCancel} disabled={selectingDirectory}>Back to map</Button>
+        </Stack>}
       </Box>
     </Box>
   );

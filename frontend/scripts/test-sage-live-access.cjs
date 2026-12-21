@@ -38,6 +38,36 @@ const member = {
 const scopedViewer = { ...viewer, readPrefixes: member.read };
 const scopedOperator = { ...operator, readPrefixes: member.read };
 
+test('the Game Editor scopes zone rows and lookups to one mounted connection', async () => {
+  let reads = 0
+  const deps = {
+    '@/app/api': { ZoneApi: class {
+      async listZones() {
+        return { status: 200, data: [{ zoneidnumber: 1, short_name: ++reads === 1 ? 'first' : 'second' }] }
+      }
+    } },
+    './api/spire-api': { SpireApi: { cfg: () => [] } },
+    '@/app/api/spire-query-builder': { SpireQueryBuilder: class {
+      orderBy() { return this }
+      limit() { return this }
+      get() { return {} }
+    } },
+  }
+  const globals = { require: name => deps[name] || {} }
+  deps['../../app/zones'] = compile('app/zones.ts')(globals)
+  const view = sage(globals).default
+  const mount = () => view.methods.getSpireBridge({}, { isCurrent: () => true }).Zones
+  const a = mount()
+  await a.getZones()
+  const b = mount()
+  assert.equal(b.isPreloaded(), false)
+  assert.equal((await b.getZoneById(1)).short_name, 'second')
+  assert.equal((await a.getZoneById(1)).short_name, 'first')
+  assert.equal(b.zonesByShortName.first, undefined)
+  assert.equal(deps['../../app/zones'].Zones.isPreloaded(), false)
+  assert.equal(reads, 2)
+})
+
 async function live({ local = false, loopback = false, auth = true, user = { id: 2 }, grants = member, readOnly = false } = {}) {
   const requests = [];
   const deps = {
@@ -325,6 +355,7 @@ test('Sage recovers the environment before capturing a session, Live grants or l
       '@/routes': { ROUTE: {} },
       '@/app/achievement-schema': { setAchievementConnection() {} },
       '../../app/navbar': { Navbar: { collapse() {} } },
+      '../../app/zones': { Zones: class {} },
       './live-session': { createLiveSession() { captured = AppEnv.getEnv(); return { isCurrent: () => true }; } },
     };
     class HTMLElement {}

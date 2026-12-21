@@ -137,8 +137,8 @@
             </li>
 
             <li class="nav-item">
-              <router-link class="nav-link " to="/sage">
-                <i class="ra ra-crystal-ball mr-1"></i> Sage
+              <router-link class="nav-link" :to="ROUTE.GAME_EDITOR">
+                <i class="ra ra-crystal-ball mr-1" aria-hidden="true"></i> Game Editor
               </router-link>
             </li>
 
@@ -289,7 +289,7 @@ import UserContext            from "@/app/user/UserContext";
 import {canAccessServerAdmin, canAccessAdminRoute, refreshServerAdminAccess, resolveServerAdminLandingRoute, serverAdminAccess, serverAdminLandingRoute} from "@/app/user/server-admin-access";
 import {achievementAccess, setAchievementConnection} from "@/app/achievement-schema";
 import NavSectionComponent    from "@/components/layout/NavSectionComponent";
-import {ROUTE}                from "@/routes";
+import {isGameEditorPath, ROUTE} from "@/routes";
 import {EventBus}             from "@/app/event-bus/event-bus";
 import {AppEnv}               from "@/app/env/app-env";
 import {Navbar}               from "@/app/navbar";
@@ -326,7 +326,7 @@ export default {
       return ROUTE
     },
     isSageRoute() {
-      return this.$route.path.startsWith("/sage")
+      return isGameEditorPath(this.$route.path)
     },
     showBetaRelease() {
       return this.betaReleasePreview === null ? this.isBetaRelease : this.betaReleasePreview

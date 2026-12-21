@@ -84,6 +84,7 @@ export const Main = ({ onBootStateChange } = {}) => {
     requestPermissions,
     permissionStatus,
     onFolderSelected,
+    reset,
   } = useMainContext();
   const [unsupported, setUnsupported] = useState(false);
   const [ZoneProviderComponent, setZoneProviderComponent] = useState(null);
@@ -271,12 +272,12 @@ export const Main = ({ onBootStateChange } = {}) => {
                 inset         : 0,
                 zIndex        : 0,
                 pointerEvents : 'none',
-                background    : sessionBg,
+                background    : zoneDialogOpen && !statusDialogOpen ? '#0b393c' : sessionBg,
                 backgroundSize: 'cover',
               }}
               className="sage-main"
             />
-            <Suspense fallback={<LoadingOverlay label="Opening Sage" />}>
+            <Suspense fallback={<LoadingOverlay label="Opening Game Editor" />}>
               {statusDialogOpen && (
                 <StatusDialog
                   fsHandle={rootFileSystemHandle}
@@ -285,16 +286,24 @@ export const Main = ({ onBootStateChange } = {}) => {
                   open={true}
                   requestPermissions={requestPermissions}
                   onFolderSelected={onFolderSelected}
+                  onCancel={() => {
+                    if (modelExporter) {
+                      const url = new URL(window.location.href);
+                      url.searchParams.delete('sageModelReview');
+                      window.history.replaceState(window.history.state, '', url);
+                    }
+                    reset();
+                  }}
                 />
               )}
-              {zoneDialogOpen && <ZoneChooserDialog open={true} />}
+              {zoneDialogOpen && !statusDialogOpen && <ZoneChooserDialog />}
             </Suspense>
             {!statusDialogOpen && !zoneDialogOpen && !selectedZone && !modelExporter && (
-              <LoadingOverlay label="Opening Sage" />
+              <LoadingOverlay label="Opening Game Editor" />
             )}
             {!statusDialogOpen && !zoneDialogOpen && (!!selectedZone || modelExporter) && !gameController && (
               <LoadingOverlay label={opening}
-                error={gameControllerLoadError && 'Could not start the viewer. Reload Sage to try again.'} />
+                error={gameControllerLoadError && 'Could not start the viewer. Reload Game Editor to try again.'} />
             )}
             {!statusDialogOpen && !zoneDialogOpen && modelExporter && !!gameController && (
               <Suspense fallback={<LoadingOverlay label={opening} />}>
@@ -305,7 +314,7 @@ export const Main = ({ onBootStateChange } = {}) => {
               <>
                 {!ZoneProviderComponent || !BabylonZoneComponent ? (
                   <LoadingOverlay label={opening}
-                    error={zoneShellError && 'Could not open the zone. Reload Sage to try again.'} />
+                    error={zoneShellError && 'Could not open the zone. Reload Game Editor to try again.'} />
                 ) : (
                   <ZoneProviderComponent>
                     <BabylonZoneComponent />

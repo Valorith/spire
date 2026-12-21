@@ -1,14 +1,16 @@
-# Editing a zone in Sage
+# Editing a zone in the Game Editor
+
+Start from the [Norrath map](game-editor-atlas.md) to find a zone, place the camera or locate a player.
 
 Open **Scene tools** in the toolbar in Edit or Play. To try a layout without saving, select a spawn, press **T**, drag an axis, then cancel. In Play, you can walk while browsing, placing and transforming content. If an inspector frames a distant record, focus the scene and move to return to your player.
 
-The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit** to return to the editor camera. In Play, click the runner to adjust speed. **Esc** dismisses the active tool first. Open **SAGE → Spawns** or an NPC’s **Spawn settings → Spawn editor** for the full encounter controls. Switching zones ends Play.
+The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit** to return to the editor camera. In Play, click the runner to adjust speed. **Esc** dismisses the active tool first. Open **Game Editor → Spawns** or an NPC’s **Spawn settings → Spawn editor** for the full encounter controls. Switching zones ends Play.
 
 ## Watch a running zone
 
 **Live** shows the positions and headings of players, NPCs, pets and corpses with race models from your EverQuest installation. Cyan rings mark players, gold rings mark NPCs, purple rings mark pets and coral rings mark corpses. Nearby NPCs use Edit’s nameplates and level badges with their current name and level.
 
-Moving players, NPCs and pets turn toward their path and use their model’s walk cycle. If a model has no usable walk, Sage tries its run or swim cycle, then keeps its standing pose. Turns in place, vertical lifts and corpse moves do not trigger walking. Large jumps snap to the reported position. A repop or illusion uses the new model’s animations.
+Moving players, NPCs and pets turn toward their path and use their model’s walk cycle. If a model has no usable walk, the editor tries its run or swim cycle, then keeps its standing pose. Turns in place, vertical lifts and corpse moves do not trigger walking. Large jumps snap to the reported position. A repop or illusion uses the new model’s animations.
 
 Choose the base zone or a running instance. Click a model, marker or nameplate to open its panel. **Follow** tracks the selected entity. **Free camera** stops tracking. The **Clients** list shows visible players in this instance. Click a name to move the camera to the player once. Collapse the list from its header or search by name when more than eight players are present.
 
@@ -20,24 +22,24 @@ Live replaces the visible spawn layer while you watch. Actors with matching race
 
 **Loading models** counts each distinct appearance once, even when several actors share it. The total can change as actors enter or leave the zone. You can select a directional marker or use **Clients** while models load. If a model is unavailable, its marker stays selectable after the meter closes.
 
-Sage converts missing models on the computer running the editor. It prioritizes the selected actor and nearby appearances. A crowded zone can take tens of seconds on the first visit. Subsequent visits reuse the converted models and textures. Reopening Live in the same scene also reuses compatible walk cycles. After replacing files in your EverQuest directory, use **Reload** to refresh the file listing.
+The editor converts missing models locally. It prioritizes the selected actor and nearby appearances. A crowded zone can take tens of seconds on the first visit. Subsequent visits reuse the converted models and textures. Reopening Live in the same scene also reuses compatible walk cycles. After replacing files in your EverQuest directory, use **Reload** to refresh the file listing.
 
 ### Enable Live
 
 1. Install the matching [Valorith/Server change](https://github.com/Valorith/Server/pull/192). Spire needs the World console and the zone WebSocket API. Keep both private. The browser connects only to Spire.
 2. Persist `Zone:EnableSpireLivePositions` on the intended ruleset and reload rules in the affected zones. Reopen the scene. A missing or false rule hides **Live**. Spire checks the saved zone ruleset before contacting World or the zone. The running zone checks its own rules with every request.
 3. For a read-only view, leave `Zone:EnableSpireLiveActions` off. Enable it on the same ruleset to allow GM actions. Both rules default to false.
-4. Give viewers **Sage Live Positions** read access to the selected connection. Give operators both that grant and **Sage Live GM Actions** write access. Connection owners have both. A Spire administrator using someone else’s connection also needs the corresponding grants.
+4. Give viewers **Game Editor Live Positions** read access to the selected connection. Give operators both that grant and **Game Editor Live GM Actions** write access. Connection owners have both. A Spire administrator using someone else’s connection also needs the corresponding grants.
 
 **Desktop or local installation** — With all three hosted settings unset, Spire uses the local server configuration and a loopback World console. Anonymous access requires a direct loopback connection, including a local Host and browser origin. Keep unauthenticated Spire private. With authentication, the default connection requires a Spire administrator. A selected connection must belong to a Spire administrator and match the configured game and content databases. If content is in a separate database, select a saved connection with both databases configured.
 
 ### Hosted installations
 
-Serve Sage and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true.
+Serve the Game Editor and its API on the same HTTPS origin. For standalone hosting, use a Spire directory outside the game configuration tree. Set `APP_ENV=production` in Spire’s `.env`, configure authentication and use distinct private values for `APP_KEY` and `JWT_SECRET_KEY`. Live requires a signed-in user and a nonempty signing key. Check that `/api/v1/app/env` reports `data.env` as `production` and `data.is_spire_initialized` as true.
 
-Standalone production skips local authentication settings. Configure GitHub sign-in with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, then verify `data.features.github_auth_enabled` in the environment response. Sage hides hosted Live if no authentication provider is advertised. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
+Standalone production skips local authentication settings. Configure GitHub sign-in with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, then verify `data.features.github_auth_enabled` in the environment response. The editor hides hosted Live if no authentication provider is advertised. Set `VUE_APP_FRONTEND_BASE_URL` to the public Spire origin and `GITHUB_REDIRECT_CALLBACK` to `/auth/github/callback` on that same origin, including the scheme and host. If you use a separate frontend origin for development, update the frontend first so it can accept the session in the URL fragment.
 
-Select the operator-managed connection for this World. Viewers need only **Sage Live Positions** read access. Sage skips background requests for Edit data the viewer cannot read. Without zone read access, Sage uses its bundled zone list. Grant zone read access if viewers need a custom zone or version missing from that list.
+Select the operator-managed connection for this World. A zone’s player dots require **Game Editor Live Positions** read access. World totals also require **Server Zone Servers** read access. The editor skips background requests for Edit data the viewer cannot read. Without zone read access, the editor uses its bundled zone list. Grant zone read access if viewers need a custom zone or version missing from that list.
 
 Hosted read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`) disables all Live commands, including for the connection owner. Commands reach World directly, so the database middleware alone cannot enforce that boundary.
 
@@ -63,21 +65,21 @@ Limit that SSH account to local forwarding and use [PermitOpen](https://man.open
 
 **Reverse proxy** — Preserve the bearer header, Host, HTTPS scheme and client forwarding headers. Stream `/api/v1/eqemuserver/live-positions` without response buffering or caching. Spire sends `X-Accel-Buffering: no`. For [nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), set `proxy_buffering off` on that route and allow responses lasting two minutes. Keep `/api/v1/eqemuserver/live-action` out of automatic proxy retries.
 
-**Game assets** — Use a browser that supports the [directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker) in a secure context. Select the EverQuest directory on the machine running the browser. Hosted Sage uses browser file handles and local asset conversion. It ignores saved server paths and does not use Spire’s local filesystem bridge.
+**Game assets** — Use a browser that supports the [directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker) in a secure context. Select the EverQuest directory on the machine running the browser. The hosted editor uses browser file handles and local asset conversion. It ignores saved server paths and does not use Spire’s local filesystem bridge.
 
-Sage converts S3D and EQG character archives in the browser. It uses one decoder when the browser reports fewer than six logical processors, omits the processor count or reports less than 8 GB of memory. Otherwise it can use up to three decoders on six or seven logical processors and up to four on eight or more. A single archive can use a separate texture helper. If the helper is unavailable, the decoder finishes the batch.
+The editor converts S3D and EQG character archives in the browser. It uses one decoder when the browser reports fewer than six logical processors, omits the processor count or reports less than 8 GB of memory. Otherwise it can use up to three decoders on six or seven logical processors and up to four on eight or more. A single archive can use a separate texture helper. If the helper is unavailable, the decoder finishes the batch.
 
-Identical images with the same shader share a conversion within each batch. Sage can decode archives while saving earlier results. It saves textures before publishing their models. With multiple decoders, up to two additional workers can write textures to the browser’s origin private file system (OPFS). Workers that write files receive only the generated texture cache directory handle. The EverQuest root handle and Spire credentials stay on the page. Conversion requires no additional game server requests.
+Identical images with the same shader share a conversion within each batch. The editor can decode archives while saving earlier results. It saves textures before publishing their models. With multiple decoders, up to two additional workers can write textures to the browser’s origin private file system (OPFS). Workers that write files receive only the generated texture cache directory handle. The EverQuest root handle and Spire credentials stay on the page. Conversion requires no additional game server requests.
 
-Deploy the character conversion and texture writer bundles alongside the other Sage assets. If your content security policy restricts workers, allow `'self'` in `worker-src`. Idle workers shut down after 15 seconds. If the browser blocks all workers, Sage converts characters in the foreground, which can cause brief pauses.
+Deploy the character conversion and texture writer bundles alongside the other Game Editor assets. If your content security policy restricts workers, allow `'self'` in `worker-src`. Idle workers shut down after 15 seconds. If the browser blocks all workers, the editor converts characters in the foreground, which can cause brief pauses.
 
 ### Connections and recovery
 
-- Sage lists running instances of the open zone version. The base zone uses version 0. Spire checks nonzero IDs against `instance_list`. Hidden players are omitted.
+- The editor lists running instances of the open zone version. The base zone uses version 0. Spire checks nonzero IDs against `instance_list`. Hidden players are omitted.
 - Spire shares one WebSocket per watched instance. It requests positions every 200 ms locally or 230 ms through the forward, subject to response time. New viewers receive a snapshot. Existing viewers keep receiving changes over a streaming HTTP response. Hidden tabs release their subscriptions. Sampling ends when the last viewer leaves.
-- **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise Sage selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
+- **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise the editor selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
 - Each stream renews after 105–120 seconds. Spire rechecks access on renewal and before every GM action. Viewing is limited to 16 simultaneous streams per account, 64 per instance and 256 per process. Each account can have two GM commands in flight, with 16 across Spire. A rate-limited command never reaches the zone.
-- Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen Sage to load the new account’s permissions. If Spire denies an action after a permissions change, the GM controls disappear. Camera navigation remains available while you can view the stream. Reconnect after access is restored.
+- Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen the Game Editor to load the new account’s permissions. If Spire denies an action after a permissions change, the GM controls disappear. Camera navigation remains available while you can view the stream. Reconnect after access is restored.
 
 ### GM actions
 
@@ -119,9 +121,9 @@ Deploy the character conversion and texture writer bundles alongside the other S
 
 ## Edit an encounter
 
-In Edit or Play, click an NPC or its nameplate to open the encounter panels. In Play, **F8** selects a nearby NPC with compact target controls. Choose **Add** to browse assets or **SAGE** for the zone drawers, settings and export commands.
+In Edit or Play, click an NPC or its nameplate to open the encounter panels. In Play, **F8** selects a nearby NPC with compact target controls. Choose **Add** to browse assets or **Game Editor** for the zone drawers, settings and export commands.
 
-- Click **−** to minimize either panel. Click **NPC** in the top left or **Loot** in the top right to restore it with your edits intact. Sage remembers which panels are minimized as you switch NPCs during the session.
+- Click **−** to minimize either panel. Click **NPC** in the top left or **Loot** in the top right to restore it with your edits intact. The editor remembers which panels are minimized as you switch NPCs during the session.
 - Adjust **Level** or **Size** with the sliders or enter a value. Expand **Difficulty** for HP and damage limits. **Save NPC** updates every use of the NPC type. **Cancel** restores the preview.
 - Click **+** under **Loot**, search by name or item ID, set quantity and chance, then choose **Add item**. Each copy rolls separately. The new drop applies to this NPC type and leaves other NPC types on a shared table unchanged.
 - Click an item to change quantity, chance or equipment, or confirm its removal. **Advanced** opens the drop rules. Click **Loot** for the whole table. More than four items turn the icons into a scrollable list you can filter by name or ID.

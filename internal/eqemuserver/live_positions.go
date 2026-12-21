@@ -3,6 +3,7 @@ package eqemuserver
 import (
 	"context"
 	"errors"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 const liveRule = "Zone:EnableSpireLivePositions"
 const liveActionRule = "Zone:EnableSpireLiveActions"
+const liveServerRuleset = `(SELECT r.ruleset_id FROM rule_sets r JOIN variables g ON g.value = r.name WHERE g.varname = 'RuleSet' LIMIT 1)`
 
 type liveZone struct {
 	Zone     uint32 `json:"zone"`
@@ -54,7 +56,7 @@ func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (obs
 		Select("v.rule_name, v.rule_value").Joins("JOIN rule_sets AS s ON s.ruleset_id = v.ruleset_id").
 		Where(`v.rule_name IN ? AND (s.name = 'default' OR s.ruleset_id = COALESCE(
 			(SELECT ruleset_id FROM rule_sets WHERE ruleset_id = ?),
-			(SELECT r.ruleset_id FROM rule_sets r JOIN variables g ON g.value = r.name WHERE g.varname = 'RuleSet' LIMIT 1)
+			`+liveServerRuleset+`
 		))`, []string{liveRule, liveActionRule}, set).
 		Order("CASE WHEN s.name = 'default' THEN 0 ELSE 1 END").Find(&values).Error
 	if err != nil {
@@ -89,11 +91,18 @@ func liveRuleOn(value string) bool {
 	return err == nil && n != 0
 }
 
+type liveConnection struct {
+	route         liveRoute
+	content, game *gorm.DB
+	canWrite      bool
+}
+
 // Bind discovery, streams and writes to the same authorized game installation.
-func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm.DB, bool) {
+// Each caller still needs to check the persisted rules for the zones it uses.
+func (a *Controller) authorizeLive(c echo.Context, atlas bool) *liveConnection {
 	user := request.GetUser(c)
 	if c.QueryParam("jwt") != "" || !liveRequestOrigin(c) || (user.ID == 0 && !env.IsAppEnvLocal()) {
-		return liveRoute{}, nil, false
+		return nil
 	}
 	var conn models.UserServerDatabaseConnection
 	canWrite := true
@@ -101,41 +110,48 @@ func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm
 		conn = a.db.GetUserConnection(user)
 		id, ok := request.AuthorizedConnectionID(c)
 		if !ok || id != conn.ServerDatabaseConnectionId || (id == 0 && !user.IsAdmin) {
-			return liveRoute{}, nil, false
+			return nil
 		}
 	}
 	route, hosted := hostedLiveRoute(user.ID, conn.ServerDatabaseConnectionId)
 	if hosted {
 		if route.world == "" {
-			return liveRoute{}, nil, false
+			return nil
 		}
 	} else if !env.IsAppEnvLocal() || a.serverconfig == nil || !a.serverconfig.Exists() {
-		return liveRoute{}, nil, false
+		return nil
 	} else {
 		route.world = a.localLiveWorld(conn)
 		if route.world == "" {
-			return liveRoute{}, nil, false
+			return nil
 		}
 	}
 	if user.ID != 0 {
-		read, write := liveGrants(c.Request().Context(), a.db.GetSpireDb(), user.ID, conn, hosted)
-		if !read {
-			return liveRoute{}, nil, false
+		grants := liveGrants(c.Request().Context(), a.db.GetSpireDb(), user.ID, conn, hosted)
+		if !grants.read || (atlas && !grants.atlas) {
+			return nil
 		}
-		canWrite = write
+		canWrite = grants.write
 	}
 	content := a.db.BoundDatabase(models.Zone{}, user, conn)
 	game := a.db.BoundDatabase(models.RuleValue{}, user, conn)
-	if conn.ServerDatabaseConnectionId != 0 && !matchesLivePools(game, content, conn) {
+	if content == nil || game == nil || (conn.ServerDatabaseConnectionId != 0 && !matchesLivePools(game, content, conn)) {
+		return nil
+	}
+	request.BindConnection(c, conn)
+	return &liveConnection{route: route, content: content, game: game, canWrite: canWrite}
+}
+
+func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm.DB, bool) {
+	conn := a.authorizeLive(c, false)
+	if conn == nil {
 		return liveRoute{}, nil, false
 	}
-	observe, manage := liveRules(c.Request().Context(), content, game, zone)
+	observe, manage := liveRules(c.Request().Context(), conn.content, conn.game, zone)
 	if !observe {
 		return liveRoute{}, nil, false
 	}
-
-	request.BindConnection(c, conn)
-	return route, game, manage && canWrite
+	return conn.route, conn.game, manage && conn.canWrite
 }
 
 func (a *Controller) localLiveWorld(conn models.UserServerDatabaseConnection) string {
@@ -177,30 +193,37 @@ func liveAddress(host, port string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// World reports running instance IDs without versions. Check nonzero IDs
-// in one query at discovery or stream open, never on position frames.
+// Use the same running servers for the atlas and individual Live views.
+// World doesn't supply a version, so nonzero instances still need a lookup.
+func (list WorldZoneList) liveZoneAt(i int) (liveZone, bool) {
+	s := &list.Data[i]
+	if s.BootingUp || s.ZoneID <= 0 || uint64(s.ZoneID) > math.MaxUint32 ||
+		s.InstanceID < 0 || s.InstanceID > math.MaxUint16 || s.ClientPort < 1 || s.ClientPort > math.MaxUint16 {
+		return liveZone{}, false
+	}
+	return liveZone{Zone: uint32(s.ZoneID), Instance: uint32(s.InstanceID)}, true
+}
+
+// Check nonzero IDs in one query at discovery or stream open, never on position frames.
 func liveInstances(db *gorm.DB, list WorldZoneList, zone liveZone, stream bool) (map[uint32]int, error) {
 	ports := make(map[uint32]int)
 	candidates := make(map[uint32]int)
 	var ids []uint32
-	for _, s := range list.Data {
-		if s.BootingUp || s.ZoneID != int(zone.Zone) || s.InstanceID < 0 || s.InstanceID > 65535 ||
-			s.ClientPort < 1 || s.ClientPort > 65535 {
+	for i := range list.Data {
+		running, ok := list.liveZoneAt(i)
+		if !ok || running.Zone != zone.Zone || (stream && running.Instance != zone.Instance) {
 			continue
 		}
-		id := uint32(s.InstanceID)
-		if stream && id != zone.Instance {
-			continue
-		}
+		id, port := running.Instance, list.Data[i].ClientPort
 		if id == 0 {
 			// EQEmu's Zone constructor uses Database::GetInstanceVersion(0),
 			// which returns zero regardless of whether the zone is static.
 			if zone.Version == 0 {
-				ports[0] = s.ClientPort
+				ports[0] = port
 			}
 			continue
 		}
-		candidates[id] = s.ClientPort
+		candidates[id] = port
 		ids = append(ids, id)
 	}
 	if len(ids) > 0 {
@@ -230,21 +253,28 @@ func liveResponse(c echo.Context, err error) error {
 
 func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error {
 	c.Response().Header().Set("Cache-Control", "no-store, no-transform")
-	zone, err := parseLiveZone(c)
-	if err != nil {
-		return err
-	}
 	action := c.QueryParam("action")
 	if command != nil {
 		action = "command"
-	} else if action != "check" && action != "instances" && action != "stream" {
+	} else if action != "check" && action != "instances" && action != "stream" && action != "atlas" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid live action")
+	}
+	var zone liveZone
+	if action != "atlas" {
+		var err error
+		zone, err = parseLiveZone(c)
+		if err != nil {
+			return err
+		}
 	}
 	release, ok := a.liveLimits.acquire(request.GetUser(c).ID, action)
 	if !ok {
 		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live request limit reached"})
 	}
 	defer release()
+	if action == "atlas" {
+		return a.liveAtlas(c)
+	}
 	route, game, manage := a.liveAccess(c, zone)
 	if route.world == "" || (command != nil && !manage) {
 		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
@@ -269,11 +299,11 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 		command.liveZone = zone
 		return a.dispatchLiveAction(c, source, *command)
 	}
-	list, err := a.discoverLive(ctx, route)
+	snapshot, err := a.discoverLive(ctx, route)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
-	ports, err := liveInstances(game.WithContext(ctx), list, zone, action == "stream")
+	ports, err := liveInstances(game.WithContext(ctx), snapshot.WorldZoneList, zone, action == "stream")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Instance list unavailable")
 	}

@@ -3,6 +3,7 @@ import { colors, hideEditSpawns, liveKinds, liveMarkers } from '../../viewer/hel
 import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/helpers/livePositions';
 import { LiveActions, liveActorName } from './live-actions';
 import { LiveClients } from './live-clients';
+import { Minimap } from './atlas/minimap';
 import { LiveNpcLoot } from './live-npc-loot';
 import { LivePlayerInventory } from './live-player-inventory';
 import { PlayCameraButton } from './play-controls';
@@ -91,14 +92,17 @@ const ModelProgress = React.forwardRef(function ModelProgress(_, ref) {
   </Delayed>;
 });
 
-export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play }) {
+export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play, plan, backToMap }) {
   const starting = !!play.dialog;
   const [instances, setInstances] = useState([]);
   const [instance, select] = useState(null);
   const [status, setStatus] = useState('Connecting…');
   const expired = status === 'Session expired';
   const [attempt, setAttempt] = useState(0);
-  const preferredInstance = useRef(null);
+  const preferredInstance = useRef(plan?.instance ?? null);
+  useEffect(() => {
+    if (plan && instance != null) plan.instance = instance;
+  }, [instance, plan]);
   const [roster, setRoster] = useState({ actors: [] });
   const [visible, setVisible] = useState(() => liveKinds.map(() => true));
   const [following, setFollowing] = useState(0);
@@ -310,6 +314,8 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
         </select>
       </>}
     </header>
+    {!inspecting && backToMap && <Minimap back={backToMap} blocked={feedback.pending || starting}
+      header={header} playing={!!session} />}
     {selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
       manage={manage} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}

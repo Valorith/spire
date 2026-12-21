@@ -1054,8 +1054,9 @@ class ZoneController extends GameControllerChild {
     let zoneRootUrl = '/eq/zones/';
     let zoneFileName = `${assetName}.glb`;
     let zoneObjectUrl = null;
+    let zoneBuffer = null;
     if (window.__spireSagePreview) {
-      const zoneBuffer = zoneAssets?.geometry || await this.gc.loadEQGltfFile('zones', `${assetName}.glb`);
+      zoneBuffer = zoneAssets?.geometry || await this.gc.loadEQGltfFile('zones', `${assetName}.glb`);
       assertCurrentLoad();
       if (!zoneBuffer) {
         throw new Error(`Missing or incomplete zone geometry ${assetName}.glb`);
@@ -1196,6 +1197,9 @@ class ZoneController extends GameControllerChild {
     });
 
     GlobalStore.actions.setLoading(false);
+    // Let the editor prepare its minimap from the verified GLB without
+    // doing another disk read or caching a second copy on the controller.
+    return zoneBuffer;
   }
 
   async instantiateObjects(modelName, model, options = {}) {

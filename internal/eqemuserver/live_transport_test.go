@@ -185,7 +185,7 @@ func TestLiveTransportDiscovery(t *testing.T) {
 	route := liveRoute{world: world.Addr().String()}
 	a := Controller{logger: logger.NewAppLogger()}
 	type result struct {
-		list WorldZoneList
+		list liveWorldSnapshot
 		err  error
 	}
 	start := func(ctx context.Context, route liveRoute) <-chan result {
@@ -196,15 +196,17 @@ func TestLiveTransportDiscovery(t *testing.T) {
 		}()
 		return done
 	}
-	check := func(done <-chan result, port int, wantErr error) {
+	check := func(done <-chan result, port int, wantErr error) time.Time {
 		t.Helper()
 		select {
 		case r := <-done:
 			if !errors.Is(r.err, wantErr) || (wantErr == nil && (len(r.list.Data) != 1 || r.list.Data[0].ClientPort != port)) {
 				t.Fatalf("got %+v (%v), want port %d (%v)", r.list, r.err, port, wantErr)
 			}
+			return r.list.started
 		case <-time.After(time.Second):
 			t.Fatal("World lookup blocked")
+			return time.Time{}
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -216,8 +218,10 @@ func TestLiveTransportDiscovery(t *testing.T) {
 	// The remaining callers must all get the same single response.
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
+	before := time.Now()
 	first := start(ctx, route)
 	c := acceptLiveTest(t, world)
+	accepted := time.Now()
 	var viewers [8]<-chan result
 	for i := range viewers {
 		viewers[i] = start(context.Background(), route)
@@ -225,10 +229,18 @@ func TestLiveTransportDiscovery(t *testing.T) {
 	cancel()
 	check(first, 0, context.Canceled)
 	replyLiveWorld(t, c, 7001)
-	for _, done := range viewers {
-		check(done, 7001, nil)
+	started := check(viewers[0], 7001, nil)
+	if started.Before(before) || started.After(accepted) {
+		t.Fatal("snapshot must be dated before the original World dial")
 	}
-	check(start(context.Background(), route), 7001, nil)
+	for _, done := range viewers[1:] {
+		if check(done, 7001, nil) != started {
+			t.Fatal("joining viewer re-dated the World reply")
+		}
+	}
+	if check(start(context.Background(), route), 7001, nil) != started {
+		t.Fatal("cache hit re-dated the World reply")
+	}
 	assertNoLiveDial(t, world)
 
 	// Same World address, different tunnel. A cached local port is unsafe.

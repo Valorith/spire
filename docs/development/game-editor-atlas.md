@@ -1,0 +1,57 @@
+# Game Editor maps
+
+Open **Game Editor** at `/game-editor`. Bookmarks under `/sage` still work. Select **Game Editor → Link EQ Directory** to read the maps and models in your local EverQuest installation. For a hosted Spire, open the HTTPS site in a browser that supports directory selection. The client directory stays on the computer running the browser.
+
+## Find a zone
+
+- Zoom in over a name or marker, or select it directly. Click a continent to move closer. Drag to pan, use a wheel or pinch to zoom and press **Home** to fit the map.
+- Click **Find a zone** to browse the catalog or press **/** to search by name, short name or zone ID. Select the zone name for its map. Zones with the same name show their short names in parentheses.
+- For a zone without a map or world pin, choose **3D** beside the desired version. You can also highlight a result with the arrow keys and press **Shift+Enter**. An exact short name followed by **Enter** still opens the base version directly.
+- The expansion menu uses the loaded zone catalog. It filters world pins, player totals, search results and linked exits. Select **All expansions** to clear it.
+- On a zone map, select a labeled exit to visit its destination. An exit becomes clickable only when its name resolves to a unique base zone. Zoom out past the full zone or choose **Norrath** to return to the world.
+- **Open 3D** opens the scene overview. The diamond at the zone’s safe point opens that location. Drag the gold figure onto a position or click it and choose a point. With the keyboard, focus **Drop into 3D**, press **Space**, pan with the arrow keys, zoom with **+** or **−**, then press **Enter**. **Esc** cancels.
+- In 3D, the top-right minimap tracks your camera or Play character. The arrow follows the camera heading. Use **Map** to return to the zone with the previous view marked. The editor checks unsaved edits before leaving.
+
+The world illustration covers Antonica, Odus, Faydwer, Kunark and Velious. It focuses on Classic, The Ruins of Kunark and The Scars of Velious. Some later destinations on the same continents share a marker with their earlier versions. Other realms, including Luclin and the Planes, are available through search. World pins are navigation points. Only zone maps use EQ coordinates.
+
+A connection with zone read access supplies its own catalog. The bundled fallback has 610 records sharing 481 map names. Of those names, 470 belong to Classic through Rain of Fear and 11 are unassigned. If both catalogs are unavailable, type a local zone short name and select **Open in 3D** to open the file without a database identity.
+
+The navigator shows a coordinate grid when no local terrain or usable map lines are available. A survey without geometry can be viewed in 2D. Entering 3D requires a compatible zone asset in the linked client.
+
+## Players and permissions
+
+See [Live setup and hosted connections](sage-scene-tools.md) for the game rules, grants and deployment settings. The map and 3D camera work without Live.
+
+- Zone player dots require **Game Editor Live Positions** read permission and the zone’s `Zone:EnableSpireLivePositions` rule. Choose an instance, then select a dot or name and choose **View in 3D**. This moves the editor camera. It leaves the live character in place.
+- When players overlap, the map shows one name and the number of other players at that spot. Select the group to choose an individual by name and level, including players on different floors. Use the arrow keys and **Enter** to choose, or **Esc** to close. Zoom in to separate nearby positions.
+- The browser places names and animates the teal rings using the existing player stream. The rings stay still with reduced motion enabled. The map reuses name measurements and terrain artwork as players move.
+- World counts additionally require **Server Zone Servers** read permission. They use World’s zone totals, which can include hidden GMs and offline traders. Only players visible in the selected zone stream get names and dots. Counts can differ.
+- The stored permission identifiers remain `SAGE_LIVE_POSITIONS` and `SAGE_LIVE_GM_ACTIONS`. Map navigation requires no GM action grant. The atlas adds no game-server rule.
+- Only a visible world map requests the summary. Spire checks grants and saved rule overrides before querying World, filters out disabled zone versions and validates the lifetime of running instances. When no zone is enabled, the check stops before World discovery. Spire still performs its own permission and rule checks.
+- The overview refreshes at most once per 15 seconds per mounted login and uses the shared World discovery cache. A selected zone uses one existing Live subscription for one instance. The map coalesces movement at 500 ms, updates roster changes immediately, and discards stale identities when an entity ID is reused. Hiding the tab cancels map traffic.
+
+## How a map is drawn
+
+The world illustration, parchment and terrain swatches use original artwork in `frontend/eqsage-embed/public/static/atlas`. Zone boundaries, floors, water and landmarks come from the linked client and Spire’s existing catalog. No external map service or third-party map images are required at runtime.
+
+The renderer loads only the selected zone. It reads an existing converted GLB when possible, otherwise it parses EQG or S3D. Some maps require floor or deck models stored outside the main mesh. Those maps read their native EQG first. A short-lived worker rasterizes the top surfaces, shades relief and transfers pixels and elevation samples. The atlas never generates a 3D cache while browsing.
+
+A raster is capped at 2,048 pixels on either side and 3,145,728 pixels overall. Each rendering pass has a 36 million sample budget. Terrain work times out after eight seconds. A switch of zones cancels the previous read and terminates its worker. The zone map and minimap share one in-memory sheet. The minimap checks position at most ten times a second, and heading changes rotate the arrow independently.
+
+The renderer checks local `maps/*.txt` and numbered layers, then optionally looks for a matching survey under the same origin’s `/eq-asset-preview-master/assets/eq-maps/`. It keeps at most eight layers per name, 65,536 line segments and 4,096 labels. Unrelated revisions can disagree. A rejected survey contributes no labels or elevation hints. The renderer checks the sign of heights against local geometry separately for each layer.
+
+A single drawing can combine multiple storeys. The closest mapped line or terrain height supplies a hint. The 3D scene tests for an accessible floor and headroom at the requested horizontal coordinates. If the column has no clear landing, the editor opens the overview with a warning. For stacked rooms, verify the final floor in 3D.
+
+## Check another installation
+
+Run these commands in `frontend/eqsage-embed` with Node 22 and the project dependencies installed.
+
+```sh
+node --test test/atlas*.test.mjs
+node scripts/audit-zone-atlas.mjs "/path/to/EverQuest" > atlas-coverage.json
+node scripts/audit-zone-atlas.mjs "/path/to/EverQuest" gfaydark befallen shipmvp
+```
+
+The read-only audit uses the bundled catalog and local files, with no HTTP fallback. It reports source type, usable terrain and line work, rejected surveys, corrected layers and sampled horizontal overlap. The overlap is a diagnostic for missing rooms. It cannot certify a floor’s elevation or visual quality.
+
+For each zone inspect both the full extent and a 3× detail. Check for stray geometry, labels crossing doors, missing floors, clipped exits, mismatched map versions and readable routes. Compare forest shading with [Evershade Weald](https://www.mnmatlas.com/evershade-weald/), shorelines and streets with [Night Harbor](https://www.mnmatlas.com/night-harbor/), open terrain with [Shaded Dunes](https://www.mnmatlas.com/shaded-dunes/) and room contrast with [Infested Crypt](https://www.mnmatlas.com/infested-crypt/). These are visual references. The generated EQ plans vary with the quality of the installed assets.

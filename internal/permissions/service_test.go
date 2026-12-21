@@ -176,6 +176,21 @@ func TestServerUtilityPermissions(t *testing.T) {
 	}
 }
 
+func TestGameEditorPreservesLiveGrants(t *testing.T) {
+	names := make(map[string]string)
+	for _, resource := range (&Service{}).GetResources(nil) {
+		names[resource.Identifier] = resource.Name
+	}
+	for id, want := range map[string]string{
+		"SAGE_LIVE_POSITIONS":  "Game Editor Live Positions",
+		"SAGE_LIVE_GM_ACTIONS": "Game Editor Live GM Actions",
+	} {
+		if names[id] != want {
+			t.Errorf("permission %s has display name %q, want %q", id, names[id], want)
+		}
+	}
+}
+
 func TestLiveActionsRequireTheirOwnWriteGrant(t *testing.T) {
 	for _, path := range []string{"/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory"} {
 		for _, tc := range []struct {

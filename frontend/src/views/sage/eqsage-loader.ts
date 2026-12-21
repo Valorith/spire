@@ -320,7 +320,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
 
   const requestOk = async (operation: string, filePath: string, init: RequestInit = {}) => {
     if (!activeRoot) {
-      throw new Error('Select an EverQuest directory before accessing Sage files')
+      throw new Error('Select an EverQuest directory before accessing Game Editor files')
     }
     const response = await fetch(sageFsUrl(operation, activeRoot, filePath), init)
     if (!response.ok) {
@@ -332,7 +332,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
         // Preserve the status-only error when the response has no JSON body.
       }
       throw new Error(
-        `Sage filesystem ${operation} failed${detail ? `: ${detail}` : ''} (${response.status})`
+        `Game Editor filesystem ${operation} failed${detail ? `: ${detail}` : ''} (${response.status})`
       )
     }
     // fetch resolves at the headers. Finish the small acknowledgement before
@@ -407,7 +407,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
           await waitBeforeRetry(attempt)
         }
       }
-      throw new Error(`Sage filesystem read-file exhausted retries: ${filePath}`)
+      throw new Error(`Game Editor filesystem read-file exhausted retries: ${filePath}`)
     } finally {
       readTransferSlots.release()
     }

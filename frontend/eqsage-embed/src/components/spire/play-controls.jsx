@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, Dialog } from '@mui/material';
+import Menu from '@mui/icons-material/Menu';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
@@ -93,8 +94,8 @@ export function usePlayStart(onChange, generation) {
 
 export function SageRibbon({ zone, headerText, navigation, onMenu, onZone, playing, children }) {
   return <header className={`sage-leather sage-ribbon spire-left-nav${playing ? ' is-playing' : ''}`}>
-    <button type="button" aria-label="Sage menu" aria-expanded={navigation} onClick={onMenu}
-      title="Sage menu">✧ SAGE</button>
+    <button type="button" aria-label="Game Editor menu" aria-expanded={navigation} onClick={onMenu}
+      title="Game Editor menu"><Menu fontSize="small" /> <span>Game Editor</span></button>
     <button type="button" className="sage-zone" title={headerText} onClick={onZone}>{zone} ›</button>
     {children}
   </header>;

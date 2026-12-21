@@ -199,7 +199,7 @@ export const AudioDialog = ({ open }) => {
             color="text.primary"
             gutterBottom
           >
-            Welcome to EQ Sage Audio Explorer!
+            Game Editor Audio Explorer
           </Typography>
           <Typography
             sx={{ fontSize: 16, marginBottom: 2, maxWidth: '100%' }}

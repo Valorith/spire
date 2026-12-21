@@ -29,10 +29,10 @@ const waitForNextPaint = () =>
   });
 
 const renderApp = async (container, spireBridge, options = {}) => {
-  notifyStage(options, 'embed:loading', 'Loading EQ Sage shell');
+  notifyStage(options, 'embed:loading', 'Loading Game Editor shell');
   markStage('render:imports:start');
   debugSageLog('[SageEmbed]', 'render:imports:start');
-  notifyStage(options, 'embed:imports', 'Loading EQ Sage modules');
+  notifyStage(options, 'embed:imports', 'Loading Game Editor modules');
   const [
     { Main },
     { GlobalStoreProvider },
@@ -86,7 +86,7 @@ export const mountSpireZoneEditor = async (
   container,
   { spireBridge, initialRouteState, onChromeChange, onStageChange } = {}
 ) => {
-  notifyStage({ onStageChange }, 'embed:mount', 'Starting EQ Sage mount');
+  notifyStage({ onStageChange }, 'embed:mount', 'Starting Game Editor mount');
   markStage('mount:start');
   debugSageLog('[SageEmbed]', 'mount:start');
   globalThis.__spireSageEmbedBuild = SPIRE_SAGE_EMBED_BUILD;
@@ -109,7 +109,7 @@ export const mountSpireZoneEditor = async (
   });
   markStage('mount:rendered');
   debugSageLog('[SageEmbed]', 'mount:rendered');
-  notifyStage({ onStageChange }, 'embed:mounted', 'EQ Sage mounted');
+  notifyStage({ onStageChange }, 'embed:mounted', 'Game Editor mounted');
 };
 
 export const unmountSpireZoneEditor = (container) => {

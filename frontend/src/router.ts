@@ -1,6 +1,6 @@
 import Vue from 'vue'
 import Router from 'vue-router'
-import {ROUTE} from "@/routes";
+import {isGameEditorPath, ROUTE} from "@/routes";
 import * as util from "util";
 import {AppEnv} from "@/app/env/app-env";
 import {EventBus} from "@/app/event-bus/event-bus";
@@ -39,10 +39,10 @@ const router = new Router({
       }
     }
 
-    // Sage fills the viewport. A delayed jump to the top can undo the
+    // The Game Editor fills the viewport. A delayed jump to the top can undo the
     // first wheel gesture after Back, even after the editor has unmounted.
-    const leavingSage = from.path === ROUTE.SAGE
-    if (to.path === ROUTE.SAGE || (leavingSage && (!savedPosition || (!savedPosition.x && !savedPosition.y)))) {
+    const leavingEditor = isGameEditorPath(from.path)
+    if (isGameEditorPath(to.path) || (leavingEditor && (!savedPosition || (!savedPosition.x && !savedPosition.y)))) {
       return {x: 0, y: 0}
     }
 
@@ -51,7 +51,7 @@ const router = new Router({
       setTimeout(() => {
         // A saved offset can require the page to finish laying out. Respect
         // any scrolling the user has already done during that interval.
-        if (leavingSage && (window.scrollX !== scrollX || window.scrollY !== scrollY)) {
+        if (leavingEditor && (window.scrollX !== scrollX || window.scrollY !== scrollY)) {
           resolve({x: window.scrollX, y: window.scrollY})
         } else if (savedPosition) {
           resolve(savedPosition)
@@ -65,9 +65,10 @@ const router = new Router({
   },
   routes: [
     {
-      path: ROUTE.SAGE,
+      path: ROUTE.GAME_EDITOR,
+      alias: ROUTE.SAGE,
       component: () => import('./views/sage/Sage.vue'),
-      meta: {title: "Sage"},
+      meta: {title: "Game Editor"},
     },
     {
       path: '/',

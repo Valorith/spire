@@ -77,7 +77,7 @@ async function mockEqSageEmbed(page: Page) {
   );
 }
 
-test.describe('Sage native embed', () => {
+test.describe('Game Editor native embed', () => {
   test.beforeAll(async () => {
     const preview = createPreviewServer();
     previewServer = preview.server;
@@ -142,8 +142,13 @@ test.describe('Sage native embed', () => {
       'SpireQueryBuilder',
       'Zones',
       'dismissItemPreview',
+      'liveApi',
+      'mayManageLiveEntities',
+      'mayReadZoneData',
+      'mayViewLivePositions',
       'previewItem',
       'registerRouteLeaveGuard',
+      'signIn',
     ]);
 
     const tip = page.locator('#sage-item-tooltip');
@@ -163,5 +168,11 @@ test.describe('Sage native embed', () => {
     await page.goto(`${previewBaseUrl}/`);
     await expect(tip).toHaveCount(0);
     await expect(page.locator('.navbar')).toHaveCount(1);
+    const link = page.getByRole('link', { name: 'Game Editor', exact: true });
+    await expect(link).toHaveAttribute('href', '/game-editor');
+    await link.click();
+    await expect(page).toHaveURL(/\/game-editor$/);
+    await expect(page.locator('#eqsage-native-root')).toHaveText('EQSage Embedded');
+    await expect(page.locator('body')).toHaveClass(/sage-fullscreen-route/);
   });
 });

@@ -438,7 +438,7 @@ export const ZoneBuilderDialog = ({ open }) => {
                 >
                   Templates are generated from loading zone files from the main
                   landing page. In order to create a ZoneBuilder template, you
-                  need to have loaded the zone from Sage at least once.
+                  need to have loaded the zone in Game Editor at least once.
                 </Typography>
               </Box>
             }

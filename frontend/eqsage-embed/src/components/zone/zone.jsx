@@ -6,6 +6,8 @@ import { OverlayProvider } from '../spire/provider';
 import { LoadingOverlay } from '../spire/sage-loading';
 import { useSettingsContext, zoneReloadSettings } from '../../context/settings';
 import { debugSageLog, markStage } from '../../debug-stage';
+import { landingEye } from '../spire/atlas/arrival.js';
+import { zoneKey } from '../spire/atlas/world.js';
 
 const SpireOverlay = React.lazy(() =>
   import('../spire/overlay').then((module) => ({ default: module.SpireOverlay }))
@@ -16,6 +18,7 @@ export const BabylonZone = () => {
   debugSageLog('[BabylonZoneRender]');
   const canvasRef = useRef();
   const {
+    atlas,
     selectedZone,
     setSelectedZone,
     setZoneDialogOpen,
@@ -128,7 +131,7 @@ export const BabylonZone = () => {
         window.addEventListener('resize', gameController.resize);
         window.addEventListener('keydown', gameController.keyDown);
 
-        await gameController.ZoneController.loadModel(
+        const geometry = await gameController.ZoneController.loadModel(
           selectedZone.short_name,
           zoneAssets,
           abortController.signal,
@@ -140,6 +143,16 @@ export const BabylonZone = () => {
         if (settingsView.current) {
           gameController.CameraController.restoreReloadView(settingsView.current.view);
           settingsView.current = null;
+        } else if (atlas.current.arrival?.key === zoneKey(selectedZone)) {
+          // loadModel frames the zone more than once. Apply this only after
+          // it has finished and before the first frame, including on Retry.
+          const eye = landingEye(gameController.ZoneController, atlas.current.arrival);
+          if (eye) gameController.CameraController.goToSafePoint(eye);
+          else gameController.openAlert?.('No clear floor at that point. Showing the zone overview.', 'warning');
+          atlas.current.arrival = null;
+        }
+        if (geometry && geometry.byteLength <= 32 * 1024 * 1024) {
+          atlas.current.geometry = { zone: selectedZone, root: rootFileSystemHandle, geometry };
         }
         loaded = true;
         gameController.setLoading(false);
@@ -181,6 +194,7 @@ export const BabylonZone = () => {
 
     return () => {
       current = false;
+      atlas.current.geometry = null;
       abortController.abort();
       zoneLoadRunRef.current += 1;
       if (ownedCanvas && gameController.canvas === ownedCanvas) {
@@ -219,8 +233,9 @@ export const BabylonZone = () => {
         <LoadingOverlay label={`Opening ${selectedZone.long_name || selectedZone.short_name}`} error={viewerError}>
           <Stack direction="row" spacing={1} justifyContent="center" sx={{ mt: 2 }}>
             <Button onClick={() => {
+              atlas.current.arrival = null;
               setSelectedZone(null); setZoneDialogOpen(true);
-            }}>Main Menu</Button>
+            }}>Back to map</Button>
             <Button variant="outlined" onClick={() => setRetry(value => value + 1)}>Retry</Button>
           </Stack>
         </LoadingOverlay>

@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	liveReadGrant  = "SAGE_LIVE_POSITIONS"
-	liveWriteGrant = "SAGE_LIVE_GM_ACTIONS"
+	liveReadGrant     = "SAGE_LIVE_POSITIONS"
+	liveWriteGrant    = "SAGE_LIVE_GM_ACTIONS"
+	liveZoneListGrant = "SERVER_ZONE_SERVERS"
 )
 
 type liveDBTarget struct {
@@ -96,11 +97,15 @@ type liveGrant struct {
 	CanRead, CanWrite uint8
 }
 
+type livePermissions struct {
+	read, write, atlas bool
+}
+
 // Membership and ACL caches can outlive a Live lease. Recheck the signed-in
 // user's current grants on each HTTP request, never on the frame path.
-func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserServerDatabaseConnection, pinned bool) (bool, bool) {
+func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserServerDatabaseConnection, pinned bool) livePermissions {
 	if db == nil || userID == 0 {
-		return false, false
+		return livePermissions{}
 	}
 	q := db.WithContext(ctx).Model(&models.User{}).Where("spire_users.id = ?", userID)
 	if conn.ServerDatabaseConnectionId == 0 {
@@ -111,7 +116,7 @@ func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserS
 			WHERE user_id = spire_users.id AND active = 1 AND deleted_at IS NULL
 		)`).Count(&count).Error
 		admin := err == nil && count == 1
-		return admin, admin
+		return livePermissions{read: admin, write: admin, atlas: admin}
 	}
 
 	// Concurrent switches can briefly leave multiple active memberships.
@@ -145,17 +150,18 @@ func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserS
 	err := q.Select("c.created_by AS owner, p.resource_name, p.can_read, p.can_write").
 		Joins(`LEFT JOIN spire_user_server_resource_permissions AS p
 			ON p.user_id = m.user_id AND p.server_database_connection_id = c.id AND p.resource_name IN ?`,
-			[]string{"ALL", liveReadGrant, liveWriteGrant}).Find(&grants).Error
+			[]string{"ALL", liveReadGrant, liveWriteGrant, liveZoneListGrant}).Find(&grants).Error
 	if err != nil {
-		return false, false
+		return livePermissions{}
 	}
 	return effectiveLiveGrants(userID, grants)
 }
 
-func effectiveLiveGrants(userID uint, grants []liveGrant) (read, write bool) {
+func effectiveLiveGrants(userID uint, grants []liveGrant) livePermissions {
+	var read, write, zoneList bool
 	for _, g := range grants {
 		if g.Owner == userID {
-			return true, true
+			return livePermissions{read: true, write: true, atlas: true}
 		}
 		if g.ResourceName == "ALL" || g.ResourceName == liveReadGrant {
 			read = read || g.CanRead == 1
@@ -163,6 +169,9 @@ func effectiveLiveGrants(userID uint, grants []liveGrant) (read, write bool) {
 		if g.ResourceName == "ALL" || g.ResourceName == liveWriteGrant {
 			write = write || g.CanWrite == 1
 		}
+		if g.ResourceName == "ALL" || g.ResourceName == liveZoneListGrant {
+			zoneList = zoneList || g.CanRead == 1
+		}
 	}
-	return read, read && write
+	return livePermissions{read: read, write: read && write, atlas: read && zoneList}
 }

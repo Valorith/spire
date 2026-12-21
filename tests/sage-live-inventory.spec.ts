@@ -137,6 +137,9 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
       ])
     }
     if (api === 'eqemuserver/live-positions') {
+      if (url.searchParams.get('action') === 'atlas') {
+        return json({ status: 'enabled', zones: [{ zone: 36, version: 0, instance: 0, players: 1 }] })
+      }
       if (url.searchParams.get('action') === 'check') return json({ status: 'enabled' })
       if (url.searchParams.get('action') === 'instances') return json({ status: 'ok', instances: [0], actions: true })
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'X-Spire-Live-Actions': 'true' })
@@ -221,7 +224,11 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
 
     await page.goto(origin + '/sage')
     const button = (name: string) => page.getByRole('button', { name, exact: true })
-    await expect(button('Select EQ Directory')).toBeVisible({ timeout: 30000 })
+    const atlas = page.getByRole('main', { name: 'Game Editor', exact: true })
+    await expect(atlas.getByRole('region', { name: 'Norrath' })).toBeVisible({ timeout: 30000 })
+    await button('Game Editor menu').click()
+    await button('Link EQ Directory').click()
+    await expect(button('Select EQ Directory')).toBeVisible()
     for (const name of ['eqclient.ini', ...archives]) {
       const data = name === 'eqclient.ini' ? '' : (await fs.promises.readFile(path.join(client, name))).toString('base64')
       await page.evaluate(async ({ name, data }) => {
@@ -233,9 +240,9 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     }
 
     await button('Select EQ Directory').click()
-    await page.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
-    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
-    await button('Enter Zone Editor').click()
+    await atlas.getByRole('combobox', { name: 'Zone', exact: true }).fill('befallen')
+    await atlas.getByRole('option', { name: 'Befallen - befallen', exact: true }).click()
+    await button('Open 3D editor').click()
     await expect(button('Live')).toBeVisible({ timeout: 90000 })
     await button('Live').click()
 
