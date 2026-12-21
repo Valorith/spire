@@ -6,7 +6,7 @@ import { loadTerrain, terrainElevation } from '../src/components/spire/atlas/ter
 import { classifyMaterial, rasterizeGeometry, rasterizeTerrain } from '../src/components/spire/atlas/terrain-raster.js';
 import { mapStyle } from '../src/components/spire/atlas/map-style.js';
 import { readTerrainGeometry } from '../src/components/spire/atlas/terrain-glb.js';
-import { isBoundaryMesh, isPassThroughMesh } from '../src/viewer/helpers/zoneSurfaces.js';
+import { isBoundaryMesh, isPassThroughMesh, isWaterMaterial } from '../src/viewer/helpers/zoneSurfaces.js';
 
 const rectangle = (name, z, left = 0, right = 20) => ({
   name, points : [[left, 0, z], [right, 0, z], [right, 10, z], [left, 10, z]],
@@ -477,7 +477,8 @@ test('3D landings accept textured WLD slots but exclude hidden materials and wat
   assert.equal(isBoundaryMesh({ name: ground.name }), true);
   assert.equal(isBoundaryMesh({ ...ground, name: 'stone-boundary' }), true);
   for (const override of [
-    { name: 'M0000' }, { albedoTexture: null }, { alpha: 0 },
+    { name: 'M0000' }, { name: 'box-boundary' }, { name: 'COORDS01' }, { name: 'coor' },
+    { albedoTexture: null }, { alpha: 0 },
     { metadata: { extras: { boundary: true } } },
     { metadata: { gltf: { extras: { invisible: true } } } },
     { metadata: { gltf: { extras: { eqShader: 7 } } } },
@@ -487,7 +488,25 @@ test('3D landings accept textured WLD slots but exclude hidden materials and wat
   const water = { ...ground, name: 'M0004_MDF-passthrough', material: { name: 'w1', albedoTexture: {} } };
   assert.equal(isBoundaryMesh(water), false);
   assert.equal(isPassThroughMesh(water), true);
+  assert.equal(isPassThroughMesh({ ...ground, material: { ...ground.material, name: 'snow-passthrough' } }), true);
   assert.equal(isBoundaryMesh({ material: { subMaterials: [ground.material, { name: 'M0002' }] } }), true);
+});
+
+test('Erudin animated water is an overlay while water walls and other animations remain solid', () => {
+  const slot = (name, metadata) => ({ name: 'M0002_MDF', material: { name, metadata, albedoTexture: {} } });
+  const extras = { eqShader: 0, frames: ['w1', 'w2', 'w3', 'w4'] };
+  for (const metadata of [{ extras }, { gltf: { extras } }]) {
+    const mesh = slot('W1', metadata);
+    assert.equal(isBoundaryMesh(mesh), false);
+    assert.equal(isPassThroughMesh(mesh), false);
+    assert.equal(isWaterMaterial(mesh), true);
+    for (const name of ['waterwalls1', 'torch', 'lava01', 'riverbank', 'stone']) {
+      assert.equal(isWaterMaterial(slot(name, metadata)), false, name);
+    }
+  }
+  assert.equal(isWaterMaterial(slot('W1', { extras: { frames: ['w1'] } })), false);
+  assert.equal(isWaterMaterial(slot('pool', { extras: { spireWaterEffect: true } })), true);
+  assert.equal(isWaterMaterial(slot('pool', { gltf: { extras: { spireWaterEffect: true } } })), true);
 });
 
 test('forest ground avoids overhead canopy quadrant 0 and uses seamless non-mirrored swatches', () => {

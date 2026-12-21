@@ -88,22 +88,7 @@ export function mapStyle(zone) {
 }
 
 // Normalize texture names the same way for raw archives and cached exports.
-// Guard architectural and terrain compounds first so textures like LavaBrick,
-// lava_rock_ground01, riverbanks and water walls stay solid surfaces.
-const solidSurface = /rock|wall|wal(?:\d|$)|wll|stone|ground|grnd|gnd|bank|bed|brick|brik|floor|flor|flo\d|ceil|ciel|roof|tile|wood|trim|step|stair|door|pillar|arch|pipe|metal|statue|carpet|rug|sign|moss|^slava$/i;
-
-export function liquidInk(name) {
-  if (solidSurface.test(name)) {
-    return null;
-  }
-  if (/lava|magma|^(?:hl|l)fall\d*$|^newlav\d*$/i.test(name)) {
-    return 'lava';
-  }
-  if (/^w\d+(?:anim\d*)?$|water|ocean|river|stream|waves?|pond|^(?:icy|gnew|new|b|grn|fake)w(?:at|tr)\d*$|^wf\d+s$|^(?:cd_|niwtr|bhnwtr)?falls?\d*$|^niwtrfl\d*$|^bhnwtrfl/i.test(name)) {
-    return 'water';
-  }
-  return null;
-}
+export { surfaceLiquid as liquidInk } from '../../../viewer/helpers/zoneSurfaces.js';
 
 export function isRoofMaterial(name) {
   return /roof|thatch|shingle|ceil|ciel|celing|celina|clng|cling|rooc\d*|(?:brown|sfar|now)rf\d*$|rof\d*$/i.test(name);

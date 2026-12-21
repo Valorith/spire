@@ -1,4 +1,5 @@
 import { isRoofMaterial, liquidInk } from './map-style.js';
+import { isHiddenMaterialName, isHiddenSurfaceName, isPassThroughName } from '../../../viewer/helpers/zoneSurfaces.js';
 
 // Read only the static, indexed triangle layout written by Sage's zone
 // exporters. Images, external buffers and extension decoders are never loaded.
@@ -53,8 +54,8 @@ function surface(node, mesh, material) {
   const parts = [node, mesh, material];
   check(parts.every(part => part.name === undefined || (typeof part.name === 'string' && part.name.length <= 256)));
   const name = material.name || mesh.name || node.name || '';
-  const hidden = parts.some(p => p.extras?.boundary || p.extras?.invisible || /-boundary$|(?:^|_)coord(?:s|\d)*$|^coor$|^nurcoord$/i.test(p.name)) ||
-    /^m000\d+/i.test(name);
+  const hidden = parts.some(p => p.extras?.boundary || p.extras?.invisible || isHiddenSurfaceName(p.name)) ||
+    isHiddenMaterialName(name);
   const shader = material.extras?.eqShader;
   // Sage WLD shader types 7 through 11 are sky, invisible and boundary.
   if (hidden || (shader >= 7 && shader <= 11) || material.pbrMetallicRoughness?.baseColorFactor?.[3] === 0) {
@@ -67,7 +68,7 @@ function surface(node, mesh, material) {
   if (material.extras?.spireWaterEffect) {
     return 'water';
   }
-  if (parts.some(p => p.extras?.passThrough || /-passthrough(?:$|[._-])/i.test(p.name))) {
+  if (parts.some(p => p.extras?.passThrough || isPassThroughName(p.name))) {
     // Older animated water sheets can have arbitrary bitmap names.
     const frames = material.extras?.frames;
     return Array.isArray(frames) && frames.length > 1 && !/fire|flame|torch|smoke/i.test(name) ? 'water' : null;

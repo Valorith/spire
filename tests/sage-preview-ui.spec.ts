@@ -7365,6 +7365,29 @@ test.describe('Sage preview UI', () => {
     })
   })
 
+  test('Erudin water without a pass-through flag stays visible but cannot catch map landings', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['erudnext.s3d'], async root => {
+      await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(root))
+      await zoneSearch(page).fill('erudnext')
+      await page.getByRole('option', { name: / - erudnext$/ }).press('Enter')
+      await open3DButton(page).press('Enter')
+      await waitForRealZoneReadiness(page)
+      const layers = await page.evaluate(() => {
+        const zone = (window as any).gameController.ZoneController
+        const water = Array.from<any>(zone.waterMeshes).filter(m => /^w1$/i.test(m.material?.name))
+        const ground = zone.getSurfaceMeshes()
+        return {
+          visible: water.some(m => m.isEnabled() && m.isVisible && m.visibility > 0 && zone.effectMeshes.has(m)),
+          pickable: water.some(m => m.isPickable || ground.includes(m)),
+          merged: Array.from<any>(zone.terrainMeshes).some(m =>
+            (m.material?.subMaterials ?? [m.material]).some((mat: any) => /^w1$/i.test(mat?.name))),
+        }
+      })
+      expect(layers).toEqual({ visible: true, pickable: false, merged: false })
+    })
+  })
+
   test('a dragged mannequin starts Play once, then Open 3D still opens Edit', async ({ page }) => {
     await centerOnBefallenEntry(page)
     const editor = gameEditor(page)
@@ -12597,13 +12620,15 @@ test.describe('Sage preview UI', () => {
       return {
         count: boundaries.length,
         hidden: boundaries.every(mesh => !mesh.isEnabled()),
+        waterWallsSolid: terrain.some(mesh => (mesh.material?.subMaterials ?? [mesh.material])
+          .some((material: any) => /^waterwalls1$/i.test(material?.name))),
         merged: terrain.flatMap(mesh => mesh.material?.subMaterials ?? [mesh.material])
           .filter(material => material?.wireframe).map(material => material.name),
         disposed: boundaries.filter(mesh => mesh.isDisposed()).map(mesh => mesh.name),
       }
     })
     expect(state.count).toBeGreaterThan(0)
-    expect(state).toMatchObject({ hidden: true, merged: [], disposed: [] })
+    expect(state).toMatchObject({ hidden: true, waterWallsSolid: true, merged: [], disposed: [] })
   })
 
   test('preserves the distant NPC glow without washing out a focused character', async ({ page }) => {

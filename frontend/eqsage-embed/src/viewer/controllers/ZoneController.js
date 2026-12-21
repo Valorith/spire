@@ -8,7 +8,9 @@ import { assetUrl } from '../../embed-config';
 import { optimizeGlb } from '../../util/gltf-transform';
 import { createZoneGlow } from '../helpers/zoneGlow';
 import { fitZoneOverview } from '../helpers/zoneOverview';
-import { hasBoundaryMaterial, isBoundaryMesh, isPassThroughMesh } from '../helpers/zoneSurfaces';
+import {
+  hasBoundaryMaterial, isAnimatedSurface, isBoundaryMesh, isPassThroughMesh, isWaterMaterial,
+} from '../helpers/zoneSurfaces';
 import { placementControls } from '../helpers/scenePlacement';
 import { clampFlySpeed } from '../common/cameraSettings';
 import {
@@ -74,12 +76,7 @@ const logPreviewZoneLoad = (...args) => {
   }
 };
 
-export { isBoundaryMesh, isPassThroughMesh };
-
-export const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
-// WLD oceans use animated W1/WATER materials. Other pass-through
-// animations include fires and lava, which are not swimmable.
-const isSwimmableOverlay = mesh => isWaterMaterial(mesh) || /^(?:w\d+|water\w*|ocean\w*)$/i.test(mesh.material?.name);
+export { isBoundaryMesh, isPassThroughMesh, isWaterMaterial };
 const isWeatherBarrier = name => /^(?:obj|obp)_(?:rainbarrier|weatherbox_col|invis_wall)$/i.test(name);
 
 function placeObject(mesh, modelName, index, placement, animated = false) {
@@ -875,26 +872,28 @@ class ZoneController extends GameControllerChild {
   prepareZoneTerrain(meshes, name) {
     // Classify before replacing any materials. A mesh such as CRUSHSKY_MDF
     // carries its collision flag only on its original material.
-    const nonTerrain = new Set(meshes.filter(mesh =>
-      isBoundaryMesh(mesh) || isPassThroughMesh(mesh) || (window.__spireSagePreview && isWaterMaterial(mesh))));
+    const renderMeshes = [], boundaries = [], effects = [], hiddenZoneMeshes = [];
     // The client marks oceans, waterfalls and other moving surfaces as
     // non-solid too. Keep them separate from terrain so they never catch a
     // placement ray, obstruct camera framing or become the floor of a zone.
-    const hiddenZoneMeshes = [];
-    for (const mesh of nonTerrain) {
-      const frames = mesh.material?.metadata?.gltf?.extras?.frames;
-      if (isBoundaryMesh(mesh) && !isPassThroughMesh(mesh)) {
-        this.addZoneOverlay(mesh, true);
-      } else if (window.__spireSagePreview && !isBoundaryMesh(mesh) && mesh.getTotalVertices() &&
-          (isWaterMaterial(mesh) || (Array.isArray(frames) && frames.length > 1))) {
-        this.addZoneOverlay(mesh);
-        if (isSwimmableOverlay(mesh)) {
-          this.waterMeshes.add(mesh);
-        }
+    for (const mesh of meshes) {
+      const pass = isPassThroughMesh(mesh);
+      if (isBoundaryMesh(mesh)) {
+        (pass ? hiddenZoneMeshes : boundaries).push(mesh);
+        continue;
+      }
+      const water = window.__spireSagePreview && isWaterMaterial(mesh);
+      if (!pass && !water) {
+        if (!mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0) renderMeshes.push(mesh);
+      } else if (window.__spireSagePreview && mesh.getTotalVertices() && (water || isAnimatedSurface(mesh))) {
+        effects.push(mesh);
+        if (water) this.waterMeshes.add(mesh);
       } else {
         hiddenZoneMeshes.push(mesh);
       }
     }
+    for (const mesh of boundaries) this.addZoneOverlay(mesh, true);
+    for (const mesh of effects) this.addZoneOverlay(mesh);
     logPreviewZoneLoad('hidden-zone-meshes:dispose', name, {
       count : hiddenZoneMeshes.length,
       meshes: hiddenZoneMeshes.map((mesh) => mesh.name).slice(0, 10),
@@ -910,8 +909,6 @@ class ZoneController extends GameControllerChild {
 
     // Keep the imported terrain separate from markers, models and helpers
     // even when local development disables the mesh merge.
-    const renderMeshes = meshes.filter((mesh) =>
-      !nonTerrain.has(mesh) && !mesh.isDisposed?.() && !mesh._isDisposed && mesh.getTotalVertices() > 0);
     const merged = import.meta.env.VITE_LOCAL_DEV === 'true' ? null
       : Mesh.MergeMeshes(renderMeshes, true, true, undefined, false, true);
     if (merged) {
