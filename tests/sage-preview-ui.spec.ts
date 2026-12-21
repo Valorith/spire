@@ -6818,6 +6818,142 @@ test.describe('Sage preview UI', () => {
     expect(await page.evaluate(() => (window as any).playStreams)).toEqual([null])
   })
 
+  test('zone map NPC search filters paint, hit targets and stacks while players keep moving on one feed', async ({page}) => {
+    const guard = [8, 1, 1450, 250, 6, 64, '#Guard_Valon001', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]
+    const scout = [9, 1, 1450, 250, 12, 64, 'Scout', 102, 0, 1, 0, 0, 6, 3, 33, 102, 119]
+    const map = await openPlayerMap(page, [
+      [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119], guard, scout,
+    ])
+    const toggle = page.getByRole('button', {name: 'Show NPCs'})
+    const field = page.getByRole('searchbox', {name: 'Filter NPCs'})
+    const count = page.getByLabel('NPC matches')
+    const focus = map.locator('.atlas-npc-key')
+    const info = page.locator('.atlas-npc-info')
+    await expect(field).toHaveCount(0)
+    await toggle.click()
+    await expect(count).toHaveText('2')
+    const point = await focus.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return {x: r.left + r.width / 2, y: r.top + r.height / 2}
+    })
+    await field.fill('vAL_on')
+    await expect(count).toHaveText('1 match')
+    await page.mouse.click(point.x, point.y)
+    await expect(info).toContainText('Guard Valon')
+    await expect(info.getByRole('combobox')).toHaveCount(0)
+    await field.fill('not-here')
+    await expect(count).toHaveText('No matches')
+    await expect(info).toHaveCount(0)
+    await expect(focus).toHaveCount(0)
+    expect(await map.locator('canvas.atlas-npcs').evaluate((el: HTMLCanvasElement) => {
+      const pixels = el.getContext('2d')!.getImageData(0, 0, el.width, el.height)
+      return pixels.data.some(value => value !== 0)
+    })).toBe(false)
+    await page.mouse.click(point.x, point.y)
+    await expect(info).toHaveCount(0)
+    const player = map.getByRole('button', {name: 'Select Mirae'})
+    const before = (await player.boundingBox())!.x
+    await page.evaluate(() => (window as any).liveFrame({changes: [[7, 300, -370, 3, 64]], removed: []}))
+    await expect.poll(async () => (await player.boundingBox())!.x).not.toEqual(before)
+    await field.fill('#102')
+    await expect(focus).toHaveAccessibleName('Select NPC Scout')
+    await field.press('Enter')
+    await expect(info).toContainText('Level 33')
+    await expect(field).toBeFocused()
+    await field.press('Escape')
+    await expect(field).toHaveValue('')
+    await expect(count).toHaveText('2')
+    await expect(info).toHaveCount(0)
+    await expect(map).toBeVisible()
+    await field.fill('scout')
+    await toggle.click()
+    await expect(field).toHaveCount(0)
+    await toggle.click()
+    await expect(field).toHaveValue('')
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0'])
+  })
+
+  test('zone map NPC search moves between distant matches and drops stale selections after a repop or renewal', async ({page}) => {
+    const west = [8, 1, 2800, 0, 6, 64, 'West_Guard001', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]
+    const east = [9, 1, -2800, 0, 12, 64, 'East_Guard002', 102, 0, 1, 0, 0, 6, 3, 33, 102, 119]
+    await openPlayerMap(page, [west, east])
+    await page.emulateMedia({reducedMotion: 'no-preference'})
+    const field = page.getByRole('searchbox', {name: 'Filter NPCs'})
+    const info = page.locator('.atlas-npc-info')
+    const count = page.getByLabel('NPC matches')
+    const key = page.locator('.atlas-npc-key')
+    await page.getByRole('button', {name: 'Show NPCs'}).click()
+    await field.fill('guard')
+    await expect(count).toHaveText('2 matches')
+    const centered = async (name: string) => {
+      await expect(info).toContainText(name)
+      await expect.poll(async () => {
+        const r = await key.boundingBox()
+        return r ? Math.abs(r.x + r.width / 2 - 640) : Infinity
+      }).toBeLessThan(2)
+    }
+    await field.press('Enter')
+    await centered('West Guard')
+    await field.press('Enter')
+    await centered('East Guard')
+    await expect(field).toBeFocused()
+    await expect(count).toHaveText('2 / 2')
+    await field.press('Shift+Enter')
+    await centered('West Guard')
+    await page.getByRole('button', {name: 'Previous NPC match'}).click()
+    await centered('East Guard')
+    await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}),
+      [...east.slice(0, 15), 981, 119])
+    await expect(info).toHaveCount(0)
+    await expect(count).toHaveText('2 matches')
+    await page.evaluate(() => (window as any).liveFrame({changes: [], removed: [8]}))
+    await expect(count).toHaveText('1 match')
+    await page.getByRole('button', {name: 'Next NPC match'}).click()
+    await expect(info).toContainText('East Guard')
+    await page.evaluate(() => (window as any).liveFrame({status: 'renew'}))
+    await expect(count).toHaveText('2 matches')
+    await expect(field).toHaveValue('guard')
+    await expect(info).toHaveCount(0)
+    await page.getByRole('combobox', {name: 'Zone instance'}).selectOption('31')
+    await expect(field).toHaveValue('')
+    await field.fill('east')
+    await expect(count).toHaveText('1 match')
+    await page.getByRole('button', {name: 'Clear NPC filter'}).click()
+    await expect(field).toBeFocused()
+    await expect(count).toHaveText('2')
+    await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))
+    await expect(field).toHaveCount(0)
+    await expect(count).toHaveCount(0)
+  })
+
+  test('zone map NPC search leaves the map and player controls reachable on a narrow screen', async ({page}) => {
+    await openPlayerMap(page, [
+      [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119],
+      [8, 1, 780, 460, 6, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119],
+    ])
+    await page.getByRole('button', {name: 'Show NPCs'}).click()
+    const filter = page.getByRole('searchbox', {name: 'Filter NPCs'})
+    await filter.fill('guard')
+    const local = page.locator('.atlas-presence')
+    for (const width of [320, 390, 736, 900, 1251]) {
+      await page.setViewportSize({width, height: 600})
+      await expect.poll(() => local.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        const inside = [...el.querySelectorAll('input, select, button')].every(control => {
+          const b = control.getBoundingClientRect()
+          return b.width >= 24 && b.height >= 24 && control.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))
+        })
+        return inside && r.left >= 0 && r.right <= innerWidth && el.scrollWidth <= el.clientWidth
+      }), {message: `NPC controls at ${width}px`}).toBe(true)
+    }
+    await page.setViewportSize({width: 320, height: 568})
+    await local.getByRole('button', {name: 'Next NPC match'}).click()
+    await expect(page.locator('.atlas-npc-info')).toContainText('Guard')
+    await page.getByRole('button', {name: 'Players online · 1'}).click()
+    await expect(page.locator('.atlas-players .atlas-options')).toContainText('Mirae')
+    await expect(filter).toHaveValue('guard')
+  })
+
   test('zone map preserves the NPC canvas through renewal without keeping any clickable actor', async ({page}) => {
     const map = await openPlayerMap(page, [
       [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119],

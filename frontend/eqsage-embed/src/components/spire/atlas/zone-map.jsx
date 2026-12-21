@@ -12,8 +12,9 @@ import { dropHeight, useSheet } from './sheet.js';
 import { zoneExits, zoneName } from './world.js';
 import { Players, PlayerDots, PlayersHere, coordinates, playerPanel, useMarkerObstacles } from './players';
 import { playerNames, playerKey, playerMarkers, playerStack } from './player-markers.js';
-import { NpcDots, NpcInfo } from './npcs';
+import { NpcDots, NpcInfo, NpcSearch } from './npcs';
 import { npcMarkers } from './npc-markers.js';
+import { filterNpcs } from './npc-search.js';
 import { Mannequin, Rose, ZoomTools } from './tools';
 import { Delayed } from '../sage-loading';
 
@@ -39,6 +40,18 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   }, [links, targets]);
   const [choice, setChoice] = useState(null);
   const [npcKey, setNpcKey] = useState(null);
+  const [search, setSearch] = useState(() => plan.npcSearch);
+  const query = search && search.instance === live.instance ? search.text : '';
+  const matches = useMemo(() => live.npcs && filterNpcs(live.npcs, query), [live.npcs, query]);
+  // Remember only the typed text across renewals and a round trip to 3D.
+  // Never carry a filter to another instance or a newly enabled layer.
+  useLayoutEffect(() => {
+    if (search && (live.status === 'disabled' ||
+        (live.status === 'connected' && (!live.npcs || search.instance !== live.instance)))) {
+      delete plan.npcSearch;
+      setSearch(null);
+    }
+  }, [plan, search, live.status, live.instance, live.npcs]);
   const [placing, setPlacing] = useState(false);
   const selection = live.players.find(p => playerKey(p) === choice);
   const viewActor = actor => {
@@ -84,6 +97,21 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     },
   });
   const { frame: f } = nav;
+  const changeSearch = text => {
+    close();
+    setChoice(null);
+    setNpcKey(null);
+    setPlacing(false);
+    plan.npcSearch = text ? { text, instance: live.instance } : null;
+    setSearch(plan.npcSearch);
+  };
+  const focusNpc = actor => {
+    const current = live.latestActor?.(actor);
+    if (!current) return;
+    setPlacing(false);
+    selectNpc({ npc: current });
+    nav.travel({ x: current.x, y: current.y, zoom: Math.max(2.5, f.zoom) });
+  };
   const safe = useMemo(() => sheet.safe && project(f, sheet.safe), [sheet.safe, f]);
   const last = useMemo(() => plan.position && project(f, plan.position), [plan.position, f]);
   const landmarks = useMemo(() => planLabels(measure, f, sheet), [measure, f, sheet]);
@@ -93,7 +121,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   const markers = useMemo(() => playerMarkers(f, names, choice, landmarks, safe, controls),
     [f, names, choice, landmarks, safe, controls]);
   const npcs = useMemo(() => {
-    if (!live.npcs) return null;
+    if (!matches) return null;
     const reserved = [...controls];
     if (last && onScreen(f, last, 12)) {
       reserved.push({ left: last.x - 12, right: last.x + 12, top: last.y - 12, bottom: last.y + 12 });
@@ -111,12 +139,14 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
         reserved.push({ left: x - w / 2 - 6, right: x + w / 2 + 6, top: y - 26, bottom: y + 7 });
       }
     }
-    return npcMarkers(f, live.npcs, reserved);
-  }, [f, live.npcs, markers, controls, safe, last, landmarks, links, filter]);
+    return npcMarkers(f, matches, reserved);
+  }, [f, matches, markers, controls, safe, last, landmarks, links, filter]);
   const npc = panel === 'npc' ? npcs?.visible.find(m => m.npc.key === npcKey) : null;
   useLayoutEffect(() => {
-    if (panel === 'npc' && !npc) setPanel('');
-  }, [panel, npc, setPanel]);
+    // A search result may be off screen until the pan reaches it.
+    if (panel !== 'npc' || npc) return;
+    if (!query.trim() || !matches?.some(n => n.key === npcKey)) setPanel('');
+  }, [panel, npc, query, matches, npcKey, setPanel]);
   const groupKey = panel.startsWith('stack:') ? panel.slice(6) : null;
   const previous = useRef(null);
   const stack = groupKey && playerStack(markers, groupKey, previous.current);
@@ -210,7 +240,13 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       <output>{coordinates(selection)}</output>
       <button type="button" className="atlas-action" onClick={() => viewActor(selection)} disabled={busy}>View in 3D</button>
     </section>}
-    <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus} />
+    <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus}>
+      {(matches || live.renewal?.showNpcs) && <NpcSearch query={query} matches={matches}
+        selected={panel === 'npc' ? npcKey : null} change={changeSearch} find={focusNpc} />}
+      {(live.toggleNpcs || live.renewal) && <button type="button" className="atlas-npc-toggle"
+        aria-label="Show NPCs" aria-pressed={live.renewal?.showNpcs ?? !!live.npcs}
+        disabled={!live.toggleNpcs} onClick={() => { close(); live.toggleNpcs(); }}>NPCs</button>}
+    </Players>
     <Rose />
     <div className="atlas-scale">
       <output ref={readout} />
@@ -261,9 +297,6 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
       </button>
       <strong title={zoneName(zone)}>{zoneName(zone)}</strong>
       <ZoneButton controls={controls} instance={live.instance} refreshable={refreshInBar} />
-      {sheet && (live.toggleNpcs || live.renewal) && <button type="button" className="atlas-npc-toggle"
-        aria-label="Show NPCs" aria-pressed={live.renewal?.showNpcs ?? !!live.npcs}
-        disabled={!live.toggleNpcs} onClick={live.toggleNpcs}>NPCs</button>}
       <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)} disabled={feedback.pending}>
         <ViewInAr fontSize="small" /><span><span className="atlas-open-verb">Open </span>3D</span>
       </button>

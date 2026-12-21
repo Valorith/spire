@@ -122,7 +122,7 @@ export function PlayersHere({ marker, frame, select, close }) {
   </section>;
 }
 
-export function Players({ live, active, opened, toggle, focus, choose }) {
+export function Players({ live, active, opened, toggle, focus, choose, children }) {
   const world = !!active;
   if (live.status === 'reconnecting') {
     return <div className="atlas-players atlas-chrome" role="status">
@@ -141,6 +141,7 @@ export function Players({ live, active, opened, toggle, focus, choose }) {
   const list = world ? active : live.players;
   return <div className="atlas-players" data-atlas-popover>
     <div className="atlas-chrome atlas-presence">
+      {children}
       {!world && (live.instances.length > 1 || live.instance > 0) && (
         <select value={live.instance} aria-label="Zone instance" onChange={e => live.setInstance(Number(e.target.value))}>
           {live.instances.map(n => <option value={n} key={n}>{n ? `Instance ${n}` : 'Base zone'}</option>)}
