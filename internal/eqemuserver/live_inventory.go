@@ -98,10 +98,12 @@ func (req liveInventoryRequest) valid() bool {
 		switch req.Op {
 		case "set_item":
 			return req.SlotID != nil && *req.SlotID >= 0 && req.ExpectedItemID != nil && req.ItemID > 0 &&
-				(req.Charges == nil || (*req.Charges >= 0 && *req.Charges <= 32767))
+				(req.Charges == nil || (*req.Charges >= 0 && *req.Charges < 32767))
 		case "update_item":
+			// An existing unlimited item is read as -1. The zone verifies the
+			// source item before allowing that value to be retained.
 			return req.SlotID != nil && *req.SlotID >= 0 && req.ExpectedItemID != nil && *req.ExpectedItemID > 0 &&
-				req.Charges != nil && *req.Charges >= 0 && *req.Charges <= 32767
+				req.Charges != nil && *req.Charges >= -1 && *req.Charges < 32767
 		case "remove_item":
 			return req.SlotID != nil && *req.SlotID >= 0 && req.ExpectedItemID != nil && *req.ExpectedItemID > 0
 		case "move_item":

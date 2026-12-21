@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Add from '@mui/icons-material/Add';
 import Check from '@mui/icons-material/Check';
 import Close from '@mui/icons-material/Close';
@@ -13,16 +13,18 @@ import { EntitySearch } from './entity-search';
 import { useItemTooltip } from './item-tooltip';
 import {
   EQ_EQUIP_SLOTS,
+  LIVE_ACTION_EDIT_LOOT,
   formatCoin,
   mapLiveInventoryError,
 } from './live-inventory-helpers';
 import './live-inventory.scss';
 
+const EMPTY_ITEMS = [];
 const COIN_FIELDS = [
   { key: 'platinum', label: 'PP', title: 'Platinum', icon: 'item-644-sm' },
-  { key: 'gold',     label: 'GP', title: 'Gold',     icon: 'item-645-sm' },
-  { key: 'silver',   label: 'SP', title: 'Silver',   icon: 'item-646-sm' },
-  { key: 'copper',   label: 'CP', title: 'Copper',   icon: 'item-647-sm' },
+  { key: 'gold', label: 'GP', title: 'Gold', icon: 'item-645-sm' },
+  { key: 'silver', label: 'SP', title: 'Silver', icon: 'item-646-sm' },
+  { key: 'copper', label: 'CP', title: 'Copper', icon: 'item-647-sm' },
 ];
 
 function ItemIcon({ icon, size = 'md' }) {
@@ -31,6 +33,17 @@ function ItemIcon({ icon, size = 'md' }) {
       {icon ? <span className={`item-${icon}`} /> : <Inventory2Outlined />}
     </span>
   );
+}
+
+function canEditLoot(manage, data, actor) {
+  return Boolean(
+    manage && data?.editable && !data.busy && actor.kind !== LiveKind.Pet &&
+    (actor.actions & LIVE_ACTION_EDIT_LOOT)
+  );
+}
+
+function augmentSlots(item) {
+  return Array.from({ length: 6 }, (_, i) => item?.augments?.[i] ?? 0);
 }
 
 export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedback }) {
@@ -47,11 +60,14 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
   const [manualItemId, setManualItemId] = useState('');
   const [charges, setCharges] = useState(1);
   const [equip, setEquip] = useState(false);
-  const [augments, setAugments] = useState([0, 0, 0, 0, 0, 0]);
+  const [augments, setAugments] = useState(() => augmentSlots());
   const [showAugs, setShowAugs] = useState(false);
   const mounted = useRef(true);
   const revokeRef = useRef(revoke);
-  revokeRef.current = revoke;
+  // A renewed grant can replace this callback without requiring another inspect.
+  useLayoutEffect(() => {
+    revokeRef.current = revoke;
+  }, [revoke]);
   const zoneParams = useMemo(
     () => ({ zone: zone.zone, version: zone.version, instance: zone.instance }),
     [zone.zone, zone.version, zone.instance]
@@ -60,106 +76,180 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
   const actorName = cleanNameplateName(actor.name) || actor.name;
   const isCorpse = actor.kind === LiveKind.NPCCorpse;
   const isPet = actor.kind === LiveKind.Pet;
-  const editable = Boolean(manage && data?.editable && !data?.busy && !isPet);
+  const editable = canEditLoot(manage, data, actor) && api.isCurrent?.() !== false;
+  const pending = loading || saving;
 
-  const fetchLoot = useCallback(async (quiet = false) => {
-    if (!quiet) setLoading(true);
-    setError('');
+  const fetchLoot = useCallback(async ({ staleSnapshot } = {}) => {
+    const revokeGrant = revokeRef.current;
+    setLoading(true);
+    if (!staleSnapshot) {
+      setError('');
+    }
+    // A clear confirmation only applies to the loot the user reviewed.
+    setMode(current => current?.type === 'clear' ? null : current);
+    const inspectFailed = (message) => {
+      if (staleSnapshot) {
+        // Keep known-stale loot read-only until a fresh inspect succeeds.
+        setData(current => current === staleSnapshot ? { ...current, editable: false } : current);
+      }
+      setError(message);
+    };
     try {
       const { data: res } = await api.v1().get('eqemuserver/live-inspect', {
         params: {
           ...zoneParams,
-          id: actor.id,
-          kind: actor.kind,
+          id   : actor.id,
+          kind : actor.kind,
           token: actor.token,
-          name: actor.name,
+          name : actor.name,
         },
         timeout: 10000,
       });
-      if (!mounted.current) return;
+      if (!mounted.current) {
+        return;
+      }
       if (res?.status === 'ok') {
         setData(res);
         setCoinDraft(formatCoin(res.coin));
       } else {
-        if (res?.status === 'disabled' || res?.status === 'denied') revokeRef.current?.();
-        setError(mapLiveInventoryError(res?.status));
+        if (res?.status === 'disabled' || res?.status === 'denied') {
+          revokeGrant?.();
+        }
+        inspectFailed(mapLiveInventoryError(res?.status));
       }
     } catch (err) {
-      if (!mounted.current) return;
-      if (err.response?.status === 401 || err.response?.status === 403) revokeRef.current?.();
-      setError(mapLiveInventoryError(null, err.response));
+      if (!mounted.current) {
+        return;
+      }
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        revokeGrant?.();
+      }
+      inspectFailed(mapLiveInventoryError(null, err.response));
     } finally {
-      if (mounted.current) setLoading(false);
+      if (mounted.current) {
+        setLoading(false);
+      }
     }
   }, [actor.id, actor.kind, actor.name, actor.token, api, zoneParams]);
 
   useEffect(() => {
     mounted.current = true;
     fetchLoot();
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+    };
   }, [fetchLoot]);
 
-  // Keep edit mode synchronized if live loot refreshes underneath it.
-  useEffect(() => {
-    if (mode?.type !== 'edit' || !data) return;
+  // A refresh can change the item without changing its index or ID. Update
+  // those fields before the form can submit, keeping unrelated local edits.
+  useLayoutEffect(() => {
+    if (!editable) {
+      setMode(null);
+      setEditingCoin(false);
+      return;
+    }
+    if (mode?.type !== 'edit') {
+      return;
+    }
+    const previous = mode.item;
     const match = (data.items ?? []).find(
-      it => it.index === mode.item.index && it.item_id === mode.item.item_id
+      it => it.index === previous.index && it.item_id === previous.item_id
     );
     if (!match) {
       setMode(null);
-    } else if (match !== mode.item) {
-      setMode({ type: 'edit', item: match });
+      return;
     }
-  }, [data, mode]);
+    if (match === previous) {
+      return;
+    }
+    if (match.charges !== previous.charges) {
+      setCharges(match.charges ?? 1);
+    }
+    if (match.equipped !== previous.equipped) {
+      setEquip(Boolean(match.equipped));
+    }
+    const before = augmentSlots(previous);
+    const next = augmentSlots(match);
+    setAugments(draft => next.map((id, i) => id === before[i] ? draft[i] : id));
+    if (next.some((id, i) => id && id !== before[i])) {
+      setShowAugs(true);
+    }
+    setMode({ type: 'edit', item: match });
+  }, [data, editable, mode]);
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
-      if (document.querySelector('[role="listbox"]')) return;
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) {
+        return;
+      }
+      if (document.querySelector('[role="listbox"]')) {
+        return;
+      }
       e.preventDefault();
-      if (saving) return;
-      if (mode) setMode(null);
-      else if (editingCoin) setEditingCoin(false);
-      else onClose();
+      if (saving) {
+        return;
+      }
+      if (mode) {
+        setMode(null);
+      } else if (editingCoin) {
+        setEditingCoin(false);
+      } else {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [editingCoin, mode, onClose, saving]);
 
   const sendEdit = async (body, successText) => {
-    if (saving) return false;
+    if (!mounted.current || pending || document.hidden || !canEditLoot(manage, data, actor)) {
+      return false;
+    }
     if (api.isCurrent?.() === false) {
       setError(mapLiveInventoryError('denied'));
       return false;
     }
+    const revokeGrant = revokeRef.current;
     setSaving(true);
     setError('');
     try {
       const { data: res } = await api.v1().post('eqemuserver/live-inventory', {
-        id: actor.id,
-        kind: actor.kind,
+        id   : actor.id,
+        kind : actor.kind,
         token: actor.token,
-        name: actor.name,
+        name : actor.name,
         ...body,
       }, { params: zoneParams, timeout: 10000 });
-      if (!mounted.current) return false;
+      if (!mounted.current) {
+        return false;
+      }
       if (res?.status === 'ok') {
         setData(res);
         setCoinDraft(formatCoin(res.coin));
         feedback?.notify?.({ text: `${successText} · ${actorName}`, error: false });
         return true;
       }
-      if (res?.status === 'disabled' || res?.status === 'denied') revokeRef.current?.();
+      if (res?.status === 'disabled' || res?.status === 'denied') {
+        revokeGrant?.();
+      }
       setError(mapLiveInventoryError(res?.status));
-      if (res?.status === 'stale') fetchLoot(true);
+      if (res?.status === 'stale') {
+        fetchLoot({ staleSnapshot: data });
+      }
       return false;
     } catch (err) {
-      if (!mounted.current) return false;
-      if (err.response?.status === 401 || err.response?.status === 403) revokeRef.current?.();
+      if (!mounted.current) {
+        return false;
+      }
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        revokeGrant?.();
+      }
       setError(mapLiveInventoryError(null, err.response));
       return false;
     } finally {
-      if (mounted.current) setSaving(false);
+      if (mounted.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -169,31 +259,33 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
     setManualItemId('');
     setCharges(1);
     setEquip(!isCorpse);
-    setAugments([0, 0, 0, 0, 0, 0]);
+    setAugments(augmentSlots());
     setShowAugs(false);
     setMode({ type: 'add' });
   };
 
   const openEdit = (item) => {
     setError('');
-    setPickedItem(item);
     setCharges(item.charges ?? 1);
     setEquip(Boolean(item.equipped));
-    setAugments([...(item.augments ?? [0, 0, 0, 0, 0, 0])]);
-    setShowAugs((item.augments ?? []).some(Boolean));
+    const slots = augmentSlots(item);
+    setAugments(slots);
+    setShowAugs(slots.some(Boolean));
     setMode({ type: 'edit', item });
   };
 
   const handleSaveCoin = async (e) => {
     e.preventDefault();
     const ok = await sendEdit({
-      op: 'coin',
+      op      : 'coin',
       platinum: Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.platinum) || 0))),
-      gold:     Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.gold) || 0))),
-      silver:   Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.silver) || 0))),
-      copper:   Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.copper) || 0))),
+      gold    : Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.gold) || 0))),
+      silver  : Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.silver) || 0))),
+      copper  : Math.max(0, Math.min(100000000, Math.trunc(Number(coinDraft.copper) || 0))),
     }, 'Updated carried coin');
-    if (ok) setEditingCoin(false);
+    if (ok) {
+      setEditingCoin(false);
+    }
   };
 
   const handleAddItem = async (e) => {
@@ -205,13 +297,15 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
     }
     const cleanCharges = Math.max(0, Math.min(65535, Math.trunc(Number(charges) || 0)));
     const ok = await sendEdit({
-      op: 'add',
-      item_id: itemId,
-      charges: cleanCharges,
-      equip: isCorpse ? false : Boolean(equip),
+      op      : 'add',
+      item_id : itemId,
+      charges : cleanCharges,
+      equip   : isCorpse ? false : Boolean(equip),
       augments: augments.map(v => Math.max(0, Math.trunc(Number(v) || 0))),
     }, `Added ${pickedItem?.name || `Item #${itemId}`}`);
-    if (ok) setMode(null);
+    if (ok) {
+      setMode(null);
+    }
   };
 
   const handleUpdateItem = async (e) => {
@@ -219,34 +313,42 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
     const item = mode.item;
     const cleanCharges = Math.max(0, Math.min(65535, Math.trunc(Number(charges) || 0)));
     const ok = await sendEdit({
-      op: 'update',
-      index: item.index,
-      item_id: item.item_id,
-      charges: cleanCharges,
-      equip: isCorpse ? false : Boolean(equip),
+      op      : 'update',
+      index   : item.index,
+      item_id : item.item_id,
+      charges : cleanCharges,
+      equip   : isCorpse ? false : Boolean(equip),
       augments: augments.map(v => Math.max(0, Math.trunc(Number(v) || 0))),
     }, `Updated ${item.name}`);
-    if (ok) setMode(null);
+    if (ok) {
+      setMode(null);
+    }
   };
 
   const handleRemoveItem = async (item) => {
     const ok = await sendEdit({
-      op: 'remove',
-      index: item.index,
+      op     : 'remove',
+      index  : item.index,
       item_id: item.item_id,
     }, `Removed ${item.name}`);
-    if (ok && mode?.type === 'edit') setMode(null);
+    if (ok && mode?.type === 'edit') {
+      setMode(null);
+    }
   };
 
   const handleClearAll = async () => {
     const ok = await sendEdit({ op: 'clear' }, 'Cleared all live loot');
-    if (ok) setMode(null);
+    if (ok) {
+      setMode(null);
+    }
   };
 
-  const items = data?.items ?? [];
+  const items = data?.items ?? EMPTY_ITEMS;
   const filteredItems = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return items;
+    if (!q) {
+      return items;
+    }
     return items.filter(it =>
       it.name.toLowerCase().includes(q) || String(it.item_id).includes(q)
     );
@@ -267,7 +369,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
             <span className="live-inv-badge live-inv-badge--loot">Actual Loot</span>
             {!loading && data && (
               <span className={`live-inv-badge ${editable ? 'live-inv-badge--edit' : 'live-inv-badge--ro'}`}>
-                {data.busy ? 'Being looted' : editable ? 'Editable' : 'Read-only'}
+                {data.busy ? (isCorpse ? 'Being looted' : 'Busy') : editable ? 'Editable' : 'Read-only'}
               </span>
             )}
           </div>
@@ -277,7 +379,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
           </span>
         </div>
         <div className="live-inv-header-actions">
-          <button type="button" aria-label="Refresh actual loot" title="Refresh" disabled={loading || saving} onClick={() => fetchLoot()}>
+          <button type="button" aria-label="Refresh actual loot" title="Refresh" disabled={pending} onClick={() => fetchLoot()}>
             <Refresh />
           </button>
           <button type="button" aria-label="Close actual loot" title="Close" onClick={onClose}>
@@ -285,10 +387,6 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
           </button>
         </div>
       </header>
-
-      <div className="live-inv-clarifier">
-        Actual items &amp; coin currently carried by this spawned entity (not its database loot table).
-      </div>
 
       {error && <div className="live-inv-error" role="alert">{error}</div>}
 
@@ -311,7 +409,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                   ))}
                 </div>
                 {editable && !mode && (
-                  <button type="button" className="live-inv-btn-subtle" onClick={() => setEditingCoin(true)}>
+                  <button type="button" className="live-inv-btn-subtle" disabled={pending} onClick={() => setEditingCoin(true)}>
                     <EditOutlined /> Coin
                   </button>
                 )}
@@ -334,8 +432,11 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                   ))}
                 </div>
                 <div className="live-inv-form-actions">
-                  <button type="button" disabled={saving} onClick={() => { setEditingCoin(false); setCoinDraft(coin); }}>Cancel</button>
-                  <button type="submit" className="primary" disabled={saving}>
+                  <button type="button" disabled={saving} onClick={() => {
+                    setEditingCoin(false);
+                    setCoinDraft(coin);
+                  }}>Cancel</button>
+                  <button type="submit" className="primary" disabled={pending}>
                     <Check /> {saving ? 'Saving…' : 'Save Coin'}
                   </button>
                 </div>
@@ -348,7 +449,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
               <p>Remove all <b>{items.length}</b> carried loot item{items.length === 1 ? '' : 's'} from {actorName}?</p>
               <div className="live-inv-form-actions">
                 <button type="button" disabled={saving} onClick={() => setMode(null)}>Cancel</button>
-                <button type="button" className="destructive" disabled={saving} onClick={handleClearAll}>
+                <button type="button" className="destructive" disabled={pending} onClick={handleClearAll}>
                   {saving ? 'Clearing…' : 'Clear All Loot'}
                 </button>
               </div>
@@ -366,8 +467,8 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                     selected={pickedItem}
                     onSelect={(next) => {
                       setPickedItem(next);
+                      setManualItemId(next ? String(next.id) : '');
                       if (next) {
-                        setManualItemId(String(next.id));
                         setCharges(next.stackable ? 1 : (next.maxcharges > 0 ? next.maxcharges : 1));
                       }
                     }}
@@ -389,7 +490,10 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                       placeholder="Direct Item ID"
                       value={manualItemId}
                       disabled={saving}
-                      onChange={e => { setManualItemId(e.target.value); setPickedItem(null); }}
+                      onChange={e => {
+                        setManualItemId(e.target.value);
+                        setPickedItem(null);
+                      }}
                     />
                   </label>
                 </div>
@@ -459,7 +563,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                   <button
                     type="button"
                     className="destructive"
-                    disabled={saving}
+                    disabled={pending}
                     onClick={() => handleRemoveItem(mode.item)}
                   >
                     <DeleteOutline /> Remove
@@ -467,14 +571,14 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                 )}
                 <span className="live-spacer" />
                 <button type="button" disabled={saving} onClick={() => setMode(null)}>Cancel</button>
-                <button type="submit" className="primary" disabled={saving}>
+                <button type="submit" className="primary" disabled={pending}>
                   {saving ? 'Saving…' : mode.type === 'add' ? 'Add Loot' : 'Save'}
                 </button>
               </div>
             </form>
           ) : (
             <>
-              {items.length > 4 && (
+              {(items.length > 4 || filter.length > 0) && (
                 <div className="live-inv-filter">
                   <input
                     type="search"
@@ -492,7 +596,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                     <Inventory2Outlined />
                     <span>This spawn currently carries no loot items.</span>
                     {editable && (
-                      <button type="button" className="primary" onClick={openAdd}>
+                      <button type="button" className="primary" disabled={pending} onClick={openAdd}>
                         <Add /> Add First Item
                       </button>
                     )}
@@ -512,7 +616,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                       <button
                         type="button"
                         className="live-loot-row-main"
-                        disabled={!editable || saving}
+                        disabled={!editable || pending}
                         onClick={() => editable && openEdit(item)}
                       >
                         <ItemIcon icon={item.icon} />
@@ -532,7 +636,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                           className="live-loot-row-del"
                           aria-label={`Remove ${item.name}`}
                           title="Remove from NPC"
-                          disabled={saving}
+                          disabled={pending}
                           onClick={() => handleRemoveItem(item)}
                         >
                           <DeleteOutline />
@@ -545,11 +649,11 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
 
               {editable && (
                 <div className="live-inv-footer">
-                  <button type="button" className="primary" disabled={saving} onClick={openAdd}>
+                  <button type="button" className="primary" disabled={pending} onClick={openAdd}>
                     <Add /> Add Item
                   </button>
                   {items.length > 0 && (
-                    <button type="button" className="danger-outline" disabled={saving} onClick={() => setMode({ type: 'clear' })}>
+                    <button type="button" className="danger-outline" disabled={pending} onClick={() => setMode({ type: 'clear' })}>
                       <DeleteSweepOutlined /> Clear All
                     </button>
                   )}

@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Add from '@mui/icons-material/Add';
 import Check from '@mui/icons-material/Check';
 import Close from '@mui/icons-material/Close';
 import DeleteOutline from '@mui/icons-material/DeleteOutline';
-import EditOutlined from '@mui/icons-material/EditOutlined';
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined';
 import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined';
 import OpenWith from '@mui/icons-material/OpenWith';
@@ -48,6 +47,12 @@ const COIN_FIELDS = [
 ];
 
 const RACE_NAMES = new Map(raceData.map(r => [Number(r.id), r.name]));
+const EMPTY_PLACEMENT = { pickedItem: null, manualItemId: '', charges: 1, attuned: false };
+// EQEmu stores -1 (unlimited) as 32767. Never turn a finite quantity into that
+// sentinel, or coerce an unlimited charge count to zero on an unrelated edit.
+const MAX_FINITE_CHARGES = 32766;
+const minChargesFor = item => item.stackable ? 1 : item.charges === -1 ? -1 : 0;
+const maxChargesFor = item => item.stackable ? Math.min(MAX_FINITE_CHARGES, item.stack_size || 20) : MAX_FINITE_CHARGES;
 
 // Crisp minimal silhouettes for empty EQ paperdoll slots so the window looks
 // unmistakably EverQuest without depending on external GIF packs.
@@ -143,7 +148,7 @@ function EqSlotTile({
       ].filter(Boolean).join(' ')}
       style={style}
       disabled={disabled}
-      draggable={Boolean(draggable && item)}
+      draggable={Boolean(!disabled && draggable && item)}
       aria-label={item ? `${label}: ${item.name}` : `${label}: Empty`}
       title={item ? `${label} · ${item.name} (#${item.item_id})` : `${label} (Slot ${slotId})`}
       data-slot-id={slotId}
@@ -246,8 +251,11 @@ function EqVitalGauge({ value, max, tone, title }) {
 export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose, feedback }) {
   const tooltip = useItemTooltip();
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [requestType, setRequestType] = useState('inspect');
+  const activeRequest = useRef(null);
+  const loading = requestType === 'inspect';
+  const saving = requestType === 'edit';
+  const pending = loading || saving;
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('inventory'); // 'inventory' | 'stats'
   const [openBags, setOpenBags] = useState([]); // array of parent general slot_ids (23..32 or 33)
@@ -255,7 +263,6 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   const [movingFrom, setMovingFrom] = useState(null); // { slotId, item, parentSlot }
   const [editingCoin, setEditingCoin] = useState(false);
   const [coinDraft, setCoinDraft] = useState({ platinum: 0, gold: 0, silver: 0, copper: 0 });
-  const [replacing, setReplacing] = useState(false);
   const [confirmRemoveBag, setConfirmRemoveBag] = useState(false);
 
   // Independent floating window positions & focus stack (true in-game EQ windows)
@@ -313,17 +320,20 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     dragCleanupRef.current = onUp;
   }, [bringToFront]);
 
-  // Slot editor draft state
-  const [pickedItem, setPickedItem] = useState(null);
-  const [manualItemId, setManualItemId] = useState('');
+  // Keep placement independent so Cancel restores even unsaved edits to the current item.
+  const [placement, setPlacement] = useState(null);
+  const placementDraft = placement ?? EMPTY_PLACEMENT;
+  const { pickedItem, manualItemId } = placementDraft;
   const [charges, setCharges] = useState(1);
   const [attuned, setAttuned] = useState(false);
   const [color, setColor] = useState(0);
   const [augments, setAugments] = useState([0, 0, 0, 0, 0, 0]);
   const [showAugs, setShowAugs] = useState(false);
-  const mounted = useRef(true);
   const revokeRef = useRef(revoke);
-  revokeRef.current = revoke;
+  // Renewals replace this callback without changing the inspection target.
+  useLayoutEffect(() => {
+    revokeRef.current = revoke;
+  }, [revoke]);
   const zoneParams = useMemo(
     () => ({ zone: zone.zone, version: zone.version, instance: zone.instance }),
     [zone.zone, zone.version, zone.instance]
@@ -333,7 +343,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   const editable = Boolean(manage && (actor.actions & LIVE_ACTION_EDIT_INVENTORY) &&
     data?.editable && !data?.busy && !data?.staff);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editable) return;
     setEditingCoin(false);
     setCoinDraft(formatCoin(data?.coin));
@@ -354,42 +364,57 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     return ids;
   }, [generalSlots, slotMap]);
 
-  const fetchInventory = useCallback(async (quiet = false) => {
-    if (!quiet) setLoading(true);
+  // Both endpoints return the updated inventory. Only one request can own the snapshot.
+  const requestInventory = useCallback(async function request(edit = null, afterStale = false) {
+    if (activeRequest.current) return;
+    const current = { revoke: revokeRef.current };
+    activeRequest.current = current;
+    setRequestType(edit ? 'edit' : 'inspect');
     setError('');
-    try {
-      const { data: res } = await api.v1().get('eqemuserver/live-inspect', {
-        params: {
-          ...zoneParams,
-          id: actor.id,
-          kind: actor.kind,
-          token: actor.token,
-          name: actor.name,
-        },
-        timeout: 10000,
-      });
-      if (!mounted.current) return;
-      if (res?.status === 'ok') {
-        setData(res);
-        setCoinDraft(formatCoin(res.coin));
-      } else {
-        if (res?.status === 'disabled' || res?.status === 'denied') revokeRef.current?.();
-        setError(mapLiveInventoryError(res?.status));
-      }
-    } catch (err) {
-      if (!mounted.current) return;
-      if (err.response?.status === 401 || err.response?.status === 403) revokeRef.current?.();
-      setError(mapLiveInventoryError(null, err.response));
-    } finally {
-      if (mounted.current) setLoading(false);
+    if (!edit) {
+      setMovingFrom(null);
+      setConfirmRemoveBag(false);
     }
+    const identity = { id: actor.id, kind: actor.kind, token: actor.token, name: actor.name };
+    let result;
+    let rejection;
+    try {
+      const response = edit
+        ? await api.v1().post('eqemuserver/live-inventory', { ...identity, ...edit }, { params: zoneParams, timeout: 10000 })
+        : await api.v1().get('eqemuserver/live-inspect', { params: { ...zoneParams, ...identity }, timeout: 10000 });
+      result = response.data;
+    } catch (err) {
+      rejection = err.response;
+    }
+    if (activeRequest.current !== current) return;
+    activeRequest.current = null;
+    const status = rejection?.status === 409 ? 'stale' : result?.status;
+    if (edit && status === 'stale') {
+      // Keep edits locked until the fresh inspection finishes. Never replay the edit.
+      await request(null, true);
+      return status;
+    }
+    if (status === 'ok') {
+      setData(result);
+      setCoinDraft(formatCoin(result.coin));
+      if (afterStale) setError(mapLiveInventoryError('stale'));
+    } else {
+      const denied = status === 'disabled' || status === 'denied' || rejection?.status === 401 || rejection?.status === 403;
+      if (denied) current.revoke?.();
+      // Only the issuing grant can revoke access. A known-stale snapshot still needs a successful refresh.
+      if (!edit && (afterStale || !denied)) {
+        setData(previous => previous && { ...previous, editable: false });
+      }
+      setError(status === 'stale' ? 'The target changed. Refresh the inventory to try again.' : mapLiveInventoryError(status, rejection));
+    }
+    setRequestType(null);
+    return status;
   }, [actor.id, actor.kind, actor.name, actor.token, api, zoneParams]);
 
-  useEffect(() => {
-    mounted.current = true;
-    fetchInventory();
-    return () => { mounted.current = false; };
-  }, [fetchInventory]);
+  useLayoutEffect(() => {
+    requestInventory();
+    return () => { activeRequest.current = null; };
+  }, [requestInventory]);
 
   useEffect(() => {
     const onResize = () => {
@@ -408,38 +433,45 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Prune any open bag windows whose parent slot no longer holds a bag.
-  useEffect(() => {
+  // A bag can change size, move or disappear while its child slot is selected.
+  useLayoutEffect(() => {
     if (!data) return;
+    setMovingFrom(null);
+    setSelectedSlot(previous => {
+      if (!previous) return null;
+      const { slotId, parentBag, bagIndex } = previous;
+      if (!parentBag) {
+        if (slotId >= GENERAL_SLOT_BEGIN && slotId < CURSOR_SLOT_ID) {
+          return generalSlots.some(slot => slot.id === slotId) ? previous : null;
+        }
+        return isPossessionSlotEnabled(data.character?.possessions_mask, slotId) ? previous : null;
+      }
+      const bag = slotMap.get(parentBag.slot_id);
+      if (!isBagItem(bag) || bag.item_id !== parentBag.item_id || bag.bag_slot_base == null ||
+          bagIndex >= bag.bag_slots || bag.bag_slot_base + bagIndex !== slotId) return null;
+      return { ...previous, parentBag: bag };
+    });
     setOpenBags(prev => prev.filter(id => {
       const it = slotMap.get(id);
       return isBagItem(it) && it.bag_slot_base != null;
     }));
-  }, [data, slotMap]);
+  }, [data, generalSlots, slotMap]);
 
-  // Synchronize slot draft whenever selected slot or live data changes.
+  // Reconcile the draft before the refreshed form can accept another submission.
   const selectedItem = selectedSlot ? slotMap.get(selectedSlot.slotId) ?? null : null;
-  const selectedAugKey = (selectedItem?.augments ?? []).join(',');
-  useEffect(() => {
-    setReplacing(false);
+  const slotEditable = editable && selectedSlot?.parentBag?.slot_id !== CURSOR_SLOT_ID &&
+    (selectedSlot?.slotId !== CURSOR_SLOT_ID || (!data?.cursor_locked && !isBagItem(selectedItem)));
+  const replacing = Boolean(selectedItem && placement);
+  useLayoutEffect(() => {
+    setPlacement(null);
     setConfirmRemoveBag(false);
-    setPickedItem(null);
-    setManualItemId('');
-    if (selectedItem) {
-      setCharges(selectedItem.charges ?? 1);
-      setAttuned(Boolean(selectedItem.attuned));
-      setColor(Number(selectedItem.color || 0));
-      const augs = [...(selectedItem.augments ?? [0, 0, 0, 0, 0, 0])];
-      setAugments(augs);
-      setShowAugs(augs.some(Boolean));
-    } else {
-      setCharges(1);
-      setAttuned(false);
-      setColor(0);
-      setAugments([0, 0, 0, 0, 0, 0]);
-      setShowAugs(false);
-    }
-  }, [editable, selectedSlot?.slotId, selectedItem?.item_id, selectedItem?.charges, selectedItem?.attuned, selectedItem?.color, selectedAugKey]);
+    setCharges(selectedItem?.charges ?? 1);
+    setAttuned(Boolean(selectedItem?.attuned));
+    setColor(Number(selectedItem?.color || 0));
+    const augs = selectedItem?.augments ?? [0, 0, 0, 0, 0, 0];
+    setAugments(augs);
+    setShowAugs(augs.some(Boolean));
+  }, [editable, selectedSlot?.slotId, selectedItem, data]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -458,44 +490,21 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   }, [editingCoin, movingFrom, onClose, openBags.length, saving, selectedSlot]);
 
   const sendEdit = async (body, successText) => {
-    if (saving || !editable || !(actor.actions & LIVE_ACTION_EDIT_INVENTORY) || document.hidden) return false;
+    if (pending || !editable || !(actor.actions & LIVE_ACTION_EDIT_INVENTORY) || document.hidden) return false;
     if (api.isCurrent?.() === false) {
       setError(mapLiveInventoryError('denied'));
       return false;
     }
-    setSaving(true);
-    setError('');
-    try {
-      const { data: res } = await api.v1().post('eqemuserver/live-inventory', {
-        id: actor.id,
-        kind: actor.kind,
-        token: actor.token,
-        name: actor.name,
-        ...body,
-      }, { params: zoneParams, timeout: 10000 });
-      if (!mounted.current) return false;
-      if (res?.status === 'ok') {
-        setData(res);
-        setCoinDraft(formatCoin(res.coin));
-        feedback?.notify?.({ text: `${successText} · ${actorName}`, error: false });
-        return true;
-      }
-      if (res?.status === 'disabled' || res?.status === 'denied') revokeRef.current?.();
-      setError(mapLiveInventoryError(res?.status));
-      if (res?.status === 'stale') fetchInventory(true);
-      return false;
-    } catch (err) {
-      if (!mounted.current) return false;
-      if (err.response?.status === 401 || err.response?.status === 403) revokeRef.current?.();
-      setError(mapLiveInventoryError(null, err.response));
-      return false;
-    } finally {
-      if (mounted.current) setSaving(false);
+    const status = await requestInventory(body);
+    if (status === 'ok') {
+      feedback?.notify?.({ text: `${successText} · ${actorName}`, error: false });
+      return true;
     }
+    return false;
   };
 
   const canDropInto = useCallback((source, targetSlotId, targetParentBag = null) => {
-    if (!editable || !source || source.slotId === targetSlotId) return false;
+    if (pending || !editable || !source || source.slotId === targetSlotId) return false;
     if (source.slotId === CURSOR_SLOT_ID || targetSlotId === CURSOR_SLOT_ID) return false;
     if (source.parentSlot === CURSOR_SLOT_ID || targetParentBag?.slot_id === CURSOR_SLOT_ID) return false;
     if (targetParentBag?.slot_id === source.slotId || source.parentSlot === targetSlotId) return false;
@@ -518,7 +527,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       }
     }
     return true;
-  }, [editable, slotMap]);
+  }, [editable, pending, slotMap]);
 
   const performMove = async (source, targetSlotId, targetParentBag = null) => {
     if (!canDropInto(source, targetSlotId, targetParentBag)) {
@@ -578,6 +587,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   }, [bringToFront, invPos, openBags]);
 
   const handleSlotClick = (slotId, parentBag = null, bagIndex = null, options = {}) => {
+    if (pending) return;
     setError('');
     if (movingFrom) {
       if (movingFrom.slotId === slotId) {
@@ -631,36 +641,27 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
   const handlePlaceItem = async (e) => {
     e.preventDefault();
-    if (!selectedSlot) return;
+    if (pending || !selectedSlot || (selectedItem && !replacing)) return;
     const itemId = pickedItem?.id || parseInt(manualItemId, 10);
     if (!Number.isInteger(itemId) || itemId <= 0) {
       setError('Select an item or enter a valid Item ID.');
       return;
     }
-    const cleanCharges = Math.max(0, Math.min(32767, Math.trunc(Number(charges) || 0)));
-    const ok = await sendEdit({
+    const cleanCharges = Math.max(0, Math.min(MAX_FINITE_CHARGES, Math.trunc(Number(placementDraft.charges) || 0)));
+    await sendEdit({
       op: 'set_item',
       slot_id: selectedSlot.slotId,
       expected_item_id: selectedItem ? selectedItem.item_id : 0,
       item_id: itemId,
       charges: cleanCharges,
-      attuned: Boolean(attuned),
-      color: Number(color) >>> 0,
-      augments: augments.map(v => Math.max(0, Math.trunc(Number(v) || 0))),
+      attuned: placementDraft.attuned,
     }, `${selectedItem ? 'Replaced with' : 'Placed'} ${pickedItem?.name || `Item #${itemId}`}`);
-    if (ok) {
-      setReplacing(false);
-      setPickedItem(null);
-      setManualItemId('');
-    }
   };
 
   const handleUpdateItem = async (e) => {
     e.preventDefault();
     if (!selectedSlot || !selectedItem) return;
-    const maxStack = selectedItem.stackable ? Math.max(1, selectedItem.stack_size || 20) : 32767;
-    const minCharges = selectedItem.stackable ? 1 : 0;
-    const cleanCharges = Math.max(minCharges, Math.min(maxStack, Math.trunc(Number(charges) || minCharges)));
+    const cleanCharges = Math.max(minChargesFor(selectedItem), Math.min(maxChargesFor(selectedItem), Math.trunc(Number(charges))));
     await sendEdit({
       op: 'update_item',
       slot_id: selectedSlot.slotId,
@@ -673,7 +674,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   };
 
   const handleRemoveItem = async (forceEmpty = false) => {
-    if (!selectedSlot || !selectedItem) return;
+    if (pending || !slotEditable || !selectedSlot || !selectedItem) return;
     const contents = isBagItem(selectedItem) ? (bagMaps.get(selectedSlot.slotId)?.size ?? 0) : 0;
     if (contents > 0 && !forceEmpty) {
       setConfirmRemoveBag(true);
@@ -753,8 +754,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
             className="eq-win-ctrl-btn"
             aria-label="Refresh player inventory"
             title="Refresh from zone"
-            disabled={loading || saving}
-            onClick={() => fetchInventory()}
+            disabled={pending}
+            onClick={() => requestInventory()}
           >
             <Refresh />
           </button>
@@ -1089,7 +1090,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         bagOpen={openBags.includes(slotId)}
                         selected={selectedSlot?.slotId === slotId}
                         dropState={dropState}
-                        disabled={saving}
+                        disabled={pending}
                         draggable={editable && slotId !== CURSOR_SLOT_ID}
                         style={{ gridRow: row, gridColumn: col }}
                         onClick={() => handleSlotClick(slotId, null, null)}
@@ -1121,7 +1122,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                   <button
                     type="button"
                     className="eq-btn"
-                    disabled={!editable || saving || !selectedItem || selectedSlot?.slotId === CURSOR_SLOT_ID}
+                    disabled={!slotEditable || pending || !selectedItem || selectedSlot?.slotId === CURSOR_SLOT_ID}
                     title={selectedItem ? `Remove ${selectedItem.name}` : 'Select an item to destroy'}
                     onClick={() => selectedItem && handleRemoveItem(false)}
                   >
@@ -1154,6 +1155,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     <button
                       type="button"
                       className={`eq-btn ${editingCoin ? 'is-active' : ''}`}
+                      disabled={pending}
                       onClick={() => setEditingCoin(v => !v)}
                     >
                       {editingCoin ? 'Cancel Coin' : 'Edit Coin'}
@@ -1170,7 +1172,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         type="button"
                         className="eq-coin-btn"
                         title={editable ? `Click to edit ${c.title}` : c.title}
-                        disabled={!editable}
+                        disabled={!editable || pending}
                         onClick={() => editable && setEditingCoin(true)}
                       >
                         <span className={`eq-coin-glyph ${c.icon}`} aria-hidden="true" />
@@ -1189,13 +1191,13 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                           max={2000000000}
                           aria-label={c.title}
                           value={coinDraft[c.key]}
-                          disabled={saving}
+                          disabled={pending}
                           onChange={e => setCoinDraft(prev => ({ ...prev, [c.key]: e.target.value }))}
                         />
                       </label>
                     ))}
                     <div className="eq-coin-edit-actions">
-                      <button type="submit" className="eq-btn eq-btn--gold" disabled={saving}>
+                      <button type="submit" className="eq-btn eq-btn--gold" disabled={pending}>
                         {saving ? '…' : 'Save'}
                       </button>
                     </div>
@@ -1224,7 +1226,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         bagOpen={itemIsBag && openBags.includes(g.id)}
                         selected={selectedSlot?.slotId === g.id}
                         dropState={dropState}
-                        disabled={saving}
+                        disabled={pending}
                         draggable={editable}
                         onClick={(e) => handleSlotClick(g.id, null, null, { forceSelect: e.shiftKey })}
                         onContextMenu={(e) => {
@@ -1300,6 +1302,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
               className="eq-bag-icon-btn"
               title={`Inspect or edit ${bag.name}`}
               aria-label={`Edit bag slot ${parentSlotId}`}
+              disabled={pending}
               onClick={() => handleSlotClick(parentSlotId, null, null, { forceSelect: true })}
               {...tooltip({ id: bag.item_id, name: bag.name, icon: bag.icon })}
             >
@@ -1327,7 +1330,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                   item={childItem}
                   selected={selectedSlot?.slotId === childSlotId}
                   dropState={dropState}
-                  disabled={saving}
+                  disabled={pending}
                   draggable={editable && parentSlotId !== CURSOR_SLOT_ID}
                   onClick={() => handleSlotClick(childSlotId, bag, idx)}
                   onDragStart={() => childItem && setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId })}
@@ -1416,17 +1419,19 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     </button>
                   )}
 
-                  {editable ? (
+                  {slotEditable ? (
                     <>
                       <div className="live-loot-fields">
                         <label className="live-field">
                           <span>{selectedItem.stackable ? `Quantity (1–${selectedItem.stack_size || 20})` : 'Charges'}</span>
                           <input
                             type="number"
-                            min={selectedItem.stackable ? 1 : 0}
-                            max={selectedItem.stackable ? (selectedItem.stack_size || 20) : 32767}
+                            required
+                            min={minChargesFor(selectedItem)}
+                            max={maxChargesFor(selectedItem)}
+                            title={Number(charges) === -1 ? 'Unlimited charges' : undefined}
                             value={charges}
-                            disabled={saving}
+                            disabled={pending}
                             onChange={e => setCharges(e.target.value)}
                           />
                         </label>
@@ -1434,7 +1439,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                           <input
                             type="checkbox"
                             checked={attuned}
-                            disabled={saving}
+                            disabled={pending}
                             onChange={e => setAttuned(e.target.checked)}
                           />
                           <span>Attuned</span>
@@ -1447,12 +1452,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                           type="color"
                           aria-label="Item tint color"
                           value={colorIntToHex(color)}
-                          disabled={saving}
+                          disabled={pending}
                           onChange={e => setColor(hexToColorInt(e.target.value))}
                         />
                         <small>{color ? colorIntToHex(color).toUpperCase() : 'Default'}</small>
                         {color !== 0 && (
-                          <button type="button" className="live-inv-btn-subtle" disabled={saving} onClick={() => setColor(0)}>
+                          <button type="button" className="live-inv-btn-subtle" disabled={pending} onClick={() => setColor(0)}>
                             Reset
                           </button>
                         )}
@@ -1476,7 +1481,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                                     min={0}
                                     value={augId || ''}
                                     placeholder="0"
-                                    disabled={saving}
+                                    disabled={pending}
                                     onChange={e => {
                                       const val = e.target.value === '' ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0);
                                       setAugments(prev => prev.map((a, i) => (i === idx ? val : a)));
@@ -1493,8 +1498,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         <div className="live-inv-confirm">
                           <p>This bag still holds <b>{activeBagContentsCount}</b> item{activeBagContentsCount === 1 ? '' : 's'}. Delete the bag and everything inside?</p>
                           <div className="live-inv-form-actions">
-                            <button type="button" disabled={saving} onClick={() => setConfirmRemoveBag(false)}>Cancel</button>
-                            <button type="button" className="destructive" disabled={saving} onClick={() => handleRemoveItem(true)}>
+                            <button type="button" disabled={pending} onClick={() => setConfirmRemoveBag(false)}>Cancel</button>
+                            <button type="button" className="destructive" disabled={pending} onClick={() => handleRemoveItem(true)}>
                               {saving ? 'Deleting…' : 'Delete Bag & Contents'}
                             </button>
                           </div>
@@ -1505,7 +1510,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                             {selectedSlot.slotId !== CURSOR_SLOT_ID && selectedSlot.parentBag?.slot_id !== CURSOR_SLOT_ID && (
                               <button
                                 type="button"
-                                disabled={saving}
+                                disabled={pending}
                                 onClick={() => setMovingFrom({
                                   slotId: selectedSlot.slotId,
                                   item: selectedItem,
@@ -1517,23 +1522,23 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                             )}
                             <button
                               type="button"
-                              disabled={saving || activeBagContentsCount > 0}
+                              disabled={pending || activeBagContentsCount > 0}
                               title={activeBagContentsCount > 0 ? 'Empty the bag before replacing it' : 'Replace item in this slot'}
-                              onClick={() => { setReplacing(true); setPickedItem(null); setManualItemId(''); }}
+                              onClick={() => setPlacement(EMPTY_PLACEMENT)}
                             >
                               <SwapHoriz /> Replace
                             </button>
                             <button
                               type="button"
                               className="danger-outline"
-                              disabled={saving}
+                              disabled={pending}
                               onClick={() => handleRemoveItem(false)}
                             >
                               <DeleteOutline /> Remove
                             </button>
                           </div>
                           <div className="live-inv-form-actions">
-                            <button type="submit" className="primary" disabled={saving}>
+                            <button type="submit" className="primary" disabled={pending}>
                               <Check /> {saving ? 'Saving…' : 'Save Changes'}
                             </button>
                           </div>
@@ -1557,20 +1562,20 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     </div>
                   )}
                 </form>
-              ) : editable ? (
+              ) : slotEditable ? (
                 <form className="eq-inspector-body" onSubmit={handlePlaceItem}>
                   <div className="live-loot-picker">
                     <EntitySearch
                       kind="Item"
                       label={replacing ? 'Search replacement item' : 'Search item to place'}
                       selected={pickedItem}
-                      onSelect={(next) => {
-                        setPickedItem(next);
-                        if (next) {
-                          setManualItemId(String(next.id));
-                          setCharges(next.stackable ? 1 : (next.maxcharges > 0 ? next.maxcharges : 1));
-                        }
-                      }}
+                      disabled={pending}
+                      onSelect={next => setPlacement({
+                        ...placementDraft,
+                        pickedItem: next,
+                        manualItemId: next ? String(next.id) : '',
+                        charges: !next?.stackable && next?.maxcharges > 0 ? next.maxcharges : 1,
+                      })}
                       disablePortal={false}
                       componentsProps={{ popper: { sx: { zIndex: 200165 } }, paper: { className: 'sage-key-options' } }}
                       renderOption={(props, record) => (
@@ -1590,8 +1595,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         min={1}
                         placeholder="Direct Item ID"
                         value={manualItemId}
-                        disabled={saving}
-                        onChange={e => { setManualItemId(e.target.value); setPickedItem(null); }}
+                        disabled={pending}
+                        onChange={e => setPlacement({ ...placementDraft, manualItemId: e.target.value, pickedItem: null })}
                       />
                     </label>
                   </div>
@@ -1604,18 +1609,18 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                       <input
                         type="number"
                         min={0}
-                        max={32767}
-                        value={charges}
-                        disabled={saving}
-                        onChange={e => setCharges(e.target.value)}
+                        max={MAX_FINITE_CHARGES}
+                        value={placementDraft.charges}
+                        disabled={pending}
+                        onChange={e => setPlacement({ ...placementDraft, charges: e.target.value })}
                       />
                     </label>
                     <label className="live-check">
                       <input
                         type="checkbox"
-                        checked={attuned}
-                        disabled={saving}
-                        onChange={e => setAttuned(e.target.checked)}
+                        checked={placementDraft.attuned}
+                        disabled={pending}
+                        onChange={e => setPlacement({ ...placementDraft, attuned: e.target.checked })}
                       />
                       <span>Attuned</span>
                     </label>
@@ -1623,9 +1628,9 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
                   <div className="live-inv-form-actions">
                     {replacing && (
-                      <button type="button" disabled={saving} onClick={() => setReplacing(false)}>Cancel</button>
+                      <button type="button" disabled={pending} onClick={() => setPlacement(null)}>Cancel</button>
                     )}
-                    <button type="submit" className="primary" disabled={saving || Boolean(placeWarning)}>
+                    <button type="submit" className="primary" disabled={pending || Boolean(placeWarning)}>
                       <Add /> {saving ? 'Placing…' : replacing ? 'Replace Item' : 'Place Item'}
                     </button>
                   </div>
