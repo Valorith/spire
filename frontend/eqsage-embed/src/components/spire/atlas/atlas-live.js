@@ -204,7 +204,7 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
     }
   }
 
-  function unavailable(report = true) {
+  function unavailable(report = true, stale = false) {
     if (controls?.mutation?.current) {
       // Stop and restart retire the feed before the command completes.
       // Only the command acknowledgement can identify the replacement.
@@ -213,16 +213,18 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
       publish({ ...empty, status: 'connecting', instance: preference.current });
       return;
     }
-    // Only a stream that delivered a snapshot can enter recovery.
-    if (streamStatus === 'connecting' || retries === reconnectMs.length) {
+    // A worker can unload between discovery and the first snapshot. In
+    // that case allow one new check, without retrying a disabled server.
+    const initial = streamStatus === 'connecting';
+    if ((initial && (!stale || retries > 0)) || retries === reconnectMs.length) {
       return stop('offline', report);
     }
     // Discard the lease, including its picker and queued movements. The
     // next discovery must verify the selected instance still exists.
     cancel();
     selected = null;
-    streamStatus = 'reconnecting';
-    publish({ ...empty, status: streamStatus, instance: preference.current });
+    if (!initial) streamStatus = 'reconnecting';
+    publish({ ...empty, status: 'reconnecting', instance: preference.current });
     timer = setTimeout(() => run(discover), reconnectMs[retries++]);
   }
 
@@ -280,7 +282,7 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
     if (playing()) stream.play = 1;
     run(async (signal, current) => {
       const setInstance = next => {
-        if (!current() || !instances.includes(next) || next === instance) return;
+        if (!current() || controls?.command?.current || !instances.includes(next) || next === instance) return;
         connect(next);
         if (next !== 0) controls?.release?.();
       };
@@ -307,7 +309,7 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
       if (current()) {
         if (result === 'disabled' || result === 'expired') return stop('disabled');
         if (result === 'stale' && stream.play) controls?.release?.();
-        unavailable();
+        unavailable(true, result === 'stale');
       }
     });
   }

@@ -156,7 +156,6 @@ body:has(.sage-tool) .sage-notice.MuiSnackbar-root {
     & + button { border-left: 1px solid #87714188; flex-shrink: 0; }
   }
 }
-.sage-compass.playing { top: 68px; }
 @media (max-width: 760px) {
   .sage-compass.playing {
     top: auto;

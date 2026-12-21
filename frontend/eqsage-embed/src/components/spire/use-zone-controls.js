@@ -69,7 +69,13 @@ export function useZoneControls(Spire, zone, version, enabled, feedback, plan) {
   const [dialog, setDialog] = useState(null);
   const { notify, setZonePending } = feedback;
   const current = state.target === target ? state : {};
-  const release = activity.release;
+  // A base can disappear during a delayed Keep active response. Releasing
+  // supersedes that request even before there is a lease to release.
+  const holdVersion = useRef(0);
+  const release = useCallback(() => {
+    holdVersion.current++;
+    activity.release();
+  }, [activity]);
   const close = useCallback(() => setDialog(null), []);
   useLayoutEffect(() => {
     close();
@@ -149,7 +155,7 @@ export function useZoneControls(Spire, zone, version, enabled, feedback, plan) {
   const controllable = running && info.can_control === true;
   return {
     api, eligible, target, activity, held, boot: held ? owner.token : null, release, onDiscovery, onFrame,
-    mutation, command, refresh, recheck,
+    mutation, command, holdVersion, refresh, recheck,
     epoch: current.epoch ?? 0, supplied: current.supplied, preferBase: current.preferBase,
     info, startable, controllable, starting: valid && info.starting === true,
     uncertain: !!current.recheck, dialog, open: setDialog, close, feedback,

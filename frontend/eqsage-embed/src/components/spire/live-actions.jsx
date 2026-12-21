@@ -93,7 +93,7 @@ function rejection(response) {
   return 'unknown';
 }
 
-export function LiveActions({ actor, layer, header, playerButton, api, zone, manage, revoke, following, follow, feedback, summon, session, inspecting, onInspect }) {
+export function LiveActions({ actor, layer, header, playerButton, api, zone, manage, renewing, revoke, following, follow, feedback, summon, session, onInspect }) {
   const panel = useRef(null);
   const sending = useRef(false);
   const { pending, setPending, notify } = feedback;
@@ -125,7 +125,6 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
   }
 
   useEffect(() => {
-    if (inspecting) return;
     const escape = e => {
       if (e.key !== 'Escape' || e.isComposing || document.querySelector('.sage-zone-confirm') || e.target?.type === 'search' ||
           e.target?.matches?.('[role="combobox"][aria-expanded=true]')) return;
@@ -135,7 +134,7 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
     };
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
-  }, [choice, inspecting, layer]);
+  }, [choice, layer]);
 
   useLayoutEffect(() => {
     if (choice && !(mask & choice.bit)) cancel();
@@ -187,7 +186,7 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
   }
 
   async function run(action, item) {
-    if (pending || sending.current || !layer.current(actor) || !(allowed() & action.bit)) return;
+    if (pending || renewing || sending.current || !layer.current(actor) || !(allowed() & action.bit)) return;
     const giving = action === giveItem;
     if (giving && (!player || !item || document.hidden)) return;
     // The storage event from a second tab may still be queued.
@@ -261,31 +260,31 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
       <button type="button" disabled={pending} onClick={() => follow(following ? 0 : actor.id)}>
         <CenterFocusStrong />{following ? 'Stop following' : 'Follow'}
       </button>
-      {session && manage && canSummonPlayer(actor) && <button type="button" disabled={pending || inspecting}
+      {session && manage && canSummonPlayer(actor) && <button type="button" disabled={pending || renewing}
         onClick={() => {
           if (!layer.current(actor) || session.controller.play !== session || !canSummonPlayer(actor)) return;
           layer.select(actor, true);
           session.controller.canvas.focus({ preventScroll: true });
         }}><PersonPinCircleOutlined />Summon</button>}
       {actor.token && player && onInspect && (
-        <button type="button" disabled={pending} aria-pressed={inspecting} onClick={() => onInspect(!inspecting)}>
-          <Checkroom />{inspecting ? 'Hide equipment & bags' : 'Equipment & bags'}
+        <button type="button" disabled={pending} onClick={onInspect}>
+          <Checkroom />Equipment &amp; bags
         </button>
       )}
       {actor.token && (actor.kind === LiveKind.NPC || actor.kind === LiveKind.NPCCorpse || actor.kind === LiveKind.Pet) && onInspect && (
-        <button type="button" disabled={pending} aria-pressed={inspecting} onClick={() => onInspect(!inspecting)}>
-          <Inventory2Outlined />{inspecting ? 'Hide actual loot' : 'Actual loot'}
+        <button type="button" disabled={pending} onClick={onInspect}>
+          <Inventory2Outlined />Actual loot
         </button>
       )}
       {actions.filter(action => (mask & action.bit) && (action.kind == null || actor.kind === action.kind)).map(action =>
-        <button type="button" key={action.key} className={action.danger ? 'danger' : ''} disabled={pending || (inspecting && action === giveItem)}
+        <button type="button" key={action.key} className={action.danger ? 'danger' : ''} disabled={pending || renewing}
           onClick={() => {
             setError(null);
             if (action.key === 'heal') run(action);
             else choose(action);
           }}><action.icon />{label(action)}</button>)}
     </div> : choice === giveItem ? <LiveGiveItem name={name} inspect={inspectInventory}
-      pending={pending} cancel={cancel} give={item => run(giveItem, item)} />
+      pending={pending} renewing={renewing} cancel={cancel} give={item => run(giveItem, item)} />
       : <form className="live-confirm" onSubmit={e => { e.preventDefault(); if (!picking) run(choice); }}>
       {moving ? picking ? <strong>Pick a destination</strong> : <div className="live-coords">
         {Object.entries(destination()).map(([axis, value]) => <span key={axis}>{axis.toUpperCase()} <b>{value.toFixed(1)}</b></span>)}
@@ -296,7 +295,7 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
       <div className="live-commit">
         <button type="button" onClick={cancel} disabled={pending}>Cancel</button>
         {!picking && <button type="submit" className={choice.danger ? 'destructive' : 'primary'}
-          disabled={pending || (banning && (!bytes || bytes > 200))}>{pending ? 'Sending…' : label(choice)}</button>}
+          disabled={pending || renewing || (banning && (!bytes || bytes > 200))}>{pending ? 'Sending…' : label(choice)}</button>}
       </div>
     </form>}
     {error && <div role="alert">{error}</div>}

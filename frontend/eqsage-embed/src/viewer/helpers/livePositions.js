@@ -233,7 +233,8 @@ export async function readPositions(api, params, signal, receive, boot = null) {
       { headers: requestHeaders, signal: request.signal, cache: 'no-store' });
     if (response.status === 401) return 'expired';
     if (response.status === 403) return 'disabled';
-    if (boot && (response.status === 400 || response.status === 409)) return 'stale';
+    // World can unload an idle zone between discovery and the first frame.
+    if (response.status === 409 || (boot && response.status === 400)) return 'stale';
     if (!response.ok || !response.body) throw new Error('Zone unavailable');
     if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
       return (await response.json()).status;

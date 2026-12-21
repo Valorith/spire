@@ -73,6 +73,7 @@ const ModelProgress = React.forwardRef(function ModelProgress(_, ref) {
 });
 
 const reconnectDelays = [800, 2500, 5000, 10000];
+const renewingGrant = Symbol('renewing');
 
 export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play, plan, backToMap, goHome, controls }) {
   const starting = !!play.dialog;
@@ -96,12 +97,16 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const [visible, setVisible] = useState(() => liveKinds.map(() => true));
   const [following, setFollowing] = useState(0);
   const manage = canManage && grant !== null;
+  const renewing = grant === renewingGrant;
   // A late rejection belongs to the lease that dispatched the command,
   // even when a renewal keeps the same instance, layer and target.
   const currentGrant = useRef(null);
-  useLayoutEffect(() => { currentGrant.current = grant; }, [grant]);
+  useLayoutEffect(() => {
+    currentGrant.current = grant;
+    return () => { currentGrant.current = null; };
+  }, [grant]);
   const revoke = () => {
-    if (currentGrant.current !== grant) return;
+    if (!grant || currentGrant.current !== grant) return;
     setAccess(null);
     onFrame({}, 'false');
   };
@@ -118,6 +123,17 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const paused = useSyncExternalStore(session?.subscribePause ?? noSession, () => !!session?.paused);
   const viewing = paused && selected && !following;
   const header = useRef(null);
+  const [inspectionTop, setInspectionTop] = useState(64);
+  useLayoutEffect(() => {
+    if (!inspecting) return;
+    // Filters, progress and the instance picker can wrap onto extra rows.
+    const bar = header.current;
+    const place = () => setInspectionTop(bar.offsetHeight + 8);
+    const observer = new ResizeObserver(place);
+    observer.observe(bar);
+    place();
+    return () => observer.disconnect();
+  }, [inspecting]);
   const playerButton = useRef(null);
   const [hidden, setHidden] = useState(document.hidden);
   const layer = useRef(null);
@@ -218,6 +234,12 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
               recovery.current.attempt = 0;
             }
           }, keepActive ? boot : null);
+          if (!signal.aborted && result === 'renew') {
+            // Keep forms and selections in place but pause writes until
+            // the replacement stream confirms the actor and its grant.
+            currentGrant.current = null;
+            setAccess(previous => previous && renewingGrant);
+          }
         } while (!signal.aborted && result === 'renew');
       } catch {
         result = 'offline';
@@ -238,7 +260,10 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
           // A confirmed stop or restart retires this stream before
           // World replies. Let its completion choose the next instance.
           setStatus('Stream ended');
-        } else if (recovery.current.connected && recovery.current.attempt < reconnectDelays.length) {
+        } else if (recovery.current.connected ? recovery.current.attempt < reconnectDelays.length :
+          result === 'stale' && recovery.current.attempt === 0) {
+          // Before the first frame, allow one read-only rediscovery if the
+          // worker disappeared since Edit or Play looked it up.
           setStatus('Reconnecting…');
           retry = setTimeout(() => {
             if (!mutation.current) refresh();
@@ -341,20 +366,23 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     </header>
     {!inspecting && backToMap && <Minimap back={backToMap} blocked={feedback.pending || starting}
       header={header} playing={!!session} />}
-    {selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
+    {!inspecting && selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
-      manage={manage} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}
+      manage={manage} renewing={renewing} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}
       playerButton={selection.pinned && session ? playerButton : null}
       feedback={feedback} session={session}
-      inspecting={inspecting} onInspect={open => setInspectingKey(open ? selectedKey : null)} />}
-    {inspecting && selected && !hidden && !starting && (
-      selected.kind === LiveKind.Player ? (
+      onInspect={() => setInspectingKey(selectedKey)} />}
+    {inspecting && selected && !hidden && !starting &&
+      <div style={{ display: 'contents', '--live-inspection-top': `${inspectionTop}px` }}>
+      {selected.kind === LiveKind.Player ? (
         <LivePlayerInventory
           key={selectedKey}
+          top={inspectionTop}
           actor={selected}
           api={api}
           zone={{ ...target, instance }}
           manage={manage}
+          renewing={renewing}
           revoke={revoke}
           feedback={feedback}
           onClose={() => setInspectingKey(null)}
@@ -366,12 +394,13 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
           api={api}
           zone={{ ...target, instance }}
           manage={manage}
+          renewing={renewing}
           revoke={revoke}
           feedback={feedback}
           onClose={() => setInspectingKey(null)}
         />
-      )
-    )}
+      )}
+      </div>}
     <ZoneDialog controls={controls} title={title} instance={instance} session={session} revoke={revoke} />
     {play.dialog}
   </>;

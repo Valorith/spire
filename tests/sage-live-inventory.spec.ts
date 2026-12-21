@@ -20,10 +20,40 @@ test.use({
   launchOptions: { args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--enable-unsafe-swiftshader'] },
 })
 
+test('Player inventory validates whole item IDs, stack sizes and retained unlimited charges', async () => {
+  const { initialItemCharges, parseLiveItemId, liveItemCharges } =
+    await import('../frontend/eqsage-embed/src/components/spire/live-inventory-helpers.js')
+
+  for (const id of ['', '0', '-1', '1005.5', '1005x', '1e3', '4294967296']) {
+    expect(parseLiveItemId(id), `Item ID "${id}"`).toBeNull()
+  }
+  expect(parseLiveItemId('4294967295')).toBe(4294967295)
+  expect(initialItemCharges({stackable: false, maxcharges: 65535})).toBe(1)
+  expect(initialItemCharges({stackable: false, maxcharges: 8})).toBe(8)
+  for (const count of ['', ' ', '-1', '1.5', '32767', '65535']) {
+    expect(liveItemCharges(count, null).value, `Direct item charges "${count}"`).toBeNull()
+  }
+  expect(liveItemCharges('0', null).value).toBe(0)
+  expect(liveItemCharges('32766', null).value).toBe(32766)
+
+  for (const stack of [{stackable: true, stacksize: 7}, {stackable: true, stack_size: 7}]) {
+    expect(liveItemCharges('0', stack).value).toBeNull()
+    expect(liveItemCharges('7', stack).value).toBe(7)
+    expect(liveItemCharges('8', stack).value).toBeNull()
+    expect(liveItemCharges('-1', stack, -1).value).toBeNull()
+  }
+  expect(liveItemCharges('32767', {stackable: true, stacksize: 65535}).value).toBeNull()
+  const wand = {stackable: false, charges: -1}
+  expect(liveItemCharges('-1', wand).value).toBeNull()
+  expect(liveItemCharges('-1', wand, wand.charges).value).toBe(-1)
+  expect(liveItemCharges('-1', {stackable: false}, 4).value).toBeNull()
+})
+
 test('Live mode inspects and edits actual spawned NPC loot and live player EQ paperdoll with openable bags', async ({ page }) => {
   test.skip(!selfsigned || !archives.every(name => fs.existsSync(path.join(client, name))),
     'requires frontend dependencies and local Befallen + player archives')
-  test.setTimeout(90000)
+  // The initial software-rendered zone load can take up to 90s on its own.
+  test.setTimeout(150000)
 
   const cert = require(selfsigned!).generate([{ name: 'commonName', value: hostname }], {
     keySize: 2048, algorithm: 'sha256', days: 1,
@@ -42,7 +72,7 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     coin: { platinum: 1, gold: 4, silver: 2, copper: 9 },
     items: [
       {
-        index: 0, item_id: 1001, name: 'Cloth Cap', icon: 523, charges: 1,
+        index: 0, item_id: 1001, name: 'Cloth Cap', icon: 523, charges: 65535,
         equip_slot: 2, equipped: true, attuned: false,
         augments: [0, 0, 0, 0, 0, 0], augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
         stackable: false, stack_size: 1, max_charges: 0, slots: 4,
@@ -71,7 +101,7 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     slots: [
       {
         slot_id: 13, item_id: 5001, name: 'Short Sword', icon: 519, charges: -1,
-        attuned: false, color: 0x112233, augments: [10101, 0, 0, 0, 0, 0],
+        attuned: true, attuneable: true, color: 0x112233, augments: [10101, 0, 0, 0, 0, 0],
         augment_names: ['', '', '', '', '', ''], augment_icons: [0, 0, 0, 0, 0, 0],
         is_bag: false, bag_slots: 0, stackable: false, stack_size: 1, item_slots: 1 << 13, item_size: 2,
       },
@@ -136,6 +166,7 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     if (api === 'items') {
       return json([
         { id: 1005, name: 'Rusty Dagger', icon: 518, stackable: false, maxcharges: 0, slots: (1 << 13) | (1 << 14), size: 1, itemclass: 0 },
+        { id: 1006, name: 'Endless Wand', icon: 518, stackable: false, maxcharges: 65535 },
         { id: 13006, name: 'Water Flask', icon: 817, stackable: true, stacksize: 20, maxcharges: 0, slots: 0, size: 1, itemclass: 0 },
       ])
     }
@@ -177,6 +208,8 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
                 augment_icons: [0, 0, 0, 0, 0, 0], stackable: false, stack_size: 1, max_charges: 0, slots: 8192,
               }],
             }
+          } else if (parsed.op === 'update') {
+            npcLoot.items[parsed.index].charges = parsed.charges
           } else if (parsed.op === 'remove') {
             npcLoot = {
               ...npcLoot,
@@ -264,9 +297,21 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await targetCard.getByRole('button', { name: 'Equipment & bags' }).click()
 
     const paperdoll = page.getByTestId('live-player-inventory-window')
+    const clearOfToolbar = async (panel: typeof paperdoll) => {
+      await expect(targetCard).toHaveCount(0)
+      await expect.poll(() => panel.evaluate(node =>
+        node.getBoundingClientRect().top - document.querySelector('.sage-live')!.getBoundingClientRect().bottom
+      )).toBeGreaterThanOrEqual(6)
+    }
     await expect(paperdoll).toBeVisible()
+    await clearOfToolbar(paperdoll)
     await expect(paperdoll).toContainText('Lv. 25 Human Warrior')
     await expect(paperdoll.locator('[data-slot-id="13"]')).toHaveAttribute('aria-label', 'Primary: Short Sword')
+    await paperdoll.locator('[data-slot-id="13"]').click()
+    const inspector = page.getByTestId('eq-slot-inspector')
+    const bound = inspector.getByLabel('Attuned', {exact: true})
+    await expect(bound).toBeChecked()
+    await expect(bound).toBeDisabled()
 
     // Switch to Stats tab and verify live stats/modifiers, then switch back to Inventory
     await paperdoll.getByRole('tab', { name: 'Stats', exact: true }).click()
@@ -290,6 +335,27 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await expect(page.getByTestId('eq-bag-window-24')).toHaveCount(0)
     await expect(page.getByTestId('eq-slot-inspector')).toContainText('Water Flask')
 
+    // Use an empty general slot so equipment rules cannot mask a quantity error.
+    await paperdoll.locator('[data-slot-id="25"]').click()
+    const id = inspector.getByPlaceholder('Direct Item ID')
+    const placeQuantity = inspector.getByLabel('Charges / Qty')
+    const place = inspector.getByRole('button', {name: 'Place Item', exact: true})
+    await inspector.getByRole('combobox').fill('Wand')
+    await page.getByRole('option', {name: /Endless Wand/}).click()
+    await expect(id).toHaveValue('1006')
+    await expect(placeQuantity).toHaveValue('1')
+    await expect(place).toBeEnabled()
+    await inspector.getByRole('combobox').fill('Flask')
+    await page.getByRole('option', {name: /Water Flask/}).click()
+    await expect(id).toHaveValue('13006')
+    await placeQuantity.fill('20')
+    await expect(place).toBeEnabled()
+    await placeQuantity.fill('21')
+    await expect(placeQuantity).toHaveValue('21')
+    await expect(place).toBeDisabled()
+    // Bypass native validation to exercise the submit handler. The refresh below checks for zero writes.
+    await inspector.locator('form').dispatchEvent('submit')
+
     // Open equipped Backpack in General 1 (slot 23) as a floating popup container,
     // verify clicking the bag slot again toggles it closed, then reopen it.
     await paperdoll.locator('[data-slot-id="23"]').click()
@@ -304,7 +370,6 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
 
     // Edit Iron Ration quantity inside bag
     await bagWindow.locator('[data-slot-id="251"]').click()
-    const inspector = page.getByTestId('eq-slot-inspector')
     await expect(inspector).toContainText('Iron Ration')
     // The inventory in an in-flight refresh predates any subsequent write.
     let finishRefresh!: () => void
@@ -324,9 +389,14 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
       finishRefresh()
     }
     await expect(save).toBeEnabled()
-    await inspector.locator('input[type="number"]').first().fill('12')
+    const rationQuantity = inspector.getByRole('spinbutton', {name: /^Quantity/})
+    await rationQuantity.fill('0')
+    await expect(save).toBeDisabled()
+    await inspector.locator('form').dispatchEvent('submit')
+    await rationQuantity.fill('12')
     await save.click()
     await expect(bagWindow.locator('[data-slot-id="251"] .eq-slot-qty')).toHaveText('12')
+    expect(edits[0]).toMatchObject({op: 'update_item', slot_id: 251, expected_item_id: 13005, charges: 12})
 
     // Move Wooden Shield from Bag slot 252 into Secondary equipment slot 14
     await bagWindow.locator('[data-slot-id="252"]').click()
@@ -347,25 +417,41 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await charges.fill('4')
     const replace = inspector.getByRole('button', {name: 'Replace', exact: true})
     await replace.click()
-    await inspector.getByLabel('Charges / Qty').fill('9')
+    await placeQuantity.fill('9')
     await inspector.getByRole('button', {name: 'Cancel'}).click()
     await expect(charges).toHaveValue('4')
     await replace.click()
-    const id = inspector.getByPlaceholder('Direct Item ID')
+    const replaceItem = inspector.getByRole('button', {name: 'Replace Item', exact: true})
     await inspector.getByRole('combobox').fill('Dagger')
     await page.getByRole('option', {name: /Rusty Dagger/}).click()
     await expect(id).toHaveValue('1005')
     await inspector.getByRole('button', {name: 'Clear', exact: true}).click()
     await expect(id).toHaveValue('')
+    await expect(replaceItem).toBeDisabled()
+    await id.fill('1005.5')
+    await expect(id).toHaveValue('1005.5')
+    await expect(replaceItem).toBeDisabled()
+    await inspector.locator('form').dispatchEvent('submit')
     await id.fill('1005')
-    await inspector.getByRole('button', {name: 'Replace Item', exact: true}).click()
+    await expect(replaceItem).toBeEnabled()
+    await placeQuantity.fill('-1')
+    await expect(replaceItem).toBeDisabled()
+    await placeQuantity.fill('')
+    await expect(replaceItem).toBeDisabled()
+    await placeQuantity.fill('0')
+    await replaceItem.click()
     await expect(paperdoll.locator('[data-slot-id="13"]')).toHaveAttribute('aria-label', 'Primary: Rusty Dagger')
-    expect(edits.at(-1)).toMatchObject({op: 'set_item', expected_item_id: 5001, item_id: 1005})
+    expect(edits.at(-1)).toMatchObject({op: 'set_item', slot_id: 13, expected_item_id: 5001, item_id: 1005, charges: 0})
     expect(edits.at(-1).color ?? 0).toBe(0)
     expect((edits.at(-1).augments ?? []).some(Boolean)).toBe(false)
+    await expect(charges).toHaveValue('0')
+    await expect(save).toBeEnabled()
+    await charges.fill('-1')
+    await expect(save).toBeDisabled()
 
     await paperdoll.getByRole('button', { name: 'Close player inventory' }).click()
     await expect(paperdoll).toHaveCount(0)
+    await expect(targetCard).toContainText('Mirae')
 
     // 2. Select Live Spawned NPC a_skeleton00 via Follow dropdown & open Actual Loot
     await page.getByRole('combobox', { name: 'Follow entity' }).selectOption('9')
@@ -374,20 +460,56 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
 
     const lootPanel = page.getByTestId('live-npc-loot-panel')
     await expect(lootPanel).toBeVisible()
+    await clearOfToolbar(lootPanel)
+    const initialViewport = page.viewportSize()!
+    await page.setViewportSize({width: 740, height: 660})
+    await clearOfToolbar(lootPanel)
+    await page.setViewportSize(initialViewport)
     await expect(lootPanel).toContainText('Actual Loot')
     await expect(lootPanel).toContainText('Cloth Cap')
     await expect(lootPanel).toContainText('Equipped · Head')
 
-    // Add Rusty Dagger by direct Item ID
+    // An unlimited count must survive opening the editor until explicitly replaced.
+    const quantity = lootPanel.getByLabel('Charges / Qty')
+    const saveLoot = lootPanel.getByRole('button', {name: 'Save', exact: true})
+    await expect(lootPanel).toContainText('Unlimited')
+    await lootPanel.getByRole('button', {name: /^Cloth Cap/}).click()
+    await expect(quantity).toHaveValue('65535')
+    await expect(saveLoot).toBeDisabled()
+    await quantity.fill('0')
+    await saveLoot.click()
+    await expect(quantity).toHaveCount(0)
+    expect(edits.at(-1)).toMatchObject({op: 'update', index: 0, item_id: 1001, charges: 0})
+
+    // Known items use finite defaults and stack bounds. A direct ID has no stack metadata.
     await lootPanel.getByRole('button', { name: 'Add Item' }).click()
-    await lootPanel.getByRole('combobox').fill('Dagger')
-    await page.getByRole('option', {name: /Rusty Dagger/}).click()
-    await expect(lootPanel.getByPlaceholder('Direct Item ID')).toHaveValue('1005')
+    const addLoot = lootPanel.getByRole('button', {name: 'Add Loot'})
+    await lootPanel.getByRole('combobox').fill('Wand')
+    await page.getByRole('option', {name: /Endless Wand/}).click()
+    await expect(quantity).toHaveValue('1')
+    await lootPanel.getByRole('combobox').fill('Flask')
+    await page.getByRole('option', {name: /Water Flask/}).click()
+    await expect(lootPanel.getByPlaceholder('Direct Item ID')).toHaveValue('13006')
+    await quantity.fill('0')
+    await expect(addLoot).toBeDisabled()
+    await quantity.fill('20')
+    await expect(addLoot).toBeEnabled()
+    await quantity.fill('21')
+    await expect(addLoot).toBeDisabled()
+    await lootPanel.getByRole('combobox').focus()
     await lootPanel.getByRole('button', {name: 'Clear', exact: true}).click()
     await expect(lootPanel.getByPlaceholder('Direct Item ID')).toHaveValue('')
     await lootPanel.getByPlaceholder('Direct Item ID').fill('1005')
-    await lootPanel.getByRole('button', { name: 'Add Loot' }).click()
+    await expect(quantity).toHaveValue('1')
+    for (const invalid of ['', '-1', '1.5', '32767', '65535']) {
+      await quantity.fill(invalid)
+      await expect(addLoot).toBeDisabled()
+    }
+    await expect(quantity).toHaveValue('65535')
+    await quantity.fill('32766')
+    await addLoot.click()
     await expect(lootPanel).toContainText('Rusty Dagger')
+    expect(edits.at(-1)).toMatchObject({op: 'add', item_id: 1005, charges: 32766})
 
     // Remove Cloth Cap
     await lootPanel.getByRole('button', { name: 'Remove Cloth Cap' }).click()
@@ -410,8 +532,11 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     await filter.clear()
     await expect(lootPanel.getByRole('button', {name: /^Rusty Dagger/})).toBeVisible()
     await lootPanel.getByRole('button', { name: /^Rusty Dagger/ }).click()
-    const quantity = lootPanel.getByLabel('Charges / Qty')
-    await expect(quantity).toHaveValue('1')
+    await expect(quantity).toHaveValue('32766')
+    npcLoot.items[0].charges = -1
+    await refreshLoot.click()
+    await expect(quantity).toHaveValue('-1')
+    await expect(saveLoot).toBeDisabled()
     Object.assign(npcLoot.items[0], {
       charges: 14, equipped: false, equip_slot: -1, augments: [10101, 0, 0, 0, 0, 0],
     })
@@ -432,7 +557,7 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
     // visible after the automatic inspection refreshes the affected fields.
     await page.route('**/eqemuserver/live-inventory*', route => route.fulfill({json: {status: 'stale'}}), {times: 1})
     npcLoot.items[0].charges = 11
-    await lootPanel.getByRole('button', {name: 'Save', exact: true}).click()
+    await saveLoot.click()
     await expect(quantity).toHaveValue('11')
     await expect(lootPanel).toContainText('The target or item changed')
     changeLootActions(15)
@@ -451,6 +576,7 @@ test('Live mode inspects and edits actual spawned NPC loot and live player EQ pa
       '0:move_item',
       '0:update_item',
       '0:set_item',
+      '1:update',
       '1:add',
       '1:remove',
     ])

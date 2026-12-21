@@ -2,10 +2,10 @@
 
 .sage-live-loot.sage-leather {
   position: fixed;
-  top: 64px;
+  top: var(--live-inspection-top, 64px);
   right: 14px;
   z-index: 100007;
-  max-height: calc(100dvh - 80px);
+  max-height: calc(100dvh - var(--live-inspection-top, 64px) - 16px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -20,6 +20,7 @@
 
 .eq-classic-window {
   position: fixed;
+  max-height: calc(100dvh - var(--live-inspection-top, 64px) - 12px);
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -41,7 +42,6 @@
 .sage-live-paperdoll.eq-classic-window {
   width: fit-content;
   max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 76px);
 }
 
 .is-draggable {
@@ -1315,7 +1315,6 @@
 
 .eq-bag-popup.eq-classic-window {
   width: 154px;
-  max-height: calc(100dvh - 76px);
   border-radius: 2px;
   box-shadow:
     inset 1px 1px 0 #707d94,
@@ -1401,7 +1400,6 @@
 
 .eq-slot-inspector-popup.eq-classic-window {
   width: 278px;
-  max-height: calc(100dvh - 76px);
   background: #070b14;
   overflow-y: auto;
 }

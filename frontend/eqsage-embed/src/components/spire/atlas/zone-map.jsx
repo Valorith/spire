@@ -240,7 +240,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       <output>{coordinates(selection)}</output>
       <button type="button" className="atlas-action" onClick={() => viewActor(selection)} disabled={busy}>View in 3D</button>
     </section>}
-    <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus}>
+    <Players live={live} busy={busy} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus}>
       {(matches || live.renewal?.showNpcs) && <NpcSearch query={query} matches={matches}
         selected={panel === 'npc' ? npcKey : null} change={changeSearch} find={focusNpc} />}
       {(live.toggleNpcs || live.renewal) && <button type="button" className="atlas-npc-toggle"
@@ -276,7 +276,10 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
   const refreshInBar = controls.startable || controls.starting || controls.uncertain;
   const mapLive = live.retry && refreshInBar ? { ...live, retry: null } : live;
   const sheet = useSheet(atlas, zone, root);
-  useEffect(() => {
+  // Suspending the feed clears the picker and actors. The operator's
+  // instance choice still applies to the controls until rediscovery.
+  const controlInstance = live.instances.length ? live.instance : plan.instance;
+  useLayoutEffect(() => {
     if (live.instances.length) {
       plan.instance = live.instance;
     }
@@ -285,7 +288,7 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
     if (!feedback.pending) openZone(zone, point, mode);
   };
   return <>
-    <ZoneDialog controls={controls} title={zoneName(zone)} instance={live.instance} />
+    <ZoneDialog controls={controls} title={zoneName(zone)} instance={controlInstance} />
     {feedback.notice}
     {sheet ? <Plan {...ui} sheet={sheet} plan={plan} live={mapLive} back={back} open={open} root={root} busy={feedback.pending} /> :
       <Delayed><div className="atlas-chrome atlas-reading" role="status">
@@ -296,7 +299,7 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
         <ArrowBack fontSize="small" /><span>Norrath</span>
       </button>
       <strong title={zoneName(zone)}>{zoneName(zone)}</strong>
-      <ZoneButton controls={controls} instance={live.instance} refreshable={refreshInBar} />
+      <ZoneButton controls={controls} instance={controlInstance} refreshable={refreshInBar} />
       <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)} disabled={feedback.pending}>
         <ViewInAr fontSize="small" /><span><span className="atlas-open-verb">Open </span>3D</span>
       </button>

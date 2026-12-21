@@ -4,6 +4,30 @@
 export const LIVE_ACTION_EDIT_LOOT = 512;
 export const LIVE_ACTION_EDIT_INVENTORY = 1024;
 
+export const MAX_LIVE_ITEM_ID = 0xffffffff;
+// EQEmu reserves 32767 for unlimited charges, read back as -1.
+const MAX_FINITE_CHARGES = 32766;
+
+export function parseLiveItemId(value) {
+  const id = Number(value);
+  return /^\d+$/.test(value) && id > 0 && id <= MAX_LIVE_ITEM_ID ? id : null;
+}
+
+export function initialItemCharges(item) {
+  const max = item?.maxcharges ?? item?.max_charges;
+  return !item?.stackable && Number.isInteger(max) && max > 0 && max <= MAX_FINITE_CHARGES ? max : 1;
+}
+
+// Only updates pass the original charge count. A replacement starts fresh.
+export function liveItemCharges(value, item, previous = 0) {
+  const stackSize = item?.stack_size ?? item?.stacksize;
+  const min = item?.stackable ? 1 : previous === -1 ? -1 : 0;
+  const max = item?.stackable && Number.isInteger(stackSize) && stackSize > 0
+    ? Math.min(stackSize, MAX_FINITE_CHARGES) : MAX_FINITE_CHARGES;
+  const count = /^-?\d+$/.test(value) ? Number(value) : NaN;
+  return { min, max, value: count >= min && count <= max ? count : null };
+}
+
 export const ITEM_SIZES = ['Tiny', 'Small', 'Medium', 'Large', 'Giant', 'Giant'];
 
 export function itemSizeName(size) {
@@ -197,7 +221,7 @@ export const LIVE_INVENTORY_ERRORS = {
   disabled: 'Live editing is currently disabled.',
   stale: 'The target or item changed. Refreshed to latest state.',
   protected: 'Staff/GM characters are protected from live edits.',
-  busy: 'Target is currently busy (trading, looting, dead, or zoning).',
+  busy: 'The target is trading, buying, selling, looting, zoning or dead.',
   bag_not_empty: 'That bag still contains items. Empty it first or confirm deletion.',
   invalid_slot: 'That item cannot be placed into the selected slot.',
   lore_conflict: 'Player already owns a Lore copy of this item.',
@@ -230,7 +254,7 @@ export function clampWindowPos(x, y, width, height, viewport) {
   const vw = Math.max(320, Number(viewport?.width) || 1440);
   const vh = Math.max(320, Number(viewport?.height) || 900);
   const minX = 12;
-  const minY = 58;
+  const minY = viewport?.top ?? 58;
   const maxX = Math.max(minX, vw - width - 12);
   const maxY = Math.max(minY, vh - height - 12);
   return {
@@ -263,7 +287,7 @@ export function computeFloatingBagPosition(orderIndex, invPos, viewport, bagHeig
 
   const rawX = baseRight - (colIdx + 1) * bagW - colIdx * gapX;
   const rawY = baseTop + rowIdx * (bagHeight + gapY);
-  return clampWindowPos(rawX, rawY, bagW, bagHeight, { width: vw, height: vh });
+  return clampWindowPos(rawX, rawY, bagW, bagHeight, viewport);
 }
 
 export function computeFloatingInspectorPosition(openBagCount, invPos, viewport) {
@@ -271,11 +295,10 @@ export function computeFloatingInspectorPosition(openBagCount, invPos, viewport)
   const inspH = 420;
   const gapX = 12;
   const vw = Math.max(320, Number(viewport?.width) || 1440);
-  const vh = Math.max(320, Number(viewport?.height) || 900);
   const invX = Number.isFinite(invPos?.x) ? invPos.x : vw - 476;
   const invY = Number.isFinite(invPos?.y) ? invPos.y : 64;
   const bagCols = openBagCount <= 0 ? 0 : Math.min(2, openBagCount);
   const bagsSpan = bagCols > 0 ? bagCols * (154 + 10) : 0;
   const rawX = invX - bagsSpan - gapX - inspW;
-  return clampWindowPos(rawX, invY, inspW, inspH, { width: vw, height: vh });
+  return clampWindowPos(rawX, invY, inspW, inspH, viewport);
 }

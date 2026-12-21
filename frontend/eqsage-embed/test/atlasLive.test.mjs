@@ -664,6 +664,24 @@ test('renewal and EOF replace stale actors with fresh dots in the selected insta
   assert.equal(h.value.npcs[0].x, 1);
 });
 
+test('a stale first stream allows only one new discovery before manual retry', async t => {
+  const h = mount(t);
+  await h.render(zone, 12);
+  await h.send({ status: 'stale' });
+  assert.equal(h.value.status, 'reconnecting');
+  await h.tick(799);
+  assert.equal(h.streams.length, 1);
+  await h.tick(1);
+  assert.equal(h.streams.length, 2);
+  assert.equal(h.value.instance, 12);
+  await h.send({ status: 'stale' });
+  assertEmpty(h.value, 'offline');
+  assert.equal(typeof h.value.retry, 'function');
+  await h.tick(60000);
+  assert.deepEqual(h.requests.map(r => r.params.action), ['check', 'instances', 'check', 'instances']);
+  assertStopped();
+});
+
 test('idle, short-lived streams exhaust retries before offering manual retry for the same instance', async t => {
   const h = mount(t);
   const discoveries = [];

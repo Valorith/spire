@@ -28,6 +28,7 @@ import {
   generalSlotsForCharacter,
   hexToColorInt,
   indexPlayerInventory,
+  initialItemCharges,
   isBagItem,
   isPossessionSlotEnabled,
   itemFitsBag,
@@ -35,7 +36,10 @@ import {
   itemSizeName,
   LIVE_ACTION_EDIT_INVENTORY,
   mapLiveInventoryError,
+  MAX_LIVE_ITEM_ID,
   PAPERDOLL_GRID,
+  parseLiveItemId,
+  liveItemCharges,
 } from './live-inventory-helpers';
 import './live-inventory.scss';
 
@@ -48,11 +52,6 @@ const COIN_FIELDS = [
 
 const RACE_NAMES = new Map(raceData.map(r => [Number(r.id), r.name]));
 const EMPTY_PLACEMENT = { pickedItem: null, manualItemId: '', charges: 1, attuned: false };
-// EQEmu stores -1 (unlimited) as 32767. Never turn a finite quantity into that
-// sentinel, or coerce an unlimited charge count to zero on an unrelated edit.
-const MAX_FINITE_CHARGES = 32766;
-const minChargesFor = item => item.stackable ? 1 : item.charges === -1 ? -1 : 0;
-const maxChargesFor = item => item.stackable ? Math.min(MAX_FINITE_CHARGES, item.stack_size || 20) : MAX_FINITE_CHARGES;
 
 // Crisp minimal silhouettes for empty EQ paperdoll slots so the window looks
 // unmistakably EverQuest without depending on external GIF packs.
@@ -248,14 +247,14 @@ function EqVitalGauge({ value, max, tone, title }) {
   );
 }
 
-export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose, feedback }) {
+export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke, onClose, feedback, top = 64 }) {
   const tooltip = useItemTooltip();
   const [data, setData] = useState(null);
   const [requestType, setRequestType] = useState('inspect');
   const activeRequest = useRef(null);
   const loading = requestType === 'inspect';
   const saving = requestType === 'edit';
-  const pending = loading || saving;
+  const pending = loading || saving || renewing;
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('inventory'); // 'inventory' | 'stats'
   const [openBags, setOpenBags] = useState([]); // array of parent general slot_ids (23..32 or 33)
@@ -267,12 +266,13 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
   // Independent floating window positions & focus stack (true in-game EQ windows)
   const getViewport = () => ({
+    top,
     width: typeof window !== 'undefined' ? window.innerWidth : 1440,
     height: typeof window !== 'undefined' ? window.innerHeight : 900,
   });
   const [invPos, setInvPos] = useState(() => {
     const vp = getViewport();
-    return clampWindowPos(vp.width - 478, 64, 464, 510, vp);
+    return clampWindowPos(vp.width - 478, top, 464, 510, vp);
   });
   const [bagPositions, setBagPositions] = useState({});
   const [inspectorPos, setInspectorPos] = useState(null);
@@ -416,7 +416,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     return () => { activeRequest.current = null; };
   }, [requestInventory]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onResize = () => {
       const vp = getViewport();
       setInvPos(prev => clampWindowPos(prev.x, prev.y, 464, 510, vp));
@@ -429,9 +429,10 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       });
       setInspectorPos(prev => (prev ? clampWindowPos(prev.x, prev.y, 278, 420, vp) : null));
     };
+    onResize();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [top]);
 
   // A bag can change size, move or disappear while its child slot is selected.
   useLayoutEffect(() => {
@@ -459,6 +460,9 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
   // Reconcile the draft before the refreshed form can accept another submission.
   const selectedItem = selectedSlot ? slotMap.get(selectedSlot.slotId) ?? null : null;
+  const wornSlot = selectedSlot?.slotId >= 0 && selectedSlot.slotId <= 22;
+  const boundOnEquip = wornSlot && !!selectedItem?.attuneable;
+  const bindsOnPlacement = wornSlot && !!pickedItem?.attuneable;
   const slotEditable = editable && selectedSlot?.parentBag?.slot_id !== CURSOR_SLOT_ID &&
     (selectedSlot?.slotId !== CURSOR_SLOT_ID || (!data?.cursor_locked && !isBagItem(selectedItem)));
   const replacing = Boolean(selectedItem && placement);
@@ -584,7 +588,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
     });
     setOpenBags(prev => (prev.includes(slotId) ? prev : [...prev, slotId]));
     bringToFront(`bag-${slotId}`);
-  }, [bringToFront, invPos, openBags]);
+  }, [bringToFront, invPos, openBags, top]);
 
   const handleSlotClick = (slotId, parentBag = null, bagIndex = null, options = {}) => {
     if (pending) return;
@@ -641,33 +645,26 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
 
   const handlePlaceItem = async (e) => {
     e.preventDefault();
-    if (pending || !selectedSlot || (selectedItem && !replacing)) return;
-    const itemId = pickedItem?.id || parseInt(manualItemId, 10);
-    if (!Number.isInteger(itemId) || itemId <= 0) {
-      setError('Select an item or enter a valid Item ID.');
-      return;
-    }
-    const cleanCharges = Math.max(0, Math.min(MAX_FINITE_CHARGES, Math.trunc(Number(placementDraft.charges) || 0)));
+    if (!canPlaceItem) return;
     await sendEdit({
       op: 'set_item',
       slot_id: selectedSlot.slotId,
       expected_item_id: selectedItem ? selectedItem.item_id : 0,
       item_id: itemId,
-      charges: cleanCharges,
-      attuned: placementDraft.attuned,
+      charges: quantity.value,
+      attuned: bindsOnPlacement || placementDraft.attuned,
     }, `${selectedItem ? 'Replaced with' : 'Placed'} ${pickedItem?.name || `Item #${itemId}`}`);
   };
 
   const handleUpdateItem = async (e) => {
     e.preventDefault();
-    if (!selectedSlot || !selectedItem) return;
-    const cleanCharges = Math.max(minChargesFor(selectedItem), Math.min(maxChargesFor(selectedItem), Math.trunc(Number(charges))));
+    if (!canUpdateItem) return;
     await sendEdit({
       op: 'update_item',
       slot_id: selectedSlot.slotId,
       expected_item_id: selectedItem.item_id,
-      charges: cleanCharges,
-      attuned: Boolean(attuned),
+      charges: quantity.value,
+      attuned: boundOnEquip || Boolean(attuned),
       color: Number(color) >>> 0,
       augments: augments.map(v => Math.max(0, Math.trunc(Number(v) || 0))),
     }, `Updated ${selectedItem.name}`);
@@ -703,7 +700,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   // Live pre-flight compatibility hint when placing/replacing an item in a slot.
   const placeWarning = useMemo(() => {
     if (!selectedSlot || !pickedItem) return '';
-    if (selectedSlot.slotId >= 0 && selectedSlot.slotId <= 22) {
+    if (wornSlot) {
       if (isBagItem(pickedItem)) {
         return 'Containers cannot be equipped in armor/weapon slots.';
       }
@@ -723,6 +720,15 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   const activeBagContentsCount = selectedSlot && isBagItem(selectedItem)
     ? (bagMaps.get(selectedSlot.slotId)?.size ?? 0)
     : 0;
+
+  const placing = !selectedItem || replacing;
+  const itemId = parseLiveItemId(manualItemId);
+  const quantity = placing
+    ? liveItemCharges(placementDraft.charges, pickedItem)
+    : liveItemCharges(charges, selectedItem, selectedItem.charges);
+  const canSubmitItem = !!selectedSlot && slotEditable && !pending && quantity.value !== null;
+  const canPlaceItem = canSubmitItem && placing && itemId !== null && !placeWarning;
+  const canUpdateItem = canSubmitItem && !placing && !confirmRemoveBag;
 
   const resolvedInspectorPos = inspectorPos ?? computeFloatingInspectorPosition(openBags.length, invPos, getViewport());
 
@@ -1382,7 +1388,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                 </button>
               </div>
 
-              {selectedItem && !replacing ? (
+              {!placing ? (
                 <form className="eq-inspector-body" onSubmit={handleUpdateItem}>
                   <div
                     className="live-loot-selected"
@@ -1423,13 +1429,14 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     <>
                       <div className="live-loot-fields">
                         <label className="live-field">
-                          <span>{selectedItem.stackable ? `Quantity (1–${selectedItem.stack_size || 20})` : 'Charges'}</span>
+                          <span>{selectedItem.stackable ? `Quantity (1–${quantity.max})` : 'Charges'}</span>
                           <input
                             type="number"
                             required
-                            min={minChargesFor(selectedItem)}
-                            max={maxChargesFor(selectedItem)}
-                            title={Number(charges) === -1 ? 'Unlimited charges' : undefined}
+                            min={quantity.min}
+                            max={quantity.max}
+                            aria-invalid={quantity.value === null}
+                            title={quantity.value === -1 ? 'Unlimited charges' : undefined}
                             value={charges}
                             disabled={pending}
                             onChange={e => setCharges(e.target.value)}
@@ -1438,8 +1445,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         <label className="live-check">
                           <input
                             type="checkbox"
-                            checked={attuned}
-                            disabled={pending}
+                            checked={boundOnEquip || attuned}
+                            disabled={pending || boundOnEquip}
                             onChange={e => setAttuned(e.target.checked)}
                           />
                           <span>Attuned</span>
@@ -1538,7 +1545,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                             </button>
                           </div>
                           <div className="live-inv-form-actions">
-                            <button type="submit" className="primary" disabled={pending}>
+                            <button type="submit" className="primary" disabled={!canUpdateItem}>
                               <Check /> {saving ? 'Saving…' : 'Save Changes'}
                             </button>
                           </div>
@@ -1574,7 +1581,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                         ...placementDraft,
                         pickedItem: next,
                         manualItemId: next ? String(next.id) : '',
-                        charges: !next?.stackable && next?.maxcharges > 0 ? next.maxcharges : 1,
+                        charges: initialItemCharges(next),
                       })}
                       disablePortal={false}
                       componentsProps={{ popper: { sx: { zIndex: 200165 } }, paper: { className: 'sage-key-options' } }}
@@ -1592,11 +1599,19 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                       <span>Item ID</span>
                       <input
                         type="number"
+                        required
                         min={1}
+                        max={MAX_LIVE_ITEM_ID}
+                        aria-invalid={itemId === null}
                         placeholder="Direct Item ID"
                         value={manualItemId}
                         disabled={pending}
-                        onChange={e => setPlacement({ ...placementDraft, manualItemId: e.target.value, pickedItem: null })}
+                        onChange={e => setPlacement({
+                          ...placementDraft,
+                          manualItemId: e.target.value,
+                          pickedItem: null,
+                          charges: pickedItem ? 1 : placementDraft.charges,
+                        })}
                       />
                     </label>
                   </div>
@@ -1608,8 +1623,10 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                       <span>Charges / Qty</span>
                       <input
                         type="number"
-                        min={0}
-                        max={MAX_FINITE_CHARGES}
+                        required
+                        min={quantity.min}
+                        max={quantity.max}
+                        aria-invalid={quantity.value === null}
                         value={placementDraft.charges}
                         disabled={pending}
                         onChange={e => setPlacement({ ...placementDraft, charges: e.target.value })}
@@ -1618,8 +1635,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     <label className="live-check">
                       <input
                         type="checkbox"
-                        checked={placementDraft.attuned}
-                        disabled={pending}
+                        checked={bindsOnPlacement || placementDraft.attuned}
+                        disabled={pending || bindsOnPlacement}
                         onChange={e => setPlacement({ ...placementDraft, attuned: e.target.checked })}
                       />
                       <span>Attuned</span>
@@ -1630,7 +1647,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                     {replacing && (
                       <button type="button" disabled={pending} onClick={() => setPlacement(null)}>Cancel</button>
                     )}
-                    <button type="submit" className="primary" disabled={pending || Boolean(placeWarning)}>
+                    <button type="submit" className="primary" disabled={!canPlaceItem}>
                       <Add /> {saving ? 'Placing…' : replacing ? 'Replace Item' : 'Place Item'}
                     </button>
                   </div>

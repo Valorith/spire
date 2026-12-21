@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { EntitySearch } from './entity-search';
 import { giveItemError, giveItemRequest, giveItemSlots } from './live-give-item-helpers';
 
-export function LiveGiveItem({ name, pending, inspect, cancel, give }) {
+export function LiveGiveItem({ name, pending, renewing, inspect, cancel, give }) {
   const [inventory, setInventory] = useState(null);
   const [slotId, setSlotId] = useState(null);
   const [item, setItem] = useState(null);
@@ -61,7 +61,7 @@ export function LiveGiveItem({ name, pending, inspect, cancel, give }) {
     </>}
     <div className="live-commit">
       <button type="button" onClick={cancel} disabled={pending}>Cancel</button>
-      {!error && <button type="button" className="primary" disabled={pending || !request}
+      {!error && <button type="button" className="primary" disabled={pending || renewing || !request}
         onClick={() => request && give(request)}>
         {pending ? 'Sending…' : 'Give Item'}
       </button>}

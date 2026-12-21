@@ -14,8 +14,12 @@ import { useItemTooltip } from './item-tooltip';
 import {
   EQ_EQUIP_SLOTS,
   LIVE_ACTION_EDIT_LOOT,
+  MAX_LIVE_ITEM_ID,
   formatCoin,
+  initialItemCharges,
+  liveItemCharges,
   mapLiveInventoryError,
+  parseLiveItemId,
 } from './live-inventory-helpers';
 import './live-inventory.scss';
 
@@ -46,7 +50,12 @@ function augmentSlots(item) {
   return Array.from({ length: 6 }, (_, i) => item?.augments?.[i] ?? 0);
 }
 
-export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedback }) {
+// An unlimited count can arrive as signed -1, unsigned -1, or the database sentinel.
+function unlimitedCharges(charges) {
+  return charges === -1 || charges === 65535 || charges === 32767;
+}
+
+export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClose, feedback }) {
   const tooltip = useItemTooltip();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -77,7 +86,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
   const isCorpse = actor.kind === LiveKind.NPCCorpse;
   const isPet = actor.kind === LiveKind.Pet;
   const editable = canEditLoot(manage, data, actor) && api.isCurrent?.() !== false;
-  const pending = loading || saving;
+  const pending = loading || saving || renewing;
 
   const fetchLoot = useCallback(async ({ staleSnapshot } = {}) => {
     const revokeGrant = revokeRef.current;
@@ -288,38 +297,25 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
     }
   };
 
-  const handleAddItem = async (e) => {
+  // Direct IDs have no item metadata. The zone always checks the actual stack size.
+  const itemId = parseLiveItemId(mode?.item?.item_id ?? manualItemId);
+  const { min: minCharges, max: maxCharges, value: quantity } = liveItemCharges(charges, mode?.item ?? pickedItem);
+  const validCharges = quantity !== null;
+
+  const handleSaveItem = async (e) => {
     e.preventDefault();
-    const itemId = pickedItem?.id || parseInt(manualItemId, 10);
-    if (!Number.isInteger(itemId) || itemId <= 0) {
-      setError('Select an item or enter a valid Item ID.');
+    if (!validCharges || itemId === null) {
       return;
     }
-    const cleanCharges = Math.max(0, Math.min(65535, Math.trunc(Number(charges) || 0)));
-    const ok = await sendEdit({
-      op      : 'add',
-      item_id : itemId,
-      charges : cleanCharges,
-      equip   : isCorpse ? false : Boolean(equip),
-      augments: augments.map(v => Math.max(0, Math.trunc(Number(v) || 0))),
-    }, `Added ${pickedItem?.name || `Item #${itemId}`}`);
-    if (ok) {
-      setMode(null);
-    }
-  };
-
-  const handleUpdateItem = async (e) => {
-    e.preventDefault();
     const item = mode.item;
-    const cleanCharges = Math.max(0, Math.min(65535, Math.trunc(Number(charges) || 0)));
     const ok = await sendEdit({
-      op      : 'update',
-      index   : item.index,
-      item_id : item.item_id,
-      charges : cleanCharges,
+      op      : item ? 'update' : 'add',
+      index   : item?.index,
+      item_id : itemId,
+      charges : quantity,
       equip   : isCorpse ? false : Boolean(equip),
       augments: augments.map(v => Math.max(0, Math.trunc(Number(v) || 0))),
-    }, `Updated ${item.name}`);
+    }, item ? `Updated ${item.name}` : `Added ${pickedItem?.name || `Item #${itemId}`}`);
     if (ok) {
       setMode(null);
     }
@@ -455,7 +451,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
               </div>
             </div>
           ) : mode?.type === 'add' || mode?.type === 'edit' ? (
-            <form className="live-loot-form" onSubmit={mode.type === 'add' ? handleAddItem : handleUpdateItem}>
+            <form className="live-loot-form" onSubmit={handleSaveItem}>
               <div className="live-loot-form-head">
                 <strong>{mode.type === 'add' ? 'Add Live Loot Item' : 'Edit Carried Item'}</strong>
               </div>
@@ -468,9 +464,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                     onSelect={(next) => {
                       setPickedItem(next);
                       setManualItemId(next ? String(next.id) : '');
-                      if (next) {
-                        setCharges(next.stackable ? 1 : (next.maxcharges > 0 ? next.maxcharges : 1));
-                      }
+                      setCharges(initialItemCharges(next));
                     }}
                     disablePortal={false}
                     componentsProps={{ popper: { sx: { zIndex: 200165 } }, paper: { className: 'sage-key-options' } }}
@@ -487,11 +481,16 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                     <input
                       type="number"
                       min={1}
+                      max={MAX_LIVE_ITEM_ID}
+                      required
                       placeholder="Direct Item ID"
                       value={manualItemId}
                       disabled={saving}
                       onChange={e => {
                         setManualItemId(e.target.value);
+                        if (pickedItem) {
+                          setCharges(1);
+                        }
                         setPickedItem(null);
                       }}
                     />
@@ -512,8 +511,10 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                   <span>Charges / Qty</span>
                   <input
                     type="number"
-                    min={0}
-                    max={65535}
+                    required
+                    min={minCharges}
+                    max={maxCharges}
+                    aria-invalid={!validCharges}
                     value={charges}
                     disabled={saving}
                     onChange={e => setCharges(e.target.value)}
@@ -531,6 +532,13 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                   </label>
                 )}
               </div>
+
+              {!validCharges && (
+                <div className="live-inv-warning" role="alert">
+                  {unlimitedCharges(mode.item?.charges) ? `Unlimited charges. Enter ${minCharges}–${maxCharges} to change.`
+                    : `Enter a whole number from ${minCharges} to ${maxCharges}.`}
+                </div>
+              )}
 
               <div className="live-aug-section">
                 <button type="button" className="live-aug-toggle" onClick={() => setShowAugs(v => !v)}>
@@ -571,7 +579,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                 )}
                 <span className="live-spacer" />
                 <button type="button" disabled={saving} onClick={() => setMode(null)}>Cancel</button>
-                <button type="submit" className="primary" disabled={pending}>
+                <button type="submit" className="primary" disabled={pending || !validCharges || itemId === null}>
                   {saving ? 'Saving…' : mode.type === 'add' ? 'Add Loot' : 'Save'}
                 </button>
               </div>
@@ -625,7 +633,8 @@ export function LiveNpcLoot({ actor, api, zone, manage, revoke, onClose, feedbac
                           <small>
                             #{item.item_id}
                             {equipName && <em className="live-pill live-pill--equipped">Equipped · {equipName}</em>}
-                            {item.charges > 1 && <em className="live-pill">×{item.charges}</em>}
+                            {unlimitedCharges(item.charges) ? <em className="live-pill">Unlimited</em>
+                              : item.charges > 1 && <em className="live-pill">×{item.charges}</em>}
                             {augCount > 0 && <em className="live-pill live-pill--aug">{augCount} aug</em>}
                           </small>
                         </span>

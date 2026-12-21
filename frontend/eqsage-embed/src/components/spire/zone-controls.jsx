@@ -69,7 +69,7 @@ export function ZoneDialog({ controls, title, instance, session, revoke }) {
     if (dialog && session) return session.pause();
   }, [!!dialog, session]);
   useLayoutEffect(() => {
-    if (dialog !== 'status') return;
+    if (dialog !== 'status' || instance) return;
     let current = true;
     setDetails(null);
     const denied = () => {
@@ -91,12 +91,14 @@ export function ZoneDialog({ controls, title, instance, session, revoke }) {
       setDetails({ error: 'Zone status unavailable.' });
     });
     return () => { current = false; };
-  }, [dialog, api, target, activity, release]);
+  }, [dialog, instance, api, target, activity, release]);
 
   async function send() {
     if (!confirming || command.current || feedback.pending || document.hidden ||
         api.isCurrent?.() === false || (session && session.controller.play !== session)) return;
     const op = dialog;
+    if (instance && op !== 'start') return;
+    const holdVersion = controls.holdVersion.current;
     const unloading = op === 'stop' || op === 'restart';
     if (op === 'start' ? !controls.startable :
       !controls.controllable || !zoneDetails(details) || details.static || (details.occupied && op !== 'hold')) return;
@@ -142,6 +144,7 @@ export function ZoneDialog({ controls, title, instance, session, revoke }) {
         return rejected(data.status);
       }
       if (op === 'hold') {
+        if (controls.holdVersion.current !== holdVersion) return;
         if (!zoneDetails(data) || data.token !== details.token || !data.active) return rejected(data?.status);
         activity.claim(target.zone, data.token);
         feedback.notify({ text: `${title} is active.` });
@@ -218,7 +221,7 @@ export function ZoneDialog({ controls, title, instance, session, revoke }) {
     }
   }
 
-  if (!dialog || !target) return null;
+  if (!dialog || !target || (instance && dialog !== 'start')) return null;
   const base = instance ? ' (base zone)' : '';
   const name = `${title}${base}`;
   const loaded = zoneDetails(details);
@@ -242,10 +245,10 @@ export function ZoneDialog({ controls, title, instance, session, revoke }) {
         <span role="status">{!details && <span aria-hidden="true" className="sage-wait" />}{status}</span>
         <button type="button" aria-label="Refresh zone" title="Refresh zone" onClick={() => refresh()}><Refresh /></button>
       </div>
-      {loaded && !details.static && (!instance || safe) && <div className="zone-commands">
-        {!instance && (held ?
+      {loaded && !details.static && <div className="zone-commands">
+        {held ?
           <button type="button" onClick={() => { release(); close(); }}>Release hold</button> :
-          <button type="button" onClick={() => open('hold')}>Keep active</button>)}
+          <button type="button" onClick={() => open('hold')}>Keep active</button>}
         {safe && <>
           <button type="button" onClick={() => open('restart')}><Replay />Restart</button>
           <button type="button" className="danger" onClick={() => open('stop')}><PowerSettingsNew />Stop</button>

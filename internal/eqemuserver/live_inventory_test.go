@@ -82,10 +82,37 @@ func TestLiveInventoryRequestValidation(t *testing.T) {
 	}
 }
 
+func TestLiveLootChargeBounds(t *testing.T) {
+	for _, kind := range []uint8{liveNPC, liveNPCCorpse} {
+		for _, op := range []string{"add", "update"} {
+			req := liveInventoryRequest{ID: 5, Kind: kind, Token: 9, Name: "Orc", Op: op, ItemID: 1001}
+			if op == "update" {
+				req.Index = new(uint32)
+			}
+			if req.valid() != (op == "add") {
+				t.Errorf("kind %d %s: only add may omit charges", kind, op)
+			}
+			for _, tc := range []struct {
+				charges int
+				want    bool
+			}{
+				{-1, false}, {0, true}, {32766, true}, {32767, false}, {32768, false}, {65535, false},
+			} {
+				req.Charges = &tc.charges
+				if got := req.valid(); got != tc.want {
+					t.Errorf("kind %d %s charges %d: valid()=%v, want %v", kind, op, tc.charges, got, tc.want)
+				}
+			}
+		}
+	}
+}
+
 func TestLiveInventoryRejectsInvalidHTTPRequests(t *testing.T) {
 	e := echo.New()
 	for _, body := range []string{
 		`{"id":1,"kind":1,"token":2,"name":"Orc","op":"add","item_id":0}`,
+		`{"id":1,"kind":1,"token":2,"name":"Orc","op":"add","item_id":1001,"charges":65535}`,
+		`{"id":1,"kind":3,"token":2,"name":"Orc","op":"update","index":0,"item_id":1001,"charges":32767}`,
 		`{"id":1,"kind":0,"token":2,"name":"Wylin","op":"move_item","from_slot":1,"to_slot":1,"expected_from_item_id":10,"expected_to_item_id":0}`,
 		`{"id":1,"kind":1,"token":2,"name":"Orc","op":"clear","extra":true}`,
 	} {

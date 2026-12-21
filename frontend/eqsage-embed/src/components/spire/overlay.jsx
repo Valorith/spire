@@ -330,9 +330,12 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
       leaving.current = false;
     }
   };
+  // Edit and Play share the instance selected in the map or Live. The
+  // worker controls operate on the base zone only.
+  const sceneInstance = atlas.current.plan?.instance;
   const ribbon = {
     zone: current?.long_name ?? headerText,
-    zoneButton: <ZoneButton controls={controls} refreshable />,
+    zoneButton: <ZoneButton controls={controls} instance={sceneInstance} refreshable />,
     headerText,
     navigation,
     onMenu: () => setNavigation(!navigation),
@@ -355,7 +358,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   return (
     <>
       {feedback.notice}
-      <ZoneDialog controls={controls} title={ribbon.zone} session={session} />
+      <ZoneDialog controls={controls} title={ribbon.zone} instance={sceneInstance} session={session} />
       {editing && !session && <SageRibbon {...ribbon}>
         {(loadingRecords || recordLoad?.loadingDoors) && <RecordProgress doorsOnly={!loadingRecords} />}
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}

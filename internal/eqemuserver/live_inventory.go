@@ -72,6 +72,9 @@ func validCoinBounds(p, g, s, c *uint32, limit uint32) bool {
 		*p <= limit && *g <= limit && *s <= limit && *c <= limit
 }
 
+// EQEmu uses signed 16-bit charges and reserves 32767 for unlimited items.
+const maxLiveItemCharges = 32766
+
 func (req liveInventoryRequest) valid() bool {
 	if req.ID == 0 || req.Token == 0 || len(req.Name) > 128 ||
 		strings.TrimSpace(req.Name) == "" || strings.IndexFunc(req.Name, unicode.IsControl) != -1 {
@@ -80,13 +83,14 @@ func (req liveInventoryRequest) valid() bool {
 	if len(req.Augments) > 6 {
 		return false
 	}
+	finiteCharges := req.Charges != nil && *req.Charges >= 0 && *req.Charges <= maxLiveItemCharges
 	switch req.Kind {
 	case liveNPC, liveNPCCorpse:
 		switch req.Op {
 		case "add":
-			return req.ItemID > 0 && (req.Charges == nil || (*req.Charges >= 0 && *req.Charges <= 65535))
+			return req.ItemID > 0 && (req.Charges == nil || finiteCharges)
 		case "update":
-			return req.Index != nil && req.ItemID > 0 && req.Charges != nil && *req.Charges >= 0 && *req.Charges <= 65535
+			return req.Index != nil && req.ItemID > 0 && finiteCharges
 		case "remove":
 			return req.Index != nil && req.ItemID > 0
 		case "clear":
@@ -98,12 +102,12 @@ func (req liveInventoryRequest) valid() bool {
 		switch req.Op {
 		case "set_item":
 			return req.SlotID != nil && *req.SlotID >= 0 && req.ExpectedItemID != nil && req.ItemID > 0 &&
-				(req.Charges == nil || (*req.Charges >= 0 && *req.Charges < 32767))
+				(req.Charges == nil || finiteCharges)
 		case "update_item":
 			// An existing unlimited item is read as -1. The zone verifies the
 			// source item before allowing that value to be retained.
 			return req.SlotID != nil && *req.SlotID >= 0 && req.ExpectedItemID != nil && *req.ExpectedItemID > 0 &&
-				req.Charges != nil && *req.Charges >= -1 && *req.Charges < 32767
+				(finiteCharges || (req.Charges != nil && *req.Charges == -1))
 		case "remove_item":
 			return req.SlotID != nil && *req.SlotID >= 0 && req.ExpectedItemID != nil && *req.ExpectedItemID > 0
 		case "move_item":

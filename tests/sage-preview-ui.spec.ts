@@ -7498,7 +7498,146 @@ test.describe('Sage preview UI', () => {
     await expect(b('Refresh zone')).toBeVisible()
     await b('Refresh zone').click()
     await expect(page.getByLabel('Zone instance')).toHaveValue('32')
+    await b('Exit Live').click()
+    await expect(b('Exit Play')).toBeVisible()
+    await expect(b('Refresh zone')).toBeVisible()
+    await expect(b('Zone controls')).toHaveCount(0)
+    await b('Exit Play').click()
+    await expect(b('Refresh zone')).toBeVisible()
+    await expect(b('Zone controls')).toHaveCount(0)
+    await b('Back to map').click()
+    await expect(page.getByLabel('Zone instance')).toHaveValue('32')
+    // Changing tabs drops the feed, but must never drop the selected instance
+    // from the controls while discovery is pending.
+    let resume!: () => void
+    const delayed = new Promise<void>(resolve => { resume = resolve })
+    let checking = false
+    await page.route('**/eqemuserver/live-positions?*', async route => {
+      if (new URL(route.request().url()).searchParams.get('action') === 'instances') {
+        checking = true
+        await delayed
+      }
+      return route.fallback()
+    })
+    try {
+      await page.evaluate(() => {
+        for (const hidden of [true, false]) {
+          Object.defineProperty(document, 'hidden', {configurable: true, value: hidden})
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+      })
+      await expect.poll(() => checking).toBe(true)
+      await expect(page.getByLabel('Zone instance')).toHaveCount(0)
+      await expect(b('Zone controls')).toHaveCount(0)
+      await expect(b('Refresh zone')).toBeVisible()
+    } finally {
+      resume()
+    }
+    await expect(page.getByLabel('Zone instance')).toHaveValue('32')
+    await b('Open 3D editor').click()
+    await expect(b('Play')).toBeVisible({timeout: 30000})
+    await expect(b('Refresh zone')).toBeVisible()
+    await expect(b('Zone controls')).toHaveCount(0)
     expect(calls).toEqual(['status', 'status', 'status'])
+    expect(errors).toEqual([])
+  })
+
+  test('Zone controls ignore a delayed Keep active reply after the base vanishes', async ({page}) => {
+    await mockLiveFeed(page, [], true)
+    const token = '86da8aa9-b194-4270-912a-5501a38a572f'
+    let finish!: () => void
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    const calls: string[] = []
+    let instances = [0, 31]
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      return route.fulfill({json: {status: 'ok', actions: true, can_control: true, instances}})
+    })
+    await page.route('**/eqemuserver/live-zone-control*', async route => {
+      const {op} = route.request().postDataJSON()
+      calls.push(op)
+      if (op === 'hold') await gate
+      return route.fulfill({json: {status: 'ok', token, occupied: false, static: false, active: op === 'hold'}})
+    })
+    const b = (name: string) => page.getByRole('button', {name, exact: true})
+    await page.goto(previewBaseUrl + '/game-editor')
+    await zoneSearch(page).fill('befallen')
+    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
+    const choice = page.getByLabel('Zone instance')
+    await expect(choice).toHaveValue('0')
+    await b('Zone controls').click()
+    await b('Keep active').click()
+    await b('Keep active').click()
+    try {
+      await expect.poll(() => calls).toEqual(['status', 'hold'])
+      await expect(choice).toBeDisabled()
+      instances = [31]
+      await page.evaluate(() => (window as any).liveFrame({status: 'offline'}))
+      await expect(choice).toHaveValue('31')
+    } finally {
+      finish()
+    }
+    await expect(choice).toBeEnabled()
+    instances = [0, 31]
+    await page.evaluate(() => (window as any).liveFrame({status: 'offline'}))
+    await choice.selectOption('0')
+    await expect(b('Zone controls')).toHaveText('Online')
+    expect(await page.evaluate(() => (window as any).liveBoots)).not.toContain(token)
+    expect(calls).toEqual(['status', 'hold'])
+  })
+
+  test('zone map rechecks a stale initial stream once and exposes Start without booting a worker', async ({page}) => {
+    await mockLiveFeed(page, [], true)
+    let reads = 0, commands = 0
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      const active = ++reads === 1
+      return route.fulfill({json: {status: 'ok', actions: true, can_control: active,
+        can_start: !active, instances: active ? [0] : []}})
+    })
+    await page.route('**/eqemuserver/live-zone-*', route => {
+      commands++
+      return route.abort()
+    })
+    await page.goto(previewBaseUrl + '/game-editor')
+    await zoneSearch(page).fill('befallen')
+    await page.evaluate(() => {
+      const original = window.fetch
+      window.fetch = async (url, init) => String(url).includes('action=stream') ?
+        new Response(null, {status: 409}) : original(url, init)
+    })
+    await page.getByRole('option', {name: 'Befallen - befallen', exact: true}).press('Enter')
+    await expect(page.getByRole('button', {name: 'Start zone'})).toBeVisible()
+    expect(reads).toBe(2)
+    expect(commands).toBe(0)
+  })
+
+  test('Live rediscovers an idle zone unloaded between Edit and the first stream request', async ({ page }) => {
+    await mockLiveFeed(page, [], true)
+    let discoveries = 0, starts = 0
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      const active = ++discoveries === 1
+      return route.fulfill({json: {status: 'ok', actions: true, can_control: active,
+        can_start: !active, instances: active ? [0] : []}})
+    })
+    await page.route('**/eqemuserver/live-zone-start*', route => {
+      starts++
+      return route.abort()
+    })
+    const errors = await openBefallen(page)
+    const b = (name: string) => page.getByRole('button', {name, exact: true})
+    await expect(b('Zone controls')).toBeVisible()
+    await page.evaluate(() => {
+      const original = window.fetch
+      window.fetch = async (url, init) => String(url).includes('action=stream') ?
+        new Response(null, {status: 409}) : original(url, init)
+    })
+    await b('Live').click()
+    await expect(b('Start zone')).toBeVisible()
+    await expect(page.getByText('Zone offline', {exact: true})).toBeVisible()
+    expect(discoveries).toBe(2)
+    expect(starts).toBe(0)
     expect(errors).toEqual([])
   })
 
@@ -7821,6 +7960,46 @@ test.describe('Sage preview UI', () => {
       expect(errors).toEqual([])
     })
   }
+
+  test('A delayed GM denial from a closed Live view cannot release the new session’s hold', async ({page}) => {
+    await mockLiveFeed(page, [[7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 119]], true)
+    let started = false, sent = false, finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      return route.fulfill({json: {status: 'ok', instances: started ? [0] : [], actions: true, can_start: !started}})
+    })
+    await page.route('**/eqemuserver/live-zone-start*', route => {
+      started = true
+      return route.fulfill({json: {status: 'starting'}})
+    })
+    await page.route('**/eqemuserver/live-action?*', async route => {
+      sent = true
+      await pending
+      return route.fulfill({status: 403, json: {error: 'Permission denied'}})
+    })
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    await button('Live').click()
+    await button('Start zone').click()
+    await page.getByRole('dialog').getByRole('button', {name: 'Start zone'}).click()
+    const follow = page.getByLabel('Follow entity')
+    await follow.selectOption('7')
+    await button('Heal').click()
+    try {
+      await expect.poll(() => sent).toBe(true)
+      await button('Exit Live').click()
+      await button('Live').click()
+      await follow.selectOption('7')
+      await expect(button('Heal')).toBeDisabled()
+    } finally {
+      finish()
+    }
+    await expect(page.getByRole('alert')).toContainText('permission')
+    await expect(button('Heal')).toBeEnabled()
+    expect(await page.evaluate(() => (window as any).playStreams)).toEqual(['1', '1'])
+    expect(errors).toEqual([])
+  })
 
   test('Play can recheck an uncertain base start from another instance and drops a denied grant', async ({ page }) => {
     await mockLiveFeed(page, [[7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 119]], true)
@@ -8359,6 +8538,16 @@ test.describe('Sage preview UI', () => {
     await button('Live').click()
     const toggle = button('Zone players')
     await expect(toggle).toHaveText('1')
+    // Live filters can force Follow entity onto a second row in Play.
+    const mini = page.getByRole('complementary', {name: 'Zone minimap'})
+    const initialSize = page.viewportSize()!
+    for (const width of [1440, 980]) {
+      await page.setViewportSize({width, height: 900})
+      await expect.poll(() => mini.evaluate(node =>
+        node.getBoundingClientRect().top - document.querySelector('.sage-live')!.getBoundingClientRect().bottom
+      )).toBeGreaterThanOrEqual(8)
+    }
+    await page.setViewportSize(initialSize)
     await toggle.press('Enter')
     const roster = page.getByRole('region', {name: 'Zone players'})
     await expect(roster.getByRole('button')).toHaveCount(1)
@@ -8881,6 +9070,33 @@ test.describe('Sage preview UI', () => {
     await button('Play').click()
     await choosePlayPlayer(page, 'Mirae')
     await expect(summon).toBeVisible()
+    // Retain the target and its confirmation while waiting for the new
+    // snapshot. No write can rely on the previous response's grant.
+    await summon.click()
+    await page.evaluate(() => {
+      const w = window as any
+      const fetch = window.fetch
+      const delayed = new Promise<void>(resolve => { w.resumePositions = resolve })
+      window.fetch = async (...args) => {
+        if (String(args[0]).includes('action=stream')) {
+          window.fetch = fetch
+          w.waitingForPositions = true
+          await delayed
+        }
+        return fetch(...args)
+      }
+      w.liveFrame({status: 'renew'})
+    })
+    try {
+      await page.waitForFunction(() => (window as any).waitingForPositions)
+      await expect(summon).toBeDisabled()
+      expect(sent).toBe(0)
+    } finally {
+      await page.evaluate(() => (window as any).resumePositions())
+    }
+    await expect(summon).toBeEnabled()
+    await target.getByRole('button', {name: 'Cancel'}).click()
+    await choosePlayPlayer(page, 'Mirae')
     await heal.click()
     await expect(page.getByRole('alert')).toContainText('protected')
     await expect(summon).toBeEnabled()
