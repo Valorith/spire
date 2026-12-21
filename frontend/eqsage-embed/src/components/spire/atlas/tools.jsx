@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Add from '@mui/icons-material/Add';
 import Remove from '@mui/icons-material/Remove';
 import CenterFocusStrong from '@mui/icons-material/CenterFocusStrong';
@@ -24,10 +24,10 @@ export function ZoomTools({ nav, world, children }) {
   return <div className="atlas-tools">
     {children}
     <div className="atlas-chrome atlas-zoom">
-      <button aria-label="Zoom in" title="Zoom in" onClick={() => nav.zoom(1.55)}><Add /></button>
-      <button aria-label={world ? 'Fit Norrath' : 'Fit zone'} title={world ? 'Fit Norrath' : 'Fit zone'}
+      <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => nav.zoom(1.55)}><Add /></button>
+      <button type="button" aria-label={world ? 'Fit Norrath' : 'Fit zone'} title={world ? 'Fit Norrath' : 'Fit zone'}
         onClick={() => nav.travel(null)}><CenterFocusStrong /></button>
-      <button aria-label="Zoom out" title="Zoom out" onClick={() => nav.zoom(1 / 1.55)}><Remove /></button>
+      <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => nav.zoom(1 / 1.55)}><Remove /></button>
     </div>
   </div>;
 }
@@ -52,12 +52,34 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
     start.current = null;
     setGhost(null);
   };
+  useEffect(() => {
+    if (!ghost) {
+      return;
+    }
+    const onKey = event => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      event.preventDefault();
+      cancel();
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', cancel);
+    };
+  }, [ghost]);
   const position = event => {
-    const pixel = localPoint(nav.plane.current, event);
+    const plane = nav.plane.current;
+    if (!plane) {
+      return { clientX: event.clientX, clientY: event.clientY, point: null, valid: false };
+    }
+    const pixel = localPoint(plane, event);
     const point = unproject(nav.frame, pixel);
     const valid = onScreen(nav.frame, pixel) && contains(bounds, point) &&
-      nav.plane.current.contains(document.elementFromPoint(event.clientX, event.clientY));
-    return { pixel, point, valid };
+      plane.contains(document.elementFromPoint(event.clientX, event.clientY));
+    return { clientX: event.clientX, clientY: event.clientY, point, valid };
   };
   return <>
     <button type="button" className="atlas-chrome atlas-figure" title="Drop into 3D" aria-label="Drop into 3D"
@@ -65,21 +87,26 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
       onClick={event => {
         if (!event.detail) {
           setPlacing(!placing);
-          nav.plane.current.focus({ preventScroll: true });
+          nav.plane.current?.focus({ preventScroll: true });
         }
       }}
       onPointerDown={e => {
         if (e.button !== 0 || start.current) {
           return;
         }
-        start.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
-        e.currentTarget.setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, y: e.clientY, id: e.pointerId, dragging: false };
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic or already-ended pointers cannot be captured.
+        }
       }}
       onPointerMove={e => {
         const s = start.current;
-        if (s?.id !== e.pointerId || (!ghost && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6)) {
+        if (s?.id !== e.pointerId || (!s.dragging && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6)) {
           return;
         }
+        s.dragging = true;
         setGhost(position(e));
       }}
       onPointerCancel={cancel}
@@ -89,10 +116,11 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
         if (s?.id !== e.pointerId) {
           return;
         }
+        const dragged = s.dragging || Math.hypot(e.clientX - s.x, e.clientY - s.y) >= 6;
         cancel();
-        if (Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6) {
+        if (!dragged) {
           setPlacing(!placing);
-          nav.plane.current.focus({ preventScroll: true });
+          nav.plane.current?.focus({ preventScroll: true });
           return;
         }
         const { point, valid } = position(e);
@@ -101,6 +129,6 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
         }
       }}><Figure /></button>
     {ghost && <div className={`atlas-ghost${ghost.valid ? '' : ' invalid'}`} aria-hidden="true"
-      style={{ left: ghost.pixel.x, top: ghost.pixel.y }}><Figure /></div>}
+      style={{ left: ghost.clientX, top: ghost.clientY }}><Figure /></div>}
   </>;
 }

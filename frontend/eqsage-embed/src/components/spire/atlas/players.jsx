@@ -12,10 +12,18 @@ export const coordinates = p => [p.y, p.x, p.z].map(n => n.toFixed(1)).join(', '
 export function useMarkerObstacles(plane, { width, height }, active) {
   const [obstacles, setObstacles] = useState([]);
   useLayoutEffect(() => {
-    if (!active) return;
+    if (!active || !plane.current) {
+      return;
+    }
     const host = plane.current.closest('.game-atlas');
+    if (!host) {
+      return;
+    }
     const controls = [...host.querySelectorAll('.atlas-bar,.atlas-location,.atlas-tools,.atlas-presence,.atlas-missing')];
     const measure = () => {
+      if (!plane.current) {
+        return;
+      }
       const origin = plane.current.getBoundingClientRect();
       setObstacles(controls.map(node => node.getBoundingClientRect()).filter(r => r.width && r.height).map(r => ({
         left: r.left - origin.left, right: r.right - origin.left, top: r.top - origin.top, bottom: r.bottom - origin.top,
@@ -96,6 +104,9 @@ export function PlayersHere({ marker, frame, select, close }) {
         return;
       }
       const buttons = list.current.children;
+      if (!buttons.length) {
+        return;
+      }
       const index = Array.prototype.indexOf.call(buttons, event.target);
       const next = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: buttons.length - 1 }[event.key];
       if (next === undefined) return;
@@ -111,7 +122,7 @@ export function Players({ live, active, opened, toggle, focus, choose }) {
   const world = !!active;
   if (live.retry) {
     return <div className="atlas-players atlas-chrome">
-      <button onClick={live.retry} aria-label="Reconnect Live" title="Reconnect Live"><Refresh fontSize="small" /> Live</button>
+      <button type="button" onClick={live.retry} aria-label="Reconnect Live" title="Reconnect Live"><Refresh fontSize="small" /> Live</button>
     </div>;
   }
   if (live.status !== 'connected' && !live.instances.length) {
@@ -131,7 +142,7 @@ export function Players({ live, active, opened, toggle, focus, choose }) {
     </div>
     {opened && !!total && <div className="atlas-chrome atlas-options">
       {list.map(row => world ?
-        <button key={zoneId(row.zone)} onClick={() => choose(row.zone, row.instance)}>
+        <button type="button" key={zoneId(row.zone)} onClick={() => choose(row.zone, row.instance)}>
           {zoneName(row.zone)}<b>{row.players}</b>
         </button> :
         <PlayerRow key={playerKey(row)} player={row} select={focus} />

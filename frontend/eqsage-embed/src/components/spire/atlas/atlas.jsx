@@ -56,7 +56,8 @@ export function Atlas(props) {
         } else if (plan) {
           back();
         }
-      } else if (event.key === '/' && !event.target.matches('input, select, textarea')) {
+      } else if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !event.target.isContentEditable && !event.target.matches?.('input, select, textarea')) {
         event.preventDefault();
         document.querySelector('.atlas-search input')?.focus();
       }

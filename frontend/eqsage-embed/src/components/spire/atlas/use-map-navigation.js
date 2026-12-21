@@ -25,10 +25,12 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
     return previous && Object.keys(next).every(key => previous[key] === next[key]) ? previous : next;
   }, [size, bounds, view, world, minX, minY, maxX, maxY]);
   const pointers = useRef(new Map()).current;
+  const captured = useRef(new Map()).current;
   const moved = useRef(false);
   const start = useRef(null);
   const scheduled = useRef(0);
   const began = useRef(performance.now());
+  const moveRef = useRef(null);
   useLayoutEffect(() => {
     current.current = frame;
   });
@@ -55,18 +57,19 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
     memory.view = { x: next.x, y: next.y, zoom: next.zoom };
     setView(memory.view);
   }, [size, bounds, limits, world, memory]);
+  moveRef.current = move;
 
   const travel = target => {
     cancelAnimationFrame(scheduled.current);
     if (!target || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      move(target);
+      moveRef.current(target);
       return;
     }
     const from = current.current;
     const t0 = performance.now();
     const animate = now => {
       const p = 1 - Math.pow(1 - Math.min(1, (now - t0) / 360), 3);
-      move({
+      moveRef.current({
         x   : from.x + (target.x - from.x) * p,
         y   : from.y + (target.y - from.y) * p,
         zoom: from.zoom + (target.zoom - from.zoom) * p,
@@ -125,7 +128,19 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
     return () => node.removeEventListener('wheel', handle);
   }, []);
 
+  const capturePointer = (target, pointerId) => {
+    captured.set(pointerId, target);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or already-ended pointers cannot be captured.
+    }
+  };
   const end = event => {
+    if (event.type === 'lostpointercapture' && captured.get(event.pointerId) !== event.target) {
+      return;
+    }
+    captured.delete(event.pointerId);
     if (!pointers.delete(event.pointerId)) {
       return;
     }
@@ -144,15 +159,21 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
       }
       cancelAnimationFrame(scheduled.current);
       const point = localPoint(plane.current, event);
+      const onButton = !!event.target.closest('button');
       if (pointers.size === 0) {
         start.current = point;
         moved.current = false;
       } else {
         moved.current = true;
+        for (const id of pointers.keys()) {
+          if (captured.get(id) !== plane.current) {
+            capturePointer(plane.current, id);
+          }
+        }
       }
       pointers.set(event.pointerId, point);
-      event.target.setPointerCapture(event.pointerId);
-      if (!event.target.closest('button')) {
+      capturePointer(onButton && !moved.current ? event.target : plane.current, event.pointerId);
+      if (!onButton) {
         plane.current.focus({ preventScroll: true });
       }
     },
@@ -167,9 +188,20 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
       if (!moved.current && distance(start.current, point) < 5) {
         return;
       }
-      moved.current = true;
+      if (!moved.current) {
+        moved.current = true;
+        if (captured.get(event.pointerId) !== plane.current) {
+          capturePointer(plane.current, event.pointerId);
+        }
+      }
       setDragging(true);
-      const [other] = [...pointers.values()].filter(p => p !== last);
+      let other = null;
+      for (const [id, p] of pointers) {
+        if (id !== event.pointerId) {
+          other = p;
+          break;
+        }
+      }
       pointers.set(event.pointerId, point);
       if (other) {
         const factor = distance(point, other) / Math.max(1, distance(last, other));
@@ -214,7 +246,7 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
       } else if (event.key === 'Home') {
         travel(null);
       } else if (event.key === 'Enter') {
-        onTap({ x: frame.x, y: frame.y });
+        onTap({ x: current.current.x, y: current.current.y });
       } else {
         return;
       }

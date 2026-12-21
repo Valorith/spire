@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadSurvey } from './survey-source.js';
 import { nearestElevation } from './survey.js';
 import { loadPaper } from './paper.js';
@@ -8,8 +8,11 @@ import { contains, paperMargin } from './projection.js';
 
 const valid = value => Number.isFinite(value) && Math.abs(value) < 65536;
 
+const parseCoordinate = value => value === null || value === undefined ||
+  (typeof value === 'string' && !value.trim()) ? NaN : Number(value);
+
 export function safePoint(zone) {
-  const [x, y, z] = [zone.safe_x, zone.safe_y, zone.safe_z].map(value => Number(value ?? NaN));
+  const [x, y, z] = [zone.safe_x, zone.safe_y, zone.safe_z].map(parseCoordinate);
   return valid(x) && valid(y) ? { x, y, z: valid(z) ? z : null } : null;
 }
 
@@ -173,6 +176,8 @@ export function returnPlan({ plan, sheet }, zone, root, position) {
 // The first 3D visit may itself create the GLB, so retry a miss in the scene.
 export function useSheet(atlas, zone, root, scene = false) {
   const key = sheetKey(zone);
+  const zoneRef = useRef(zone);
+  zoneRef.current = zone;
   const [last, setLast] = useState(null);
   const dungeon = mapStyle(zone).dungeon;
   const [paper, setPaper] = useState(null);
@@ -197,6 +202,7 @@ export function useSheet(atlas, zone, root, scene = false) {
     if (!key) {
       return;
     }
+    const target = zoneRef.current;
     const abort = new AbortController();
     const { signal } = abort;
     const prior = atlas.current.sheet;
@@ -214,16 +220,19 @@ export function useSheet(atlas, zone, root, scene = false) {
       setLast(entry);
     };
     const load = async () => {
-      const loaded = atlas.current.geometry;
-      const bytes = scene && loaded?.zone === zone && loaded.root === root ? loaded.geometry : null;
-      if (scene) {
-        atlas.current.geometry = null;
-      }
       if (data && (!root || data.terrain || (scene ? prior.scene : prior.attempted))) {
+        if (scene) {
+          atlas.current.geometry = null;
+        }
         return;
       }
+      const loaded = atlas.current.geometry;
+      const bytes = scene && loaded && sheetKey(loaded.zone) === key && loaded.root === root ? loaded.geometry : null;
+      if (scene && bytes) {
+        atlas.current.geometry = null;
+      }
       const relief = root ? import('./terrain.js').then(async mod => {
-        const result = await mod.loadTerrain(zone, root, signal, bytes);
+        const result = await mod.loadTerrain(target, root, signal, bytes);
         if (!result) {
           return null;
         }
@@ -232,11 +241,11 @@ export function useSheet(atlas, zone, root, scene = false) {
         }
         return { ...result, elevation: (x, y) => mod.terrainElevation(result, x, y) };
       }).catch(() => null) : null;
-      const survey = data?.survey ?? await loadSurvey(zone, root, signal).catch(() => null);
+      const survey = data?.survey ?? await loadSurvey(target, root, signal).catch(() => null);
       if (signal.aborted) {
         return;
       }
-      const labels = data?.labels ?? (survey?.labels?.length ? [] : await builtInLabels(zone).catch(() => []));
+      const labels = data?.labels ?? (survey?.labels?.length ? [] : await builtInLabels(target).catch(() => []));
       if (signal.aborted) {
         return;
       }
@@ -246,13 +255,13 @@ export function useSheet(atlas, zone, root, scene = false) {
       if (signal.aborted) {
         return;
       }
-      publish(makeSheet(zone, survey, terrain, labels));
+      publish(makeSheet(target, survey, terrain, labels));
       atlas.current.sheet.attempted = true;
       atlas.current.sheet.scene = scene;
     };
     void load();
     return () => abort.abort();
-  }, [atlas, key, zone, root, scene]);
+  }, [atlas, key, root, scene]);
   const data = matches(last) ? last.data : matches(cached) ? cached.data : null;
   // The zone editor can change the safe point without changing the map key.
   // Rebind metadata while keeping the expensive terrain and line work.
@@ -261,8 +270,9 @@ export function useSheet(atlas, zone, root, scene = false) {
       return null;
     }
     const safe = safePoint(zone);
+    const points = safe ? [...data.labels, safe] : data.labels;
     const bounds = data.terrain || data.survey ? data.bounds :
-      landmarkBounds([...data.labels, safe ?? { x: 0, y: 0 }]);
+      landmarkBounds(points.length ? points : [{ x: 0, y: 0 }]);
     return { ...data, bounds, safe, paper };
   }, [data, zone, paper]);
 }

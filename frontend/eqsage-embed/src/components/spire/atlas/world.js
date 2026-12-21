@@ -143,18 +143,20 @@ export function worldPins(catalog, active = [], filter = []) {
     zones.get(name).push(zone);
   }
   const result = [];
+  let majorCities = 0;
   for (const [tier, list] of [cities, landmarks, dungeons].entries()) {
     for (const [key, x, y, title] of list) {
       const variants = [...(zones.get(key) ?? []), ...(zones.get(replacements[key]) ?? [])];
       if (!variants.length) {
         continue;
       }
+      const major = tier === 0 && majorCities++ < 8;
       // Prefer inhabited versions and keep each exact zone ID. If there
       // are several they share an anchor and receive separate hit targets.
       const occupied = variants.filter(z => live.has(zoneId(z)));
       const visible = occupied.length ? occupied : [variants.find(z => !Number(z.version)) ?? variants[0]];
       visible.forEach((zone, i) => result.push({
-        x, y, zone, tier, live  : live.get(zoneId(zone)), offset: i - (visible.length - 1) / 2,
+        x, y, zone, tier, major, live  : live.get(zoneId(zone)), offset: i - (visible.length - 1) / 2,
         title : title && !Number(zone.version) ? title : zoneName(zone).replace(/^The /i, ''),
       }));
     }

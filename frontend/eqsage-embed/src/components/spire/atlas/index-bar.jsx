@@ -10,6 +10,7 @@ import { zoneKey, zoneName } from './world.js';
 import { Rose } from './tools';
 
 const normalize = value => value.trim().toLowerCase();
+const collator = new Intl.Collator(undefined, { numeric: true });
 const optionLabel = z => `${z.long_name || z.short_name} - ${z.short_name}${Number(z.version) > 0 ? ` [v${z.version}]` : ''}`;
 const matchesId = (z, query) => z.zoneidnumber != null && String(z.zoneidnumber) === query;
 const matchesKey = (z, query) => z.short_name.toLowerCase() === query || matchesId(z, query);
@@ -46,8 +47,7 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
     const rank = z => !query ? (saved.get(zoneKey(z)) ?? recent.length) :
       matchesKey(z, query) ? (Number(z.version) ? 1 : 0) :
         zoneName(z).toLowerCase().startsWith(query) ? 2 : 3;
-    const order = new Intl.Collator(undefined, { numeric: true });
-    return rows.sort((a, b) => rank(a) - rank(b) || order.compare(zoneName(a), zoneName(b)));
+    return rows.sort((a, b) => rank(a) - rank(b) || collator.compare(zoneName(a), zoneName(b)));
   }, [expanded, loading, unavailable, zones, catalog, recent, saved, filter, query]);
   const finish = useCallback(() => {
     setRequested(null);
@@ -110,11 +110,12 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
       setIndex(-1);
     }
   }, [expanded]);
+  const activeIndex = index >= results.length ? results.length - 1 : index;
   useEffect(() => {
-    if (index >= 0) {
-      document.getElementById(`atlas-option-${index}`)?.scrollIntoView({ block: 'nearest' });
+    if (activeIndex >= 0) {
+      document.getElementById(`atlas-option-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
     }
-  }, [index]);
+  }, [activeIndex]);
   const toggle = value => setPanel(panel === value ? '' : value);
   const handleKeys = event => {
     if (event.key === 'Escape') {
@@ -122,16 +123,21 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
       finish();
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      if (results[index]) {
-        select(results[index], event.shiftKey);
+      if (results[activeIndex]) {
+        select(results[activeIndex], event.shiftKey);
       } else if (query) {
         setRequested({ name: query, direct: event.shiftKey });
       }
     } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
       event.preventDefault();
       setPanel('search');
-      setIndex(n => !results.length ? -1 : event.key === 'ArrowDown' ?
-        Math.min(n + 1, results.length - 1) : Math.max(0, n - 1));
+      setIndex(n => {
+        if (!results.length) {
+          return -1;
+        }
+        const current = n >= results.length ? results.length - 1 : n;
+        return event.key === 'ArrowDown' ? Math.min(current + 1, results.length - 1) : Math.max(0, current - 1);
+      });
     }
   };
   return <div data-atlas-popover className="atlas-index">
@@ -145,7 +151,7 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
         <input type="search" role="combobox" aria-label="Zone" placeholder={unavailable ? 'Zone short name' : 'Find a zone'} spellCheck={false}
           autoComplete="off" ref={search} value={text} aria-controls="atlas-zones" aria-busy={loading}
           aria-expanded={expanded} aria-autocomplete="list"
-          aria-activedescendant={results[index] ? `atlas-option-${index}` : undefined}
+          aria-activedescendant={results[activeIndex] ? `atlas-option-${activeIndex}` : undefined}
           onFocus={() => setPanel('search')} onClick={() => setPanel('search')}
           onChange={e => {
             setIndex(-1); setText(e.target.value); setRequested(null); setPanel('search');
@@ -160,20 +166,20 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
       </button>
     </div>
     {panel === 'menu' && <div className="atlas-chrome atlas-options">
-      <button onClick={() => {
+      <button type="button" onClick={() => {
         finish(); modelReview();
       }}>Open Model Review</button>
-      <button onClick={() => {
+      <button type="button" onClick={() => {
         finish(); directory();
       }}>{root ? 'Unlink EQ Directory' : 'Link EQ Directory'}</button>
-      <button onClick={() => {
+      <button type="button" onClick={() => {
         finish(); about();
       }}>About Game Editor</button>
     </div>}
     {panel === 'filter' && <div className="atlas-chrome atlas-options atlas-filter" id="atlas-expansions"
       aria-label="Expansions" aria-multiselectable="true" role="listbox">
-      <button role="option" aria-selected={!filter.length} onClick={() => setFilter([])}>All expansions</button>
-      {releases.map(i => <button key={i} role="option" aria-selected={filter.includes(i)}
+      <button type="button" role="option" aria-selected={!filter.length} onClick={() => setFilter([])}>All expansions</button>
+      {releases.map(i => <button type="button" key={i} role="option" aria-selected={filter.includes(i)}
         onClick={() => setFilter(filter.includes(i) ? filter.filter(n => n !== i) : [...filter, i])}>
         {expansions[i] ?? (i === 99 ? 'Other' : `Expansion ${i}`)}
       </button>)}
@@ -183,13 +189,13 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
         const key = zoneKey(z);
         const isRecent = saved.has(key);
         const name = zoneName(z);
-        const tabIndex = n === Math.max(0, index) ? 0 : -1;
-        return <div className="atlas-row" key={`${z.id}-${key}`}>
-          <button type="button" role="option" id={`atlas-option-${n}`} aria-selected={index === n}
+        const tabIndex = n === Math.max(0, activeIndex) ? 0 : -1;
+        return <div className="atlas-row" key={`${z.id ?? z.zoneidnumber ?? n}-${key}`}>
+          <button type="button" role="option" id={`atlas-option-${n}`} aria-selected={activeIndex === n}
             tabIndex={tabIndex} aria-label={optionLabel(z)} onClick={() => select(z)}>
             {isRecent && <History fontSize="small" />} {ambiguous.has(name) ? `${name} (${z.short_name})` : name}
           </button>
-          {isRecent && <button className="atlas-forget" tabIndex={tabIndex} aria-label={`Remove ${name} from recent zones`}
+          {isRecent && <button type="button" className="atlas-forget" tabIndex={tabIndex} aria-label={`Remove ${name} from recent zones`}
             onClick={() => removeRecent(key)}><Close /></button>}
           {catalog.has(key) && <button type="button" className="atlas-direct" tabIndex={tabIndex}
             aria-label={`Open ${optionLabel(z)} in 3D`} title="Open in 3D (Shift+Enter)"

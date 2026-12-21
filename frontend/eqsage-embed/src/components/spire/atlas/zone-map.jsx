@@ -20,6 +20,19 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   const readout = useRef(null);
   const targets = useRef(new Map()).current;
   const links = useMemo(() => zoneExits(sheet.labels, zones, plan.zone), [sheet.labels, zones, plan.zone]);
+  const targetRefs = useMemo(() => {
+    const refs = new Map();
+    for (const label of links.keys()) {
+      refs.set(label, node => {
+        if (node) {
+          targets.set(label, node);
+        } else {
+          targets.delete(label);
+        }
+      });
+    }
+    return refs;
+  }, [links, targets]);
   const [choice, setChoice] = useState(null);
   const [placing, setPlacing] = useState(false);
   const selection = live.players.find(p => playerKey(p) === choice);
@@ -114,6 +127,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     return () => window.removeEventListener('keydown', cancel, true);
   }, [panel, placing, choice]);
   const anchor = selection && project(f, selection);
+  const last = plan.position && project(f, plan.position);
   const scale = gridStep(f.scale);
   const fallback = !sheet.terrain && !sheet.survey;
   return <>
@@ -122,31 +136,25 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       <canvas ref={canvas} className="atlas-plan" aria-hidden="true" />
       {[...links].map(([label, zone], i) => filter.length && !filter.includes(Number(zone.expansion)) ? null :
         <button type="button" key={i} className="atlas-exit" aria-label={`Map of ${zoneName(zone)}`}
-          ref={node => {
-            if (node) {
-              targets.set(label, node);
-            } else {
-              targets.delete(label);
-            }
-          }}
+          ref={targetRefs.get(label)}
           title={zoneName(zone)} onClick={() => choose(zone)} />)}
       {safe && onScreen(f, safe) && <button type="button" className="atlas-safe" aria-label="Open 3D at safe point"
         title="Safe point" style={{ left: safe.x, top: safe.y }} onClick={() => open(sheet.safe)} />}
       <PlayerDots markers={markers} choice={choice} stack={stack} toggle={toggle} select={select} />
-      {plan.position && <div className="atlas-last" title="Last view"
-        style={{ left: project(f, plan.position).x, top: project(f, plan.position).y }} />}
+      {last && onScreen(f, last, 12) && <div className="atlas-last" title="Last view"
+        style={{ left: last.x, top: last.y }} />}
       {placing && <div className="atlas-crosshair" aria-hidden="true" />}
     </div>
     {stack && <PlayersHere key={groupKey} marker={stack} frame={f} select={select} close={() => {
-      nav.plane.current.querySelector('.atlas-player-stack[aria-expanded="true"]')?.focus({ preventScroll: true });
+      nav.plane.current?.querySelector('.atlas-player-stack[aria-expanded="true"]')?.focus({ preventScroll: true });
       close();
     }} />}
     {!stack && selection && onScreen(f, anchor, 8) && <section className="atlas-chrome atlas-person" aria-label={selection.name}
       style={playerPanel(f, markers.find(m => m.key === choice) ?? anchor)}>
       <strong>{selection.name} · {selection.level}</strong>
-      <button onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>
+      <button type="button" onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>
       <output>{coordinates(selection)}</output>
-      <button className="atlas-action" onClick={() => open(selection, 'play')}>View in 3D</button>
+      <button type="button" className="atlas-action" onClick={() => open(selection, 'play')}>View in 3D</button>
     </section>}
     <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus} />
     <Rose />

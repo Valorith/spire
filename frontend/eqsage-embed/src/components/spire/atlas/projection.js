@@ -7,12 +7,13 @@ export const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 // EQ's horizontal axes increase west and north. A world-plate coordinate
 // increases right and down and never enters an EQ arrival request.
 export function frameFor(size, bounds, view, world = false, limits = bounds) {
-  const { width, height } = size;
+  const width = Math.max(1, Number(size?.width) || 1);
+  const height = Math.max(1, Number(size?.height) || 1);
   const { minX, maxX, minY, maxY } = bounds;
   const padX = world ? 0 : Math.min(92, width * 0.13);
   const padY = world ? 0 : Math.min(94, height * 0.18);
-  const fit = Math.min((width - 2 * padX) / Math.max(1, maxX - minX),
-    (height - 2 * padY) / Math.max(1, maxY - minY));
+  const fit = Math.max(1e-6, Math.min((width - 2 * padX) / Math.max(1, maxX - minX),
+    (height - 2 * padY) / Math.max(1, maxY - minY)));
   const max = world ? Math.max(6, 4 / fit) : clamp(8 / fit, 8, 128);
   const zoom = clamp(view?.zoom || 1, 1, max);
   const scale = fit * zoom;
@@ -41,6 +42,7 @@ export function panLimits(bounds, points) {
 // across it. Widen the dial with altitude until the far corner fits.
 // Keep the camera centered and the close-up scale stable at eye level.
 export function minimapFrame(p, sheet, size) {
+  const dim = Math.max(1, Number(size) || 1);
   const { minX, minY, maxX, maxY } = sheet.bounds;
   const nearest = Math.hypot(p.x - clamp(p.x, minX, maxX), p.y - clamp(p.y, minY, maxY));
   const farthest = Math.hypot(Math.max(p.x - minX, maxX - p.x), Math.max(p.y - minY, maxY - p.y));
@@ -49,8 +51,8 @@ export function minimapFrame(p, sheet, size) {
   // Start measuring the visible terrain at the map edge. Counting the
   // empty space before it as part of the view can hide most of a dungeon.
   const span = Math.max(local, 4 * (p.z - ground)) + nearest * 2.7;
-  const scale = size / Math.min(span, Math.max(local, 2 * farthest));
-  return { width: size, height: size, x: p.x, y: p.y, scale, sign: -1, zoom: 1 };
+  const scale = dim / Math.min(span, Math.max(local, 2 * farthest));
+  return { width: dim, height: dim, x: p.x, y: p.y, scale, sign: -1, zoom: 1 };
 }
 
 export function project(frame, point) {

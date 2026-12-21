@@ -3,10 +3,32 @@ import { labelSpace, onScreen, paperMargin, project, unproject } from './project
 // Each survey belongs to the current map cache. The paths disappear with
 // the survey, and moving a player never rebuilds them or repaints the plan.
 const drawings = new WeakMap();
+const labelMeta = new WeakMap();
 const palette = {
   wall   : '#392b22', path   : '#76441d', water  : '#075866', foliage: '#36562d',
   feature: '#833b24', other  : '#50412b',
 };
+
+function labelInfo(labels) {
+  let info = labelMeta.get(labels);
+  if (info) {
+    return info;
+  }
+  info = labels.map(label => {
+    const shortTitle = label.name.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    return {
+      label,
+      fullTitle : label.name,
+      shortTitle,
+      fullExit  : /^to\s/i.test(label.name),
+      shortExit : /^to\s/i.test(shortTitle),
+      fullWidth : -1,
+      shortWidth: -1,
+    };
+  });
+  labelMeta.set(labels, info);
+  return info;
+}
 
 function drawing(survey) {
   if (drawings.has(survey)) {
@@ -16,8 +38,7 @@ function drawing(survey) {
   const cells = new Map();
   const step = Math.max(64, Math.max(maxX - minX, maxY - minY) / 16);
   for (const { x1, y1, x2, y2, ink = 'wall' } of survey.lines) {
-    const index = Math.floor((x1 - minX) / step) * 32 + Math.floor((y1 - minY) / step);
-    const key = index + ink;
+    const key = `${Math.floor((x1 - minX) / step)}:${Math.floor((y1 - minY) / step)}:${ink}`;
     let cell = cells.get(key);
     if (!cell) {
       cell = {
@@ -92,23 +113,35 @@ export function planLabels(ctx, f, sheet) {
     const p = project(f, sheet.safe);
     reserve(p.x, p.y, 26, 26);
   }
+  if (!ctx) {
+    return [];
+  }
   ctx.font = `bold ${size}px Georgia, serif`;
   const marks = [];
   const limit = Math.min(80, Math.max(6, Math.floor(f.width * f.height / (dense ? 21500 : 62500))));
-  for (const label of sheet.labels) {
+  for (const entry of labelInfo(sheet.labels)) {
+    const { label } = entry;
     const { x, y } = project(f, label);
     if (!onScreen(f, { x, y }) || label.name.length > 72 || y < 28) {
       continue;
     }
-    const title = dense ? label.name : label.name.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    const title = dense ? entry.fullTitle : entry.shortTitle;
     if (!title || (!dense && (title.length > 25 || titles.has(title)))) {
       continue;
     }
-    const w = ctx.measureText(title).width;
+    let w = dense ? entry.fullWidth : entry.shortWidth;
+    if (w < 0) {
+      w = ctx.measureText(title).width;
+      if (dense) {
+        entry.fullWidth = w;
+      } else {
+        entry.shortWidth = w;
+      }
+    }
     if (x < w / 2 || x > f.width - w / 2 || !reserve(x, y - 9, w + 26, dense ? 38 : 58)) {
       continue;
     }
-    marks.push({ label, title, x, y, w });
+    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x, y, w });
     titles.add(title);
     if (marks.length >= limit) {
       break;
@@ -118,13 +151,14 @@ export function planLabels(ctx, f, sheet) {
 }
 
 function drawLabels(ctx, f, marks, placeLink) {
+  ctx.save();
   ctx.font = `bold ${f.zoom > 2 ? 15 : 13}px Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
   ctx.strokeStyle = 'rgba(255,236,194,.96)';
-  for (const { label, title, x, y, w } of marks) {
-    ctx.fillStyle = /^to\s/i.test(title) ? '#642610' : '#322113';
+  for (const { label, title, exit, x, y, w } of marks) {
+    ctx.fillStyle = (exit ?? /^to\s/i.test(title)) ? '#642610' : '#322113';
     ctx.beginPath();
     ctx.arc(x, y, 2.4, 0, Math.PI * 2);
     ctx.stroke();
@@ -133,6 +167,7 @@ function drawLabels(ctx, f, marks, placeLink) {
     ctx.fillText(title, x, y - 10);
     placeLink?.(label, x, y, w);
   }
+  ctx.restore();
 }
 
 export function gridStep(scale) {
@@ -145,11 +180,16 @@ function drawGrid(ctx, f, labels, dark) {
   const step = gridStep(f.scale);
   const origin = project(f, { x: 0, y: 0 });
   const spacing = step * f.scale;
+  if (!(spacing > 0) || !Number.isFinite(spacing)) {
+    return;
+  }
+  ctx.save();
   ctx.beginPath();
   ctx.lineWidth = 0.8;
   ctx.strokeStyle = dark ? 'rgba(255,233,189,.32)' : 'rgba(56,38,14,.2)';
   ctx.fillStyle = dark ? '#ffebbe' : '#64492c';
   ctx.font = '12px Georgia, serif';
+  ctx.textAlign = 'left';
   for (let x = origin.x % spacing; x < f.width; x += spacing) {
     ctx.moveTo(x, 0);
     ctx.lineTo(x, f.height);
@@ -165,9 +205,13 @@ function drawGrid(ctx, f, labels, dark) {
     }
   }
   ctx.stroke();
+  ctx.restore();
 }
 
 export function drawPlan(canvas, f, sheet, mini = false, placeLink, marks) {
+  if (!canvas || !(f.width > 0) || !(f.height > 0) || !Number.isFinite(f.scale) || f.scale <= 0) {
+    return;
+  }
   const ratio = Math.min(window.devicePixelRatio || 1, 2, 4096 / Math.max(f.width, f.height));
   const width = Math.round(f.width * ratio), height = Math.round(f.height * ratio);
   if (canvas.width !== width || canvas.height !== height) {
@@ -175,6 +219,9 @@ export function drawPlan(canvas, f, sheet, mini = false, placeLink, marks) {
     canvas.height = height;
   }
   const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return;
+  }
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, f.width, f.height);
   const { terrain, paper, bounds } = sheet;

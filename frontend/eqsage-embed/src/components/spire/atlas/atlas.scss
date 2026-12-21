@@ -219,17 +219,22 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
   }
   .atlas-ghost {
     pointer-events: none;
-    position: absolute;
+    position: fixed;
     z-index: 10;
-    transform: translate(-50%, -100%) rotate(-8deg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transform-origin: 50% 100%;
+    transform: translate(-50%, calc(-100% + 4px)) rotate(-6deg);
     color: #ffbc3e;
     filter: drop-shadow(0 2px 3px #0b1317);
+    svg { display: block; }
     &::after {
       content: '';
       display: block;
       width: 20px;
-      margin-left: 2px;
       height: 9px;
+      margin-top: -3px;
       border-radius: 50%;
       border: 2px solid #ffcc68;
       background: #211e19a1;

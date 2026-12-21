@@ -30,9 +30,15 @@ function lineInk(row, start) {
   return r > b ? 'feature' : 'wall';
 }
 
-function readRow(row, layer, lines, labels) {
+function readRow(row, layer, lines, labels, allowLines = true) {
   const kind = row[0]?.toUpperCase();
   if (kind !== 'L' && kind !== 'P') {
+    return;
+  }
+  if (kind === 'L' && !allowLines) {
+    return;
+  }
+  if (kind === 'P' && labels.length >= MAX_LABELS) {
     return;
   }
   const count = kind === 'L' ? 6 : 7;
@@ -117,10 +123,11 @@ export function parseSurvey(layers) {
     // Avoid splitting a large file into a potentially huge array of strings.
     const newline = /[\r\n]+/g;
     let start = 0;
-    for (let row = 0; row < 100000 && start < text.length && lines.length < remaining; row++) {
+    const labelRoom = MAX_LABELS - labels.length;
+    for (let row = 0; row < 100000 && start < text.length && (lines.length < remaining || points.length < labelRoom); row++) {
       const end = newline.exec(text)?.index ?? text.length;
       if (end - start <= 1024) {
-        readRow(text.slice(start, end).trim(), layer, lines, points);
+        readRow(text.slice(start, end).trim(), layer, lines, points, lines.length < remaining);
       }
       start = end === text.length ? end : newline.lastIndex;
     }

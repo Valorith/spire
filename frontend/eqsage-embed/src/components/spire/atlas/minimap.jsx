@@ -28,17 +28,17 @@ export function Minimap({ back, blocked, header, playing, navigation }) {
     return () => observer.disconnect();
   }, [header]);
 
+  const scene = gameController?.ZoneController?.scene ?? null;
   useLayoutEffect(() => {
     if (collapsed) {
       return;
     }
-    const controller = gameController.CameraController;
-    const scene = gameController.ZoneController.scene;
-    if (!scene) {
+    const controller = gameController?.CameraController;
+    const map = canvas.current;
+    if (!scene || !controller || !map) {
       return;
     }
-    const map = canvas.current;
-    let last = null, next = 0, size = map.clientWidth;
+    let last = null, lastHeading = NaN, next = 0, size = map.clientWidth;
     const update = () => {
       const now = performance.now();
       if (now < next || !size || !controller.camera || document.hidden || canvas.current !== map) {
@@ -50,11 +50,16 @@ export function Minimap({ back, blocked, header, playing, navigation }) {
         return;
       }
       const heading = compassAngle(controller.camera.getForwardRay(1).direction);
-      arrow.current.style.transform = `translate(-50%, -50%) rotate(${heading}rad)`;
-      if (last && last.x === p.x && last.y === p.y && last.z === p.z) {
+      if (arrow.current && (!Number.isFinite(lastHeading) || Math.abs(heading - lastHeading) > 1e-4)) {
+        lastHeading = heading;
+        arrow.current.style.transform = `translate(-50%, -50%) rotate(${heading}rad)`;
+      }
+      if (last && Math.abs(last.x - p.x) < 0.05 && Math.abs(last.y - p.y) < 0.05 && Math.abs(last.z - p.z) < 0.05) {
         return;
       }
-      readout.current.textContent = coordinates(p);
+      if (readout.current) {
+        readout.current.textContent = coordinates(p);
+      }
       last = p;
       if (sheet) {
         drawPlan(map, minimapFrame(p, sheet, size), sheet, true);
@@ -73,7 +78,7 @@ export function Minimap({ back, blocked, header, playing, navigation }) {
       scene.unregisterAfterRender(update);
       observer.disconnect();
     };
-  }, [gameController, sheet, collapsed]);
+  }, [gameController, scene, selectedZone, sheet, collapsed]);
 
   return <aside ref={root} className={`sage-compass atlas-mini${playing ? ' playing' : ''}`}
     aria-label="Zone minimap">

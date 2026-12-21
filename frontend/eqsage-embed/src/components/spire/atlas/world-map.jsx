@@ -46,15 +46,15 @@ export function WorldMap({ zones, choose, active, memory, filter, close }) {
           return null;
         }
         reserve(p.x, p.y, (simple ? 12 : 22) * region.name.length, 57);
-        return <button className="atlas-continent" key={region.name} style={{ left: p.x, top: p.y }}
+        return <button type="button" className="atlas-continent" key={region.name} style={{ left: p.x, top: p.y }}
           onClick={() => nav.travel({ ...region, zoom: Math.max(region.zoom, Math.min(5, 1.35 / f.fit)) })}>
           {region.name}
         </button>;
       })}
-      {pins.map((pin, i) => {
+      {pins.map(pin => {
         const p = pinPosition(f, pin);
         const live = pin.live;
-        const eligible = f.zoom >= 1.8 || (!simple && pin.tier === 0 && i < 8) || filter.length > 0;
+        const eligible = f.zoom >= 1.8 || (!simple && pin.major) || filter.length > 0;
         if ((!live && !eligible) || !onScreen(f, p, 18)) {
           return null;
         }
