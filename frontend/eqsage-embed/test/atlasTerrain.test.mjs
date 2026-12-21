@@ -189,6 +189,53 @@ function workers(t) {
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('terrain requests roads for its decoded bounds and keeps rendering after a survey miss', async t => {
+  const jobs = workers(t);
+  const cached = glb([rectangle('grass', 3)]);
+  const bounds = { minX: 4, maxX: 100, minY: -40, maxY: 120 };
+  const paths = { coords: new Float32Array(16), indices: new Uint32Array(4) };
+  for (const result of [paths, null, new Error('unavailable')]) {
+    let requested;
+    const pending = loadTerrain('northkarana', {}, undefined, cached, async extent => {
+      requested = extent;
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    await flush();
+    const job = jobs.at(-1);
+    assert.ok(job.message.requestPaths);
+    assert.equal(requested, undefined);
+    await job.onmessage({ data: { readPaths: bounds } });
+    assert.equal(requested, bounds);
+    assert.equal(job.message.paths, result === paths ? paths : null);
+    assert.deepEqual(job.message.transfer, result === paths ? [paths.coords.buffer, paths.indices.buffer] : []);
+    assert.equal(job.terminated, 0);
+    job.onerror();
+    assert.equal(await pending, null);
+  }
+});
+
+test('a stalled survey falls back to native roads without expiring the terrain worker', async t => {
+  const jobs = workers(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cached = glb([rectangle('grass', 3)]);
+  let release;
+  const pending = loadTerrain('northkarana', {}, undefined, cached, () => new Promise(resolve => { release = resolve; }));
+  await flush();
+  const [job] = jobs;
+  const lookup = job.onmessage({ data: { readPaths: { minX: 0, minY: 0, maxX: 20, maxY: 20 } } });
+  t.mock.timers.tick(8001);
+  await lookup;
+  assert.equal(job.terminated, 0);
+  assert.equal(job.message.paths, null);
+  release({ coords: new Float32Array(16), indices: new Uint32Array(4) });
+  await flush();
+  assert.equal(job.message.paths, null);
+  t.mock.timers.tick(8001);
+  assert.equal(await pending, null);
+  assert.equal(job.terminated, 1);
+});
+
 test('the Sage adapter reads an existing alias without creating directories or detaching adjacent bytes', async t => {
   const jobs = workers(t), reads = [];
   globalThis.window = {};

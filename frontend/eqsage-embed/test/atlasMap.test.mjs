@@ -5,7 +5,7 @@ import {
 } from '../src/components/spire/atlas/projection.js';
 import { activeZones, worldPins, zoneExits, zoneId } from '../src/components/spire/atlas/world.js';
 import { compassAngle, editorPosition, landingPose } from '../src/components/spire/atlas/arrival.js';
-import { makeSheet, sheetKey, safePoint, dropHeight, returnPlan } from '../src/components/spire/atlas/sheet.js';
+import { makeSheet, registeredPaths, sheetKey, safePoint, dropHeight, returnPlan } from '../src/components/spire/atlas/sheet.js';
 import { isRoofMaterial, liquidInk, mapStyle } from '../src/components/spire/atlas/map-style.js';
 
 const size = { width: 1440, height: 900 };
@@ -39,6 +39,9 @@ test('survey registration excludes a different revision without treating sparse 
   const terrain = { bounds: map, elevation: () => 37 };
   const survey = { bounds: { ...map, maxX: 6000 }, labels: [{ x: 25, y: 25, name: 'Inn' }],
     lines : Array.from({ length: 6000 }, (_, i) => ({ x1: i, x2: i + 1, y1: 0, y2: 0, z1: 4, z2: 6 })) };
+  // The only road segments fit, but the surrounding map is a different revision.
+  for (const line of survey.lines.slice(0, 4)) line.ink = 'path';
+  assert.equal(registeredPaths(zone, survey, map), null);
   const sheet = makeSheet(zone, survey, terrain, []);
   assert.equal(sheet.survey, null);
   assert.equal(sheet.bounds, map);
@@ -47,6 +50,7 @@ test('survey registration excludes a different revision without treating sparse 
   assert.equal(makeSheet(zone, survey, null, []).survey, survey);
   const partial = { ...survey, lines: survey.lines.slice(0, 300) };
   assert.equal(makeSheet(zone, partial, terrain, []).survey, partial);
+  assert.deepEqual([...registeredPaths(zone, partial, map).indices], [0, 1, 2, 3]);
   const tiny = { ...partial, bounds: { minX: 1, maxX: 1.01, minY: 0, maxY: 5 } };
   assert.equal(makeSheet(zone, tiny, terrain, []).bounds, map);
 });

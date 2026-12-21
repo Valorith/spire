@@ -1,5 +1,6 @@
 /* global globalThis */
-import { rasterizeGeometry, rasterizeTerrain } from './terrain-raster.js';
+import { readTerrainGeometry } from './terrain-glb.js';
+import { rasterBounds, rasterizeGeometry } from './terrain-raster.js';
 
 // Decorative pigments are local. A missing texture, an older browser or a
 // slow remote connection must never prevent the underlying plan from loading.
@@ -33,22 +34,32 @@ async function swatches(url) {
 
 const worker = globalThis.self;
 
+// Each worker owns a single map. ZON and survey lookups are sequential.
+function request(message) {
+  return new Promise(resolve => {
+    worker.onmessage = ({ data }) => resolve(data);
+    worker.postMessage(message);
+  });
+}
+
 async function sourceGeometry(data) {
   const { sourceGeometry: decode } = await import('./terrain-pfs.js');
-  return decode(data, () => new Promise(resolve => {
-    worker.onmessage = ({ data }) => resolve(data?.zon ? new Uint8Array(data.zon) : null);
-    worker.postMessage({ readZon: true });
-  }));
+  return decode(data, async () => {
+    const { zon } = await request({ readZon: true });
+    return zon ? new Uint8Array(zon) : null;
+  });
 }
 
 worker.onmessage = async ({ data }) => {
   try {
     const cached = !data.format || data.format === 'glb';
     const [paint, stone, geometry] = await Promise.all([
-      swatches(data.pigments), swatches(data.stone), cached ? null : sourceGeometry(data),
+      swatches(data.pigments), swatches(data.stone), cached ? readTerrainGeometry(data.bytes) : sourceGeometry(data),
     ]);
-    const raster = cached ? rasterizeTerrain(data.bytes, paint, data.name, stone, data.style, data.surveyPaths) :
-      geometry && rasterizeGeometry(geometry, paint, data.name, stone, data.style, data.surveyPaths);
+    if (!geometry) return worker.postMessage(null);
+    const paths = data.requestPaths && !data.style?.dungeon && (paint || stone)
+      ? (await request({ readPaths: rasterBounds(geometry) })).paths : null;
+    const raster = rasterizeGeometry(geometry, paint, data.name, stone, data.style, paths);
     if (!raster) {
       return worker.postMessage(null);
     }

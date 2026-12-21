@@ -96,7 +96,7 @@ export async function readZone(root, name, active, loaded) {
 }
 
 // A missing file, unsupported worker or stale request leaves the survey intact.
-export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = null, surveyPaths = null) {
+export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = null, pathsFor = null) {
   const name = assetName(zone);
   if (!name || !rootFileSystemHandle || signal?.aborted || typeof Worker !== 'function') {
     return null;
@@ -115,7 +115,8 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
       resolve(result);
     }
     const stop = () => finish(null);
-    const timer = setTimeout(stop, 8000);
+    const deadline = performance.now() + 8000;
+    let timer = setTimeout(stop, 8000);
     signal?.addEventListener('abort', stop, { once: true });
     const active = () => !finished;
     readZone(rootFileSystemHandle, name, active, loaded).then(source => {
@@ -126,6 +127,7 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
       // A GPU-backed ImageBitmap can become unusable once the worker
       // terminates. Upload the transferred bytes once to a page-owned canvas.
       let externalRequested = false;
+      let pathsRequested = false;
       worker.onmessage = async ({ data }) => {
         if (!data || finished) {
           return stop();
@@ -138,6 +140,28 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
               return;
             }
             worker.postMessage({ zon }, zon ? [zon] : []);
+            return;
+          }
+          if (data.readPaths && pathsFor && !pathsRequested) {
+            pathsRequested = true;
+            // A stalled survey can lose its roads, never the decoded zone.
+            // Pause the raster budget while waiting, and limit the survey to
+            // the original deadline even if the file provider stalls.
+            const remaining = Math.max(0, deadline - performance.now());
+            clearTimeout(timer);
+            const noRoads = new Promise(resolve => {
+              timer = setTimeout(() => resolve(null), remaining);
+            });
+            let paths = null;
+            try {
+              paths = await Promise.race([pathsFor(data.readPaths), noRoads]);
+            } catch {
+              // Optional cartography must not discard a usable terrain map.
+            }
+            if (finished) return;
+            clearTimeout(timer);
+            timer = setTimeout(stop, remaining);
+            worker.postMessage({ paths }, paths ? [paths.coords.buffer, paths.indices.buffer] : []);
             return;
           }
           const { pixels, ...terrain } = data;
@@ -155,10 +179,10 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
       worker.postMessage({
         ...source,
         name,
-        style   : mapStyle(zone),
-        pigments: texture('terrain'),
-        stone   : texture('stone'),
-        ...(surveyPaths ? { surveyPaths } : {}),
+        style       : mapStyle(zone),
+        pigments    : texture('terrain'),
+        stone       : texture('stone'),
+        requestPaths: !!pathsFor,
       }, [source.bytes]);
     }).catch(stop);
   });

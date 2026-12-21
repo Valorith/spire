@@ -105,10 +105,10 @@ test('drawPlan keeps grid labels left-aligned across redraws, caches label width
   }
 });
 
-test('useSheet keeps mapless landmark bounds off origin when safe point is null and updates metadata without re-fetching', async t => {
+function sheetRoot(t) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
-  globalThis.document = Object.assign(new EventTarget(), { nodeType: 9, hidden: false });
+  globalThis.document = Object.assign(new EventTarget(), { nodeType: 9, hidden: false, baseURI: 'https://example.test/game-editor' });
   const container = Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: document });
   const root = createRoot(container);
   t.after(async () => {
@@ -117,7 +117,44 @@ test('useSheet keeps mapless landmark bounds off origin when safe point is null 
     delete globalThis.window;
     delete globalThis.IS_REACT_ACT_ENVIRONMENT;
   });
+  return root;
+}
 
+test('the terrain worker can decode while the map directory is still pending', async t => {
+  const root = sheetRoot(t);
+  let resolveMaps;
+  const maps = new Promise(resolve => { resolveMaps = resolve; });
+  const zone = { short_name: 'northkarana', version: 0 };
+  const client = { getDirectoryHandle: name => name === 'maps' ? maps : null };
+  const atlas = { current: { geometry: { zone, root: client, geometry: new ArrayBuffer(64) } } };
+  const messages = [];
+  let worker;
+  globalThis.Worker = class {
+    constructor() { worker = this; }
+    postMessage(data) { messages.push(data); }
+    terminate() { this.terminated = true; }
+  };
+  t.after(() => { delete globalThis.Worker; });
+  function Probe() {
+    useSheet(atlas, zone, client, true);
+    return null;
+  }
+  await act(async () => root.render(createElement(Probe)));
+  assert.equal(messages[0]?.format, 'glb');
+  assert.ok(messages[0].requestPaths);
+  assert.ok(messages[0].pigments.endsWith('terrain.webp'));
+  const paths = worker.onmessage({ data: { readPaths: { minX: -100, maxX: 100, minY: -100, maxY: 100 } } });
+  assert.equal(messages.length, 1);
+  await act(async () => root.render(null));
+  assert.ok(worker.terminated);
+  resolveMaps(null);
+  await paths;
+  assert.equal(messages.length, 1, 'a retired worker cannot receive late survey data');
+  assert.equal(atlas.current.sheet, null);
+});
+
+test('useSheet keeps mapless landmark bounds off origin when safe point is null and updates metadata without re-fetching', async t => {
+  const root = sheetRoot(t);
   const zone = { short_name: 'custom_far', version: 0, safe_x: null, safe_y: null, safe_z: null };
   const landmarks = [{ x: 3000, y: 3100, z: 10, name: 'Outpost' }, { x: 3200, y: 3300, z: 10, name: 'Camp' },
     { x: 3400, y: 3000, z: 10, name: 'Tower' }];

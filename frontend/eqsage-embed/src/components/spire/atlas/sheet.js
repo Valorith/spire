@@ -54,7 +54,7 @@ function registerSurvey(zone, survey, terrain) {
     return null;
   }
   const step = Math.max(1, Math.ceil(survey.lines.length / 512));
-  const radius = 3 * Math.max((maxX - minX) / terrain.width, (maxY - minY) / terrain.height);
+  const radius = terrain.elevation && 3 * Math.max((maxX - minX) / terrain.width, (maxY - minY) / terrain.height);
   const votes = new Map();
   let tested = 0, inside = 0;
   for (let i = 0; i < survey.lines.length; i += step) {
@@ -68,7 +68,7 @@ function registerSurvey(zone, survey, terrain) {
     // Some packs negate Z on line segments as well as X and Y. Require
     // strong evidence from the installed mesh for each layer independently.
     const z = (z1 + z2) / 2;
-    if (!Number.isFinite(radius) || !terrain.elevation || Math.abs(z) < 12) {
+    if (!Number.isFinite(radius) || Math.abs(z) < 12) {
       continue;
     }
     const tally = votes.get(layer) ?? { samples: 0, normal: 0, reversed: 0 };
@@ -113,6 +113,12 @@ function registerSurvey(zone, survey, terrain) {
     }
   }
   return inverted.size ? { ...survey, inverted } : survey;
+}
+
+// Only the XY registration matters to the terrain painter. Use the same
+// revision and coverage checks as the final labels and landing hints.
+export function registeredPaths(zone, survey, bounds) {
+  return extractSurveyPaths(registerSurvey(zone, survey, { bounds }));
 }
 
 function surveyBounds(survey, terrain) {
@@ -232,21 +238,23 @@ export function useSheet(atlas, zone, root, scene = false) {
       if (scene && bytes) {
         atlas.current.geometry = null;
       }
-      const survey = data?.survey ?? await loadSurvey(target, root, signal).catch(() => null);
-      if (signal.aborted) {
-        return;
-      }
-      const surveyPaths = extractSurveyPaths(survey);
+      // Start the archive read and worker while the survey is still loading.
+      // The worker asks for road lines only after decoding its actual bounds.
+      const pendingSurvey = data?.survey ?? loadSurvey(target, root, signal).catch(() => null);
       const relief = root ? import('./terrain.js').then(async mod => {
-        const result = await mod.loadTerrain(target, root, signal, bytes, surveyPaths);
-        if (!result) {
-          return null;
-        }
-        if (signal.aborted) {
+        const result = await mod.loadTerrain(target, root, signal, bytes, async bounds => {
+          const survey = await pendingSurvey;
+          return signal.aborted ? null : registeredPaths(target, survey, bounds);
+        });
+        if (!result || signal.aborted) {
           return null;
         }
         return { ...result, elevation: (x, y) => mod.terrainElevation(result, x, y) };
       }).catch(() => null) : null;
+      const survey = await pendingSurvey;
+      if (signal.aborted) {
+        return;
+      }
       const labels = data?.labels ?? (survey?.labels?.length ? [] : await builtInLabels(target).catch(() => []));
       if (signal.aborted) {
         return;

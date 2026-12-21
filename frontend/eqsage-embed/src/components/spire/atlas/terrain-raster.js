@@ -1277,15 +1277,21 @@ export function rasterizeGeometry(geometry, paint = null, name = '', stone = nul
   } catch {
     // Incomplete or unsupported object geometry.
   }
-  return render(geometry.base, paint, stone, style, ceiling, skipWater, surveyPaths);
+  // An over-budget placement pass can fall back to a different footprint.
+  // Only the combined bounds have been registered with the survey.
+  return render(geometry.base, paint, stone, style, ceiling, skipWater);
+}
+
+export function rasterBounds({ bounds, deckBounds: deck }) {
+  if (!deck) return bounds;
+  const gap = Math.max(50, Math.max(deck.maxX - deck.minX, deck.maxY - deck.minY) * 0.22);
+  return { minX: deck.minX - gap, maxX: deck.maxX + gap, minY: deck.minY - gap, maxY: deck.maxY + gap };
 }
 
 function render(geometry, paint, stone, style, ceiling, skipWater = false, surveyPaths = null) {
-  let { bounds } = geometry;
+  const bounds = rasterBounds(geometry);
   const deck = geometry.deckBounds;
   if (deck) {
-    const gap = Math.max(50, Math.max(deck.maxX - deck.minX, deck.maxY - deck.minY) * 0.22);
-    bounds = { minX: deck.minX - gap, maxX: deck.maxX + gap, minY: deck.minY - gap, maxY: deck.maxY + gap };
     geometry = { ...geometry, bounds };
   }
   const w = bounds.maxX - bounds.minX, h = bounds.maxY - bounds.minY;
