@@ -117,8 +117,15 @@ async function streamZone(api, params, signal, current, preference, update, onFr
       npcsDirty = true;
       flush();
     };
-    // A renewal rechecks access and starts from its own full snapshot.
-    update(null);
+    // Drop all actors and hit targets immediately. On scheduled renewal
+    // only, let the canvas keep its pixels for at most one movement tick.
+    const renewing = result === 'renew';
+    update(null, renewing);
+    if (renewing) {
+      timer = setTimeout(() => {
+        if (first && !ended && current()) update(null);
+      }, movementMs);
+    }
     try {
       result = await readPositions(api, params, signal, (frame, actions) => {
         if (!current()) {
@@ -279,13 +286,14 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
       };
       const pending = { ...connecting, instances, instance, setInstance };
       let started;
-      const result = await streamZone(api, stream, signal, current, preference, actors => {
+      const result = await streamZone(api, stream, signal, current, preference, (actors, renewing) => {
         if (actors) {
           streamStatus = 'connected';
           publish({ ...pending, ...actors, status: streamStatus });
         } else {
           started = undefined;
-          publish(streamStatus === 'reconnecting' ? { ...pending, status: streamStatus } : pending);
+          if (renewing) publish({ ...pending, renewal: { showNpcs: preference.showNpcs } });
+          else publish(streamStatus === 'reconnecting' ? { ...pending, status: streamStatus } : pending);
         }
       }, (frame, actions, first) => {
         // A single baseline followed by silence must not replenish retries.

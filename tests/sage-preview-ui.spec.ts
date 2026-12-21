@@ -6818,6 +6818,56 @@ test.describe('Sage preview UI', () => {
     expect(await page.evaluate(() => (window as any).playStreams)).toEqual([null])
   })
 
+  test('zone map preserves the NPC canvas through renewal without keeping any clickable actor', async ({page}) => {
+    const map = await openPlayerMap(page, [
+      [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119],
+      [8, 1, 780, 460, 6, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119],
+    ])
+    const toggle = page.getByRole('button', {name: 'Show NPCs'})
+    const focus = map.locator('.atlas-npc-key')
+    const info = page.locator('.atlas-npc-info')
+    await toggle.click()
+    await focus.press('Enter')
+    await expect(info).toBeVisible()
+    const during = await focus.evaluate(async key => {
+      const canvas = document.querySelector<HTMLCanvasElement>('canvas.atlas-npcs')!
+      const box = canvas.getBoundingClientRect()
+      const dot = key.getBoundingClientRect()
+      const x = Math.floor((dot.x + dot.width / 2 - box.x) * canvas.width / box.width)
+      const y = Math.floor((dot.y + dot.height / 2 - box.y) * canvas.height / box.height)
+      const fetch = window.fetch
+      let resume!: () => void
+      const held = new Promise<void>(resolve => { resume = resolve })
+      window.fetch = async (...args) => {
+        if (String(args[0]).includes('action=stream')) await held
+        return fetch(...args)
+      }
+      try {
+        ;(window as any).liveFrame({status: 'renew'})
+        for (let i = 0; i < 8 && key.isConnected; i++) await new Promise(requestAnimationFrame)
+        const [r, g, b] = canvas.getContext('2d')!.getImageData(x, y, 1, 1).data
+        return {
+          painted: canvas.isConnected && r > Math.max(g, b) + 50,
+          tracked: !!document.querySelector('.atlas-player, .atlas-npc-key, .atlas-npc-info'),
+          blocked: !!document.querySelector('[aria-label="Show NPCs"][aria-pressed="true"]:disabled'),
+        }
+      } finally {
+        window.fetch = fetch
+        resume()
+      }
+    })
+    expect(during).toEqual({painted: true, tracked: false, blocked: true})
+    await expect(focus).toBeAttached()
+    await expect(toggle).toBeEnabled()
+    await expect(info).toHaveCount(0)
+    await focus.press('Enter')
+    await expect(info).toContainText('Guard')
+    await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))
+    await expect(map.locator('.atlas-npcs')).toHaveCount(0)
+    await expect(info).toHaveCount(0)
+    await expect(toggle).toHaveCount(0)
+  })
+
   test('zone map combat glow tracks stacked players and NPCs without movement or a second feed', async ({ page }) => {
     const player = [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119]
     const npc = [8, 1, 780, 460, 6, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]

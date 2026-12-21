@@ -583,6 +583,39 @@ test('EOF before any snapshot requires an explicit retry', async t => {
   assert.equal(h.streams.length, 1);
 });
 
+test('a renewal can keep only the NPC bitmap for one movement tick', async t => {
+  const h = mount(t);
+  await h.render(zone);
+  await h.send(frame([row(7), row(8, 1)], true));
+  await h.toggle();
+  const { latestActor, npcs: [npc] } = h.value;
+  await h.send({ status: 'renew' });
+  assert.deepEqual(h.value.renewal, { showNpcs: true });
+  assert.equal(h.value.npcs, null);
+  assert.deepEqual(h.value.players, []);
+  assert.equal(h.value.toggleNpcs, undefined);
+  assert.equal(latestActor(npc), undefined);
+  await h.tick(499);
+  assert.equal(h.value.renewal.showNpcs, true);
+  await h.tick(1);
+  assert.equal(h.value.renewal, undefined);
+  assert.equal(h.value.npcs, null);
+  await h.send(frame([row(9, 1)], true));
+  assert.deepEqual(h.value.npcs.map(n => n.id), [9]);
+  await h.send({ status: 'renew' });
+  await h.tick(80);
+  await h.send(frame([row(10, 1)], true));
+  assert.equal(h.value.renewal, undefined);
+  await h.tick(500);
+  assert.deepEqual(h.value.npcs.map(n => n.id), [10]);
+  await h.send({ status: 'renew' });
+  await h.send({ status: 'disabled' });
+  assertEmpty(h.value, 'disabled');
+  assert.equal(h.value.renewal, undefined);
+  await h.tick(500);
+  assertEmpty(h.value, 'disabled');
+});
+
 test('lease renewal clears players and rejects a missing baseline without looping', async t => {
   const h = mount(t);
   await h.render(zone);

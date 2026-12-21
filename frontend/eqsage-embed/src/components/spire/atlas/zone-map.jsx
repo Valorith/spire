@@ -181,7 +181,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       data-atlas-popover={npc ? true : undefined}
       role="region" aria-label={`${zoneName(plan.zone)} map`} tabIndex={0}>
       <canvas ref={canvas} className="atlas-plan" aria-hidden="true" />
-      {npcs && <NpcDots frame={f} markers={npcs} selected={npc} select={selectNpc} placing={placing} />}
+      {(npcs || live.renewal?.showNpcs) && <NpcDots frame={f} markers={npcs} selected={npc} select={selectNpc} placing={placing} />}
       {[...links].map(([label, zone], i) => filter.length && !filter.includes(Number(zone.expansion)) ? null :
         <button type="button" key={i} className="atlas-exit" aria-label={`Map of ${zoneName(zone)}`}
           ref={targetRefs.get(label)}
@@ -261,8 +261,9 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
       </button>
       <strong title={zoneName(zone)}>{zoneName(zone)}</strong>
       <ZoneButton controls={controls} instance={live.instance} refreshable={refreshInBar} />
-      {sheet && live.toggleNpcs && <button type="button" className="atlas-npc-toggle"
-        aria-label="Show NPCs" aria-pressed={!!live.npcs} onClick={live.toggleNpcs}>NPCs</button>}
+      {sheet && (live.toggleNpcs || live.renewal) && <button type="button" className="atlas-npc-toggle"
+        aria-label="Show NPCs" aria-pressed={live.renewal?.showNpcs ?? !!live.npcs}
+        disabled={!live.toggleNpcs} onClick={live.toggleNpcs}>NPCs</button>}
       <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)} disabled={feedback.pending}>
         <ViewInAr fontSize="small" /><span><span className="atlas-open-verb">Open </span>3D</span>
       </button>
