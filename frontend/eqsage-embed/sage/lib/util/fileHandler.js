@@ -442,21 +442,48 @@ export const getEQDir = async (name) => {
  * @param {string} name
  * @returns {Promise<boolean>}
  */
+const writeQueues = new WeakMap();
+
+const serializeClientWrite = (owner, key, task) => {
+  if (!owner) return task();
+  let map = writeQueues.get(owner);
+  if (!map) {
+    map = new Map();
+    writeQueues.set(owner, map);
+  }
+  const prev = map.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  map.set(key, next);
+  return next.finally(() => {
+    if (map.get(key) === next) map.delete(key);
+  });
+};
+
+const commitWritable = async (fileHandle, data) => {
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(data);
+    await writable.close();
+    return true;
+  } catch (error) {
+    await writable.abort?.().catch(() => {});
+    throw error;
+  }
+};
+
 export const writeEQFile = async (directory, name, buffer, subdir = undefined) => {
   const client = getClient();
-  let eqDir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
-  if (subdir) {
-    eqDir = await eqDir.getDirectoryHandle(subdir, { create: true });
-  }
-  const fileHandle = await eqDir.getFileHandle(name, { create: true }).catch(() => undefined);
-  if (fileHandle) {
-    const writable = await fileHandle.createWritable();
-    while (writable.locked) {
-      console.log('Locked');
-      await new Promise((res) => setTimeout(res, 50));
+  const key = `${directory}/${subdir ?? ''}/${name.toLowerCase()}`;
+  return serializeClientWrite(client, key, async () => {
+    let eqDir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
+    if (!eqDir) return false;
+    if (subdir) {
+      eqDir = await eqDir.getDirectoryHandle(subdir, { create: true }).catch(() => null);
+      if (!eqDir) return false;
     }
-    await writable.write(buffer);
-    await writable.close();
+    const fileHandle = await eqDir.getFileHandle(name, { create: true }).catch(() => undefined);
+    if (!fileHandle) return false;
+    await commitWritable(fileHandle, buffer);
     if (!subdir) {
       if (shouldCacheBuffer(name, buffer)) {
         cacheRead(client, directory, name, cloneArrayBuffer(buffer));
@@ -469,23 +496,16 @@ export const writeEQFile = async (directory, name, buffer, subdir = undefined) =
       advanceEQFileDirectoryRevision(client, directory, name);
     }
     return true;
-  }
-  return false;
+  });
 };
 
 export const writeFile = async (dirHandle, name, data) => {
-  const fileHandle = await dirHandle.getFileHandle(name, { create: true }).catch(() => undefined);
-  if (fileHandle) {
-    const writable = await fileHandle.createWritable();
-    while (writable.locked) {
-      console.log('Locked');
-      await new Promise((res) => setTimeout(res, 50));
-    }
-    await writable.write(data);
-    await writable.close();
-    return true;
-  }
-  return false;
+  if (!dirHandle) return false;
+  return serializeClientWrite(dirHandle, name.toLowerCase(), async () => {
+    const fileHandle = await dirHandle.getFileHandle(name, { create: true }).catch(() => undefined);
+    if (!fileHandle) return false;
+    return commitWritable(fileHandle, data);
+  });
 };
 
 const readFile = async (client, directory, name) => {

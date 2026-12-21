@@ -79,8 +79,15 @@ export function anchorPlayerPanel(panel, header, button) {
   const observer = new ResizeObserver(measure);
   observer.observe(header);
   observer.observe(button);
+  const mutations = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null;
+  mutations?.observe(header, { childList: true, subtree: true });
+  window.addEventListener('resize', measure);
   measure();
-  return () => observer.disconnect();
+  return () => {
+    observer.disconnect();
+    mutations?.disconnect();
+    window.removeEventListener('resize', measure);
+  };
 }
 
 function rejection(response) {
@@ -129,7 +136,8 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
       if (e.key !== 'Escape' || e.isComposing || document.querySelector('.sage-zone-confirm') || e.target?.type === 'search' ||
           e.target?.matches?.('[role="combobox"][aria-expanded=true]')) return;
       e.preventDefault();
-      if (choice && !sending.current) cancel();
+      if (sending.current) return;
+      if (choice) cancel();
       else layer.select(null);
     };
     window.addEventListener('keydown', escape, true);

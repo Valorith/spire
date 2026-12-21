@@ -86,68 +86,120 @@ export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClos
   const isCorpse = actor.kind === LiveKind.NPCCorpse;
   const isPet = actor.kind === LiveKind.Pet;
   const editable = canEditLoot(manage, data, actor) && api.isCurrent?.() !== false;
-  const pending = loading || saving || renewing;
+  const pending = loading || saving || renewing || Boolean(feedback?.pending);
+  const feedbackRef = useRef(feedback);
+  useLayoutEffect(() => {
+    feedbackRef.current = feedback;
+  }, [feedback]);
+  const activeRequest = useRef(null);
 
-  const fetchLoot = useCallback(async ({ staleSnapshot } = {}) => {
-    const revokeGrant = revokeRef.current;
-    setLoading(true);
-    if (!staleSnapshot) {
+  const requestLoot = useCallback(async function request(edit = null, { afterStale = false, staleSnapshot = null, successText = '' } = {}) {
+    if (activeRequest.current) {
+      return null;
+    }
+    const current = { revoke: revokeRef.current };
+    activeRequest.current = current;
+    const isEdit = Boolean(edit);
+    const pendingLabel = isEdit ? (successText || 'Updating live loot…') : null;
+    if (isEdit) {
+      setSaving(true);
+      feedbackRef.current?.setPending?.(pendingLabel);
+    } else {
+      setLoading(true);
+    }
+    if (!staleSnapshot && !afterStale) {
       setError('');
     }
-    // A clear confirmation only applies to the loot the user reviewed.
-    setMode(current => current?.type === 'clear' ? null : current);
-    const inspectFailed = (message) => {
-      if (staleSnapshot) {
-        // Keep known-stale loot read-only until a fresh inspect succeeds.
-        setData(current => current === staleSnapshot ? { ...current, editable: false } : current);
-      }
-      setError(message);
+    if (!isEdit) {
+      // A clear confirmation only applies to the loot the user reviewed.
+      setMode(m => m?.type === 'clear' ? null : m);
+    }
+
+    const identity = {
+      id   : actor.id,
+      kind : actor.kind,
+      token: actor.token,
+      name : actor.name,
     };
+    let res;
+    let rejection;
     try {
-      const { data: res } = await api.v1().get('eqemuserver/live-inspect', {
-        params: {
-          ...zoneParams,
-          id   : actor.id,
-          kind : actor.kind,
-          token: actor.token,
-          name : actor.name,
-        },
-        timeout: 10000,
-      });
-      if (!mounted.current) {
-        return;
-      }
-      if (res?.status === 'ok') {
-        setData(res);
-        setCoinDraft(formatCoin(res.coin));
-      } else {
-        if (res?.status === 'disabled' || res?.status === 'denied') {
-          revokeGrant?.();
-        }
-        inspectFailed(mapLiveInventoryError(res?.status));
-      }
+      const response = isEdit
+        ? await api.v1().post('eqemuserver/live-inventory', { ...identity, ...edit }, { params: zoneParams, timeout: 10000 })
+        : await api.v1().get('eqemuserver/live-inspect', { params: { ...zoneParams, ...identity }, timeout: 10000 });
+      res = response.data;
     } catch (err) {
-      if (!mounted.current) {
-        return;
-      }
-      if (err.response?.status === 401 || err.response?.status === 403) {
-        revokeGrant?.();
-      }
-      inspectFailed(mapLiveInventoryError(null, err.response));
+      rejection = err.response;
     } finally {
-      if (mounted.current) {
-        setLoading(false);
+      if (isEdit) {
+        feedbackRef.current?.setPending?.(prev => (prev === pendingLabel ? null : prev));
       }
     }
-  }, [actor.id, actor.kind, actor.name, actor.token, api, zoneParams]);
+
+    const stillActive = mounted.current && activeRequest.current === current;
+    if (activeRequest.current === current) {
+      activeRequest.current = null;
+    }
+
+    const status = rejection?.status === 409 ? 'stale' : res?.status;
+    if (status === 'ok') {
+      if (isEdit) {
+        feedbackRef.current?.notify?.({ text: `${successText} · ${actorName}`, error: false });
+      }
+      if (stillActive) {
+        setData(res);
+        setCoinDraft(formatCoin(res.coin));
+        if (afterStale) {
+          setError(mapLiveInventoryError('stale'));
+        }
+        setLoading(false);
+        setSaving(false);
+      }
+      return 'ok';
+    }
+
+    const denied = status === 'disabled' || status === 'denied' || rejection?.status === 401 || rejection?.status === 403;
+    if (denied) {
+      current.revoke?.();
+    }
+
+    if (isEdit && status === 'stale') {
+      if (stillActive) {
+        setSaving(false);
+        await request(null, { afterStale: true, staleSnapshot: data });
+      } else {
+        feedbackRef.current?.notify?.({ text: `${mapLiveInventoryError('stale')} · ${actorName}`, error: true });
+      }
+      return 'stale';
+    }
+
+    const message = !isEdit && status === 'stale'
+      ? 'The target changed. Refresh the loot to try again.'
+      : mapLiveInventoryError(status, rejection);
+    if (stillActive) {
+      if (!isEdit && (staleSnapshot || afterStale || !denied)) {
+        // Keep known-stale loot read-only until a fresh inspect succeeds.
+        setData(prev => prev && (!staleSnapshot || prev === staleSnapshot) ? { ...prev, editable: false } : prev);
+      }
+      setError(message);
+      setLoading(false);
+      setSaving(false);
+    } else if (isEdit) {
+      feedbackRef.current?.notify?.({ text: `${message} · ${actorName}`, error: true });
+    }
+    return status ?? 'unknown';
+  }, [actor.id, actor.kind, actor.name, actor.token, actorName, api, data, zoneParams]);
+
+  const fetchLoot = useCallback(() => requestLoot(null), [requestLoot]);
 
   useEffect(() => {
     mounted.current = true;
-    fetchLoot();
+    requestLoot(null);
     return () => {
       mounted.current = false;
+      activeRequest.current = null;
     };
-  }, [fetchLoot]);
+  }, [actor.id, actor.kind, actor.name, actor.token, api, zoneParams]);
 
   // A refresh can change the item without changing its index or ID. Update
   // those fields before the form can submit, keeping unrelated local edits.
@@ -191,7 +243,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClos
       if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) {
         return;
       }
-      if (document.querySelector('[role="listbox"]')) {
+      if (document.querySelector('[role="listbox"], .sage-zone-confirm')) {
         return;
       }
       e.preventDefault();
@@ -211,55 +263,15 @@ export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClos
   }, [editingCoin, mode, onClose, saving]);
 
   const sendEdit = async (body, successText) => {
-    if (!mounted.current || pending || document.hidden || !canEditLoot(manage, data, actor)) {
+    if (!mounted.current || pending || activeRequest.current || document.hidden || !canEditLoot(manage, data, actor)) {
       return false;
     }
     if (api.isCurrent?.() === false) {
       setError(mapLiveInventoryError('denied'));
       return false;
     }
-    const revokeGrant = revokeRef.current;
-    setSaving(true);
-    setError('');
-    try {
-      const { data: res } = await api.v1().post('eqemuserver/live-inventory', {
-        id   : actor.id,
-        kind : actor.kind,
-        token: actor.token,
-        name : actor.name,
-        ...body,
-      }, { params: zoneParams, timeout: 10000 });
-      if (!mounted.current) {
-        return false;
-      }
-      if (res?.status === 'ok') {
-        setData(res);
-        setCoinDraft(formatCoin(res.coin));
-        feedback?.notify?.({ text: `${successText} · ${actorName}`, error: false });
-        return true;
-      }
-      if (res?.status === 'disabled' || res?.status === 'denied') {
-        revokeGrant?.();
-      }
-      setError(mapLiveInventoryError(res?.status));
-      if (res?.status === 'stale') {
-        fetchLoot({ staleSnapshot: data });
-      }
-      return false;
-    } catch (err) {
-      if (!mounted.current) {
-        return false;
-      }
-      if (err.response?.status === 401 || err.response?.status === 403) {
-        revokeGrant?.();
-      }
-      setError(mapLiveInventoryError(null, err.response));
-      return false;
-    } finally {
-      if (mounted.current) {
-        setSaving(false);
-      }
-    }
+    const status = await requestLoot(body, { successText });
+    return status === 'ok';
   };
 
   const openAdd = () => {
@@ -378,7 +390,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClos
           <button type="button" aria-label="Refresh actual loot" title="Refresh" disabled={pending} onClick={() => fetchLoot()}>
             <Refresh />
           </button>
-          <button type="button" aria-label="Close actual loot" title="Close" onClick={onClose}>
+          <button type="button" aria-label="Close actual loot" title="Close" disabled={saving} onClick={onClose}>
             <Close />
           </button>
         </div>
@@ -460,6 +472,7 @@ export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClos
                   <EntitySearch
                     kind="Item"
                     label="Search item by name or ID"
+                    disabled={pending}
                     selected={pickedItem}
                     onSelect={(next) => {
                       setPickedItem(next);

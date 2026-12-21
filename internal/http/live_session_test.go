@@ -84,3 +84,19 @@ func TestLiveExpiredSession(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorHandlerSkipsCommittedResponse(t *testing.T) {
+	e := echo.New()
+	e.HTTPErrorHandler = errorHandler
+	e.GET("/api/v1/eqemuserver/live-positions", func(c echo.Context) error {
+		c.Response().Header().Set("Content-Type", "application/x-ndjson")
+		c.Response().WriteHeader(http.StatusOK)
+		_, _ = c.Response().Write([]byte("{\"status\":\"ok\"}\n"))
+		return echo.NewHTTPError(http.StatusInternalServerError, "write tcp 127.0.0.1: i/o timeout")
+	})
+	res := httptest.NewRecorder()
+	e.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/eqemuserver/live-positions", nil))
+	if res.Code != http.StatusOK || res.Body.String() != "{\"status\":\"ok\"}\n" {
+		t.Fatalf("committed stream was corrupted: status=%d body=%q", res.Code, res.Body.String())
+	}
+}

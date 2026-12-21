@@ -95,7 +95,7 @@ export default {
           }
         },
         mayViewLivePositions: () => liveAccess.view && liveSession.isCurrent(),
-        mayManageLiveEntities: () => liveAccess.manage,
+        mayManageLiveEntities: () => liveAccess.manage && liveSession.isCurrent(),
         mayReadZoneData: resource => liveSession.isCurrent() &&
           (!liveAccess.readPrefixes || liveAccess.readPrefixes.includes(resource)),
         liveApi: liveSession,

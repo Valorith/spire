@@ -82,18 +82,30 @@ function upload(group) {
 // no instance to draw. A late spawn load can replace or re-enable the root.
 export function hideEditSpawns({ ZoneController: { scene }, SpawnController: spawns }) {
   let root, enabled;
+  const cullEditSpawns = () => {
+    const list = spawns.getSpawnList?.() ?? Object.values(spawns.spawns ?? {});
+    for (let i = 0; i < list.length; i++) {
+      list[i]?.setBodyCulled?.(true);
+    }
+  };
   const hide = () => {
     if (root !== spawns.zoneSpawnsNode) {
       root = spawns.zoneSpawnsNode;
       enabled = root?.isEnabled(false);
     }
-    if (root?.isEnabled(false)) root.setEnabled(false);
+    if (root?.isEnabled(false)) {
+      root.setEnabled(false);
+      cullEditSpawns();
+    }
   };
   hide();
   scene.registerBeforeRender(hide);
   return () => {
     scene.unregisterBeforeRender(hide);
-    if (root && !root.isDisposed()) root.setEnabled(enabled);
+    if (root && !root.isDisposed()) {
+      root.setEnabled(enabled);
+      spawns.markRenderLayoutDirty?.();
+    }
   };
 }
 
@@ -268,11 +280,14 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress, fromActo
         groups.push(combat);
       }
       const combatIndex = a.combat ? combat.count++ : -1;
-      const changed = a.moved || translated || group.members[index] !== a ||
-        (following === a) !== (lastFollowing === a);
-      const combatChanged = a.combat && (changed || combat.members[combatIndex] !== a);
+      const moved = a.moved;
+      const followChanged = (following === a) !== (lastFollowing === a);
+      const slotChanged = group.members[index] !== a;
+      const changed = moved || translated || slotChanged || followChanged;
+      const combatSlotChanged = a.combat && combat.members[combatIndex] !== a;
+      const combatChanged = a.combat && (changed || combatSlotChanged);
       if (!changed && !combatChanged && selected !== a && a.markerLevel === a.level) continue;
-      if (a.moved) {
+      if (moved) {
         a.groundY = ground(a);
         if (ready) a.model.dirty = true;
         a.moved = false;
@@ -286,10 +301,19 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress, fromActo
       const radius = ready ? Math.max(1, a.size * (isLiveCorpse(a.kind) ? .53 : .31), distance * .005) : Math.max(.8, distance * .006);
       const ring = radius * (following === a ? 1.12 : 1);
       const height = ready ? a.groundY + .12 : a.z;
-      if (changed) writeMarker(group, index, a, ring, height);
+      const markerChanged = moved || slotChanged || followChanged ||
+        a.markerRing == null || Math.abs(ring - a.markerRing) > 1e-3 ||
+        a.markerHeight == null || Math.abs(height - a.markerHeight) > 1e-3;
+      if (markerChanged) {
+        a.markerRing = ring;
+        a.markerHeight = height;
+        writeMarker(group, index, a, ring, height);
+      }
       // Keep the category and selection rings visible outside the glow.
       // Unresolved actors get the same accent around their directional marker.
-      if (combatChanged) writeMarker(combat, combatIndex, a, ring * .92, height);
+      if (a.combat && (markerChanged || combatSlotChanged)) {
+        writeMarker(combat, combatIndex, a, ring * .92, height);
+      }
       if (selected === a) {
         if (!highlight) {
           highlight = batch(scene, 'live-selection', '#fff4b0', { ring: true });

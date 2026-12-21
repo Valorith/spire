@@ -277,13 +277,18 @@ export function computeFloatingBagPosition(orderIndex, invPos, viewport, bagHeig
   // Fill 2 side-by-side columns to the left of Inventory before wrapping downward
   // so 2-bag and 4-bag layouts feel immediately familiar to EverQuest players.
   const rowsPerCol = vh >= baseTop + bagHeight * 2 + gapY + 24 ? 2 : 1;
-  const col = Math.floor(orderIndex / rowsPerCol);
-  const row = orderIndex % rowsPerCol;
-  // Prefer placing first two bags side-by-side on row 0 before stacking row 1.
-  const sideFirstCol = orderIndex < 2 ? orderIndex : col;
-  const sideFirstRow = orderIndex < 2 ? 0 : (orderIndex < 4 ? 1 : row);
-  const colIdx = orderIndex < 4 ? (orderIndex % 2) : col;
-  const rowIdx = orderIndex < 4 && rowsPerCol >= 2 ? Math.floor(orderIndex / 2) : sideFirstRow;
+  let colIdx;
+  let rowIdx;
+  if (rowsPerCol < 2) {
+    colIdx = orderIndex;
+    rowIdx = 0;
+  } else if (orderIndex < 4) {
+    colIdx = orderIndex % 2;
+    rowIdx = Math.floor(orderIndex / 2);
+  } else {
+    colIdx = Math.floor(orderIndex / rowsPerCol);
+    rowIdx = orderIndex % rowsPerCol;
+  }
 
   const rawX = baseRight - (colIdx + 1) * bagW - colIdx * gapX;
   const rawY = baseTop + rowIdx * (bagHeight + gapY);

@@ -163,6 +163,8 @@ async function writeTexturesOffThread(owner, texturesDir, textures, writer) {
         if (data === 'writing') {
           clearTimeout(timer);
           timer = setTimeout(fail, conversionTimeout);
+        } else if (data?.error) {
+          fail();
         } else if (Array.isArray(data?.written) && Array.isArray(data?.fallback)) {
           resolve(data);
         } else {
@@ -359,7 +361,12 @@ async function convert(entry, owner, root, files, options, writer, getEQFile) {
           writer.assertCurrent();
           const bytes = await readInput(data, files, root, getEQFile, owner);
           writer.assertCurrent();
-          reply.postMessage(bytes || null, bytes ? [bytes] : []);
+          const buffer = !bytes
+            ? null
+            : bytes instanceof ArrayBuffer
+              ? bytes
+              : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          reply.postMessage(buffer, buffer ? [buffer] : []);
         } catch (error) {
           entry.readError = error;
           reject(error);

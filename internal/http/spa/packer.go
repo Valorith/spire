@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,7 @@ type Packer struct {
 	box     packr.Box
 	logger  *logger.AppLogger
 	config  PackedSpaServeConfig
+	baseAbs string
 }
 
 func (s Packer) Handler() echo.HandlerFunc {
@@ -51,6 +53,9 @@ func NewPackedSpaService(logger *logger.AppLogger, config PackedSpaServeConfig) 
 	s.box = packr.NewBox(s.config.LocalBasePath)
 	s.fs = http.FileServer(s.box)
 	s.handler = WrapCachedHandler(http.StripPrefix(s.config.BasePath, s.fs))
+	if abs, err := filepath.Abs(s.config.LocalBasePath); err == nil {
+		s.baseAbs = abs
+	}
 
 	return s
 }
@@ -110,14 +115,15 @@ func (s Packer) resolveLocalPath(cleanPath string) (string, bool) {
 	if cleanPath == "" || strings.ContainsRune(cleanPath, '\\') {
 		return "", false
 	}
-	baseAbs, err := filepath.Abs(s.config.LocalBasePath)
-	if err != nil {
-		return "", false
+	baseAbs := s.baseAbs
+	if baseAbs == "" {
+		var err error
+		baseAbs, err = filepath.Abs(s.config.LocalBasePath)
+		if err != nil {
+			return "", false
+		}
 	}
-	localAbs, err := filepath.Abs(filepath.Join(baseAbs, filepath.FromSlash(cleanPath)))
-	if err != nil {
-		return "", false
-	}
+	localAbs := filepath.Join(baseAbs, filepath.FromSlash(cleanPath))
 	rel, err := filepath.Rel(baseAbs, localAbs)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", false
@@ -178,16 +184,24 @@ func (s Packer) serve(c echo.Context) error {
 		}
 	}
 
-	if data, boxErr := s.box.Find(cleanPath); boxErr == nil {
-		if isEditorEntry(cleanPath) {
-			// Packed files have no stable modification time. Reuse the bytes
-			// already read above, including for conditional requests.
-			setAssetCacheHeaders(c, cleanPath)
-			c.Response().Header().Set("ETag", fmt.Sprintf(`W/"%x"`, sha256.Sum256(data)))
-			http.ServeContent(c.Response(), c.Request(), cleanPath, time.Time{}, bytes.NewReader(data))
-			return nil
+	if f, boxErr := s.box.Open(cleanPath); boxErr == nil {
+		defer f.Close()
+		if info, statErr := f.Stat(); statErr == nil && !info.IsDir() {
+			if isEditorEntry(cleanPath) {
+				// Packed files have no stable modification time. Reuse the bytes
+				// read from this open handle, including for conditional requests.
+				if data, readErr := io.ReadAll(f); readErr == nil {
+					setAssetCacheHeaders(c, cleanPath)
+					c.Response().Header().Set("ETag", fmt.Sprintf(`W/"%x"`, sha256.Sum256(data)))
+					http.ServeContent(c.Response(), c.Request(), cleanPath, time.Time{}, bytes.NewReader(data))
+					return nil
+				}
+			} else {
+				setAssetCacheHeaders(c, cleanPath)
+				http.ServeContent(c.Response(), c.Request(), cleanPath, info.ModTime(), f)
+				return nil
+			}
 		}
-		return s.handler(c)
 	}
 
 	return s.fallback(c, cleanPath)
@@ -224,9 +238,12 @@ func (s Packer) MiddlewareHandler() echo.MiddlewareFunc {
 			// If we find a valid non-index file in the box, continue the request as normal
 			// and let the static asset handler pick up the request later
 			// Ignore the asset revision query in both Packr and filesystem lookups.
-			_, err = s.box.Find(cleanPath)
-			if err == nil {
-				return next(c)
+			if f, boxErr := s.box.Open(cleanPath); boxErr == nil {
+				info, statErr := f.Stat()
+				_ = f.Close()
+				if statErr == nil && !info.IsDir() {
+					return next(c)
+				}
 			}
 
 			// Packr box didn't have the file — check local filesystem as fallback

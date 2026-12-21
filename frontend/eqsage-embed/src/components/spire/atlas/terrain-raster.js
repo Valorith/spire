@@ -282,7 +282,8 @@ function clipLeakingDungeonLiquids(width, height, surface, elevations, inks, sol
   const isUnsupportedLiquid = i =>
     surface[i] !== -Infinity && !solidMask[i] && (inks[i] === WATER || inks[i] === LAVA);
   const visited = new Uint8Array(n);
-  const queue = [];
+  const queue = new Int32Array(n);
+  let tail = 0;
   for (let y = 0, i = 0; y < height; y++) {
     for (let x = 0; x < width; x++, i++) {
       if (!isUnsupportedLiquid(i)) {
@@ -293,14 +294,14 @@ function clipLeakingDungeonLiquids(width, height, surface, elevations, inks, sol
         surface[i - width] === -Infinity || surface[i + width] === -Infinity;
       if (touchesVoid) {
         visited[i] = 1;
-        queue.push(i);
+        queue[tail++] = i;
       }
     }
   }
-  if (!queue.length) {
+  if (!tail) {
     return;
   }
-  for (let head = 0; head < queue.length; head++) {
+  for (let head = 0; head < tail; head++) {
     const idx = queue[head];
     surface[idx] = -Infinity;
     if (elevations !== surface) {
@@ -310,19 +311,19 @@ function clipLeakingDungeonLiquids(width, height, surface, elevations, inks, sol
     const y = (idx - x) / width;
     if (x > 0 && !visited[idx - 1] && isUnsupportedLiquid(idx - 1)) {
       visited[idx - 1] = 1;
-      queue.push(idx - 1);
+      queue[tail++] = idx - 1;
     }
     if (x + 1 < width && !visited[idx + 1] && isUnsupportedLiquid(idx + 1)) {
       visited[idx + 1] = 1;
-      queue.push(idx + 1);
+      queue[tail++] = idx + 1;
     }
     if (y > 0 && !visited[idx - width] && isUnsupportedLiquid(idx - width)) {
       visited[idx - width] = 1;
-      queue.push(idx - width);
+      queue[tail++] = idx - width;
     }
     if (y + 1 < height && !visited[idx + width] && isUnsupportedLiquid(idx + width)) {
       visited[idx + width] = 1;
-      queue.push(idx + width);
+      queue[tail++] = idx + width;
     }
   }
 }
@@ -835,6 +836,7 @@ function shade(width, height, elevations, inks, scale, paint, style, stone, boun
           naturalMask[i] = 1;
         }
       }
+      const blurred = new Float32Array(n);
       naturalWeights = activeNatural.map(ink => {
         work.fill(0);
         for (let i = 0; i < n; i++) {
@@ -842,7 +844,6 @@ function shade(width, height, elevations, inks, scale, paint, style, stone, boun
             work[i] = 1;
           }
         }
-        const blurred = new Float32Array(n);
         blurTwice(work, blurred, tmpA, tmpB, width, height, blendRadius);
         const packed = new Uint8Array(n);
         for (let i = 0; i < n; i++) {

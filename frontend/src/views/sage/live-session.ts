@@ -7,7 +7,7 @@ import { ROUTE } from '@/routes'
 export function createLiveSession () {
   const token = UserContext.getAccessToken()
   const config = SpireApi.getAxiosConfig()
-  const client = SpireApi.newAxiosWithConfig()
+  const client = SpireApi.newAxiosWithConfig({ redirectOnUnauthorized: false })
   const isCurrent = () => token === UserContext.getAccessToken()
   return {
     isCurrent,

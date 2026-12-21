@@ -47,13 +47,15 @@ func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (obs
 	if content == nil || rules == nil {
 		return false, false
 	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	var set uint
-	if err := content.WithContext(ctx).Table("zone").Select("ruleset").
+	if err := content.WithContext(qctx).Table("zone").Select("ruleset").
 		Where("zoneidnumber = ? AND version = ?", zone.Zone, zone.Version).Row().Scan(&set); err != nil {
 		return false, false
 	}
 	var values []struct{ RuleName, RuleValue string }
-	err := rules.WithContext(ctx).Table("rule_values AS v").
+	err := rules.WithContext(qctx).Table("rule_values AS v").
 		Select("v.rule_name, v.rule_value").Joins("JOIN rule_sets AS s ON s.ruleset_id = v.ruleset_id").
 		Where(`v.rule_name IN ? AND (s.name = 'default' OR s.ruleset_id = COALESCE(
 			(SELECT ruleset_id FROM rule_sets WHERE ruleset_id = ?),
@@ -263,7 +265,10 @@ func (a *Controller) livePositions(c echo.Context) error {
 
 // Spire's global error handler otherwise rewrites 400/409/503 to 422.
 func liveResponse(c echo.Context, err error) error {
-	if rejection, ok := err.(*echo.HTTPError); ok && !c.Response().Committed {
+	if c.Response().Committed {
+		return nil
+	}
+	if rejection, ok := err.(*echo.HTTPError); ok {
 		return c.JSON(rejection.Code, echo.Map{"error": rejection.Message})
 	}
 	return err

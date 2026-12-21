@@ -240,15 +240,20 @@ export function liveModels(controller, scene, positions, onProgress) {
     if (disposed || scene.isDisposed) return;
     pumpPrefetch();
     if (scheduled) return;
+    let blockedOnPrefetch = false;
     while (active < maxActive && pending.size && limit-- > 0) {
       // When multiple background prefetches are in flight, never let unprefetched
       // models occupy the active Babylon slots and block already-converted models.
-      const group = nextGroup({ readyOnly: true }) ??
-        (prefetching > 0 && pending.size > 1 ? null : nextGroup());
+      const ready = nextGroup({ readyOnly: true });
+      if (!ready && prefetching > 0 && pending.size > 1) {
+        blockedOnPrefetch = true;
+        break;
+      }
+      const group = ready ?? nextGroup();
       if (!group) break;
       start(group);
     }
-    if (active < maxActive) scheduleNext();
+    if (!blockedOnPrefetch && active < maxActive && pending.size) scheduleNext();
   }
 
   function refill() {

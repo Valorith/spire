@@ -1,6 +1,7 @@
 package telnet
 
 import (
+	"context"
 	"fmt"
 	"github.com/EQEmuTools/spire/internal/env"
 	"github.com/EQEmuTools/spire/internal/logger"
@@ -14,12 +15,13 @@ import (
 
 // Client is a telnet client
 type Client struct {
-	address   string
-	debugging bool
-	t         *telnet.Conn
-	logger    *logger.AppLogger
-	dial      func() (net.Conn, error)
-	mu        sync.Mutex
+	address        string
+	debugging      bool
+	t              *telnet.Conn
+	logger         *logger.AppLogger
+	dial           func() (net.Conn, error)
+	commandTimeout time.Duration
+	mu             sync.Mutex
 }
 
 // NewClient creates a new telnet client
@@ -30,9 +32,10 @@ func NewClient(logger *logger.AppLogger) *Client {
 // NewClientWithAddress binds a connection to the selected server installation.
 func NewClientWithAddress(logger *logger.AppLogger, address string) *Client {
 	return &Client{
-		address:   address,
-		debugging: env.GetInt("TELNET_DEBUG", "0") >= 3,
-		logger:    logger,
+		address:        address,
+		debugging:      env.GetInt("TELNET_DEBUG", "0") >= 3,
+		logger:         logger,
+		commandTimeout: 1 * time.Second,
 	}
 }
 
@@ -41,6 +44,7 @@ func NewClientWithAddress(logger *logger.AppLogger, address string) *Client {
 func NewClientWithDial(logger *logger.AppLogger, dial func() (net.Conn, error)) *Client {
 	client := NewClientWithAddress(logger, "")
 	client.dial = dial
+	client.commandTimeout = 1500 * time.Millisecond
 	return client
 }
 
@@ -49,15 +53,15 @@ const (
 )
 
 // Connect connects to the telnet server
-func (c *Client) Connect() error {
-	var err error
-
-	// If the connection is already alive, return early
+func (c *Client) Connect() (err error) {
+	// If the connection is already alive, return early.
+	// Single-dial Live connections skip the 1ms zero-byte write probe because
+	// GC/scheduling jitter can kill a healthy socket that cannot redial.
 	if c.t != nil {
-		if c.isConnectionAlive() {
+		if c.dial != nil || c.isConnectionAlive() {
 			return nil
 		}
-		c.Close()
+		c.closeLocked()
 	}
 
 	d := 2 * time.Second // Increased timeout for stability
@@ -83,7 +87,7 @@ func (c *Client) Connect() error {
 
 	defer func() {
 		if r := recover(); r != nil {
-			c.fail(fmt.Errorf("panic during Connect: %v", r))
+			err = c.fail(fmt.Errorf("panic during Connect: %v", r))
 		}
 	}()
 
@@ -124,7 +128,7 @@ func (c *Client) Connect() error {
 
 // fail closes the connection and returns the error
 func (c *Client) fail(err error) error {
-	c.Close()
+	c.closeLocked()
 	return err
 }
 
@@ -138,17 +142,17 @@ func (c *Client) expect(d ...string) error {
 }
 
 // sendln sends a string to the telnet connection
-func (c *Client) sendln(s string) error {
+func (c *Client) sendln(s string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			c.fail(fmt.Errorf("panic in sendln: %v", r))
+			err = c.fail(fmt.Errorf("panic in sendln: %v", r))
 		}
 	}()
 
 	buf := make([]byte, len(s)+1)
 	copy(buf, s)
 	buf[len(s)] = '\n'
-	_, err := c.t.Write(buf)
+	_, err = c.t.Write(buf)
 
 	if err != nil {
 		return c.fail(fmt.Errorf("failed to send command: %w", err))
@@ -167,7 +171,17 @@ type CommandConfig struct {
 
 // Command sends a command to the telnet server and returns the output
 func (c *Client) Command(cmd CommandConfig) (string, error) {
-	var err error
+	return c.CommandContext(context.Background(), cmd)
+}
+
+// CommandContext sends a command bounded by both the client's timeout and ctx.
+func (c *Client) CommandContext(ctx context.Context, cmd CommandConfig) (output string, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -177,16 +191,24 @@ func (c *Client) Command(cmd CommandConfig) (string, error) {
 		return "", c.fail(err)
 	}
 
-	err = c.t.SetReadDeadline(time.Now().Add(1 * time.Second))
+	timeout := c.commandTimeout
+	if timeout <= 0 {
+		timeout = 1 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	err = c.t.SetReadDeadline(deadline)
 	if err != nil {
 		return "", c.fail(err)
 	}
-	err = c.t.SetWriteDeadline(time.Now().Add(1 * time.Second))
+	err = c.t.SetWriteDeadline(deadline)
 	if err != nil {
 		return "", c.fail(err)
 	}
 
-	if c.debugging {
+	if c.debugging && c.logger != nil {
 		c.logger.Debug().Any("command", cmd.Command).Msg("Sending command")
 	}
 
@@ -198,12 +220,12 @@ func (c *Client) Command(cmd CommandConfig) (string, error) {
 	defer func() {
 		if r := recover(); r != nil {
 			c.debug("Panic in read, close connection")
-			c.Close()
+			err = c.fail(fmt.Errorf("panic in read: %v", r))
+			output = ""
 		}
 	}()
 
 	var data []byte
-	var output string
 	delimiter := linebreak
 	if cmd.AllowEmptyResponse {
 		delimiter = "> "
@@ -213,7 +235,9 @@ func (c *Client) Command(cmd CommandConfig) (string, error) {
 		data, err = c.t.ReadUntil(delimiter)
 		c.debug("Read operation took %v", time.Since(start))
 		if err != nil {
-			c.logger.Debug().Err(err).Msg("Warning - Failed to read from telnet, this may mean World API is down and not accepting connections.")
+			if c.logger != nil {
+				c.logger.Debug().Err(err).Msg("Warning - Failed to read from telnet, this may mean World API is down and not accepting connections.")
+			}
 			return "", c.fail(err)
 		}
 
@@ -224,7 +248,7 @@ func (c *Client) Command(cmd CommandConfig) (string, error) {
 			if cmd.AllowEmptyResponse {
 				output = strings.TrimSpace(output)
 			}
-			if c.debugging {
+			if c.debugging && c.logger != nil {
 				c.logger.DebugVvv().
 					Any("response", output).
 					Any("command", cmd.Command).
@@ -247,10 +271,16 @@ func (c *Client) Command(cmd CommandConfig) (string, error) {
 
 // Close closes the telnet connection
 func (c *Client) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closeLocked()
+}
+
+func (c *Client) closeLocked() {
 	if c.t != nil {
 		c.debug("Closing telnet connection")
 		err := c.t.Close()
-		if err != nil {
+		if err != nil && c.logger != nil {
 			c.logger.Error().Err(err).Msg("Failed to close telnet connection")
 		}
 		c.t = nil
@@ -259,7 +289,7 @@ func (c *Client) Close() {
 
 // debug logs a debug message
 func (c *Client) debug(msg string, a ...interface{}) {
-	if c.debugging {
+	if c.debugging && c.logger != nil {
 		c.logger.Debug().Msgf(msg, a...)
 	}
 }

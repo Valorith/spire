@@ -5,7 +5,10 @@ async function loadJimp() {
   if (globalThis.Jimp?.read && globalThis.Jimp?.MIME_PNG) {
     return globalThis.Jimp;
   }
-  jimpLoading ??= import('jimp/browser/lib/jimp');
+  jimpLoading ??= import('jimp/browser/lib/jimp').catch((error) => {
+    jimpLoading = null;
+    throw error;
+  });
   await jimpLoading;
   if (!globalThis.Jimp?.read || !globalThis.Jimp?.MIME_PNG) {
     throw new Error('Browser texture decoder did not initialize');

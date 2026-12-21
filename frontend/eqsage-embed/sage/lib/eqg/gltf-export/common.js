@@ -67,9 +67,12 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
 
   if (mod.bones.length) {
     for (const bone of mod.bones) {
+      bone.children = [];
       if (bone.childrenCount > 0) {
         let nextIdx = bone.childrenIndex;
-        while (nextIdx !== -1) {
+        const visited = new Set();
+        while (nextIdx >= 0 && nextIdx < mod.bones.length && !visited.has(nextIdx)) {
+          visited.add(nextIdx);
           bone.children.push(nextIdx);
           nextIdx = mod.bones[nextIdx].next;
         }
@@ -465,9 +468,12 @@ async function writeFastModel(modelFile, mod, destination, diskFileName) {
 
   if (mod.bones.length) {
     for (const bone of mod.bones) {
+      bone.children = [];
       if (bone.childrenCount > 0) {
         let nextIdx = bone.childrenIndex;
-        while (nextIdx !== -1) {
+        const visited = new Set();
+        while (nextIdx >= 0 && nextIdx < mod.bones.length && !visited.has(nextIdx)) {
+          visited.add(nextIdx);
           bone.children.push(nextIdx);
           nextIdx = mod.bones[nextIdx].next;
         }

@@ -288,6 +288,9 @@ func (a *Controller) liveZoneControl(c echo.Context) error {
 	console := a.liveStartConsole(ctx, route)
 	defer console.Close()
 	base, status := req.readBase(console)
+	if req.Op != "restart" {
+		console.Close()
+	}
 	if status != "" {
 		return c.JSON(http.StatusOK, liveZoneReply{Status: status})
 	}
@@ -367,7 +370,7 @@ func (a *Controller) restartLiveZone(c echo.Context, console *telnet.Client, rou
 			return liveZoneReply{Status: "unavailable"}
 		}
 		// readBase rechecked both capabilities on this same console.
-		reply := issueLiveStart(console, req.liveZone, true)
+		reply := issueLiveStart(ctx, console, req.liveZone, true)
 		if reply.Token == req.Token {
 			return liveZoneReply{Status: "unknown"} // The old boot cannot own its replacement.
 		}

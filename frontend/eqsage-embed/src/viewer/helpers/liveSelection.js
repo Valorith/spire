@@ -89,7 +89,8 @@ export function anchorLivePanel(scene, actor, panel, header, destination, confir
     const x = destination?.y ?? actor.y;
     const z = destination?.x ?? actor.x;
     const h = actor.model?.parts.length ? actor.model.top * actor.scale : 0;
-    const y = destination ? destination.z : h ? actor.groundY + h * .53 : actor.z;
+    const baseY = Number.isFinite(actor.groundY) ? actor.groundY : actor.z - (actor.offset || 0);
+    const y = destination ? destination.z : h ? baseY + h * .53 : actor.z;
     const depth = view[2] * x + view[6] * y + view[10] * z + view[14];
     const focal = rect.height * Math.abs(camera.getProjectionMatrix().m[5]) / 2;
     const px = rect.left + rect.width / 2 + (view[0] * x + view[4] * y + view[8] * z + view[12]) * focal / depth;

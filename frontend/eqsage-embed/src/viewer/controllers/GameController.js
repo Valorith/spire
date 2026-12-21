@@ -551,8 +551,9 @@ const hydrateMissingGlbImages = async (url, fileBuffer, {
   let binParts = [binChunk.data];
   let binLength = binChunk.data.byteLength;
   let binCompacted = false;
+  let prepared = null;
   if (groupEntries.length > 0 && prepareModel) {
-    const prepared = prepareModel(gltf);
+    prepared = prepareModel(gltf);
     if (prepared) {
       const compacted = compactGlbBinParts(gltf, binChunk.data);
       if (compacted) {
@@ -596,7 +597,7 @@ const hydrateMissingGlbImages = async (url, fileBuffer, {
     appendedImages++;
   }
 
-  if (appendedImages === 0 && !binCompacted) {
+  if (appendedImages === 0 && !binCompacted && !prepared) {
     return fileBuffer;
   }
 

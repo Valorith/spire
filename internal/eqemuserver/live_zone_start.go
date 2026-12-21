@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,28 @@ import (
 	"github.com/EQEmuTools/spire/internal/telnet"
 	"github.com/labstack/echo/v4"
 )
+
+func sameNormalizedOrigin(origin, scheme, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || !strings.EqualFold(u.Scheme, scheme) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	defaultPort := func(s, p string) string {
+		if p != "" {
+			return p
+		}
+		if strings.EqualFold(s, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	h, err := url.Parse(scheme + "://" + host)
+	if err != nil || h.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), h.Hostname()) &&
+		defaultPort(u.Scheme, u.Port()) == defaultPort(scheme, h.Port())
+}
 
 // Browser requests must originate on this Spire origin, including the port.
 // Echo also recognizes the HTTPS scheme forwarded by hosted installations.
@@ -30,7 +53,7 @@ func liveStartOrigin(c echo.Context) bool {
 	origins := r.Header.Values("Origin")
 	scheme := c.Scheme()
 	return len(origins) == 0 || (len(origins) == 1 && (scheme == "http" || scheme == "https") &&
-		strings.EqualFold(origins[0], scheme+"://"+r.Host))
+		sameNormalizedOrigin(origins[0], scheme, r.Host))
 }
 
 func parseLiveStart(r io.Reader) (liveZone, bool) {
@@ -172,18 +195,18 @@ func (a *Controller) liveStartConsole(ctx context.Context, route liveRoute) *tel
 
 func (a *Controller) dispatchLiveStart(c echo.Context, console *telnet.Client, zone liveZone, tracked bool) error {
 	return a.auditLiveZone(c, zone, "start", func() liveZoneReply {
-		return issueLiveStart(console, zone, tracked)
+		return issueLiveStart(c.Request().Context(), console, zone, tracked)
 	})
 }
 
 // A restart has already recorded its own attempt. It uses the same one-shot
 // command and acknowledgement check without creating a second audit event.
-func issueLiveStart(console *telnet.Client, zone liveZone, tracked bool) liveZoneReply {
+func issueLiveStart(ctx context.Context, console *telnet.Client, zone liveZone, tracked bool) liveZoneReply {
 	command := "spirezonestart " + strconv.FormatUint(uint64(zone.Zone), 10)
 	if tracked {
 		command += " tracked"
 	}
-	line, err := console.Command(telnet.CommandConfig{Command: command, EnforceJson: true})
+	line, err := console.CommandContext(ctx, telnet.CommandConfig{Command: command, EnforceJson: true})
 	if err != nil {
 		return liveZoneReply{Status: "unknown"}
 	}

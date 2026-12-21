@@ -75,6 +75,13 @@ func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWor
 		return liveWorldSnapshot{}, err
 	}
 	d := &a.liveWorld
+	d.mu.Lock()
+	if d.route == route && time.Now().Before(d.expires) {
+		snapshot := d.snapshot
+		d.mu.Unlock()
+		return snapshot, nil
+	}
+	d.mu.Unlock()
 	result := d.group.DoChan(route.discoveryKey(), func() (any, error) {
 		d.mu.Lock()
 		if d.route == route && time.Now().Before(d.expires) {

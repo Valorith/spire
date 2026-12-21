@@ -156,6 +156,9 @@ const (
 )
 
 func errorHandler(err error, c echo.Context) {
+	if c.Response().Committed {
+		return
+	}
 	// An expired session is rejected by middleware before Live can respond.
 	// Preserve that signal on renewal without exposing token parser details.
 	switch c.Path() {

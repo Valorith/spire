@@ -430,64 +430,90 @@ func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDe
 		default:
 			return
 		}
-		// The producer owns the socket. Service at most one explicit GM
-		// request between samples, without starting another stream or
-		// pushing back the next sample for a quick action. If this sample
-		// exhausted the interval, a queued command must still get a turn.
-		var cmd liveCommand
-		select {
-		case cmd = <-commands:
-		default:
-			select {
-			case <-ctx.Done():
-				return
-			case <-next:
-				continue
-			case cmd = <-commands:
-			}
-		}
-		sendResult := func(res liveCallResult) {
-			if cmd.result != nil {
-				cmd.result <- res
-			} else if cmd.reply != nil {
-				cmd.reply <- res.status
-			}
-		}
-		if cmd.ctx.Err() != nil {
-			sendResult(liveCallResult{status: "queue_busy"})
-		} else if !stop() {
-			sendResult(liveCallResult{status: "stale"})
-			return
-		} else {
-			// Keep the socket deadline, but a departing viewer must not
-			// interrupt an action once it has been sent. The final context
-			// check inside call still prevents dispatch to a retired feed.
-			method := cmd.method
-			if method == "" {
-				method = "live_action"
-			}
-			var ok bool
-			if cmd.result != nil {
-				var res liveCallResult
-				res, ok = callRaw(method, cmd.request)
-				stop = context.AfterFunc(ctx, interrupt)
-				sendResult(res)
+		// The producer owns the socket. Service queued commands between
+		// samples without starting another stream or pushing back the next
+		// sample indefinitely, while ensuring at least one queued command
+		// gets a turn even when a sample exhausted the interval.
+		const maxCommandsPerTick = 8
+		for serviced := 0; serviced < maxCommandsPerTick; serviced++ {
+			var cmd liveCommand
+			haveCmd := false
+			if serviced == 0 {
+				select {
+				case cmd = <-commands:
+					haveCmd = true
+				default:
+				}
 			} else {
-				var reply liveFrame
-				reply, ok = call(method, cmd.request)
-				stop = context.AfterFunc(ctx, interrupt)
-				sendResult(liveCallResult{status: reply.Status})
+				// Always prioritize a due sample over draining additional commands.
+				select {
+				case <-ctx.Done():
+					return
+				case <-next:
+					serviced = maxCommandsPerTick
+					continue
+				default:
+				}
 			}
-			if !ok {
-				// A dropped response can mean the action already ran.
-				// Do not retry it or read the next frame on this socket.
+			if !haveCmd {
+				select {
+				case <-ctx.Done():
+					return
+				case <-next:
+					serviced = maxCommandsPerTick
+					continue
+				case cmd = <-commands:
+					haveCmd = true
+				}
+			}
+			if !haveCmd {
+				continue
+			}
+			sendResult := func(res liveCallResult) {
+				if cmd.result != nil {
+					cmd.result <- res
+				} else if cmd.reply != nil {
+					cmd.reply <- res.status
+				}
+			}
+			if cmd.ctx.Err() != nil {
+				sendResult(liveCallResult{status: "queue_busy"})
+			} else if !stop() {
+				sendResult(liveCallResult{status: "stale"})
 				return
+			} else {
+				// Keep the socket deadline, but a departing viewer must not
+				// interrupt an action once it has been sent. The final context
+				// check inside call still prevents dispatch to a retired feed.
+				method := cmd.method
+				if method == "" {
+					method = "live_action"
+				}
+				var ok bool
+				if cmd.result != nil {
+					var res liveCallResult
+					res, ok = callRaw(method, cmd.request)
+					stop = context.AfterFunc(ctx, interrupt)
+					sendResult(res)
+				} else {
+					var reply liveFrame
+					reply, ok = call(method, cmd.request)
+					stop = context.AfterFunc(ctx, interrupt)
+					sendResult(liveCallResult{status: reply.Status})
+				}
+				if !ok {
+					// A dropped response can mean the action already ran.
+					// Do not retry it or read the next frame on this socket.
+					return
+				}
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-next:
+			if serviced+1 == maxCommandsPerTick {
+				select {
+				case <-ctx.Done():
+					return
+				case <-next:
+				}
+			}
 		}
 	}
 }

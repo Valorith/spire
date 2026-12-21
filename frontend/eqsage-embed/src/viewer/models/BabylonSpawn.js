@@ -338,9 +338,12 @@ const getCachedTextureExists = async (name) => {
     // texture as ready for Babylon.
     const deadline = performance.now() + 5000;
     do {
-      const data = await getEQFile('textures', fileName).catch(() => null);
-      if (data === false) return false;
+      const data = await getEQFile('textures', fileName).catch(() => false);
+      if (data === false || data == null) return false;
       if (data?.byteLength > 0) return true;
+      if (!((data instanceof ArrayBuffer || ArrayBuffer.isView(data)) && data.byteLength === 0)) {
+        return false;
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (performance.now() < deadline);
     return false;
@@ -582,24 +585,24 @@ const getCachedTransparentSentinelTexture = async (name) => {
       const blob = new Blob([bytes], { type: 'image/png' });
       let bitmap = null;
       let objectUrl = null;
-      if (typeof createImageBitmap === 'function') {
-        bitmap = await createImageBitmap(blob);
-      } else if (
-        typeof document !== 'undefined' &&
-        typeof URL !== 'undefined' &&
-        typeof URL.createObjectURL === 'function'
-      ) {
-        objectUrl = URL.createObjectURL(blob);
-        bitmap = await new Promise((resolve, reject) => {
-          const image = document.createElement('img');
-          image.onload = () => resolve(image);
-          image.onerror = () => reject(new Error(`Unable to decode ${fileName}`));
-          image.src = objectUrl;
-        });
-      } else {
-        return false;
-      }
       try {
+        if (typeof createImageBitmap === 'function') {
+          bitmap = await createImageBitmap(blob);
+        } else if (
+          typeof document !== 'undefined' &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+        ) {
+          objectUrl = URL.createObjectURL(blob);
+          bitmap = await new Promise((resolve, reject) => {
+            const image = document.createElement('img');
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error(`Unable to decode ${fileName}`));
+            image.src = objectUrl;
+          });
+        } else {
+          return false;
+        }
         const canvas = typeof OffscreenCanvas === 'function'
           ? new OffscreenCanvas(bitmap.width, bitmap.height)
           : Object.assign(document.createElement('canvas'), {

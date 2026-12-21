@@ -254,7 +254,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
   const activeRequest = useRef(null);
   const loading = requestType === 'inspect';
   const saving = requestType === 'edit';
-  const pending = loading || saving || renewing;
+  const pending = loading || saving || renewing || Boolean(feedback?.pending);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('inventory'); // 'inventory' | 'stats'
   const [openBags, setOpenBags] = useState([]); // array of parent general slot_ids (23..32 or 33)
@@ -333,10 +333,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
   const [augments, setAugments] = useState([0, 0, 0, 0, 0, 0]);
   const [showAugs, setShowAugs] = useState(false);
   const revokeRef = useRef(revoke);
-  // Renewals replace this callback without changing the inspection target.
+  const feedbackRef = useRef(feedback);
+  // Renewals and notices replace these without changing the inspection target.
   useLayoutEffect(() => {
     revokeRef.current = revoke;
-  }, [revoke]);
+    feedbackRef.current = feedback;
+  }, [feedback, revoke]);
   const zoneParams = useMemo(
     () => ({ zone: zone.zone, version: zone.version, instance: zone.instance }),
     [zone.zone, zone.version, zone.instance]
@@ -368,13 +370,18 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
   }, [generalSlots, slotMap]);
 
   // Both endpoints return the updated inventory. Only one request can own the snapshot.
-  const requestInventory = useCallback(async function request(edit = null, afterStale = false, onOk = null) {
+  const requestInventory = useCallback(async function request(edit = null, afterStale = false, onOk = null, successText = '') {
     if (activeRequest.current) return;
     const current = { revoke: revokeRef.current };
     activeRequest.current = current;
-    setRequestType(edit ? 'edit' : 'inspect');
+    const isEdit = Boolean(edit);
+    const pendingLabel = isEdit ? (successText || 'Updating player inventory…') : null;
+    setRequestType(isEdit ? 'edit' : 'inspect');
+    if (isEdit) {
+      feedbackRef.current?.setPending?.(pendingLabel);
+    }
     setError('');
-    if (!edit) {
+    if (!isEdit) {
       setMovingFrom(null);
       setConfirmRemoveBag(false);
     }
@@ -382,38 +389,61 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
     let result;
     let rejection;
     try {
-      const response = edit
+      const response = isEdit
         ? await api.v1().post('eqemuserver/live-inventory', { ...identity, ...edit }, { params: zoneParams, timeout: 10000 })
         : await api.v1().get('eqemuserver/live-inspect', { params: { ...zoneParams, ...identity }, timeout: 10000 });
       result = response.data;
     } catch (err) {
       rejection = err.response;
+    } finally {
+      if (isEdit) {
+        feedbackRef.current?.setPending?.(prev => (prev === pendingLabel ? null : prev));
+      }
     }
-    if (activeRequest.current !== current) return;
-    activeRequest.current = null;
+    const stillActive = activeRequest.current === current;
+    if (stillActive) {
+      activeRequest.current = null;
+    }
     const status = rejection?.status === 409 ? 'stale' : result?.status;
-    if (edit && status === 'stale') {
+    if (isEdit && status === 'stale') {
       // Keep edits locked until the fresh inspection finishes. Never replay the edit.
-      await request(null, true);
+      if (stillActive) {
+        await request(null, true);
+      } else {
+        feedbackRef.current?.notify?.({ text: `${mapLiveInventoryError('stale')} · ${actorName}`, error: true });
+      }
       return status;
     }
     if (status === 'ok') {
-      setData(result);
-      setCoinDraft(formatCoin(result.coin));
-      onOk?.(result);
-      if (afterStale) setError(mapLiveInventoryError('stale'));
-    } else {
-      const denied = status === 'disabled' || status === 'denied' || rejection?.status === 401 || rejection?.status === 403;
-      if (denied) current.revoke?.();
+      if (isEdit && successText) {
+        feedbackRef.current?.notify?.({ text: `${successText} · ${actorName}`, error: false });
+      }
+      if (stillActive) {
+        setData(result);
+        setCoinDraft(formatCoin(result.coin));
+        onOk?.(result);
+        if (afterStale) setError(mapLiveInventoryError('stale'));
+        setRequestType(null);
+      }
+      return status;
+    }
+    const denied = status === 'disabled' || status === 'denied' || rejection?.status === 401 || rejection?.status === 403;
+    if (denied) current.revoke?.();
+    const message = !isEdit && status === 'stale'
+      ? 'The target changed. Refresh the inventory to try again.'
+      : mapLiveInventoryError(status, rejection);
+    if (stillActive) {
       // Only the issuing grant can revoke access. A known-stale snapshot still needs a successful refresh.
-      if (!edit && (afterStale || !denied)) {
+      if (!isEdit && (afterStale || !denied)) {
         setData(previous => previous && { ...previous, editable: false });
       }
-      setError(status === 'stale' ? 'The target changed. Refresh the inventory to try again.' : mapLiveInventoryError(status, rejection));
+      setError(message);
+      setRequestType(null);
+    } else if (isEdit) {
+      feedbackRef.current?.notify?.({ text: `${message} · ${actorName}`, error: true });
     }
-    setRequestType(null);
     return status;
-  }, [actor.id, actor.kind, actor.name, actor.token, api, zoneParams]);
+  }, [actor.id, actor.kind, actor.name, actor.token, actorName, api, zoneParams]);
 
   useLayoutEffect(() => {
     requestInventory();
@@ -476,7 +506,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
     setCharges(selectedItem?.charges ?? 1);
     setAttuned(Boolean(selectedItem?.attuned));
     setColor(Number(selectedItem?.color || 0));
-    const augs = selectedItem?.augments ?? [0, 0, 0, 0, 0, 0];
+    const augs = Array.from({ length: 6 }, (_, i) => Number(selectedItem?.augments?.[i] || 0));
     setAugments(augs);
     setShowAugs(augs.some(Boolean));
   }, [editable, selectedSlot?.slotId, selectedItem, data]);
@@ -484,7 +514,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
-      if (document.querySelector('[role="listbox"]')) return;
+      if (document.querySelector('[role="listbox"], .sage-zone-confirm')) return;
       e.preventDefault();
       if (saving) return;
       if (movingFrom) setMovingFrom(null);
@@ -503,12 +533,8 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
       setError(mapLiveInventoryError('denied'));
       return false;
     }
-    const status = await requestInventory(body, false, onOk);
-    if (status === 'ok') {
-      feedback?.notify?.({ text: `${successText} · ${actorName}`, error: false });
-      return true;
-    }
-    return false;
+    const status = await requestInventory(body, false, onOk, successText);
+    return status === 'ok';
   };
 
   const canDropInto = useCallback((source, targetSlotId, targetParentBag = null) => {
@@ -781,6 +807,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
             className="eq-win-ctrl-btn"
             aria-label="Close player inventory"
             title="Close"
+            disabled={saving}
             onClick={onClose}
           >
             <Close />
@@ -964,7 +991,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                 </div>
 
                 <div className="eq-stats-page-footer">
-                  <button type="button" className="eq-btn" onClick={onClose}>Done</button>
+                  <button type="button" className="eq-btn" disabled={saving} onClick={onClose}>Done</button>
                 </div>
               </div>
             ) : (
@@ -1111,7 +1138,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                         draggable={editable && slotId !== CURSOR_SLOT_ID}
                         style={{ gridRow: row, gridColumn: col }}
                         onClick={() => handleSlotClick(slotId, null, null)}
-                        onDragStart={() => item && setMovingFrom({ slotId, item, parentSlot: null })}
+                        onDragStart={(e) => {
+                          if (!item) return;
+                          e.dataTransfer.setData('text/plain', String(slotId));
+                          e.dataTransfer.effectAllowed = 'move';
+                          setMovingFrom({ slotId, item, parentSlot: null });
+                        }}
                         onDragEnd={() => setMovingFrom(null)}
                         onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, slotId, null)) e.preventDefault(); }}
                         onDrop={(e) => {
@@ -1148,6 +1180,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                   <button
                     type="button"
                     className="eq-btn"
+                    disabled={saving}
                     onClick={onClose}
                   >
                     Done
@@ -1252,7 +1285,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                             toggleBagWindow(g.id);
                           }
                         }}
-                        onDragStart={() => item && setMovingFrom({ slotId: g.id, item, parentSlot: null })}
+                        onDragStart={(e) => {
+                          if (!item) return;
+                          e.dataTransfer.setData('text/plain', String(g.id));
+                          e.dataTransfer.effectAllowed = 'move';
+                          setMovingFrom({ slotId: g.id, item, parentSlot: null });
+                        }}
                         onDragEnd={() => setMovingFrom(null)}
                         onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, g.id, null)) e.preventDefault(); }}
                         onDrop={(e) => {
@@ -1350,7 +1388,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                   disabled={pending}
                   draggable={editable && parentSlotId !== CURSOR_SLOT_ID}
                   onClick={() => handleSlotClick(childSlotId, bag, idx)}
-                  onDragStart={() => childItem && setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId })}
+                  onDragStart={(e) => {
+                    if (!childItem) return;
+                    e.dataTransfer.setData('text/plain', String(childSlotId));
+                    e.dataTransfer.effectAllowed = 'move';
+                    setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId });
+                  }}
                   onDragEnd={() => setMovingFrom(null)}
                   onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, childSlotId, bag)) e.preventDefault(); }}
                   onDrop={(e) => {

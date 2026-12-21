@@ -117,7 +117,7 @@ class ImageProcessor {
     }
     const idx = this.currentWorkerIdx % this.babylonWorkers.length;
     const worker = this.babylonWorkers[idx];
-    this.currentWorker++;
+    this.currentWorkerIdx++;
     const newBuffer = new ArrayBuffer(arr.byteLength);
     const newArray = new Uint8Array(newBuffer);
     newArray.set(arr);

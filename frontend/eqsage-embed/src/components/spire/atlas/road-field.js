@@ -578,20 +578,54 @@ export function buildSurveyRoadField({
     }
     return inside;
   };
+  const faceMeta = boundedFaces.map(f => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let k = 0; k < f.poly.length; k++) {
+      const { x, y } = f.poly[k];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    // Sample a point strictly inside face f rather than a boundary vertex
+    // (which can be shared with an adjacent exterior face).
+    const sign = f.area >= 0 ? 1 : -1;
+    let probe = f.poly[0];
+    for (let k = 0; k < f.poly.length; k++) {
+      const a = f.poly[k];
+      const b = f.poly[(k + 1) % f.poly.length];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-4) continue;
+      const nx = -dy / len * sign;
+      const ny = dx / len * sign;
+      const mx = (a.x + b.x) * 0.5 + nx * Math.min(0.25, len * 0.1);
+      const my = (a.y + b.y) * 0.5 + ny * Math.min(0.25, len * 0.1);
+      if (pointInPoly(mx, my, f.poly)) {
+        probe = { x: mx, y: my };
+        break;
+      }
+    }
+    return { absArea: Math.abs(f.area), minX, maxX, minY, maxY, probe };
+  });
   const roadFaces = [];
   const islandHoles = [];
   const filledEdge = new Uint8Array(edges.length);
   for (let i = 0; i < boundedFaces.length; i++) {
     const f = boundedFaces[i];
-    let netArea = Math.abs(f.area);
+    const fi = faceMeta[i];
+    let netArea = fi.absArea;
     let netPerim = f.perim;
     for (let j = 0; j < boundedFaces.length; j++) {
-      if (i === j || Math.abs(boundedFaces[j].area) >= Math.abs(f.area)) {
+      if (i === j) continue;
+      const fj = faceMeta[j];
+      if (fj.absArea >= fi.absArea ||
+          fj.minX < fi.minX - 1e-4 || fj.maxX > fi.maxX + 1e-4 ||
+          fj.minY < fi.minY - 1e-4 || fj.maxY > fi.maxY + 1e-4) {
         continue;
       }
-      const p = boundedFaces[j].poly[0];
-      if (pointInPoly(p.x, p.y, f.poly)) {
-        netArea -= Math.abs(boundedFaces[j].area);
+      if (pointInPoly(fj.probe.x, fj.probe.y, f.poly)) {
+        netArea -= fj.absArea;
         netPerim += boundedFaces[j].perim;
       }
     }

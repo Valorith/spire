@@ -747,7 +747,12 @@ class SpawnController extends GameControllerChild {
     const distance = this.gc.settings?.spawnLOD;
     const scene = this.currentScene;
     const camera = scene.activeCamera;
-    if (scene.customLODSelector === selectZoneDetail && camera && this.zoneSpawnsNode) {
+    const spawnsVisible = Boolean(this.zoneSpawnsNode && this.zoneSpawnsNode.isEnabled(false));
+    if (!spawnsVisible) {
+      this._lastRenderState = null;
+      return;
+    }
+    if (scene.customLODSelector === selectZoneDetail && camera) {
       const engine = scene.getEngine();
       const renderHeight = engine.getRenderHeight();
       const hwScale = engine.getHardwareScalingLevel() || 1;

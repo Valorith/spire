@@ -87,7 +87,7 @@ export class SpireApi {
     return openApiConfig
   }
 
-  static newAxiosWithConfig() {
+  static newAxiosWithConfig(options: { redirectOnUnauthorized?: boolean } = {}) {
     // @ts-ignore
     let client = axios.create(this.getAxiosConfig())
 
@@ -116,7 +116,7 @@ export class SpireApi {
       // Some routes still use the legacy 422 JWT envelope. A response from
       // a previous session must not sign out a user who has signed in again.
       const detail = error.response.data?.error
-      if (error.response.status === 401 || (typeof detail === "string" && detail.includes("invalid or expired jwt"))) {
+      if (options.redirectOnUnauthorized !== false && (error.response.status === 401 || (typeof detail === "string" && detail.includes("invalid or expired jwt")))) {
         const headers = error.config?.headers
         const sent = headers?.Authorization ?? headers?.authorization
         const current = UserContext.getAccessToken()
