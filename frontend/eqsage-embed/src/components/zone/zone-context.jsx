@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useZoneEdits } from './use-zone-edits';
 import { renderFrame } from '../../viewer/helpers/renderFrame';
+import { hasBoundaryMaterial, hasPassThroughMaterial, isBoundaryMesh } from '../../viewer/helpers/zoneSurfaces';
 import { useMainContext } from '../main/context';
 import {
   getRenderableDoors,
@@ -65,30 +66,6 @@ const runMovementProbe = (gameController) => {
 
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
-const hasBoundaryMaterial = (material) => {
-  if (!material) {
-    return false;
-  }
-
-  const materialName = `${material.name ?? ''}`;
-  return (
-    /^m000\d+$/i.test(materialName) ||
-    material.metadata?.gltf?.extras?.boundary === true ||
-    material.metadata?.extras?.boundary === true
-  );
-};
-
-const hasPassThroughMaterial = (material) => {
-  if (!material) {
-    return false;
-  }
-
-  return (
-    material.metadata?.gltf?.extras?.passThrough === true ||
-    material.metadata?.extras?.passThrough === true
-  );
-};
-
 const hasHiddenZoneMaterial = (material) => {
   if (!material) {
     return false;
@@ -111,16 +88,7 @@ const isActiveBoundaryMesh = (mesh) => {
     return false;
   }
 
-  const meshName = `${mesh.name ?? ''}`;
-  if (/^m000\d+/i.test(meshName) || /-boundary$/i.test(meshName)) {
-    return true;
-  }
-
-  const material = mesh.material;
-  if (hasBoundaryMaterial(material)) {
-    return true;
-  }
-  return material?.subMaterials?.some?.(hasBoundaryMaterial) === true;
+  return isBoundaryMesh(mesh);
 };
 
 const collectSpawnVisualStats = async (gameController, isCurrent) => {

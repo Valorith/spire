@@ -6,6 +6,7 @@ import { loadTerrain, terrainElevation } from '../src/components/spire/atlas/ter
 import { classifyMaterial, rasterizeGeometry, rasterizeTerrain } from '../src/components/spire/atlas/terrain-raster.js';
 import { mapStyle } from '../src/components/spire/atlas/map-style.js';
 import { readTerrainGeometry } from '../src/components/spire/atlas/terrain-glb.js';
+import { isBoundaryMesh, isPassThroughMesh } from '../src/viewer/helpers/zoneSurfaces.js';
 
 const rectangle = (name, z, left = 0, right = 20) => ({
   name, points : [[left, 0, z], [right, 0, z], [right, 10, z], [left, 10, z]],
@@ -464,6 +465,29 @@ test('GLB parser strips developer coord origin boxes while keeping visible textu
   const geom = readTerrainGeometry(bytes);
   assert.deepEqual(geom.bounds, { minX: 0, maxX: 20, minY: 0, maxY: 10 });
   assert.deepEqual(geom.groups.map(g => g.name), ['Xgrasdir']);
+});
+
+test('3D landings accept textured WLD slots but exclude hidden materials and water', () => {
+  const ground = {
+    name: 'M0005_MDF',
+    material: { name: 'Xgrasdir', albedoTexture: {}, metadata: { gltf: { extras: { eqShader: 0 } } } },
+  };
+  assert.equal(isBoundaryMesh(ground), false);
+  assert.equal(isPassThroughMesh(ground), false);
+  assert.equal(isBoundaryMesh({ name: ground.name }), true);
+  assert.equal(isBoundaryMesh({ ...ground, name: 'stone-boundary' }), true);
+  for (const override of [
+    { name: 'M0000' }, { albedoTexture: null }, { alpha: 0 },
+    { metadata: { extras: { boundary: true } } },
+    { metadata: { gltf: { extras: { invisible: true } } } },
+    { metadata: { gltf: { extras: { eqShader: 7 } } } },
+  ]) {
+    assert.equal(isBoundaryMesh({ ...ground, material: { ...ground.material, ...override } }), true);
+  }
+  const water = { ...ground, name: 'M0004_MDF-passthrough', material: { name: 'w1', albedoTexture: {} } };
+  assert.equal(isBoundaryMesh(water), false);
+  assert.equal(isPassThroughMesh(water), true);
+  assert.equal(isBoundaryMesh({ material: { subMaterials: [ground.material, { name: 'M0002' }] } }), true);
 });
 
 test('forest ground avoids overhead canopy quadrant 0 and uses seamless non-mirrored swatches', () => {

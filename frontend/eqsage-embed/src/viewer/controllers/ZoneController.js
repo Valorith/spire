@@ -8,6 +8,7 @@ import { assetUrl } from '../../embed-config';
 import { optimizeGlb } from '../../util/gltf-transform';
 import { createZoneGlow } from '../helpers/zoneGlow';
 import { fitZoneOverview } from '../helpers/zoneOverview';
+import { hasBoundaryMaterial, isBoundaryMesh, isPassThroughMesh } from '../helpers/zoneSurfaces';
 import { placementControls } from '../helpers/scenePlacement';
 import { clampFlySpeed } from '../common/cameraSettings';
 import {
@@ -73,63 +74,7 @@ const logPreviewZoneLoad = (...args) => {
   }
 };
 
-const hasBoundaryMaterial = (material) => {
-  if (!material) {
-    return false;
-  }
-
-  const materialName = `${material.name ?? ''}`;
-  return (
-    /^m000\d+/i.test(materialName) ||
-    material.metadata?.gltf?.extras?.boundary === true ||
-    material.metadata?.extras?.boundary === true
-  );
-};
-
-const hasPassThroughMaterial = (material) => {
-  if (!material) {
-    return false;
-  }
-
-  return (
-    material.metadata?.gltf?.extras?.passThrough === true ||
-    material.metadata?.extras?.passThrough === true
-  );
-};
-
-export const isBoundaryMesh = (mesh) => {
-  if (!mesh) {
-    return false;
-  }
-
-  const meshName = `${mesh.name ?? ''}`;
-  if (/^m000\d+/i.test(meshName) || /-boundary$/i.test(meshName)) {
-    return true;
-  }
-
-  const material = mesh.material;
-  if (hasBoundaryMaterial(material)) {
-    return true;
-  }
-  return material?.subMaterials?.some?.(hasBoundaryMaterial) === true;
-};
-
-export const isPassThroughMesh = (mesh) => {
-  if (!mesh) {
-    return false;
-  }
-
-  const meshName = `${mesh.name ?? ''}`;
-  if (/-passthrough(?:$|[._-])/i.test(meshName)) {
-    return true;
-  }
-
-  const material = mesh.material;
-  if (hasPassThroughMaterial(material)) {
-    return true;
-  }
-  return material?.subMaterials?.some?.(hasPassThroughMaterial) === true;
-};
+export { isBoundaryMesh, isPassThroughMesh };
 
 export const isWaterMaterial = mesh => mesh.material?.metadata?.gltf?.extras?.spireWaterEffect === true;
 // WLD oceans use animated W1/WATER materials. Other pass-through

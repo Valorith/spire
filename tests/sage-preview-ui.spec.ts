@@ -7351,6 +7351,20 @@ test.describe('Sage preview UI', () => {
     await gameEditor(page).getByRole('button', { name: /^Mirae/ }).press('Enter')
   }
 
+  test('the Unrest map safe point lands on textured terrain in a numbered WLD slot', async ({ page }) => {
+    test.setTimeout(150000)
+    await withArchiveFixture(page, ['unrest.s3d'], async root => {
+      await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(root))
+      await zoneSearch(page).fill('unrest')
+      await page.getByRole('option', { name: / - unrest$/ }).press('Enter')
+      await gameEditor(page).getByRole('button', { name: 'Open 3D at safe point' }).press('Enter')
+      await waitForRealZoneReadiness(page)
+      const mini = page.getByRole('complementary', { name: 'Zone minimap' })
+      await expect(mini.locator('output')).toContainText('-38.0, 52.0, 4.8')
+      await expect(page.getByText(/No clear floor at that point/)).toHaveCount(0)
+    })
+  })
+
   test('a dragged mannequin starts Play once, then Open 3D still opens Edit', async ({ page }) => {
     await centerOnBefallenEntry(page)
     const editor = gameEditor(page)
