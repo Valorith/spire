@@ -133,10 +133,10 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     if (safe && onScreen(f, safe)) {
       reserved.push({ left: safe.x - 13, right: safe.x + 13, top: safe.y - 13, bottom: safe.y + 13 });
     }
-    for (const { x, y, w, label } of landmarks) {
+    for (const { rect, label } of landmarks) {
       const zone = links.get(label);
       if (zone && (!filter.length || filter.includes(Number(zone.expansion)))) {
-        reserved.push({ left: x - w / 2 - 6, right: x + w / 2 + 6, top: y - 26, bottom: y + 7 });
+        reserved.push(rect);
       }
     }
     return npcMarkers(f, matches, reserved);
@@ -175,15 +175,18 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     for (const node of targets.values()) {
       node.hidden = true;
     }
-    drawPlan(canvas.current, f, sheet, false, (label, x, y, w) => {
+    drawPlan(canvas.current, f, sheet, false, ({ label, rect, dotX, y }) => {
       const node = targets.get(label);
       if (!node) {
         return;
       }
       node.hidden = false;
-      node.style.width = `${w + 12}px`;
-      node.style.left = `${x}px`;
-      node.style.top = `${y}px`;
+      node.style.width = `${rect.right - rect.left}px`;
+      node.style.height = `${rect.bottom - rect.top}px`;
+      node.style.left = `${rect.left}px`;
+      node.style.top = `${rect.top}px`;
+      node.style.setProperty('--exit-x', `${dotX - rect.left}px`);
+      node.style.setProperty('--exit-y', `${y - rect.top}px`);
     }, landmarks);
   }, [f, sheet, targets, links, filter, landmarks]);
   useEffect(() => {

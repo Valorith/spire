@@ -588,6 +588,21 @@ test('ice dungeons avoid pure-white blowout, dungeon water avoids raised stone r
   // Diagonal road vertex picks up warm road pigment (higher red channel than surrounding meadow).
   assert.ok(roadMap.pixels[corner] > roadMap.pixels[meadow] + 12, 'diagonal road corner should bridge smoothly');
 
+  // A trail reaching a wall or shoreline must keep its original end. Measure
+  // the pigment just inside the last quad, away from the antialiased edge.
+  for (const edge of ['stone', 'wood', 'water', 'void']) {
+    const trail = readTerrainGeometry(glb([
+      box('grass', 0, 0, 100, 50, 100),
+      box('grass', 0, 0, 100, 0, 5),
+      ...(edge === 'void' ? [] : [box(edge, 0, 0, 100, 5, 50)]),
+      box('road', 1, 47, 53, 50, 90),
+    ]));
+    const { pixels, height, width } = rasterizeGeometry(trail, swatch, 'commons', swatch);
+    const row = Math.floor(height * 0.48) * width;
+    const red = x => pixels[(row + Math.floor(width * x)) * 4];
+    assert.ok(red(0.5) > red(0.65) + 12, `road should reach the ${edge} boundary`);
+  }
+
   // Classic/Kunark/Velious terrain material classification regressions:
   // Nedaria forest floor (JPC1*), Swamp/Firiona marsh grass (SWGD/SWGS),
   // Surefall grass-dirt (grasdrt1), Kerra basalt rock (Lava2), Kunark cave/cliff

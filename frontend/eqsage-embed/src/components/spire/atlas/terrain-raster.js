@@ -840,8 +840,10 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
             (!IS_NATURAL[inks[i]] && inks[i] !== ROAD)
         );
         for (let i = 0; i < n; i++) {
-          if (elevations[i] !== -Infinity && (IS_NATURAL[inks[i]] || inks[i] === ROAD) &&
-              erodeDist[i] >= closeTenth) {
+          // Erode only the added pixels. Water, walls and void may abut
+          // an original road and must never eat back its endpoint.
+          if (elevations[i] !== -Infinity && (inks[i] === ROAD ||
+              (IS_NATURAL[inks[i]] && erodeDist[i] >= closeTenth))) {
             work[i] = 1;
           }
         }

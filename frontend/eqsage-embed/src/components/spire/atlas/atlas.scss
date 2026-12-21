@@ -550,16 +550,15 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
   }
   .atlas-exit {
     position: absolute;
-    height: 32px;
-    transform: translate(-50%, -80%);
     &[hidden] { display: none; }
     &::after {
       content: '';
       position: absolute;
-      bottom: 1px;
+      left: var(--exit-x);
+      top: var(--exit-y);
       width: 10px;
       height: 10px;
-      transform: rotate(45deg);
+      transform: translate(-50%, -50%) rotate(45deg);
       background: #733721;
       border: 2px solid #ffedbd;
       box-shadow: 0 0 3px #25110e;

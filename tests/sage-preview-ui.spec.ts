@@ -6796,6 +6796,41 @@ test.describe('Sage preview UI', () => {
     return gameEditor(page).getByRole('region', { name: 'Befallen map', exact: true })
   }
 
+  test('zone map exit diamonds stay at their coordinates when text flips or slides inward', async ({ page }) => {
+    // A player at the identical EQ coordinates gives an independent screen projection.
+    const map = await openPlayerMap(page, [
+      [7, 0, 0, 1488, 3, 64, 'North', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119],
+      [8, 0, 2930, 0, 3, 64, 'West', 0, 0, 1, 0, 0, 6, 3, 25, 102, 119],
+    ], [
+      'L -3000, -1500, 0, 3000, 1500, 0, 0, 0, 0',
+      'P 0, -1488, 3, 0, 0, 0, 2, to_Crushbone',
+      'P -2930, 0, 3, 0, 0, 0, 2, to_Oasis_of_Marr',
+    ].join('\n'))
+    const check = async (zone: string, player: string) => {
+      const exit = map.getByRole('button', { name: 'Map of ' + zone, exact: true })
+      const pin = map.getByRole('button', { name: 'Select ' + player, exact: true })
+      await expect(exit).toBeVisible()
+      await expect(pin).toBeVisible()
+      const point = await pin.evaluate(el => el.getBoundingClientRect().toJSON())
+      const diamond = await exit.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const style = getComputedStyle(el, '::after')
+        const matrix = new DOMMatrix(style.transform)
+        const x = parseFloat(style.left) + parseFloat(style.width) / 2 + matrix.e
+        const y = parseFloat(style.top) + parseFloat(style.height) / 2 + matrix.f
+        return { x: rect.left + x, y: rect.top + y, below: y < rect.height / 2, inset: x < rect.width / 4 }
+      })
+      expect(Math.abs(diamond.x - point.x - point.width / 2)).toBeLessThan(1)
+      expect(Math.abs(diamond.y - point.y - point.height / 2)).toBeLessThan(1)
+      return diamond
+    }
+    expect((await check('Crushbone', 'North')).below).toBe(false)
+    await map.press('ArrowDown')
+    expect((await check('Crushbone', 'North')).below).toBe(true)
+    await map.press('ArrowRight')
+    expect((await check('Oasis of Marr', 'West')).inset).toBe(true)
+  })
+
   test('zone map NPCs are opt-in, selectable by dot and keyboard, and share one Live stream', async ({ page }) => {
     const guard = [8, 1, 780, 460, 6, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]
     const scout = [9, 1, 780, 460, 12, 64, 'Scout', 102, 0, 1, 0, 0, 6, 3, 33, 102, 119]

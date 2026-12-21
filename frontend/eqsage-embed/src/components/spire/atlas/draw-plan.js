@@ -1,4 +1,4 @@
-import { labelSpace, onScreen, paperMargin, project, unproject } from './projection.js';
+import { clamp, labelSpace, onScreen, paperMargin, project, unproject } from './projection.js';
 
 // Each survey belongs to the current map cache. The paths disappear with
 // the survey, and moving a player never rebuilds them or repaints the plan.
@@ -222,22 +222,24 @@ export function planLabels(ctx, f, sheet) {
         entry.shortWidth = w;
       }
     }
-    // Gently nudge edge labels inward so they stay inside the parchment margin
-    // while keeping the text anchored directly over its map dot.
-    const maxShift = w * 0.49;
-    let textX = x;
-    if (textX - w / 2 < minTextLeft) {
-      textX = Math.min(x + maxShift, minTextLeft + w / 2);
-    }
-    if (textX + w / 2 > maxTextRight) {
-      textX = Math.max(x - maxShift, maxTextRight - w / 2);
-    }
+    if (w > f.width) continue;
+    // When the visible strip of paper is narrower than the name, use the
+    // viewport. Keep the geographic dot inside the label's horizontal span.
+    const half = w / 2;
+    const preferred = maxTextRight - minTextLeft >= w
+      ? clamp(x, minTextLeft + half, maxTextRight - half) : x;
+    const textX = clamp(preferred, Math.max(half, x - half), Math.min(f.width - half, x + half));
     const below = y - 10 < minTextTop;
     const reserveY = below ? y + 10 : y - 9;
-    if (textX < w / 2 || textX > f.width - w / 2 || !reserve(textX, reserveY, w + 26, dense ? 38 : 58)) {
+    if (!reserve(textX, reserveY, w + 26, dense ? 38 : 58)) {
       continue;
     }
-    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x: textX, dotX: x, y, below, w });
+    // The exit button, diamond and both Live layers use the same footprint.
+    const rect = {
+      left: textX - half - 8, right: textX + half + 8,
+      top: y - (below ? 8 : 27), bottom: y + (below ? 27 : 8),
+    };
+    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x: textX, dotX: x, y, below, rect });
     titles.add(title);
     if (marks.length >= limit) {
       break;
@@ -254,7 +256,8 @@ function drawLabels(ctx, f, marks, placeLink, dark = false) {
   ctx.lineJoin = 'round';
   ctx.lineWidth = dark ? 3.5 : 3.2;
   ctx.strokeStyle = dark ? 'rgba(18,13,9,.92)' : 'rgba(248,232,194,.90)';
-  for (const { label, title, exit, x, dotX, y, below, w } of marks) {
+  for (const mark of marks) {
+    const { title, exit, x, dotX, y, below } = mark;
     const isExit = exit ?? /^to\s/i.test(title);
     const textY = below ? y + size + 3 : y - 10;
     ctx.fillStyle = dark
@@ -266,7 +269,7 @@ function drawLabels(ctx, f, marks, placeLink, dark = false) {
     ctx.fill();
     ctx.strokeText(title, x, textY);
     ctx.fillText(title, x, textY);
-    placeLink?.(label, x, below ? y + size + 14 : y, w);
+    placeLink?.(mark);
   }
   ctx.restore();
 }

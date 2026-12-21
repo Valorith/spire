@@ -102,7 +102,8 @@ test('stacking crosses cell boundaries, preserves floors and reprojects the sele
 
 test('nearby names use different free slots without shifting dots or obscuring landmarks', () => {
   const a = row(1, 'Ravenshadow', 480, 350), b = row(2, 'Silverthorn', 520, 350);
-  const [one, two] = playerMarkers(frame, names([a, b]), null, [{ x: 475, y: 328, w: 160 }]);
+  const landmark = { rect: { left: 387, top: 301, right: 563, bottom: 336 } };
+  const [one, two] = playerMarkers(frame, names([a, b]), null, [landmark]);
   assert.equal(one.x, a.x);
   assert.equal(two.x, b.x);
   assert.ok(one.label.y >= 350);

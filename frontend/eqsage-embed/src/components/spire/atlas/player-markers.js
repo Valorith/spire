@@ -128,7 +128,7 @@ export function playerMarkers(frame, names, selected, landmarks = [], safe, cont
   const { width, height } = frame;
   if (width > 710) dots.add(box(0, height, 560, 210));
   if (safe) dots.add(box(safe.x, safe.y, 28, 28));
-  for (const { x, y, w } of landmarks) dots.add(box(x, y - 8, w + 10, 30));
+  for (const { rect } of landmarks) dots.add(rect);
 
   const placed = space(), visible = [];
   for (const marker of groups) {

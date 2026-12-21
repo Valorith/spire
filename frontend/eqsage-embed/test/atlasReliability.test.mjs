@@ -8,6 +8,8 @@ import { activeZones, worldPins } from '../src/components/spire/atlas/world.js';
 import { makeSheet, safePoint, useSheet } from '../src/components/spire/atlas/sheet.js';
 import { parseSurvey } from '../src/components/spire/atlas/survey.js';
 import { drawPlan, planLabels } from '../src/components/spire/atlas/draw-plan.js';
+import { playerMarkers, playerNames } from '../src/components/spire/atlas/player-markers.js';
+import { npcMarkers } from '../src/components/spire/atlas/npc-markers.js';
 import { rasterizeGeometry } from '../src/components/spire/atlas/terrain-raster.js';
 import { terrainElevation } from '../src/components/spire/atlas/terrain.js';
 
@@ -171,6 +173,47 @@ test('wide diagonal triangles rasterize all interior heights accurately across a
   }
 });
 
+test('long exit labels fit both edges of a narrow screen even when the paper runs out', () => {
+  const ctx = { measureText: () => ({ width: 200 }) };
+  const bounds = { minX: -500, maxX: 500, minY: -500, maxY: 500 };
+  const size = { width: 320, height: 720 };
+  for (const x of [-500, 500]) {
+    const frame = frameFor(size, bounds, { x, y: 0, zoom: 1 });
+    const [mark] = planLabels(ctx, frame, { bounds, labels: [{ x, y: 0, name: 'to The Plane of Knowledge' }] });
+    assert.equal(mark.dotX, 160);
+    assert.equal(mark.x, 160);
+  }
+  const frame = frameFor(size, bounds, { x: 0, y: 0, zoom: 2.5 });
+  for (const x of [1, 319]) {
+    const label = { ...unproject(frame, { x, y: 360 }), name: 'to The Plane of Knowledge' };
+    const [mark] = planLabels(ctx, frame, { bounds, labels: [label] });
+    assert.ok(Math.abs(mark.dotX - x) < 0.001);
+    assert.ok(mark.x >= 100 && mark.x <= 220);
+    assert.ok(mark.rect.left <= x && mark.rect.right >= x);
+  }
+});
+
+test('exit hit targets and Live markers follow the text above and below the geographic dot', () => {
+  const ctx = { measureText: title => ({ width: title.length * 8 }) };
+  for (const zoom of [1, 2.5]) {
+    const frame = { width: 1200, height: 720, x: 600, y: 360, scale: 1, sign: 1, zoom };
+    for (const y of [32, 240]) {
+      const label = { x: 600, y, name: 'to West Commonlands' };
+      const [mark] = planLabels(ctx, frame, { labels: [label] });
+      const { rect } = mark;
+      assert.equal(mark.below, y === 32);
+      const textY = y + (mark.below ? 13 : -15);
+      assert.ok(rect.top < textY && rect.bottom > textY);
+      const npc = npcMarkers(frame, [{ x: 600, y: textY }], [rect]).visible[0];
+      assert.ok(npc.y < rect.top || npc.y > rect.bottom);
+      const names = playerNames([{ id: 1, token: 4, name: 'Mirae', x: 600, y: y + (mark.below ? 48 : 14) }], ctx);
+      const [player] = playerMarkers(frame, names, null, [mark]);
+      const name = player.label.rect;
+      assert.ok(name.top >= rect.bottom || name.bottom <= rect.top || name.right <= rect.left || name.left >= rect.right);
+    }
+  }
+});
+
 test('planLabels nudges edge labels inside parchment bounds while keeping dotX exact and dark dungeons use light label ink', () => {
   const fills = [];
   const strokes = [];
@@ -227,7 +270,9 @@ test('planLabels nudges edge labels inside parchment bounds while keeping dotX e
     const marks = planLabels(ctx, frame, sheet);
     assert.equal(marks.length, 1);
     assert.ok(marks[0].x > marks[0].dotX, 'west-edge label text should nudge inward from its dot');
-    drawPlan(canvas, frame, sheet, false, undefined, marks);
+    let target;
+    drawPlan(canvas, frame, sheet, false, mark => { target = mark; }, marks);
+    assert.equal(target, marks[0]);
     assert.equal(arcs[0].x, marks[0].dotX);
     assert.equal(fills[0].fillStyle, '#ffc17e');
     assert.ok(strokes[0].strokeStyle.includes('18,13,9'), 'dark dungeon labels should use dark halo stroke');

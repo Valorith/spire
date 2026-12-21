@@ -12,8 +12,8 @@ Choose the house beside **Spire Game Editor** to return to the Spire homepage fr
 - Click **Find a zone** to browse the catalog or press **/** to search by name, short name or zone ID. Select the zone name for its map. Zones with the same name show their short names in parentheses.
 - For a zone without a map or world pin, choose **3D** beside the desired version. You can also highlight a result with the arrow keys and press **Shift+Enter**. An exact short name followed by **Enter** still opens the base version directly.
 - The expansion menu uses the loaded zone catalog. It filters world pins, player totals, search results and linked exits. Select **All expansions** to clear it.
-- On a zone map, select a labeled exit to visit its destination. An exit becomes clickable only when its name resolves to a unique base zone. Zoom out past the full zone or choose **Norrath** to return to the world.
-- **Open 3D** opens the scene overview in Edit. The diamond opens Edit at the zone’s safe point.
+- Select an exit label with a small diamond to visit its destination. An exit becomes clickable only when its name resolves to a unique base zone. Zoom out past the full zone or choose **Norrath** to return to the world.
+- **Open 3D** opens the scene overview in Edit. The larger diamond opens Edit at the zone’s safe point.
 - To start **Play**, drag the gold figure onto the map and release it where you want to stand. You can also click the figure and then a destination. With the keyboard, focus **Drop into 3D**, press **Space**, pan with the arrow keys, zoom with **+** or **−**, then press **Enter**. **Esc** cancels placement.
 - In 3D, the top-right minimap tracks your camera or Play character. The arrow follows the camera heading. Use **Map** to return to the zone with the previous view marked. The editor checks unsaved edits before leaving.
 
@@ -55,6 +55,10 @@ See [Live setup and hosted connections](sage-scene-tools.md) for the game rules,
 The world illustration, parchment and terrain swatches use original artwork in `frontend/eqsage-embed/public/static/atlas`. Zone boundaries, floors, water and landmarks come from the linked client and Spire’s existing catalog. No external map service or third-party map images are required at runtime.
 
 The renderer loads only the selected zone. It reads an existing converted GLB when possible, otherwise it parses EQG or S3D. Some maps require floor or deck models stored outside the main mesh. Those maps read their native EQG first. A short-lived worker rasterizes the top surfaces, shades relief and transfers pixels and elevation samples. The atlas never generates a 3D cache while browsing.
+
+| South Qeynos | Befallen |
+| --- | --- |
+| ![South Qeynos docks, streets and exits](images/sage/game-editor-qeynos.png) | ![Dungeon passages and landmarks in Befallen](images/sage/game-editor-befallen.png) |
 
 A raster is capped at 2,048 pixels on either side and 3,145,728 pixels overall. Each rendering pass has a 36 million sample budget. Terrain work times out after eight seconds. A switch of zones cancels the previous read and terminates its worker. The zone map and minimap share one in-memory sheet. The minimap checks position at most ten times a second, and heading changes rotate the arrow independently.
 
