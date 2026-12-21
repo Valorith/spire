@@ -1,3 +1,38 @@
+## [Unreleased] (Beta) 12/21/2026
+
+**Game Editor & Norrath map**
+* Renamed Sage to **Game Editor** (`/game-editor`; existing `/sage` bookmarks continue to work) and opened it on an interactive Norrath map with expansion filters, zone search, clickable exits and a home button back to Spire.
+* Improved Classic, Kunark and Velious 2D zone maps with clearer room outlines, ocean/biome/volcanic shading, survey-guided overland roads and edge-safe labels. Zones without maps can still be opened directly in 3D.
+* Drop the gold figure onto a zone map to enter Play Mode at that floor, choose **Open 3D** for Edit Mode, track your position on the 3D minimap and return to the same map view and filter.
+
+**Live Mode & GM tools**
+* Watch running zones and instances in 2D and 3D with local race models, walking and turning, Edit-style NPC nameplates with live level updates, repops, illusions and red combat indicators.
+* On a zone map, pick players from overlapping stacks or enable **NPCs** to filter by name, spawn name, entity ID or NPC type ID, step through matches and click **View in 3D** to enter Play with Live on that exact instance.
+* Open **Zone players** (Play) or **Clients** (free camera) to Go To, Follow, Summon a player to your Play character's feet or Give Item into a free slot.
+* Added audited GM actions on live targets: Teleport, Heal, Kick, Kill and permanent Ban on players; Teleport, Heal, Depop and Kill on NPCs; Move and Remove on NPC corpses; and persistent Move, Return to owner and single-use Restore XP on saved player corpses. Staff accounts remain view-only.
+
+**Live player inventory & NPC loot**
+* Inspect and edit a live player's coin, paperdoll equipment, general slots, cursor and floating EverQuest bag windows—plus an EverQuest-style **Stats** tab—with drag-and-drop moves and swaps, charges, attunement, tint and augments. Edits save atomically and enforce equipment, container, augment and Lore rules.
+* Inspect and edit rolled coin and items (**Actual loot**) on live NPCs and NPC corpses, including live equipment updates on living NPCs, without changing database loot tables.
+
+**Zone controls**
+* Start unlocked offline base zones on demand from the map or 3D views (with confirmation), keep empty dynamic bases active with a renewable hold, and confirm **Stop** or **Restart** on empty dynamic zones.
+
+**Encounter editing**
+* Unified NPC and loot encounter panels across Edit and Play (**F8** selects a nearby NPC in Play), with collapsible panels, inline level/size/difficulty controls, inline loot editing, awareness rings and in-place spawn group chance bars.
+* Hold **Ctrl** to place an NPC copy or **Ctrl+Shift** to place a unique NPC copy; access favorite and recent assets from **Add** shortcuts.
+* Expanded **Ctrl+Z** / **Ctrl+Y** edit history to cover single NPC placements, copies, deletions, spawn group edits and quick loot changes.
+
+**Performance, reliability & hosting**
+* Adaptive multi-worker character conversion, off-thread OPFS texture caching, shared zone WebSockets and faster S3D/EQG decoding significantly speed up crowded live scenes and map rendering.
+* Hosted HTTPS deployments support pinned connections (`SPIRE_LIVE_CONNECTION_ID`), private SSH SOCKS5 forwarding (`SPIRE_LIVE_SOCKS5_PORT`), read-only mode (`IS_HOSTED_READ_ONLY_MODE=1`), single-session binding and automatic startup recovery across asset deployments.
+* Hardened SPA asset caching and fallback handling, expired-session detection across Live endpoints and world telnet timeouts.
+
+**Upgrading**
+* Live Mode, GM actions, live inventory/loot editing and zone controls require the companion EQEmu Server update (upgrade World and all zone workers together). Without it, offline maps and 3D editing continue to work normally.
+* Both server rules default **off**: enable `Zone:EnableSpireLivePositions` for viewing/inspection and `Zone:EnableSpireLiveActions` for edits, GM actions and base zone controls, then reload rules in affected zones (and World for zone controls).
+* New permissions: **Game Editor Live Positions** (read) and **Game Editor Live GM Actions** (write); world player counts also use **Server Zone Servers** read access.
+
 ## [5.11.0] (Beta) 12/15/2026
 
 **Sage 3D zone editor**
