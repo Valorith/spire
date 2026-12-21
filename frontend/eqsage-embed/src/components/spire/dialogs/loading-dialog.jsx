@@ -34,11 +34,11 @@ export const LoadingDialog = () => {
   const label = loadingTitle || 'Loading';
   const text = !loadingText || /^loading(, please wait| zone)/i.test(loadingText) ? label : loadingText;
   return (
-    <Dialog open aria-label={label}
+    <Dialog open
       sx={{ pointerEvents: 'none', zIndex: 1000000 }}
       slotProps={{
         backdrop: { sx: { pointerEvents: 'none' } },
-        paper: { className: 'sage-loading-window' },
+        paper: { className: 'sage-loading-window', 'aria-label': label },
       }}>
       <SageProgress label={label} text={text}
         value={percent} readout={percent == null ? null : `${percent}%`} />

@@ -10983,8 +10983,9 @@ test.describe('Sage preview UI', () => {
 
   test('Play Mode swims, dives and resurfaces off the Butcherblock docks', async ({ page }) => {
     test.setTimeout(150000)
-    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'butcher.glb')),
-      'requires local Sage Butcherblock assets')
+    const cached = fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'butcher.glb'))
+    test.skip(!cached && !fs.existsSync(path.join(clientFixture, 'butcher.s3d')),
+      'requires a cached Butcherblock zone or the original zone archive')
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(previewBaseUrl + '/sage?sageEqDir=' + encodeURIComponent(clientFixture))
@@ -12486,14 +12487,19 @@ test.describe('Sage preview UI', () => {
       return {
         visible: meshes.filter(m => m.isEnabled() && m.isVisible && m.visibility).length,
         solid: meshes.some(m => m.isPickable || zone.getSurfaceMeshes().includes(m)),
-        frame: texture?.uniqueId, ready: texture?.isReady(),
+        // The material keeps its texture wrapper and swaps the GPU frame.
+        frame: texture?.getInternalTexture()?.uniqueId, ready: texture?.isReady(),
       }
     })
     const first = await surface()
     expect(await page.evaluate(() => (window as any).gameController.engine.isWebGPU)).toBe(Boolean(webgpuChannel))
     expect(first.visible).toBeGreaterThan(0)
     expect(first.solid).toBe(false)
-    await expect.poll(async () => (await surface()).frame).not.toBe(first.frame)
+    expect(first.frame).toEqual(expect.any(Number))
+    await expect.poll(async () => {
+      const next = await surface()
+      return next.ready && typeof next.frame === 'number' && next.frame !== first.frame
+    }).toBe(true)
     const terrain = await visibleTerrain(page)
     const settings = page.getByRole('dialog', { name: 'Settings' })
     const open = () => chooseGameEditorMenuItem(page, 'Settings')
@@ -13268,7 +13274,8 @@ test.describe('Sage preview UI', () => {
     expect(await focus()).toMatchObject({ focused: true, previous: initial.previous })
     const ringHeight = await page.evaluate(id => {
       const actors = (window as any).gameController.SpawnController
-      return actors.targetRing.getBoundingInfo().boundingBox.centerWorld.y -
+      // The ribbon has a raised bevel. Its origin tracks the spawn floor.
+      return actors.targetRing.getAbsolutePosition().y -
         actors.spawns[id].rootNode.metadata.spawnGroundY
     }, first.id)
     expect(ringHeight).toBeCloseTo(0.08, 2)
