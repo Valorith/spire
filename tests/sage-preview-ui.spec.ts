@@ -11397,7 +11397,7 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
-  test('turns past the viewport edge, releases mouse look and pans without turning', async ({ page }) => {
+  test('turns smoothly without pointer lock, releases mouse look and pans without turning', async ({ page }) => {
     const errors = await openBefallen(page)
     const camera = () => page.evaluate(() => {
       const { CameraController: c, canvas } = (window as any).gameController
@@ -11411,7 +11411,7 @@ test.describe('Sage preview UI', () => {
     const before = await camera()
     await mouse.move(x, 360)
     await mouse.down({ button: 'right' })
-    await expect.poll(camera).toMatchObject({ looking: true, locked: true })
+    await expect.poll(camera).toMatchObject({ looking: true, locked: false })
     await mouse.move(x + 2800, 360, { steps: 8 })
     expect((await camera()).yaw - before.yaw).toBeCloseTo(7, 3)
     await mouse.up({ button: 'right' })
@@ -11419,11 +11419,10 @@ test.describe('Sage preview UI', () => {
 
     await mouse.move(500, 360)
     await mouse.down({ button: 'right' })
-    await expect.poll(camera).toMatchObject({ locked: true })
+    await expect.poll(camera).toMatchObject({ looking: true, locked: false })
     await keyboard.press('Escape')
     await expect.poll(camera).toMatchObject({ looking: false, locked: false })
     await mouse.up({ button: 'right' })
-    // A new press can arrive before the previous lock has been released.
     for (let i = 0; i < 6; i++) await mouse.click(500, 360, { button: 'right' })
     await expect.poll(camera).toMatchObject({ looking: false, locked: false })
     const turned = await camera()
@@ -11443,10 +11442,6 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('slider', { name: 'Mouse Sensitivity' }).press('Home')
     await page.getByRole('button', { name: 'Done', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await page.evaluate(() => {
-      const canvas = (window as any).gameController.canvas
-      canvas.requestPointerLock = () => Promise.reject(new DOMException('Denied', 'NotAllowedError'))
-    })
     await mouse.move(500, 360)
     await mouse.down({ button: 'right' })
     await mouse.move(580, 360, { steps: 4 })

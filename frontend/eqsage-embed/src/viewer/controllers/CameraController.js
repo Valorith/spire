@@ -627,8 +627,8 @@ class CameraController extends GameControllerChild {
       this.canvas.removeEventListener('wheel', this.scrollHandler);
       this.canvas.removeEventListener('contextmenu', this.contextMenuHandler);
       this.canvas.removeEventListener('pointerdown', this.pointerDownHandler, true);
-      this.canvas.removeEventListener('pointermove', this.pointerMoveHandler);
     }
+    document.removeEventListener('pointermove', this.pointerMoveHandler);
     window.removeEventListener('blur', this.releaseInput);
     document.removeEventListener('pointercancel', this.releaseInput);
     document.removeEventListener('pointerup', this.pointerUpHandler);
@@ -670,11 +670,12 @@ class CameraController extends GameControllerChild {
 
     const drag = this.drag = {
       button: event.button, pointerId: event.pointerId,
-      startX: event.clientX, startY: event.clientY, moved: false,
+      startX: event.clientX, startY: event.clientY,
+      lastX: event.clientX, lastY: event.clientY,
+      moved: false,
     };
     if (event.button === 0 || event.button === 2) {
-      // Pointer lock freezes client coordinates. Pick at the press position
-      // only after release confirms this wasn't a camera turn.
+      // Pick at the press position only after release confirms this wasn't a camera turn.
       drag.onClick = () => {
         if (this.ZoneController?.pickingRaycast || hasScenePopup()) {
           return;
@@ -698,17 +699,12 @@ class CameraController extends GameControllerChild {
         : this.camera.speed * 5;
       drag.units = 2 * Math.max(1, depth) * Math.tan(this.camera.fov / 2) / canvas.clientHeight;
     }
-    if (event.button === 2 && event.pointerType === 'mouse' && !document.pointerLockElement) {
-      // Babylon already captures ordinary drags, including when lock is
-      // denied. A quick click can end before the browser grants the lock.
-      try {
-        canvas.requestPointerLock?.()?.then(() => {
-          if (document.pointerLockElement === canvas &&
-              (this.canvas !== canvas || this.drag?.button !== 2)) document.exitPointerLock();
-        }).catch(() => {});
-      } catch {
-        // Some embedded browsers throw synchronously when lock is disabled.
-      }
+    // Capture the pointer instead of requesting pointer lock so camera drags
+    // continue past the canvas edges without showing the browser's Esc banner.
+    try {
+      canvas.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events may not have an active browser pointer ID.
     }
   }
 
@@ -752,19 +748,25 @@ class CameraController extends GameControllerChild {
     }
     if (this.SpawnController?.planeDragTarget ||
         (this.ZoneController?.pickingRaycast && drag.button === 0)) return;
-    let dx = event.movementX ?? 0;
-    let dy = event.movementY ?? 0;
-    if (drag.button === 2 && !drag.moved) {
-      dx = drag.dx = (drag.dx ?? 0) + dx;
-      dy = drag.dy = (drag.dy ?? 0) + dy;
+    const hasClient = Number.isFinite(event.clientX) && Number.isFinite(event.clientY) &&
+      Number.isFinite(drag.lastX) && Number.isFinite(drag.lastY);
+    let dx = hasClient ? event.clientX - drag.lastX : (event.movementX ?? 0);
+    let dy = hasClient ? event.clientY - drag.lastY : (event.movementY ?? 0);
+    if (!drag.moved && (drag.button === 0 || drag.button === 2)) {
+      if (hasClient) {
+        dx = event.clientX - drag.startX;
+        dy = event.clientY - drag.startY;
+      } else {
+        dx = drag.dx = (drag.dx ?? 0) + dx;
+        dy = drag.dy = (drag.dy ?? 0) + dy;
+      }
       if (Math.hypot(dx, dy) <= CLICK_SLOP) {
         return;
       }
     }
-    if (drag.button === 0 && !drag.moved) {
-      dx = event.clientX - drag.startX;
-      dy = event.clientY - drag.startY;
-      if (Math.hypot(dx, dy) <= CLICK_SLOP) return;
+    if (hasClient) {
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
     }
     if (!dx && !dy) return;
     drag.moved = true;
@@ -1330,7 +1332,7 @@ class CameraController extends GameControllerChild {
     this.canvas.addEventListener('contextmenu', this.contextMenuHandler);
     // Start the gesture before Babylon offers it to waypoint and spawn tools.
     this.canvas.addEventListener('pointerdown', this.pointerDownHandler, true);
-    this.canvas.addEventListener('pointermove', this.pointerMoveHandler);
+    document.addEventListener('pointermove', this.pointerMoveHandler);
     window.addEventListener('blur', this.releaseInput);
     document.addEventListener('pointercancel', this.releaseInput);
     document.addEventListener('pointerup', this.pointerUpHandler);

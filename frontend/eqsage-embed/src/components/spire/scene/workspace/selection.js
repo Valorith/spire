@@ -82,7 +82,8 @@ export function listenForSelection(getTargets, complete, requireShift = true, bl
   let cancel;
   const start = e => {
     if (e.target !== canvas || (requireShift && !e.shiftKey) || blocked() || e.button !== 0 || e.ctrlKey || e.altKey ||
-      e.metaKey || !e.isPrimary || cancel || document.pointerLockElement || document.querySelector('[role=dialog],[role=menu]')) return;
+      e.metaKey || !e.isPrimary || cancel || gameController.CameraController?.drag ||
+      document.pointerLockElement || document.querySelector('[role=dialog],[role=menu]')) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     canvas.focus({ preventScroll: true });
