@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { liveCombat, liveIdleMs, LiveKind, readPositions } from '../../../viewer/helpers/livePositions.js';
 import { NpcRoster } from './npc-live.js';
 
@@ -8,6 +8,8 @@ const refreshMs = 15000;
 // Only a deadline is retained, never a list of players or prior grants.
 const nextOverview = new WeakMap();
 const movementMs = 500;
+const reconnectMs = [800, 2500, 5000, 10000];
+const stableMs = 10000;
 const empty = { counts: [], players: [], npcs: null, instances: [], instance: 0, setInstance: () => {} };
 const disabled = { ...empty, status: 'disabled' };
 const connecting = { ...empty, status: 'connecting' };
@@ -15,6 +17,8 @@ const unsigned = value => Number.isSafeInteger(value) && value >= 0;
 const validZone = (zone, version) => unsigned(zone) && zone > 0 && zone <= 0xffffffff && unsigned(version) && version <= 255;
 const validInstance = id => unsigned(id) && id <= 65535;
 const canRead = (Spire, api) => !!api?.v1 && !!Spire?.mayViewLivePositions?.() && api.isCurrent?.() !== false;
+
+class InvalidSnapshot extends Error {}
 
 // A five-column movement update has no kind or identity, so it can
 // only move a player already in this lease's snapshot.
@@ -38,7 +42,7 @@ function applyPlayers(players, { full, changes, removed }) {
     const old = players.get(id);
     if (motion) {
       if (full) {
-        throw new Error('Motion in Live snapshot');
+        throw new InvalidSnapshot('Motion in Live snapshot');
       }
       if (!old) {
         continue;
@@ -52,7 +56,7 @@ function applyPlayers(players, { full, changes, removed }) {
     const x = row[i], y = row[i + 1], z = row[i + 2], heading = row[i + 3];
     if (!unsigned(id) || !id || typeof name !== 'string' || !unsigned(level) || !unsigned(token) ||
         ![x, y, z, heading].every(Number.isFinite)) {
-      throw new Error('Invalid Live player');
+      throw new InvalidSnapshot('Invalid Live player');
     }
     seen?.add(id);
     if (!old || old.token !== token || old.name !== name || old.level !== level || old.combat !== combat) {
@@ -75,7 +79,7 @@ function applyPlayers(players, { full, changes, removed }) {
   return { roster, moved };
 }
 
-async function streamZone(api, params, signal, current, preference, update) {
+async function streamZone(api, params, signal, current, preference, update, onFrame, boot) {
   let result;
   do {
     const players = new Map();
@@ -108,6 +112,7 @@ async function streamZone(api, params, signal, current, preference, update) {
     const toggleNpcs = () => {
       if (ended || !current()) return;
       preference.showNpcs = !npcs.dots;
+      if (preference.plan) preference.plan.showNpcs = preference.showNpcs;
       npcs.show(preference.showNpcs);
       npcsDirty = true;
       flush();
@@ -115,14 +120,15 @@ async function streamZone(api, params, signal, current, preference, update) {
     // A renewal rechecks access and starts from its own full snapshot.
     update(null);
     try {
-      result = await readPositions(api, params, signal, frame => {
+      result = await readPositions(api, params, signal, (frame, actions) => {
         if (!current()) {
           return;
         }
         if (first && !frame.full) {
-          throw new Error('Missing Live snapshot');
+          throw new InvalidSnapshot('Missing Live snapshot');
         }
         const player = applyPlayers(players, frame);
+        onFrame(frame, actions, first);
         const npc = npcs.apply(frame);
         playersDirty ||= player.roster || player.moved;
         npcsDirty ||= npc.roster || npc.moved;
@@ -132,7 +138,7 @@ async function streamZone(api, params, signal, current, preference, update) {
           timer = setTimeout(flush, movementMs);
         }
         first = false;
-      });
+      }, boot);
     } finally {
       ended = true;
       clearTimeout(timer);
@@ -149,10 +155,13 @@ async function streamZone(api, params, signal, current, preference, update) {
   return result;
 }
 
-function observeAtlas({ Spire, api, zone, version, preference }, publish) {
+function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish) {
   const params = zone === null ? {} : { zone, version, instance: 0 };
   let request, timer, stopped = false, hidden;
   let instances = [], selected = null;
+  let controls, canPlay = false;
+  let streamStatus = 'connecting', retries = 0;
+  const playing = () => selected === 0 && canPlay && controls?.held === true;
 
   function get(action, signal) {
     const client = api.v1();
@@ -173,7 +182,7 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     request?.abort();
   }
 
-  function stop(status) {
+  function stop(status, report = true) {
     if (stopped) {
       return;
     }
@@ -184,7 +193,30 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     document.removeEventListener('visibilitychange', visibility);
     if (status) {
       publish({ ...empty, status });
+      if (report) controls?.onDiscovery?.({ status });
     }
+  }
+
+  function unavailable(report = true) {
+    if (controls?.mutation?.current) {
+      // Stop and restart retire the feed before the command completes.
+      // Only the command acknowledgement can identify the replacement.
+      cancel();
+      selected = null;
+      publish({ ...empty, status: 'connecting', instance: preference.current });
+      return;
+    }
+    // Only a stream that delivered a snapshot can enter recovery.
+    if (streamStatus === 'connecting' || retries === reconnectMs.length) {
+      return stop('offline', report);
+    }
+    // Discard the lease, including its picker and queued movements. The
+    // next discovery must verify the selected instance still exists.
+    cancel();
+    selected = null;
+    streamStatus = 'reconnecting';
+    publish({ ...empty, status: streamStatus, instance: preference.current });
+    timer = setTimeout(() => run(discover), reconnectMs[retries++]);
   }
 
   function checkSession() {
@@ -207,7 +239,9 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
         return;
       }
       const code = error?.response?.status;
-      stop([400, 401, 403, 404, 405, 422].includes(code) ? 'disabled' : 'offline');
+      if ([400, 401, 403, 404, 405, 422].includes(code)) return stop('disabled');
+      if (error instanceof InvalidSnapshot || error instanceof SyntaxError) return stop('offline');
+      unavailable();
     });
   }
 
@@ -233,17 +267,39 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     timer = setTimeout(() => run(overview), refreshMs);
   }
 
-  function setInstance(instance) {
-    if (!instances.includes(instance) || instance === selected) {
-      return;
-    }
+  function connect(instance) {
     preference.current = selected = instance;
-    const pending = { ...connecting, instances, instance, setInstance };
+    const stream = { ...params, instance };
+    if (playing()) stream.play = 1;
     run(async (signal, current) => {
-      const result = await streamZone(api, { ...params, instance }, signal, current, preference,
-        actors => publish(actors ? { ...pending, ...actors, status: 'connected' } : pending));
+      const setInstance = next => {
+        if (!current() || !instances.includes(next) || next === instance) return;
+        connect(next);
+        if (next !== 0) controls?.release?.();
+      };
+      const pending = { ...connecting, instances, instance, setInstance };
+      let started;
+      const result = await streamZone(api, stream, signal, current, preference, actors => {
+        if (actors) {
+          streamStatus = 'connected';
+          publish({ ...pending, ...actors, status: streamStatus });
+        } else {
+          started = undefined;
+          publish(streamStatus === 'reconnecting' ? { ...pending, status: streamStatus } : pending);
+        }
+      }, (frame, actions, first) => {
+        // A single baseline followed by silence must not replenish retries.
+        if (retries) {
+          const now = performance.now();
+          started ??= now;
+          if (now - started > stableMs) retries = 0;
+        }
+        if (stream.play || (first && actions !== 'true')) controls?.onFrame?.(frame, actions);
+      }, stream.play ? controls?.boot : null);
       if (current()) {
-        stop(result === 'disabled' || result === 'expired' ? 'disabled' : 'offline');
+        if (result === 'disabled' || result === 'expired') return stop('disabled');
+        if (result === 'stale' && stream.play) controls?.release?.();
+        unavailable();
       }
     });
   }
@@ -253,6 +309,7 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     if (!current()) {
       return;
     }
+    if (check.data?.status === 'offline') return unavailable();
     if (check.data?.status !== 'enabled') {
       return stop('disabled');
     }
@@ -260,17 +317,30 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     if (!current()) {
       return;
     }
+    if (data?.status === 'offline') return unavailable();
     if (data?.status !== 'ok') {
       return stop('disabled');
     }
     if (!Array.isArray(data.instances)) {
-      return stop('offline');
+      return unavailable();
     }
+    // An empty list can still grant permission to start the base zone.
+    controls?.onDiscovery?.(data);
+    if (!current()) return;
+    selectInstance(data);
+  }
+
+  function selectInstance(data) {
+    canPlay = version === 0 && data.actions === true;
     instances = [...new Set(data.instances.filter(validInstance))];
     if (!instances.length) {
-      return stop('offline');
+      return unavailable(false);
     }
-    setInstance(instances.includes(preference.current) ? preference.current : instances[0]);
+    if (controls?.preferBase && preference.baseEpoch !== epoch && instances.includes(0)) {
+      preference.baseEpoch = epoch;
+      preference.current = 0;
+    }
+    connect(instances.includes(preference.current) ? preference.current : instances[0]);
   }
 
   function visibility() {
@@ -278,12 +348,19 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     if (!checkSession() || hidden === next) {
       return;
     }
+    const initial = hidden === undefined;
     hidden = next;
     selected = null;
     instances = [];
     if (hidden) {
       cancel();
       publish(connecting);
+    } else if (initial && zone !== null && controls?.supplied && controls.preferBase && preference.baseEpoch !== epoch &&
+        controls.info?.status === 'ok' && controls.info.actions === true &&
+        Array.isArray(controls.info.instances) && controls.info.instances.includes(0)) {
+      // Start already verified this list. Consume it once, never on a
+      // later reconnect, session change or return from a hidden tab.
+      selectInstance(controls.info);
     } else {
       run(zone === null ? overview : discover);
     }
@@ -294,15 +371,24 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
   document.addEventListener('visibilitychange', visibility);
   // A discarded React mount must not send a duplicate preflight.
   queueMicrotask(visibility);
-  return () => stop();
+  return {
+    stop: () => stop(),
+    setControls(next) {
+      const wasPlaying = playing();
+      controls = next;
+      if (!stopped && wasPlaying !== playing() && !document.hidden && !controls?.mutation?.current) connect(selected);
+    },
+  };
 }
 
-export function useAtlasLive(Spire, zone, preferredInstance, active = true) {
+export function useAtlasLive(Spire, zone, preferredInstance, active = true, controls = null, plan = null) {
   const [attempt, retry] = useState(0);
+  const observer = useRef(null);
   const api = Spire?.liveApi ?? Spire?.SpireApi;
   const id = zone === null ? null : Number(zone?.zoneidnumber);
   const version = Number(zone?.version ?? 0);
   const preferred = id === null ? undefined : preferredInstance;
+  const epoch = id === null ? 0 : controls?.epoch ?? 0;
   // World can count hidden clients. A scoped viewer without zone-list
   // access should make no summary request, even with access to zone dots.
   const enabled = active && canRead(Spire, api) && (id === null ?
@@ -312,23 +398,37 @@ export function useAtlasLive(Spire, zone, preferredInstance, active = true) {
   // An explicit retry rediscovers running instances but keeps the chosen
   // one if it still exists. Never share that choice across connections.
   const source = useMemo(() => enabled ? {
-    Spire, api, zone: id, version, preference: { current: preferred, showNpcs: false },
-  } : null, [enabled, Spire, api, id, version, preferred]);
-  const target = useMemo(() => source && { ...source, attempt }, [source, attempt]);
+    Spire, api, zone: id, version, preference: { current: preferred, plan, showNpcs: plan?.showNpcs === true },
+  } : null, [enabled, Spire, api, id, version, preferred, plan]);
+  const target = useMemo(() => source && { ...source, attempt, epoch }, [source, attempt, epoch]);
   const [snapshot, setSnapshot] = useState(null);
   useLayoutEffect(() => {
     if (!target) {
       setSnapshot(null);
       return;
     }
-    return observeAtlas(target, value => setSnapshot({ target, value }));
+    const retryLive = () => {
+      if (observer.current === live) retry(n => n + 1);
+    };
+    const live = observeAtlas(target, value => setSnapshot({
+      target, value: value.status === 'offline' ? { ...value, retry: retryLive } : value,
+    }));
+    observer.current = live;
+    return () => {
+      observer.current = null;
+      live.stop();
+    };
   }, [target]);
+  // The shared controls object is recreated on render. A change of holder
+  // only replaces an eligible base stream, never a preflight or backoff.
+  useLayoutEffect(() => {
+    observer.current?.setControls(id === null ? null : controls);
+  }, [target, id, controls]);
   if (!target) {
     return disabled;
   }
   if (snapshot?.target !== target) {
     return connecting;
   }
-  return snapshot.value.status === 'offline'
-    ? { ...snapshot.value, retry: () => retry(n => n + 1) } : snapshot.value;
+  return snapshot.value;
 }

@@ -205,12 +205,15 @@ export class LivePositions {
 // An idle zone still sends a heartbeat every two seconds.
 export const liveIdleMs = 12000;
 
-export async function readPositions(api, params, signal, receive) {
+export async function readPositions(api, params, signal, receive, boot = null) {
   if (signal.aborted) return 'offline';
   if (api.isCurrent?.() === false) return 'disabled';
   // Fetch streams incrementally. Use the same base URL and bearer headers
   // as the REST client without putting credentials in a socket URL.
   const { baseURL, headers } = api.getAxiosConfig();
+  // The boot identity must never travel in a logged URL or end up on
+  // subsequent unrelated requests through a shared Axios header object.
+  const requestHeaders = params.play && boot ? { ...headers, 'X-Spire-Live-Boot': boot } : headers;
   const query = new URLSearchParams({ ...params, action: 'stream' });
   // A stalled connection must end the Live layer, including on lease
   // renewal. Leave the caller's signal intact so it can clear the scene.
@@ -227,9 +230,10 @@ export async function readPositions(api, params, signal, receive) {
   let reader;
   try {
     const response = await fetch(baseURL + '/eqemuserver/live-positions?' + query,
-      { headers, signal: request.signal, cache: 'no-store' });
+      { headers: requestHeaders, signal: request.signal, cache: 'no-store' });
     if (response.status === 401) return 'expired';
     if (response.status === 403) return 'disabled';
+    if (boot && (response.status === 400 || response.status === 409)) return 'stale';
     if (!response.ok || !response.body) throw new Error('Zone unavailable');
     if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
       return (await response.json()).status;

@@ -4,6 +4,7 @@ import { useSettingsContext } from '../../context/settings';
 import { getEmbedConfig } from '../../embed-config';
 import { debugSageLog, markStage } from '../../debug-stage';
 import { releaseCharacterWorker } from '../zone/characterConversion.js';
+import { createZoneActivity, ZoneActivityContext } from '../spire/zone-activity.js';
 
 const MainContext = React.createContext({});
 let gameControllerImportPromise = null;
@@ -106,6 +107,12 @@ export const MainProvider = ({
     () => spireBridge ?? null,
     [spireBridge]
   );
+  const activity = useMemo(() => createZoneActivity(Spire), [Spire]);
+  useEffect(() => () => activity.release(), [activity]);
+  useEffect(() => {
+    if (modelExporter || (selectedZone && (Number(selectedZone.zoneidnumber) !== activity.current()?.zone ||
+        Number(selectedZone.version ?? 0) !== 0))) activity.release();
+  }, [selectedZone, modelExporter, activity]);
 
   const [recentList, setRecentList] = useState(() => {
     try {
@@ -384,7 +391,7 @@ export const MainProvider = ({
 
   return (
     <MainContext.Provider value={contextValue}>
-      {children}
+      <ZoneActivityContext.Provider value={activity}>{children}</ZoneActivityContext.Provider>
     </MainContext.Provider>
   );
 };

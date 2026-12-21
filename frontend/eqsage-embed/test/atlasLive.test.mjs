@@ -5,6 +5,7 @@ import test from 'node:test';
 import { act, createElement, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useAtlasLive } from '../src/components/spire/atlas/atlas-live.js';
+import { returnPlan } from '../src/components/spire/atlas/sheet.js';
 import { liveIdleMs } from '../src/viewer/helpers/livePositions.js';
 
 const zone = { zoneidnumber: 7, version: 0, short_name: 'qey2hh1' };
@@ -37,7 +38,7 @@ function mount(t, respond = action => success[action], strict = false) {
   t.mock.method(performance, 'now', () => now);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const requests = [], streams = [], renders = [];
-  const session = { granted: true, current: true };
+  const session = { granted: true, current: true, actions: 'true' };
   const api = {
     isCurrent: () => session.current,
     v1       : () => ({
@@ -53,14 +54,16 @@ function mount(t, respond = action => success[action], strict = false) {
   t.mock.method(globalThis, 'fetch', async (url, { signal, headers }) => {
     const stream = { url, signal, headers };
     streams.push(stream);
+    const responseHeaders = { 'Content-Type': 'application/x-ndjson' };
+    if (session.actions != null) responseHeaders['X-Spire-Live-Actions'] = session.actions;
     return new Response(new ReadableStream({
       start(controller) {
         stream.source = controller;
       },
-    }), { headers: { 'Content-Type': 'application/x-ndjson', 'X-Spire-Live-Actions': 'true' } });
+    }), { headers: responseHeaders });
   });
-  function Probe({ bridge, target, preferred, active }) {
-    renders.push(useAtlasLive(bridge, target, preferred, active));
+  function Probe({ bridge, target, preferred, active, controls, plan }) {
+    renders.push(useAtlasLive(bridge, target, preferred, active, controls && { ...controls }, plan));
     return null;
   }
   return {
@@ -68,11 +71,13 @@ function mount(t, respond = action => success[action], strict = false) {
     get value() {
       return renders.at(-1);
     },
-    render: (target, preferred, active, bridge = Spire) => act(async () => {
-      const probe = createElement(Probe, { bridge, target, preferred, active });
+    render: (target, preferred, active, bridge = Spire, controls, plan) => act(async () => {
+      const probe = createElement(Probe, { bridge, target, preferred, active, controls, plan });
       root.render(strict ? createElement(StrictMode, null, probe) : probe);
     }),
     leave: () => act(async () => root.render(null)),
+    close: () => act(async () => streams.at(-1).source.close()),
+    toggle: () => act(async () => renders.at(-1).toggleNpcs()),
     send : (...frames) => act(async () => {
       const wire = frames.map(packet => `${JSON.stringify(packet)}\n`).join('');
       streams.at(-1).source.enqueue(new TextEncoder().encode(wire));
@@ -93,6 +98,7 @@ function assertEmpty(value, status) {
   assert.equal(value.status, status);
   assert.deepEqual(value.counts, []);
   assert.deepEqual(value.players, []);
+  assert.equal(value.npcs, null);
   assert.deepEqual(value.instances, []);
   assert.equal(value.instance, 0);
 }
@@ -105,6 +111,11 @@ function assertStopped() {
 
 test('inactive, ungranted and stale sessions do no Live work', async t => {
   const h = mount(t);
+  const controls = { epoch: 1, held: true, onDiscovery: assert.fail, onFrame: assert.fail, release: assert.fail };
+  const plan = { zone };
+  await h.render(zone, 12, false, h.Spire, controls, plan);
+  await h.render(zone, 12, false, h.Spire, { ...controls, epoch: 2 }, plan);
+  assert.deepEqual(plan, { zone });
   await h.render(null, undefined, false);
   await h.render(zone, undefined, true, { liveApi: h.Spire.liveApi });
   await h.render({ zoneidnumber: 0 });
@@ -395,7 +406,184 @@ test('a new zone or bridge cannot render previous data or accept a stale instanc
   assert.equal(h.streams.length, 3);
 });
 
-test('lease renewal clears players and requires a new baseline, disconnects do not retry', async t => {
+test('returning from 3D restores only the same plan’s NPC preference from a new snapshot', async t => {
+  const h = mount(t);
+  const plan = { zone, instance: 12 };
+  const render = p => h.render(p.zone, p.instance, true, h.Spire, null, p);
+  await render(plan);
+  await h.send(frame([row(1, 1)], true));
+  assert.equal(h.value.npcs, null);
+  await h.toggle();
+  const { npcs: [old], toggleNpcs } = h.value;
+  assert.deepEqual(plan, { zone, instance: 12, showNpcs: true });
+  await h.leave();
+  const back = returnPlan({ plan }, { ...zone }, null, { x: 5, y: 10 });
+  await render(back);
+  assert.equal(h.value.npcs, null);
+  await h.send(frame([row(1, 1), row(2, 1)], true));
+  await act(async () => toggleNpcs());
+  assert.deepEqual(h.value.npcs.map(n => n.id), [1, 2]);
+  assert.notEqual(h.value.npcs[0].key, old.key);
+  assert.equal(plan.showNpcs, true);
+  await h.toggle();
+  assert.equal(back.showNpcs, false);
+  await h.leave();
+  await render(back);
+  await h.send(frame([row(1, 1)], true));
+  assert.equal(h.value.npcs, null);
+  await h.toggle();
+  const other = returnPlan({ plan: back }, { ...zone, version: 1 }, null, null);
+  await render(other);
+  await h.send(frame([row(2, 1)], true));
+  assert.equal(h.value.npcs, null);
+});
+
+test('only a held, eligible base stream requests Play and forwards its frames or denied headers', async t => {
+  const body = { ...success.instances, actions: true, can_control: true };
+  const h = mount(t, action => action === 'instances' ? body : success[action], true);
+  const discoveries = [], frames = [];
+  const controls = {
+    epoch: 0, boot: '9a793ac9-a922-4162-b1c3-e20d471eb2bd', onDiscovery: data => discoveries.push(data),
+    onFrame: (packet, actions) => frames.push([packet.play_active, actions]),
+  };
+  const render = (held, target = zone) => h.render(target, 0, true, h.Spire, { ...controls, held });
+  await render(false);
+  await h.send(frame([row(7, 1)], true));
+  await h.toggle();
+  await render(false);
+  assert.equal(h.streams.length, 1);
+  assert.doesNotMatch(h.streams[0].url, /play=/);
+  assert.equal(h.streams[0].headers['X-Spire-Live-Boot'], undefined);
+  assert.equal(discoveries[0], body);
+  assert.deepEqual(frames, []);
+  await render(true);
+  assert.equal(h.streams[0].signal.aborted, true);
+  assert.match(h.streams[1].url, /instance=0&play=1&action=stream/);
+  assert.equal(h.streams[1].headers['X-Spire-Live-Boot'], controls.boot);
+  assert.equal(h.streams[1].url.includes(controls.boot), false);
+  assert.equal(h.value.npcs, null);
+  await h.send({ ...frame([row(8, 1)], true), play_active: true }, { ...frame([]), play_active: false });
+  assert.deepEqual(h.value.npcs.map(n => n.id), [8]);
+  assert.deepEqual(frames, [[true, 'true'], [false, 'true']]);
+  await render(true);
+  await render(false);
+  assert.equal(h.streams.length, 3);
+  assert.equal(h.streams[1].signal.aborted, true);
+  assert.doesNotMatch(h.streams[2].url, /play=/);
+  assert.equal(h.streams[2].headers['X-Spire-Live-Boot'], undefined);
+  assert.equal(h.requests.length, 2);
+  await h.send(frame([], true));
+  for (const header of ['false', null]) {
+    h.session.actions = header;
+    await h.send({ status: 'renew' });
+    await h.send(frame([], true));
+    assert.deepEqual(frames.at(-1), [undefined, header]);
+  }
+  assert.equal(frames.length, 4);
+  await render(true, { ...zone, version: 1 });
+  assert.doesNotMatch(h.streams.at(-1).url, /play=/);
+  body.actions = 'true';
+  await render(true);
+  assert.doesNotMatch(h.streams.at(-1).url, /play=/);
+  const before = h.streams.length;
+  await render(false);
+  assert.equal(h.streams.length, before);
+});
+
+test('startup consumes a verified list once, requiring fresh discovery on return', async t => {
+  const info = { ...success.instances, actions: true, can_control: true };
+  const h = mount(t, action => action === 'instances' ? info : success[action], true);
+  await h.render(zone, 12, true, h.Spire, { epoch: 1, held: true, preferBase: true, supplied: true, info });
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.value.instance, 0);
+  assert.equal(h.streams.length, 1);
+  await h.hide(true);
+  await h.hide(false);
+  assert.deepEqual(h.requests.map(r => r.params.action), ['check', 'instances']);
+  assert.equal(h.streams.length, 2);
+});
+
+test('a deliberate start selects base once per epoch and an explicit instance switch releases Play', async t => {
+  let body = { ...success.instances, actions: true };
+  const h = mount(t, action => action === 'instances' ? body : success[action]);
+  const release = t.mock.fn();
+  const render = (epoch, held) => h.render(zone, 12, true, h.Spire, { epoch, held, preferBase: epoch > 0, release });
+  await render(0, true);
+  assert.equal(h.value.instance, 12);
+  assert.doesNotMatch(h.streams[0].url, /play=/);
+  await render(1, true);
+  assert.equal(h.streams[0].signal.aborted, true);
+  assert.equal(h.value.instance, 0);
+  assert.match(h.streams[1].url, /play=1/);
+  const old = h.value.setInstance;
+  await h.select(99);
+  await h.select(0);
+  assert.equal(release.mock.callCount(), 0);
+  await h.select(12);
+  await render(1, false);
+  await act(async () => old(12));
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(h.streams.length, 3);
+  assert.doesNotMatch(h.streams.at(-1).url, /play=/);
+  await h.hide(true);
+  await h.hide(false);
+  assert.equal(h.value.instance, 12);
+  body = { ...body, instances: [12] };
+  await render(2, true);
+  assert.equal(h.value.instance, 12);
+  assert.equal(release.mock.callCount(), 1);
+  await h.send(frame([], true));
+  await h.close();
+  body = { ...body, instances: [12, 0] };
+  await h.tick(800);
+  assert.equal(h.value.instance, 0);
+  assert.match(h.streams.at(-1).url, /play=1/);
+});
+
+test('ownership changes during discovery and backoff take effect on the next stream without extra requests', async t => {
+  const pending = Promise.withResolvers();
+  const body = { ...success.instances, actions: true };
+  const h = mount(t, (action, n) => n === 2 ? pending.promise : action === 'instances' ? body : success[action]);
+  const render = held => h.render(zone, 0, true, h.Spire, { held });
+  await render(false);
+  await render(true);
+  assert.equal(h.requests.length, 2);
+  await act(async () => pending.resolve(body));
+  assert.match(h.streams[0].url, /play=1/);
+  await h.send(frame([], true));
+  await h.close();
+  await render(false);
+  assert.equal(h.streams.length, 1);
+  await h.tick(800);
+  assert.equal(h.requests.length, 4);
+  assert.doesNotMatch(h.streams[1].url, /play=/);
+  await h.send(frame([], true), { status: 'renew' });
+  assert.equal(h.value.status, 'connecting');
+  await h.send(frame([], true));
+  await h.select(12);
+  assert.equal(h.value.status, 'connecting');
+  await h.send(frame([], true));
+  await h.close();
+  await h.tick(2499);
+  assert.equal(h.requests.length, 4);
+  await h.tick(1);
+  assert.equal(h.requests.length, 6);
+});
+
+test('EOF before any snapshot requires an explicit retry', async t => {
+  const h = mount(t);
+  const discoveries = [];
+  await h.render(zone, undefined, true, h.Spire, { onDiscovery: data => discoveries.push(data) });
+  await h.close();
+  await h.tick(60000);
+  assertEmpty(h.value, 'offline');
+  assertStopped();
+  assert.deepEqual(discoveries, [success.instances, { status: 'offline' }]);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.streams.length, 1);
+});
+
+test('lease renewal clears players and rejects a missing baseline without looping', async t => {
   const h = mount(t);
   await h.render(zone);
   await h.send(frame([row(7)], true));
@@ -408,44 +596,216 @@ test('lease renewal clears players and requires a new baseline, disconnects do n
   assertStopped();
   await h.tick(60000);
   assert.equal(h.streams.length, 2);
-  await h.render(null);
-  await h.render(zone);
-  await h.send(frame([row(8)], true));
-  await h.tick(liveIdleMs);
-  assertEmpty(h.value, 'offline');
-  assertStopped();
 });
 
-test('a healthy renewal replaces the roster and a clean stream EOF clears it', async t => {
+test('renewal and EOF replace stale actors with fresh dots in the selected instance', async t => {
   const h = mount(t);
   await h.render(zone, 12);
   await h.send(frame([row(7)], true), frame([[7, 8, 9, 10, 11]]), { status: 'renew' });
   assert.equal(h.streams.length, 2);
   assert.equal(h.streams[1].url, h.streams[0].url);
-  await h.send(frame([row(9)], true));
+  await h.send(frame([row(9), row(10, 1)], true));
+  await h.toggle();
   await h.tick(500);
   assert.deepEqual(h.value.players.map(p => p.id), [9]);
-  await act(async () => h.streams.at(-1).source.close());
-  assertEmpty(h.value, 'offline');
-  assertStopped();
+  const { npcs: [npc], latestActor, toggleNpcs } = h.value;
+  await h.send(frame([[10, 20, 21, 22, 0]]));
+  await h.close();
+  assert.equal(h.value.status, 'reconnecting');
+  assert.equal(h.value.instance, 12);
+  assert.deepEqual(h.value.players, []);
+  assert.equal(h.value.npcs, null);
+  assert.equal(latestActor(npc), undefined);
+  await act(async () => toggleNpcs());
+  await h.tick(799);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.value.npcs, null);
+  await h.tick(1);
+  assert.equal(h.requests.length, 4);
+  assert.equal(h.streams[2].url, h.streams[0].url);
+  assert.equal(h.value.status, 'reconnecting');
+  await h.send(frame([row(11), row(10, 1)], true));
+  assert.equal(h.value.status, 'connected');
+  assert.deepEqual(h.value.players.map(p => p.id), [11]);
+  assert.notEqual(h.value.npcs[0].key, npc.key);
+  assert.equal(h.value.npcs[0].x, 1);
 });
 
-test('retry restores a chosen instance only for the same server and zone', async t => {
+test('idle, short-lived streams exhaust retries before offering manual retry for the same instance', async t => {
   const h = mount(t);
-  await h.render(zone);
+  const discoveries = [];
+  await h.render(zone, undefined, true, h.Spire, { onDiscovery: data => discoveries.push(data) });
   await h.select(12);
   await h.send(frame([row(7)], true));
-  await act(async () => h.streams.at(-1).source.close());
+  for (const delay of [800, 2500, 5000, 10000]) {
+    const before = h.requests.length;
+    await h.tick(liveIdleMs);
+    assert.equal(h.value.status, 'reconnecting');
+    assert.equal(h.value.retry, undefined);
+    assert.deepEqual(h.value.players, []);
+    assert.equal(h.streams.at(-1).signal.aborted, true);
+    await h.tick(delay - 1);
+    assert.equal(h.requests.length, before);
+    await h.tick(1);
+    assert.equal(h.requests.length, before + 2);
+    assert.equal(h.value.instance, 12);
+    await h.send(frame([row(7)], true));
+  }
+  await h.close();
   assertEmpty(h.value, 'offline');
-  await act(async () => h.value.retry());
+  assertStopped();
+  await h.tick(60000);
+  assert.equal(h.requests.length, 10);
+  assert.deepEqual(discoveries, [...Array(5).fill(success.instances), { status: 'offline' }]);
+  const retry = h.value.retry;
+  await act(async () => retry());
   assert.equal(h.value.instance, 12);
   assert.match(h.streams.at(-1).url, /instance=12&/);
   assert.deepEqual(h.value.players, []);
   await h.render({ ...zone, version: 1 });
   assert.equal(h.value.instance, 0);
+  const before = h.requests.length;
+  await act(async () => retry());
+  assert.equal(h.requests.length, before);
   await h.select(12);
   await h.render({ ...zone, version: 1 }, undefined, true, { ...h.Spire });
   assert.equal(h.value.instance, 0);
+});
+
+test('network failure and transient discovery errors back off until a stable stream resets the budget', async t => {
+  const discoveries = [];
+  const body = { ...success.instances, instances: [0], actions: true };
+  const h = mount(t, (action, n) => {
+    if (n === 3) throw Object.assign(new Error('World unavailable'), { response: { status: 503 } });
+    if (n === 5) throw new TypeError('Network error');
+    return action === 'instances' && n > 5 ? body : success[action];
+  });
+  await h.render(zone, 12, true, h.Spire, { onDiscovery: data => discoveries.push(data) });
+  await h.send(frame([row(5)], true));
+  await act(async () => h.streams[0].source.error(new TypeError('Network error')));
+  await h.tick(800);
+  assert.equal(h.requests.length, 3);
+  await h.tick(2500);
+  assert.equal(h.requests.length, 5);
+  assert.equal(h.value.status, 'reconnecting');
+  assert.deepEqual(discoveries, [success.instances]);
+  await h.tick(5000);
+  assert.equal(h.value.instance, 0);
+  assert.deepEqual(discoveries, [success.instances, body]);
+  await h.send(frame([], true));
+  await h.tick(10001);
+  await h.send(frame([]));
+  await h.close();
+  await h.tick(799);
+  assert.equal(h.streams.length, 2);
+  await h.tick(1);
+  assert.equal(h.streams.length, 3);
+  await h.send(frame([row(6)], true));
+  assert.deepEqual(h.value.players.map(p => p.id), [6]);
+});
+
+test('hiding, changing zones, refreshing and losing the session cancel pending reconnects', async t => {
+  const h = mount(t);
+  const discoveries = [];
+  const onDiscovery = data => discoveries.push(data);
+  const render = (target, epoch = 0) => h.render(target, 0, true, h.Spire, { onDiscovery, epoch });
+  const drop = async () => {
+    await h.send(frame([row(1)], true));
+    await h.close();
+    assert.equal(h.value.status, 'reconnecting');
+  };
+  await render(zone);
+  await drop();
+  await h.hide(true);
+  await h.tick(60000);
+  assert.equal(h.requests.length, 2);
+  await h.hide(false);
+  await drop();
+  await render(zone, 1);
+  await h.tick(3000);
+  assert.equal(h.requests.length, 6);
+  await drop();
+  await render({ ...zone, version: 2 }, 1);
+  await h.tick(1000);
+  assert.equal(h.requests.length, 8);
+  await drop();
+  h.session.current = false;
+  await act(async () => window.dispatchEvent(new Event('storage')));
+  await h.tick(60000);
+  assertEmpty(h.value, 'disabled');
+  assertStopped();
+  assert.equal(h.requests.length, 8);
+  assert.deepEqual(discoveries, [...Array(4).fill(success.instances), { status: 'disabled' }]);
+});
+
+test('superseded and hidden discoveries cannot report grants, failures or late frames', async t => {
+  const old = Promise.withResolvers(), hidden = Promise.withResolvers();
+  const body = { ...success.instances, actions: true };
+  const h = mount(t, (action, n) => {
+    if (n === 2) return old.promise;
+    if (n === 6) return hidden.promise;
+    return action === 'instances' ? body : success[action];
+  }, true);
+  const discoveries = [], frames = [];
+  const render = (epoch, active = true) => h.render(zone, 0, active, h.Spire, {
+    epoch, held: true, onDiscovery: data => discoveries.push(data), onFrame: packet => frames.push(packet),
+  });
+  await render(0);
+  await render(1);
+  await act(async () => old.resolve({ status: 'disabled' }));
+  assert.equal(h.requests[1].signal.aborted, true);
+  assert.deepEqual(discoveries, [body]);
+  await h.send(frame([], true));
+  await h.close();
+  await h.tick(800);
+  await h.hide(true);
+  await act(async () => hidden.reject(new Error('late')));
+  assert.equal(h.requests[5].signal.aborted, true);
+  assert.deepEqual(discoveries, [body]);
+  await h.hide(false);
+  const stream = h.streams.at(-1);
+  await act(async () => {
+    stream.source.enqueue(new TextEncoder().encode(JSON.stringify(frame([], true)) + '\n'));
+    document.hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await render(2, false);
+  await h.hide(false);
+  await h.tick(60000);
+  assert.equal(stream.signal.aborted, true);
+  assert.equal(h.requests.length, 8);
+  assert.deepEqual(discoveries, [body, body]);
+  assert.deepEqual(frames, [frame([], true)]);
+  assertStopped();
+});
+
+test('an offline zone retains start permission, and terminal denial prevents automatic rediscovery', async t => {
+  const startable = { status: 'ok', actions: true, instances: [], can_start: true };
+  const h = mount(t, (action, n) => {
+    if (n === 2) return startable;
+    if (n === 5) throw Object.assign(new Error('Access denied'), { response: { status: 403 } });
+    return success[action];
+  });
+  const discoveries = [];
+  const onDiscovery = data => discoveries.push(data);
+  const render = (epoch, held) => h.render(zone, 0, true, h.Spire, { epoch, held, onDiscovery });
+  await render(0, false);
+  assertEmpty(h.value, 'offline');
+  await h.tick(60000);
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(discoveries, [startable]);
+  await render(1, true);
+  await h.send(frame([], true));
+  await h.close();
+  await h.tick(800);
+  assertEmpty(h.value, 'disabled');
+  assertStopped();
+  await render(1, false);
+  await h.hide(true);
+  await h.hide(false);
+  await h.tick(60000);
+  assert.equal(h.requests.length, 5);
+  assert.deepEqual(discoveries, [startable, success.instances, { status: 'disabled' }]);
 });
 
 test('a sign-in change during instance discovery cannot start a stream even without a storage event', async t => {

@@ -3,6 +3,8 @@ import ArrowBack from '@mui/icons-material/ArrowBack';
 import Close from '@mui/icons-material/Close';
 import ViewInAr from '@mui/icons-material/ViewInAr';
 import { useAtlasLive } from './atlas-live.js';
+import { useZoneControls } from '../use-zone-controls.js';
+import { ZoneButton, ZoneDialog } from '../zone-controls';
 import { contains, onScreen, panLimits, project } from './projection.js';
 import { useMapNavigation } from './use-map-navigation.js';
 import { drawPlan, gridStep, planLabels } from './draw-plan.js';
@@ -15,7 +17,7 @@ import { npcMarkers } from './npc-markers.js';
 import { Mannequin, Rose, ZoomTools } from './tools';
 import { Delayed } from '../sage-loading';
 
-function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, directory, zones, choose, filter }) {
+function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, directory, zones, choose, filter, busy }) {
   const canvas = useRef(null);
   const measure = useMemo(() => document.createElement('canvas').getContext('2d'), []);
   const roster = useRef([]);
@@ -185,13 +187,13 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
           ref={targetRefs.get(label)}
           title={zoneName(zone)} onClick={() => choose(zone)} />)}
       {safe && onScreen(f, safe) && <button type="button" className="atlas-safe" aria-label="Open 3D at safe point"
-        title="Safe point" style={{ left: safe.x, top: safe.y }} onClick={() => open(sheet.safe)} />}
+        title="Safe point" style={{ left: safe.x, top: safe.y }} onClick={() => open(sheet.safe)} disabled={busy} />}
       <PlayerDots markers={markers} choice={choice} stack={stack} toggle={toggle} select={select} />
       {last && onScreen(f, last, 12) && <div className="atlas-last" title="Last view"
         style={{ left: last.x, top: last.y }} />}
       {placing && <div className="atlas-crosshair" aria-hidden="true" />}
     </div>
-    {npc && <NpcInfo frame={f} markers={npcs} selected={npc} select={selectNpc} controls={controls}
+    {npc && <NpcInfo frame={f} markers={npcs} selected={npc} select={selectNpc} controls={controls} busy={busy}
       open={viewActor} close={() => {
         nav.plane.current?.querySelector('.atlas-npc-key')?.focus({ preventScroll: true });
         close();
@@ -206,7 +208,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       <strong>{selection.name} · {selection.level}</strong>
       <button type="button" onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>
       <output>{coordinates(selection)}</output>
-      <button type="button" className="atlas-action" onClick={() => viewActor(selection)}>View in 3D</button>
+      <button type="button" className="atlas-action" onClick={() => viewActor(selection)} disabled={busy}>View in 3D</button>
     </section>}
     <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus} />
     <Rose />
@@ -219,7 +221,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
         <button type="button" onClick={directory}>Link EQ maps</button>}
     </div>}
     <ZoomTools nav={nav}>
-      <Mannequin nav={nav} bounds={sheet.bounds} placing={placing}
+      <Mannequin nav={nav} bounds={sheet.bounds} placing={placing} disabled={busy}
         setPlacing={v => {
           close();
           setChoice(null); setPlacing(v);
@@ -228,19 +230,28 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   </>;
 }
 
-export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back, ...ui }) {
+export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back, feedback, ...ui }) {
   const { zone } = plan;
   const [preferred] = useState(plan.instance);
-  const live = useAtlasLive(Spire, zone, preferred, liveEnabled);
+  const controls = useZoneControls(Spire, zone.zoneidnumber, zone.version, liveEnabled, feedback, plan);
+  const live = useAtlasLive(Spire, zone, preferred, liveEnabled, controls, plan);
+  // Keep one retry action. Operators can refresh beside Start, while
+  // viewers without zone controls retain the Live reconnect button.
+  const refreshInBar = controls.startable || controls.starting || controls.uncertain;
+  const mapLive = live.retry && refreshInBar ? { ...live, retry: null } : live;
   const sheet = useSheet(atlas, zone, root);
   useEffect(() => {
     if (live.instances.length) {
       plan.instance = live.instance;
     }
   }, [live.instance, live.instances, plan]);
-  const open = (point, mode) => openZone(zone, point, mode);
+  const open = (point, mode) => {
+    if (!feedback.pending) openZone(zone, point, mode);
+  };
   return <>
-    {sheet ? <Plan {...ui} sheet={sheet} plan={plan} live={live} back={back} open={open} root={root} /> :
+    <ZoneDialog controls={controls} title={zoneName(zone)} instance={live.instance} />
+    {feedback.notice}
+    {sheet ? <Plan {...ui} sheet={sheet} plan={plan} live={mapLive} back={back} open={open} root={root} busy={feedback.pending} /> :
       <Delayed><div className="atlas-chrome atlas-reading" role="status">
         <span className="sage-wait" />Loading map
       </div></Delayed>}
@@ -249,9 +260,10 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
         <ArrowBack fontSize="small" /><span>Norrath</span>
       </button>
       <strong title={zoneName(zone)}>{zoneName(zone)}</strong>
+      <ZoneButton controls={controls} instance={live.instance} refreshable={refreshInBar} />
       {sheet && live.toggleNpcs && <button type="button" className="atlas-npc-toggle"
         aria-label="Show NPCs" aria-pressed={!!live.npcs} onClick={live.toggleNpcs}>NPCs</button>}
-      <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)}>
+      <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)} disabled={feedback.pending}>
         <ViewInAr fontSize="small" /><span><span className="atlas-open-verb">Open </span>3D</span>
       </button>
     </div>

@@ -127,7 +127,7 @@ export function LiveActions({ actor, layer, header, playerButton, api, zone, man
   useEffect(() => {
     if (inspecting) return;
     const escape = e => {
-      if (e.key !== 'Escape' || e.isComposing || e.target?.type === 'search' ||
+      if (e.key !== 'Escape' || e.isComposing || document.querySelector('.sage-zone-confirm') || e.target?.type === 'search' ||
           e.target?.matches?.('[role="combobox"][aria-expanded=true]')) return;
       e.preventDefault();
       if (choice && !sending.current) cancel();

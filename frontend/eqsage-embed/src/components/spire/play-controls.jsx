@@ -93,7 +93,7 @@ export function usePlayStart(onChange, generation) {
   return { start: generation === null ? null : start, dialog, isStarting: () => !!pending.current };
 }
 
-export function SageRibbon({ zone, headerText, navigation, onMenu, onHome, onZone, playing, children }) {
+export function SageRibbon({ zone, zoneButton, headerText, navigation, onMenu, onHome, onZone, playing, children }) {
   return <header className={`sage-leather sage-ribbon spire-left-nav${playing ? ' is-playing' : ''}`}>
     <SpireHome goHome={onHome} />
     <button type="button" className="sage-editor-menu" aria-label="Game Editor menu" aria-expanded={navigation}
@@ -101,6 +101,7 @@ export function SageRibbon({ zone, headerText, navigation, onMenu, onHome, onZon
       <EditorName /><ArrowDropDown className="sage-menu-arrow" /><Menu className="sage-compact-menu" />
     </button>
     <button type="button" className="sage-zone" title={headerText} onClick={onZone}>{zone} ›</button>
+    {zoneButton}
     {children}
   </header>;
 }

@@ -45,7 +45,7 @@ function Figure() {
 
 // Pointer capture supports both desktop drag and touch. A tap or Space arms
 // the crosshair so a subsequent click or keyboard Enter places the figure.
-export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
+export function Mannequin({ nav, bounds, placing, setPlacing, drop, disabled }) {
   const start = useRef(null);
   const [ghost, setGhost] = useState(null);
   const dragging = Boolean(ghost);
@@ -84,7 +84,7 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
   };
   return <>
     <button type="button" className="atlas-chrome atlas-figure" title="Drop into 3D" aria-label="Drop into 3D"
-      aria-pressed={placing}
+      aria-pressed={placing} disabled={disabled}
       onClick={event => {
         if (!event.detail) {
           setPlacing(!placing);
@@ -92,7 +92,7 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
         }
       }}
       onPointerDown={e => {
-        if (e.button !== 0 || start.current) {
+        if (disabled || e.button !== 0 || start.current) {
           return;
         }
         start.current = { x: e.clientX, y: e.clientY, id: e.pointerId, dragging: false };

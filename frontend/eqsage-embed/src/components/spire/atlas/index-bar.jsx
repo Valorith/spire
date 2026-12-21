@@ -16,7 +16,7 @@ const matchesId = (z, query) => z.zoneidnumber != null && String(z.zoneidnumber)
 const matchesKey = (z, query) => z.short_name.toLowerCase() === query || matchesId(z, query);
 
 export function IndexBar({ Spire, zones, loading, unavailable, recent, removeRecent, root, directory, modelReview,
-  about, panel, setPanel, choose, openZone, filter, setFilter }) {
+  about, panel, setPanel, choose, openZone, filter, setFilter, busy }) {
   const search = useRef(null);
   const confirm = useConfirm();
   const [text, setText] = useState('');
@@ -149,7 +149,7 @@ export function IndexBar({ Spire, zones, loading, unavailable, recent, removeRec
       </button>
       <label className="atlas-search">
         <Search />
-        <input type="search" role="combobox" aria-label="Zone" placeholder={unavailable ? 'Zone short name' : 'Find a zone'} spellCheck={false}
+        <input type="search" role="combobox" aria-label="Zone" placeholder={unavailable ? 'Zone short name' : 'Find a zone'} spellCheck={false} disabled={busy}
           autoComplete="off" ref={search} value={text} aria-controls="atlas-zones" aria-busy={loading}
           aria-expanded={expanded} aria-autocomplete="list"
           aria-activedescendant={results[activeIndex] ? `atlas-option-${activeIndex}` : undefined}

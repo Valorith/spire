@@ -124,6 +124,11 @@ export function PlayersHere({ marker, frame, select, close }) {
 
 export function Players({ live, active, opened, toggle, focus, choose }) {
   const world = !!active;
+  if (live.status === 'reconnecting') {
+    return <div className="atlas-players atlas-chrome" role="status">
+      <span className="sage-inline-wait"><span className="sage-wait" />Reconnecting…</span>
+    </div>;
+  }
   if (live.retry) {
     return <div className="atlas-players atlas-chrome">
       <button type="button" onClick={live.retry} aria-label="Reconnect Live" title="Reconnect Live"><Refresh fontSize="small" /> Live</button>

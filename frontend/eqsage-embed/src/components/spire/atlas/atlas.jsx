@@ -5,9 +5,13 @@ import { ZoneMap } from './zone-map';
 import { Players } from './players';
 import { useAtlasLive } from './atlas-live.js';
 import { activeZones, zoneKey } from './world.js';
+import { ZoneActivityContext } from '../zone-activity.js';
+import { useLiveFeedback } from '../live-feedback';
 import './atlas.scss';
 
 function World({ Spire, liveEnabled, zones, memory, filter, choose, close, setPanel, panel }) {
+  const activity = React.useContext(ZoneActivityContext);
+  useEffect(() => { activity.release(); }, [activity]);
   const live = useAtlasLive(Spire, null, undefined, liveEnabled);
   const active = useMemo(() => activeZones(zones, live.counts)
     .filter(row => !filter.length || filter.includes(Number(row.zone.expansion))), [zones, live.counts, filter]);
@@ -20,6 +24,7 @@ function World({ Spire, liveEnabled, zones, memory, filter, choose, close, setPa
 
 export function Atlas(props) {
   const { atlas, zones } = props;
+  const feedback = useLiveFeedback();
   const [plan, setPlan] = useState(() => atlas.current.plan);
   const [panel, setPanel] = useState('');
   const [filter, setExpansions] = useState(() => atlas.current.filter ?? []);
@@ -72,8 +77,8 @@ export function Atlas(props) {
 
   const ui = { panel, setPanel, choose, close };
   return <main className={`game-atlas${plan ? ' in-zone' : ''}`} aria-label="Game Editor">
-    {plan ? <ZoneMap {...props} {...ui} key={zoneKey(plan.zone)} plan={plan} back={back} filter={filter} /> :
+    {plan ? <ZoneMap {...props} {...ui} key={zoneKey(plan.zone)} plan={plan} back={back} filter={filter} feedback={feedback} /> :
       <World {...props} {...ui} zones={zones} memory={world} filter={filter} />}
-    <IndexBar {...props} {...ui} filter={filter} setFilter={setFilter} />
+    <IndexBar {...props} {...ui} filter={filter} setFilter={setFilter} busy={feedback.pending} />
   </main>;
 }

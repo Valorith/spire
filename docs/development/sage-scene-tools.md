@@ -81,19 +81,28 @@ Deploy the character conversion and texture writer bundles alongside the other G
 
 - The editor lists running instances of the open zone version. The base zone uses version 0. Spire checks nonzero IDs against `instance_list`. Hidden players are omitted.
 - Spire shares one WebSocket per watched instance. It requests positions every 200 ms locally or 230 ms through the forward, subject to response time. New viewers receive a snapshot. Existing viewers keep receiving changes over a streaming HTTP response. Hidden tabs release their subscriptions. Sampling ends when the last viewer leaves.
-- **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise the editor selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
+- A lost stream clears stale targets and reconnects after 0.8, 2.5, 5 and 10 seconds. Another valid frame after ten seconds of service restores the retry budget. **Reconnect** checks the selected instance again. If it has disappeared, the editor selects an available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
 - Each stream renews after 105–120 seconds. Spire rechecks access on renewal and before every GM action. Viewing is limited to 16 simultaneous streams per account, 64 per instance and 256 per process. Each account can have two GM commands in flight, with 16 across Spire. A rate-limited command never reaches the zone.
 - Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen the Game Editor to load the new account’s permissions. If Spire denies an action after a permissions change, the GM controls disappear. Camera navigation remains available while you can view the stream. Reconnect after access is restored.
 
-### Start an offline zone
+### Zone controls
 
-1. Enter **Play**, then turn on **Live**. When the base zone is offline, choose **Start zone**. If other instances are running, choose **Start base zone**.
-2. Check the zone name and confirm **Start zone**. Spire asks World once and checks for the base zone to appear. If the result is uncertain, use **Reconnect** to check its status.
-3. Stay in Play with Live visible to keep an empty zone active. Leaving Play, switching instances or hiding the tab releases that request. After 20 seconds without renewal, the zone follows its normal idle and shutdown settings. Returning to a tab never starts the zone again automatically.
+Open a zone map, Edit, Play or Live. Select **Start zone** and confirm the name to start an offline base. With another instance selected, the button reads **Start base zone**. Opening a map, entering Play, enabling NPCs and refreshing never start a zone.
 
-The button requires version 0, both Live grants, a writable installation and matching World and zone builds with both Live rules enabled. Reload the rules in World and the affected zones. World needs a free dynamic zone worker. Locked zones and new instances cannot be started here. The editor avatar occupies no game account or client slot.
+| Control | Effect |
+| --- | --- |
+| **Refresh zone** or **Reconnect** | Read the current state. Use this after an uncertain reply. Spire never repeats the command automatically. |
+| **Online** or **Active** | Check whether the base is permanent, occupied or empty. Active means this editor is keeping it awake. |
+| **Keep active** | Confirm to keep an existing dynamic base simulating without players. **Release hold** stops this editor’s renewals. |
+| **Stop** or **Restart** | Confirm a fresh check of an empty dynamic base. World and the worker reject locked, occupied or changed targets, including incoming players. Restart waits for the old base to unload before requesting one replacement. If only the stop succeeds, the editor reports that outcome. |
 
-Spire checks the saved rules and operator access again before dispatch. It records the attempt and result under `SAGE_LIVE_ZONE_START` and limits starts to one in flight per process and one per user per five seconds. While keeping the zone active, Spire rechecks the grant every ten seconds on the existing feed. A position feed can remain available after Play activity expires.
+These controls require version 0, both Live grants, a writable installation and the two Live rules enabled in World and on the zone. Reload the rules in both places. Provision at least one idle dynamic worker. Update all workers and World together for the full controls. The editor avatar occupies no character or client slot.
+
+Starting a zone keeps it active while you move between views of that same base. Changing zone, instance or account, returning to Norrath, hiding the tab or leaving the editor releases the hold. After 20 seconds without a renewal the normal idle and shutdown settings apply. Other operators and quest activity remain independent.
+
+The existing position stream carries renewals and Spire rechecks the grant every ten seconds. Without a stream, a visible editor with a hold sends a small keep request after eight seconds without an acknowledgement. This does not sample actors. Ordinary Edit and Play check availability once and never poll an offline zone in the background.
+
+Spire checks the saved rules, installation and operator access before dispatch. It records confirmed requests and results under `SAGE_LIVE_ZONE_START`, `SAGE_LIVE_ZONE_HOLD`, `SAGE_LIVE_ZONE_STOP` and `SAGE_LIVE_ZONE_RESTART`. A user can request a start once every five seconds. Start and destructive controls cannot overlap. Each command targets a single boot so a recycled worker cannot inherit an old command.
 
 ### GM actions
 

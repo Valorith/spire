@@ -8,29 +8,6 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   @media (min-width: 881px) { padding-inline: 10px; }
 }
 
-.sage-live.sage-leather button.live-start-zone {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  color: $focus;
-  border-color: #b28a51;
-  background: linear-gradient(#493925, #2a2119);
-  svg { font-size: 17px; }
-  &:hover:enabled, &:focus-visible { filter: brightness(1.25); }
-}
-
-.MuiPaper-root.sage-zone-confirm.sage-leather {
-  width: min(360px, calc(100vw - 32px));
-  margin: 16px;
-  padding: 22px;
-  gap: 21px;
-  text-align: center;
-  strong { color: $focus; font: 19px/1.35 Georgia, serif; overflow-wrap: anywhere; }
-  div { display: flex; justify-content: center; gap: 10px; }
-  button { flex: 1; padding: 7px 12px; border: 1px solid $edge; border-radius: 4px; }
-  button.start { background: $brass; color: #30150a; text-shadow: none; font-weight: bold; }
-  button.start:hover:enabled { filter: brightness(1.15); }
-}
 
 .sage-live-launch, .sage-live button.live-toggle {
   &::before {
@@ -399,20 +376,6 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   }
 }
 
-.sage-live-notice.sage-leather {
-  position: fixed;
-  z-index: 100005;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
-  max-width: min(420px, 90vw);
-  pointer-events: none;
-  padding: 11px 20px;
-  color: $focus;
-  border-inline-start: 3px solid #70f3de;
-  &.sage-inline-wait { border-inline-start-color: $gold; }
-  &[role=alert] { color: #ffc0b4; border-inline-start-color: #ed9180; }
-}
 
 .sage-live:has(~ .sage-live-target:is(.picking, .summoning)) .sage-live-notice { bottom: min(196px, 50dvh); }
 

@@ -38,7 +38,7 @@ export function NpcDots({ frame, markers, selected, select, placing }) {
   </>;
 }
 
-export function NpcInfo({ frame, markers, selected, select, controls, close, open }) {
+export function NpcInfo({ frame, markers, selected, select, controls, close, open, busy }) {
   const bubble = useRef(null);
   const [height, setHeight] = useState(146);
   const { npc } = selected;
@@ -76,7 +76,7 @@ export function NpcInfo({ frame, markers, selected, select, controls, close, ope
       <button type="button" aria-label="Close NPC" onClick={close}><Close fontSize="small" /></button>
       <span>Level {npc.level}{race && ` · ${race}`}</span>
       <output>{coordinates(npc)}</output>
-      <button type="button" className="atlas-action" onClick={() => open(npc)}>View in 3D</button>
+      <button type="button" className="atlas-action" onClick={() => open(npc)} disabled={busy}>View in 3D</button>
     </div>
   </section>;
 }

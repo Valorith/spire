@@ -15,7 +15,10 @@ import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
-import { LiveMode, useLiveFeedback, useLiveZone } from './live-mode';
+import { LiveMode, useLiveZone } from './live-mode';
+import { useLiveFeedback } from './live-feedback';
+import { useZoneControls, useSceneDiscovery } from './use-zone-controls.js';
+import { ZoneButton, ZoneDialog } from './zone-controls';
 import { Delayed } from './sage-loading';
 import { UiState, useSelector } from '../../state';
 import { DoorKeyPicker } from './door-key-picker';
@@ -193,6 +196,8 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
     setWatching(null);
     setLiveZone(null);
   }, [setLiveZone]);
+  const controls = useZoneControls(Spire, selectedZone?.zoneidnumber, selectedZone?.version, !!liveZone, feedback, atlas.current.plan);
+  useSceneDiscovery(controls, liveZone, live, disableLive);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
@@ -300,7 +305,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   );
   const headerText = zoneTitle(current);
   const leaving = useRef(false);
-  const busy = feedback.pending || !!play.dialog;
+  const busy = feedback.pending || !!play.dialog || !!controls.dialog;
   const blocked = useRef(false);
   useLayoutEffect(() => {
     blocked.current = busy || !inZone;
@@ -327,6 +332,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   };
   const ribbon = {
     zone: current?.long_name ?? headerText,
+    zoneButton: <ZoneButton controls={controls} refreshable />,
     headerText,
     navigation,
     onMenu: () => setNavigation(!navigation),
@@ -334,6 +340,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
     onZone: backToMap,
   };
   if (live) return <LiveMode api={Spire.liveApi ?? Spire.SpireApi} target={liveZone} title={ribbon.zone}
+    controls={controls}
     plan={atlas.current.plan} backToMap={backToMap} goHome={goHome}
     canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
     exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
@@ -348,6 +355,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   return (
     <>
       {feedback.notice}
+      <ZoneDialog controls={controls} title={ribbon.zone} session={session} />
       {editing && !session && <SageRibbon {...ribbon}>
         {(loadingRecords || recordLoad?.loadingDoors) && <RecordProgress doorsOnly={!loadingRecords} />}
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
@@ -428,6 +436,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
                   <HomeIcon />
                   <Typography>Map</Typography>
                 </Button>
+                {!editing && !session && ribbon.zoneButton}
                 <Button title="Reload" aria-label="Reload" onClick={reload} size="small">
                   <RefreshIcon />
                   <Typography>Reload</Typography>
