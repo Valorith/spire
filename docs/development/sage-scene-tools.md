@@ -96,6 +96,8 @@ Open a zone map, Edit, Play or Live. Select **Start zone** and confirm the name 
 | **Keep active** | Confirm to keep an existing dynamic base simulating without players. **Release hold** stops this editor’s renewals. |
 | **Stop** or **Restart** | Confirm a fresh check of an empty dynamic base. World and the worker reject locked, occupied or changed targets, including incoming players. Restart waits for the old base to unload before requesting one replacement. If only the stop succeeds, the editor reports that outcome. |
 
+**No idle zone server is available.** An empty zone has no players but still uses a worker. An idle worker is free to load a zone. On another map, open **Online** or **Active** and confirm **Stop** for an **Empty dynamic zone**, or ask an admin to add capacity. **Release hold** only ends renewals. It doesn’t stop the zone immediately. Once a worker is free, try **Start zone** again.
+
 These controls require version 0, both Live grants, a writable installation and the two Live rules enabled in World and on the zone. Reload the rules in both places. Provision at least one idle dynamic worker. Update all workers and World together for the full controls. The editor avatar occupies no character or client slot.
 
 Starting a zone keeps it active while you move between views of that same base. Changing zone, instance or account, returning to Norrath, hiding the tab or leaving the editor releases the hold. After 20 seconds without a renewal the normal idle and shutdown settings apply. Other operators and quest activity remain independent.

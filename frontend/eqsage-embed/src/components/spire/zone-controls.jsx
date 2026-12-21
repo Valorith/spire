@@ -8,7 +8,7 @@ import { listZones } from './use-zone-controls.js';
 import './zone-controls.scss';
 
 const errors = {
-  no_capacity: 'No idle zone server is available.',
+  no_capacity: 'No idle zone server is available. Stop an empty dynamic zone or ask an admin to add capacity.',
   locked: 'This zone is locked.',
   invalid: 'This base zone is unavailable.',
   unavailable: 'World is unavailable.',

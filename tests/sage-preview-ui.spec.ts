@@ -7740,6 +7740,49 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Zone controls explain no capacity on the map and wait for a manual start when a worker frees up', async ({ page }) => {
+    await mockLiveFeed(page, [], true)
+    const calls: string[] = []
+    let available = false, running = false
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      calls.push('instances')
+      return route.fulfill({json: {status: 'ok', actions: true, can_start: !running, instances: running ? [0] : []}})
+    })
+    await page.route('**/eqemuserver/live-zone-*', route => {
+      const request = route.request()
+      expect(request.url()).toMatch(/\/eqemuserver\/live-zone-start$/)
+      expect(request.method()).toBe('POST')
+      expect(request.postDataJSON()).toEqual({zone: 36, instance: 0, version: 0, confirm: true})
+      calls.push('start')
+      running = available
+      return route.fulfill({json: {status: running ? 'starting' : 'no_capacity'}})
+    })
+    await page.route('**/assets/eq-maps/*.txt', route => route.fulfill({
+      contentType: 'text/plain', body: route.request().url().endsWith('/befallen.txt') ?
+        'L -3000, -1500, 0, 3000, 1500, 0, 0, 0, 0' : '',
+    }))
+    await page.goto(previewBaseUrl + '/game-editor')
+    await zoneSearch(page).fill('befallen')
+    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
+    const start = page.locator('.atlas-location').getByRole('button', {name: 'Start zone'})
+    const confirm = page.getByRole('dialog').getByRole('button', {name: 'Start zone'})
+    await start.click()
+    await confirm.click()
+    await expect(page.getByRole('alert')).toHaveText(
+      'No idle zone server is available. Stop an empty dynamic zone or ask an admin to add capacity.')
+    await expect(start).toBeEnabled()
+    expect(calls).toEqual(['instances', 'start'])
+    available = true
+    await start.click()
+    await expect(confirm).toBeVisible()
+    expect(calls).toEqual(['instances', 'start'])
+    await confirm.click()
+    await expect(page.getByRole('status').filter({hasText: 'Befallen is online.'})).toBeVisible()
+    await expect.poll(() => page.evaluate(() => (window as any).playStreams)).toEqual(['1'])
+    expect(calls).toEqual(['instances', 'start', 'start', 'instances'])
+  })
+
   test('Play respects offline capabilities and never retries an uncertain zone start', async ({ page }) => {
     await mockLiveFeed(page, [], true)
     let starts = 0, discoveries = 0
