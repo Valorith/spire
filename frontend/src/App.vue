@@ -31,7 +31,7 @@ import {App} from "@/constants/app";
 import {EventBus} from "@/app/event-bus/event-bus";
 import {AppEnv} from "@/app/env/app-env";
 import {LocalSettings, Setting} from "@/app/local-settings/localsettings";
-import {ROUTE} from "@/routes";
+import {isGameEditorPath, ROUTE} from "@/routes";
 import UserContext from "@/app/user/UserContext";
 import KeypressCommandsModal from "@/components/modals/KeypressCommandsModal.vue";
 import semver from "semver";
@@ -77,7 +77,7 @@ export default {
     $route(to, from) {
       // Unmounting Sage dialogs restores the body styles they captured on
       // entry. Apply Spire's zoom and scrolling after that cleanup.
-      if (from?.path?.startsWith(ROUTE.SAGE) && !to.path.startsWith(ROUTE.SAGE)) {
+      if (isGameEditorPath(from?.path) && !isGameEditorPath(to.path)) {
         this.$nextTick(this.applyResponsiveZoom)
         return
       }
@@ -188,7 +188,7 @@ export default {
 
     isCurrentSageRoute() {
       const routePath = this.$route?.path || window.location.pathname || ''
-      return routePath.startsWith(ROUTE.SAGE)
+      return isGameEditorPath(routePath)
     },
 
     async checkIfUserNeedsToAuth() {

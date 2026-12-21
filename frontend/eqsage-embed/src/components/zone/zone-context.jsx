@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useZoneEdits } from './use-zone-edits';
 import { renderFrame } from '../../viewer/helpers/renderFrame';
+import { hasBoundaryMaterial, hasPassThroughMaterial, isBoundaryMesh } from '../../viewer/helpers/zoneSurfaces';
 import { useMainContext } from '../main/context';
 import {
   getRenderableDoors,
@@ -65,30 +66,6 @@ const runMovementProbe = (gameController) => {
 
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
-const hasBoundaryMaterial = (material) => {
-  if (!material) {
-    return false;
-  }
-
-  const materialName = `${material.name ?? ''}`;
-  return (
-    /^m000\d+$/i.test(materialName) ||
-    material.metadata?.gltf?.extras?.boundary === true ||
-    material.metadata?.extras?.boundary === true
-  );
-};
-
-const hasPassThroughMaterial = (material) => {
-  if (!material) {
-    return false;
-  }
-
-  return (
-    material.metadata?.gltf?.extras?.passThrough === true ||
-    material.metadata?.extras?.passThrough === true
-  );
-};
-
 const hasHiddenZoneMaterial = (material) => {
   if (!material) {
     return false;
@@ -111,16 +88,7 @@ const isActiveBoundaryMesh = (mesh) => {
     return false;
   }
 
-  const meshName = `${mesh.name ?? ''}`;
-  if (/^m000\d+/i.test(meshName) || /-boundary$/i.test(meshName)) {
-    return true;
-  }
-
-  const material = mesh.material;
-  if (hasBoundaryMaterial(material)) {
-    return true;
-  }
-  return material?.subMaterials?.some?.(hasBoundaryMaterial) === true;
+  return isBoundaryMesh(mesh);
 };
 
 const collectSpawnVisualStats = async (gameController, isCurrent) => {
@@ -1176,17 +1144,21 @@ export const ZoneProvider = ({ children }) => {
         delete window.__spireSageLastZoneValidation;
         const zoneVersion = normalizeZoneVersion(selectedZone);
         const zoneId = Number(selectedZone.zoneidnumber ?? selectedZone.id ?? 0);
+        const mayRead = resource => Spire.mayReadZoneData?.(resource) !== false;
+        // A skipped read must not reconcile pending placements as an empty result.
+        const spawnLoad = reuseSpawns ? spawnRows.current :
+          mayRead('spawn_2s') ? loadZoneSpawns(Spire, selectedZone) : null;
         const [spawnResult, gridResult, doorResult] = await Promise.allSettled([
-          reuseSpawns ? spawnRows.current : loadZoneSpawns(Spire, selectedZone),
-          !reuseSpawns && zoneId > 0 ? loadZoneWaypoints(Spire, zoneId) : [],
-          loadDoorsForZone({
+          spawnLoad,
+          !reuseSpawns && zoneId > 0 && mayRead('grid_entries') ? loadZoneWaypoints(Spire, zoneId) : null,
+          mayRead('doors') ? loadDoorsForZone({
             Spire,
             selectedZone: {
               ...selectedZone,
               version: zoneVersion,
             },
             gameController,
-          }),
+          }) : null,
         ]);
 
         if (!isCurrent()) {
@@ -1204,10 +1176,9 @@ export const ZoneProvider = ({ children }) => {
           spawnResult.status === 'fulfilled' && Array.isArray(spawnResult.value)
             ? spawnResult.value
             : [];
-        const gridPoints =
-          gridResult.status === 'fulfilled' && Array.isArray(gridResult.value)
-            ? gridResult.value
-            : [];
+        const waypointsLoaded = reuseSpawns?.waypointsLoaded ??
+          (gridResult.status === 'fulfilled' && Array.isArray(gridResult.value));
+        const gridPoints = waypointsLoaded && !reuseSpawns ? gridResult.value : [];
         const doorPoints =
           doorResult.status === 'fulfilled' && Array.isArray(doorResult.value?.doors)
             ? doorResult.value.doors
@@ -1251,7 +1222,7 @@ export const ZoneProvider = ({ children }) => {
           return;
         }
         const gridPathPoints = reuseSpawns?.gridPathPoints ?? gridPoints.length;
-        setRecordLoad({ generation: zoneController.loadGeneration, failures, gridPathPoints });
+        setRecordLoad({ generation: zoneController.loadGeneration, failures, gridPathPoints, waypointsLoaded });
         await emitZoneValidation({
           isCurrent,
           selectedZone,

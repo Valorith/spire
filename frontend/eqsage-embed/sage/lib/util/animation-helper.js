@@ -1,7 +1,8 @@
 import { SkeletonHierarchy } from "../s3d/animation/skeleton"; // eslint-disable-line
 import { Animation } from '../s3d/animation/animation';
-import { quat, vec3 } from 'gl-matrix';
+import { quat } from 'gl-matrix';
 import { needsHipScaleRepair } from './character-geometry.js';
+import { writeAnimationChannels } from './animation-channels.js';
 
 export const animationMap = {
   hum: 'elm',
@@ -178,9 +179,12 @@ export class S3DAnimationWriter {
   document = null;
 
   samplers = new Map();
+  #characterOutputs = new Map();
+  #rotation = quat.create();
 
   constructor(doc) {
     this.document = doc;
+    this._fast = typeof doc?.addAnimation === 'function';
   }
 
   /**
@@ -201,28 +205,30 @@ export class S3DAnimationWriter {
     const boneNamePrefix = instanceIndex !== null ? `${skeletonName}_` : '';
     for (const bone of skeleton.skeleton) {
       const boneName = bone.cleanedName;
+      let nodeName;
       if (duplicateNameDictionary.hasOwnProperty(boneName)) {
-        skeletonNodes.push(
-          this.document.createNode(
-            `${boneNamePrefix}${boneName}_${String(
-              duplicateNameDictionary[boneName]
-            ).padStart(2, '0')}`
-          )
-        );
+        nodeName = `${boneNamePrefix}${boneName}_${String(
+          duplicateNameDictionary[boneName]
+        ).padStart(2, '0')}`;
         duplicateNameDictionary[boneName] =
           duplicateNameDictionary[boneName] + 1;
       } else {
-        skeletonNodes.push(
-          this.document.createNode(`${boneNamePrefix}${boneName}`)
-        );
+        nodeName = `${boneNamePrefix}${boneName}`;
         duplicateNameDictionary[boneName] = 0;
       }
+      skeletonNodes.push(
+        this._fast ? this.document.addNode(nodeName) : this.document.createNode(nodeName)
+      );
     }
 
     for (let i = 0; i < skeletonNodes.length; i++) {
       const node = skeletonNodes[i];
       const bone = skeleton.skeleton[i];
-      bone.children.forEach((bIndex) => node.addChild(skeletonNodes[bIndex]));
+      if (this._fast) {
+        for (const bIndex of bone.children) this.document.addNodeChild(node, skeletonNodes[bIndex]);
+      } else {
+        bone.children.forEach((bIndex) => node.addChild(skeletonNodes[bIndex]));
+      }
     }
 
     this.skeletons[skeletonName] = skeletonNodes;
@@ -245,45 +251,29 @@ export class S3DAnimationWriter {
     staticPose,
     gltfAnimation
   ) {
-    // Assuming boneTransform properties are in camelCase
-    const scaleVector = vec3.fromValues(
-      boneTransform.scale,
-      boneTransform.scale,
-      boneTransform.scale
-    );
-
-    // Convert Euler angles (degrees) to a quaternion. Note the conversion to radians and inversion of axes if needed.
+    // Tens of thousands of bone frames per rig. Reuse the quaternion
+    // while keeping gl-matrix's rounding before normalization.
+    const q = this.#rotation;
     const r = boneTransform.rotation;
-    const rotationQuaternion = quat.fromValues(
+    quat.set(q,
       (r[0] * -1 * Math.PI) / 180,
       (r[2] * Math.PI) / 180,
       (r[1] * Math.PI) / 180,
       (r[3] * Math.PI) / 180
     );
-    quat.normalize(rotationQuaternion, rotationQuaternion);
+    quat.normalize(q, q);
 
-    const translationVector = [
-      boneTransform.translation[0],
-      boneTransform.translation[2],
-      boneTransform.translation[1],
-    ];
-
-    translationVector[2] *= -1;
-    translationVector[0] *= -1;
-    const timeDelta = timeMs / 1000;
-    if (!this.samplers.get(node)) {
-      this.samplers.set(node, {
-        input      : [timeDelta],
-        scale      : [...scaleVector],
-        rotation   : [...rotationQuaternion],
-        translation: [...translationVector],
-      });
-    } else {
-      this.samplers.get(node).input.push(timeDelta);
-      this.samplers.get(node).scale.push(...scaleVector);
-      this.samplers.get(node).rotation.push(...rotationQuaternion);
-      this.samplers.get(node).translation.push(...translationVector);
+    let track = this.samplers.get(node);
+    if (!track) {
+      track = { input: [], scale: [], rotation: [], translation: [] };
+      this.samplers.set(node, track);
     }
+    const scale = boneTransform.scale;
+    const t = boneTransform.translation;
+    track.input.push(timeMs / 1000);
+    track.scale.push(scale, scale, scale);
+    track.rotation.push(q[0], q[1], q[2], q[3]);
+    track.translation.push(-t[0], t[2], -t[1]);
   }
 
   /**
@@ -327,15 +317,24 @@ export class S3DAnimationWriter {
     const skeletonChildrenAttachBones =
       this.skeletonChildrenAttachBones[skeleton.model];
     const hasChildren = !!skeletonChildrenAttachBones;
-    const gltfAnimation = this.document.createAnimation(animationKey);
+    const gltfAnimation = this._fast ? null : this.document.createAnimation(animationKey);
+
+    let boneNames = this._boneNames;
+    if (!boneNames || this._boneNamesSkeleton !== skeleton || this._boneNamesChar !== isCharacterAnimation) {
+      boneNames = skeleton.skeleton.map((_, i) => isCharacterAnimation
+        ? Animation.CleanBoneAndStripBase(skeleton.boneMapping[i], skeleton.modelBase)
+        : Animation.CleanBoneName(skeleton.boneMapping[i]));
+      this._boneNames = boneNames;
+      this._boneNamesSkeleton = skeleton;
+      this._boneNamesChar = isCharacterAnimation;
+    }
+
+    const degToRad = Math.PI / 180;
+    const isLooped = loopedAnimationKeys.includes(animationKey);
+    const q = this.#rotation;
 
     for (let i = 0; i < skeleton.skeleton.length; i++) {
-      const boneName = isCharacterAnimation
-        ? Animation.CleanBoneAndStripBase(
-          skeleton.boneMapping[i],
-          skeleton.modelBase
-        )
-        : Animation.CleanBoneName(skeleton.boneMapping[i]);
+      const boneName = boneNames[i];
       if (
         staticPose ||
         shouldUsePoseForCharacterHeadBone(skeleton, boneName, animationKey) ||
@@ -345,11 +344,24 @@ export class S3DAnimationWriter {
           continue;
         }
 
-        const poseTransform = poseArray[boneName].trackDefFragment.frames[0];
+        const poseTransform = poseArray[boneName].trackDefFragment.frames.at(0);
         if (poseTransform === null) {
           continue;
         }
-        // poseTransform.Translation = new vec3(poseTransform.Translation.x * -1, poseTransform.Translation.y, poseTransform.Translation.z);
+        if (this._fast && !hasChildren && !this.samplers.has(skeletonNodes[i])) {
+          const r = poseTransform.rotation;
+          quat.set(q, -r[0] * degToRad, r[2] * degToRad, r[1] * degToRad, r[3] * degToRad);
+          quat.normalize(q, q);
+          const s = poseTransform.scale;
+          const t = poseTransform.translation;
+          this.samplers.set(skeletonNodes[i], {
+            input: new Float32Array([0]),
+            scale: new Float32Array([s, s, s]),
+            rotation: new Float32Array([q[0], q[1], q[2], q[3]]),
+            translation: new Float32Array([-t[0], t[2], -t[1]]),
+          });
+          continue;
+        }
         this.applyBoneTransformation(
           skeletonNodes[i],
           poseTransform,
@@ -381,23 +393,58 @@ export class S3DAnimationWriter {
         continue;
       }
 
+      const frames = trackArray[boneName].trackDefFragment.frames;
+      const count = Math.min(animation.frameCount, frames.length);
+      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.at(0)?.scale;
+      const add = isCharacterAnimation
+        ? animation.animationTimeMs / animation.frameCount
+        : skeleton.skeleton[i].track.frameMs;
+      const appendLoop = isLooped && count === animation.frameCount && count > 0;
+
+      if (this._fast && !hasChildren && count > 0 && !this.samplers.has(skeletonNodes[i])) {
+        const total = count + (appendLoop ? 1 : 0);
+        const input = new Float32Array(total);
+        const scale = new Float32Array(total * 3);
+        const rotation = new Float32Array(total * 4);
+        const translation = new Float32Array(total * 3);
+        let totalTimeForBone = 0;
+        for (let frame = 0; frame < count; frame++) {
+          const transform = frames.at(frame);
+          const s = isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
+            ? poseScale : transform.scale;
+          const r = transform.rotation;
+          quat.set(q, -r[0] * degToRad, r[2] * degToRad, r[1] * degToRad, r[3] * degToRad);
+          quat.normalize(q, q);
+          const t = transform.translation;
+          input[frame] = totalTimeForBone / 1000;
+          const i3 = frame * 3;
+          scale[i3] = s; scale[i3 + 1] = s; scale[i3 + 2] = s;
+          const i4 = frame * 4;
+          rotation[i4] = q[0]; rotation[i4 + 1] = q[1]; rotation[i4 + 2] = q[2]; rotation[i4 + 3] = q[3];
+          translation[i3] = -t[0]; translation[i3 + 1] = t[2]; translation[i3 + 2] = -t[1];
+          totalTimeForBone += add;
+        }
+        if (appendLoop) {
+          input[count] = animation.animationTimeMs / 1000;
+          const i3 = count * 3;
+          scale[i3] = scale[0]; scale[i3 + 1] = scale[1]; scale[i3 + 2] = scale[2];
+          const i4 = count * 4;
+          rotation[i4] = rotation[0]; rotation[i4 + 1] = rotation[1]; rotation[i4 + 2] = rotation[2]; rotation[i4 + 3] = rotation[3];
+          translation[i3] = translation[0]; translation[i3 + 1] = translation[1]; translation[i3 + 2] = translation[2];
+        }
+        this.samplers.set(skeletonNodes[i], { input, scale, rotation, translation });
+        continue;
+      }
+
       let totalTimeForBone = 0;
-      const poseScale = poseArray[boneName]?.trackDefFragment?.frames?.[0]?.scale;
       const frameTransform = (index) => {
-        const transform = trackArray[boneName].trackDefFragment.frames[index];
+        const transform = frames.at(index);
         return isCharacterAnimation && needsHipScaleRepair(boneName, poseScale, transform.scale)
           ? { ...transform, scale: poseScale }
           : transform;
       };
-      for (let frame = 0; frame < animation.frameCount; frame++) {
-        if (frame >= trackArray[boneName].trackDefFragment.frames.length) {
-          break;
-        }
-
+      for (let frame = 0; frame < count; frame++) {
         const boneTransform = frameTransform(frame);
-        const add = isCharacterAnimation
-          ? animation.animationTimeMs / animation.frameCount
-          : skeleton.skeleton[i].track.frameMs;
         this.applyBoneTransformation(
           skeletonNodes[i],
           boneTransform,
@@ -409,7 +456,7 @@ export class S3DAnimationWriter {
 
         if (
           frame === animation.frameCount - 1 &&
-          loopedAnimationKeys.includes(animationKey)
+          isLooped
         ) {
           this.applyBoneTransformation(
             skeletonNodes[i],
@@ -444,65 +491,11 @@ export class S3DAnimationWriter {
       }
     }
 
-    for (const [
-      node,
-      { scale, rotation, translation, input },
-    ] of this.samplers.entries()) {
-      const inputAccessor = this.document
-        .createAccessor('time')
-        .setArray(new Float32Array(input))
-        .setType('SCALAR');
-
-      const samplerScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('scale')
-            .setArray(new Float32Array(scale))
-            .setType('VEC3')
-        );
-      const rotationScale = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('rotation')
-            .setArray(new Float32Array(rotation))
-            .setType('VEC4')
-        );
-      const translationSampler = this.document
-        .createAnimationSampler()
-        .setInput(inputAccessor)
-        .setOutput(
-          this.document
-            .createAccessor('translation')
-            .setArray(new Float32Array(translation))
-            .setType('VEC3')
-        );
-      const channelScale = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('scale')
-        .setSampler(samplerScale);
-      const channelRotation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('rotation')
-        .setSampler(rotationScale);
-      const channelTranslation = this.document
-        .createAnimationChannel()
-        .setTargetNode(node)
-        .setTargetPath('translation')
-        .setSampler(translationSampler);
-
-      gltfAnimation.addSampler(channelScale.getSampler());
-      gltfAnimation.addSampler(channelRotation.getSampler());
-      gltfAnimation.addSampler(channelTranslation.getSampler());
-      gltfAnimation
-        .addChannel(channelScale)
-        .addChannel(channelRotation)
-        .addChannel(channelTranslation);
+    if (this._fast) {
+      this.document.addAnimation(animationKey, this.samplers, isCharacterAnimation);
+    } else {
+      writeAnimationChannels(this.document, gltfAnimation, this.samplers,
+        isCharacterAnimation ? this.#characterOutputs : null);
     }
     this.samplers.clear();
   }

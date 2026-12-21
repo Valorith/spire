@@ -1,0 +1,129 @@
+/* The library build inlines each image URL. Share a single window texture
+   across the Vue startup screen, editor panels and portalled dialogs. */
+:root {
+  --sage-window-texture: url('../images/super_fancy_bg.png');
+}
+.sage-loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100001;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.sage-loading-window,
+.MuiDialog-paper.sage-loading-window[role=dialog] {
+  box-sizing: border-box;
+  width: min(364px, calc(100vw - 36px));
+  max-height: calc(100dvh - 36px);
+  margin: 0;
+  padding: 21px 24px 24px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: #101821 var(--sage-window-texture);
+  border: 2px solid #81959c;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px #0a101a, inset 0 0 0 3px #40434e, 0 8px 26px #0009;
+  font: 17px/1.35 Georgia, serif;
+  color: #edf1f7;
+  text-align: center;
+  text-shadow: 0 1px 2px #000;
+}
+
+.MuiDialog-paper.sage-loading-window[role=dialog]::before {
+  display: none;
+}
+
+.sage-loading-window[role=alert] {
+  pointer-events: auto;
+  color: #ffc0b4;
+}
+
+.sage-loading-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: #ffe194;
+  margin-bottom: 10px;
+}
+
+.sage-loading-label > p {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.sage-loading-label > p:only-child {
+  width: 100%;
+}
+
+.sage-loading-label > span {
+  color: #f3f5f9;
+  white-space: nowrap;
+  font: 14px/1.25 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Only the fill moves. The glass, ticks and frame belong to the track. */
+.sage-gauge {
+  position: relative;
+  height: 12px;
+  overflow: hidden;
+  background: #090c12 url('../images/progress_bar_bottom.png') center / 100% 100%;
+  box-shadow: 0 0 0 1px #05070b;
+}
+
+.sage-gauge::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url('../images/progress_bar_top.png') center / 100% 100%;
+}
+
+.sage-gauge::before {
+  content: '';
+  position: absolute;
+  inset: 1px 0;
+  background: linear-gradient(#fff0ab, #edbb54 48%, #b6702a);
+  transform: scaleX(var(--progress));
+  transform-origin: left;
+}
+
+.sage-gauge:not([aria-valuenow])::before {
+  background: linear-gradient(90deg, transparent, #bb792e 35%, #ffe49b 50%, #bb792e 65%, transparent);
+  transform: none;
+}
+
+.sage-inline-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sage-wait {
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  border: 2px solid #e9c47d50;
+  border-top-color: #ffe194;
+  border-right-color: #e9c47d;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sage-wait { animation: sage-wait-turn .85s linear infinite; }
+  .sage-gauge:not([aria-valuenow])::before {
+    width: 55%;
+    animation: sage-wait-glide 1.4s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes sage-wait-turn { to { transform: rotate(1turn); } }
+@keyframes sage-wait-glide {
+  from { transform: translateX(-45%); }
+  to { transform: translateX(127%); }
+}

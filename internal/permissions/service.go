@@ -79,6 +79,8 @@ func (s *Service) RegisterManualResources() map[string][]string {
 			"eqemuserver/update-type",
 			"eqemuserver/version",
 		},
+		"Sage Live Positions":      {"eqemuserver/live-positions", "eqemuserver/live-inspect"},
+		"Sage Live GM Actions":     {"eqemuserver/live-action", "eqemuserver/live-inventory", "eqemuserver/live-zone-start", "eqemuserver/live-zone-control"},
 		"Server Players Online":    {"eqemuserver/client-list"},
 		"Server Dashboard Stats":   {"eqemuserver/dashboard-stats"},
 		"Server File Logs":         {"eqemuserver/log"},
@@ -290,8 +292,16 @@ func (s *Service) GetResources(routes []*echo.Route) []Resource {
 	// list of resources
 	var res []Resource
 	for resource, val := range resources {
+		// Keep the identifiers used by existing grants and connection pins.
+		name := resource
+		switch resource {
+		case "Sage Live Positions":
+			name = "Game Editor Live Positions"
+		case "Sage Live GM Actions":
+			name = "Game Editor Live GM Actions"
+		}
 		res = append(res, Resource{
-			Name:               resource,
+			Name:               name,
 			RouteMatchPrefixes: val,
 			Identifier:         strcase.ToScreamingSnake(resource),
 		})
@@ -367,6 +377,11 @@ func (s *Service) CanAccessResource(c echo.Context, user models.User, connection
 	// The editor shares the corresponding CRUD grants. Its handler checks
 	// all additional tables on the same connection before starting work.
 	switch c.Path() {
+	case "/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory",
+		"/api/v1/eqemuserver/live-zone-start", "/api/v1/eqemuserver/live-zone-control":
+		// Even a command sent directly to World requires both Live grants.
+		return s.CanAccessRoute(c, user, connectionId, "/api/v1/eqemuserver/live-positions", false) &&
+			s.CanAccessRoute(c, user, connectionId, c.Path(), true)
 	case "/api/v1/sage-edit/:resource", "/api/v1/sage-edit/:resource/:id":
 		resource := c.Param("resource")
 		// Composite operations have no standalone CRUD permission. Check a

@@ -41,9 +41,37 @@ function channel(mask) {
 // EQG archives mix compressed blocks with packed RGB and ARGB images. Read
 // the declared channel masks, including 565/1555, and skip row padding.
 function unpackPixels(source, width, height, stride, bytes, masks) {
-  const [red, green, blue, alpha] = masks.map(channel);
   const rgba = new Uint8Array(width * height * 4);
   let dst = 0;
+  // Fast path for standard 32-bit BGRA / BGRX and RGBA / RGBX layouts.
+  if (bytes === 4 && masks[1] === 0x0000ff00 && (masks[3] === 0xff000000 || masks[3] === 0)) {
+    const opaque = masks[3] === 0;
+    if (masks[0] === 0x00ff0000 && masks[2] === 0x000000ff) {
+      for (let y = 0; y < height; y++) {
+        let src = y * stride;
+        for (let x = 0; x < width; x++, src += 4) {
+          rgba[dst++] = source[src + 2];
+          rgba[dst++] = source[src + 1];
+          rgba[dst++] = source[src];
+          rgba[dst++] = opaque ? 255 : source[src + 3];
+        }
+      }
+      return rgba;
+    }
+    if (masks[0] === 0x000000ff && masks[2] === 0x00ff0000) {
+      for (let y = 0; y < height; y++) {
+        let src = y * stride;
+        for (let x = 0; x < width; x++, src += 4) {
+          rgba[dst++] = source[src];
+          rgba[dst++] = source[src + 1];
+          rgba[dst++] = source[src + 2];
+          rgba[dst++] = opaque ? 255 : source[src + 3];
+        }
+      }
+      return rgba;
+    }
+  }
+  const [red, green, blue, alpha] = masks.map(channel);
   for (let y = 0; y < height; y++) {
     let src = y * stride;
     for (let x = 0; x < width; x++, src += bytes) {

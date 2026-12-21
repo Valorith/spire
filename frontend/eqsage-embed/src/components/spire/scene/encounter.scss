@@ -48,7 +48,11 @@
   align-items: center;
   padding: 0 14px;
   gap: 8px;
-  > button:first-child { color: $focus; font-size: 24px; letter-spacing: 2px; }
+  > button.sage-editor-menu {
+    color: $focus; display: flex; align-items: center; font-size: 18px; white-space: nowrap;
+    .sage-compact-menu { display: none; }
+  }
+  .sage-record-wait { margin-left: auto; color: $focus; font-size: 15px; }
   .sage-zone {
     position: absolute;
     left: 50%;
@@ -113,30 +117,18 @@
     animation: encounter-enter .16s ease-out;
   }
   &:has(.sage-speed-slider) { z-index: 100021 !important; }
-  @media (max-width: 760px) {
-    .sage-speed-slider { right: 12px; }
+  @media (max-width: 1060px) {
     .sage-active-mode { display: none; }
     .sage-play-controls > button:first-of-type { margin-left: auto; }
+    .sage-zone { padding-inline: 12px; }
+  }
+  @media (max-width: 760px) {
+    .sage-speed-slider { right: 12px; }
     .sage-run-speed:has(span) {
       flex-direction: column;
       gap: 0;
       svg { font-size: 18px; }
       span { font-size: 11px; }
-    }
-  }
-  @media (max-width: 540px) {
-    .sage-play-controls {
-      > button { padding-inline: 3px; }
-      > button:first-of-type, .sage-add-entity { font-size: 0; gap: 0; padding-inline: 3px; }
-    }
-  }
-  @media (max-width: 389px) {
-    gap: 3px;
-    .sage-play-controls {
-      flex: 1;
-      gap: 1px;
-      > button { flex: 1 1 0; min-width: 0; padding-inline: 0; }
-      > button svg { font-size: 20px; }
     }
   }
 }
@@ -154,6 +146,13 @@
   border-radius: 10px;
   animation: encounter-enter .18s ease-out;
   .sage-target-row button span { color: #ffe49b; }
+  @media (max-width: 440px) {
+    .sage-target-row button {
+      padding-inline: 5px;
+      gap: 5px;
+      span { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    }
+  }
   .npc-adjust { background: #0b0b1080; border-radius: 0 0 6px 6px; }
   .npc-fields button:not([aria-pressed=true]) { color: #d3dae6; }
   .npc-commit button:last-child { background: $brass; color: #30150a; text-shadow: none; }
@@ -453,25 +452,41 @@
     }
   }
 }
-@media (max-width: 600px) {
+@media (max-width: 700px) {
   .sage-ribbon.spire-left-nav {
     padding: 0 4px;
-    > button:first-child { font-size: 15px; letter-spacing: 0; }
+    gap: 3px;
+    > button.sage-editor-menu {
+      flex: 0 0 36px;
+      min-height: 34px;
+      padding: 4px;
+      justify-content: center;
+      .spire-editor-name, .sage-menu-arrow { display: none; }
+      .sage-compact-menu { display: block; }
+    }
     .sage-active-mode { display: none; }
     .sage-play-controls {
       min-width: 0;
-      overflow-x: auto;
-      > button { flex-shrink: 0; }
+      > button:first-of-type { margin-left: auto; }
+      > button { padding-inline: 3px; }
     }
   }
 }
-@media (max-width: 389px) {
+@media (max-width: 540px) {
   .sage-ribbon.spire-left-nav .sage-play-controls {
     > button:first-of-type, .sage-add-entity {
       padding-inline: 3px;
       font-size: 0;
       gap: 0;
     }
+  }
+}
+@media (max-width: 440px) {
+  .sage-ribbon.spire-left-nav .sage-play-controls {
+    gap: 1px;
+    > button { flex: 1 1 0; min-width: 0; padding-inline: 0; }
+    > button svg { font-size: 20px; }
+    > button.sage-live-launch { flex: 0 0 34px; font-size: 13px; }
   }
 }
 @media (prefers-reduced-motion: reduce) {

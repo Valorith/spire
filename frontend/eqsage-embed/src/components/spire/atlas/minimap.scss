@@ -1,0 +1,88 @@
+.sage-compass.atlas-mini {
+  --size: clamp(120px, 14vw, 172px);
+  --compass-top: 68px;
+  width: var(--size);
+  position: fixed;
+  top: var(--compass-top);
+  right: 16px;
+  z-index: 100002;
+  color: #ffe8af;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  .atlas-mini-dial {
+    &.dungeon { background: #302a25; }
+    position: relative;
+    width: var(--size);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    box-sizing: border-box;
+    border: 2px solid #b69961;
+    box-shadow: 0 0 0 2px #151515, 0 3px 14px #000b;
+    overflow: hidden;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border: 3px double #30291d;
+      box-shadow: inset 0 0 25px #000a;
+      border-radius: 50%;
+    }
+    b, svg {
+      position: absolute;
+      left: 50%;
+      filter: drop-shadow(0 1px 2px #060d14);
+    }
+    b {
+      top: 0;
+      transform: translateX(-50%);
+      z-index: 1;
+      font: bold 13px/18px Georgia, serif;
+      padding: 0 6px 2px;
+      background: #231e17df;
+      border-radius: 0 0 50% 50%;
+    }
+    svg { top: 50%; width: 23px; height: 26px; }
+  }
+  output, .atlas-mini-tools {
+    border: 1px solid #a68b57;
+    background: #0c151bea;
+    color: inherit;
+    border-radius: 4px;
+    box-shadow: 0 2px 6px #0005;
+  }
+  output { font: 11px/1.25 Consolas, monospace; padding: 3px 6px; text-align: center; }
+  .atlas-mini-tools { display: flex; pointer-events: auto; }
+  button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: inherit;
+    font: 15px/1 Georgia, serif;
+    padding: 5px 8px;
+    min-height: 30px;
+    border: none;
+    background: none;
+    cursor: pointer;
+    &:hover, &:focus-visible { background: #ffdc8a2e; }
+    &:disabled { opacity: .6; cursor: wait; }
+    & + button { border-left: 1px solid #a68b57; }
+  }
+  @media (max-width: 760px), (max-height: 520px) {
+    --size: 108px;
+    right: 10px;
+    output { font-size: 10px; }
+    button { padding: 4px 6px; }
+  }
+}
+
+@media (max-width: 760px) {
+  .sage-compass.atlas-mini.playing:has(~ .sage-target),
+  .sage-ribbon:has(.sage-speed-slider) ~ .sage-compass.atlas-mini {
+    top: auto;
+    bottom: 14px;
+  }
+}

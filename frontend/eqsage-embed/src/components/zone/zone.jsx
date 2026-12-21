@@ -1,10 +1,13 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 
-import { Box, Button, Stack, Typography } from '@mui/material';
+import { Box, Button, Stack } from '@mui/material';
 import { useMainContext } from '../main/context';
 import { OverlayProvider } from '../spire/provider';
+import { LoadingOverlay } from '../spire/sage-loading';
 import { useSettingsContext, zoneReloadSettings } from '../../context/settings';
 import { debugSageLog, markStage } from '../../debug-stage';
+import { landingPose } from '../spire/atlas/arrival.js';
+import { zoneKey } from '../spire/atlas/world.js';
 
 const SpireOverlay = React.lazy(() =>
   import('../spire/overlay').then((module) => ({ default: module.SpireOverlay }))
@@ -15,6 +18,7 @@ export const BabylonZone = () => {
   debugSageLog('[BabylonZoneRender]');
   const canvasRef = useRef();
   const {
+    atlas,
     selectedZone,
     setSelectedZone,
     setZoneDialogOpen,
@@ -29,11 +33,11 @@ export const BabylonZone = () => {
   // speed, visibility, etc.) should never restart the renderer.
   const latestSettings = useRef(settings);
   latestSettings.current = settings;
-  const [viewerStage, setViewerStage] = useState('Preparing zone canvas');
-  const [viewerDetail, setViewerDetail] = useState('');
+
   const [viewerReady, setViewerReady] = useState(false);
   const [viewerError, setViewerError] = useState(null);
   const zoneLoadRunRef = useRef(0);
+  const playArrival = useRef(null);
   const settingsView = useRef(null);
   const [retry, setRetry] = useState(0);
 
@@ -58,8 +62,7 @@ export const BabylonZone = () => {
     setViewerError(null);
     delete window.__spireSageViewerError;
     delete window.__spireSageLastZoneValidation;
-    setViewerDetail('');
-    setViewerStage('Loading viewer modules');
+
     const loadSettings = { ...latestSettings.current };
     // Copies and custom zones can share a client map. Keep database lookups
     // keyed by short_name while loading geometry from the actual asset.
@@ -75,42 +78,28 @@ export const BabylonZone = () => {
           shortName: selectedZone.shortName ?? selectedZone.short_name,
           longName : selectedZone.longName ?? selectedZone.long_name,
         });
-        setViewerStage('Loading zone processor');
         const { processZone } = await import('./processZone');
         if (!isCurrent()) {
           return;
         }
-        setViewerStage('Processing zone assets');
         const zoneAssets = await processZone(
           assetName,
           loadSettings,
           rootFileSystemHandle,
           false,
           gameController,
-          (stage, detail = '') => {
-            if (!isCurrent()) {
-              return;
-            }
-            setViewerStage(stage);
-            setViewerDetail(detail);
-          },
+          null,
           abortController.signal,
           { deferGlobalCharacters: !!window.__spireSagePreview, refreshDirectory: retry > 0 }
         );
         if (!isCurrent()) {
           return;
         }
-        setViewerStage('Loading Babylon bridge');
         const { default: bjs } = await import('@bjs');
         if (!isCurrent()) {
           return;
         }
-        setViewerStage('Loading viewer runtime');
-        await bjs.prepareZoneViewer((stage) => {
-          if (isCurrent()) {
-            setViewerStage(stage);
-          }
-        });
+        await bjs.prepareZoneViewer();
         while (isCurrent() && !canvasRef.current) {
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
@@ -118,7 +107,6 @@ export const BabylonZone = () => {
           return;
         }
         debugSageLog('Ref', canvasRef.current);
-        setViewerStage('Initializing Babylon renderer');
         ownedCanvas = canvasRef.current;
         try {
           await gameController.loadEngine(ownedCanvas, loadSettings.webgpu);
@@ -144,11 +132,7 @@ export const BabylonZone = () => {
         window.addEventListener('resize', gameController.resize);
         window.addEventListener('keydown', gameController.keyDown);
 
-        setViewerStage(
-          `Loading ${selectedZone.long_name ?? selectedZone.short_name}`
-        );
-        setViewerDetail('');
-        await gameController.ZoneController.loadModel(
+        const geometry = await gameController.ZoneController.loadModel(
           selectedZone.short_name,
           zoneAssets,
           abortController.signal,
@@ -160,21 +144,37 @@ export const BabylonZone = () => {
         if (settingsView.current) {
           gameController.CameraController.restoreReloadView(settingsView.current.view);
           settingsView.current = null;
+        } else if (atlas.current.arrival?.key === zoneKey(selectedZone)) {
+          // loadModel frames the zone more than once. Apply this only after
+          // it has finished and before the first frame, including on Retry.
+          const arrival = atlas.current.arrival;
+          const zone = gameController.ZoneController;
+          const pose = landingPose(zone, arrival);
+          if (pose) {
+            gameController.CameraController.goToSafePoint(pose.eye);
+            if (arrival.play) {
+              playArrival.current = {
+                generation: zone.loadGeneration, feet: pose.feet, liveInstance: arrival.liveInstance,
+              };
+            }
+          } else {
+            gameController.openAlert?.('No clear floor at that point. Showing the zone overview.', 'warning');
+          }
+          atlas.current.arrival = null;
+        }
+        if (geometry && geometry.byteLength <= 32 * 1024 * 1024) {
+          atlas.current.geometry = { zone: selectedZone, root: rootFileSystemHandle, geometry };
         }
         loaded = true;
         gameController.setLoading(false);
         rendererPaused = false;
-        setViewerStage('Zone ready');
-        setViewerDetail('');
         setViewerReady(true);
       } catch (e) {
         if (!isCurrent()) {
           return;
         }
-        setViewerError(e);
         const errorDetail = e?.message || `${e}`;
-        setViewerStage(errorDetail);
-        setViewerDetail('');
+        setViewerError(errorDetail);
         window.__spireSageViewerError = {
           message: errorDetail,
           stack  : e?.stack ?? null,
@@ -205,6 +205,8 @@ export const BabylonZone = () => {
 
     return () => {
       current = false;
+      playArrival.current = null;
+      atlas.current.geometry = null;
       abortController.abort();
       zoneLoadRunRef.current += 1;
       if (ownedCanvas && gameController.canvas === ownedCanvas) {
@@ -240,50 +242,15 @@ export const BabylonZone = () => {
   return (
     <OverlayProvider>
       {!viewerReady && (
-        <Box
-          sx={{
-            position      : 'fixed',
-            inset         : 0,
-            zIndex        : 100001,
-            display       : 'flex',
-            alignItems    : 'center',
-            justifyContent: 'center',
-            pointerEvents : 'none',
-          }}
-        >
-          <Box
-            sx={{
-              minWidth     : 'min(320px, 92vw)',
-              maxWidth     : 'min(560px, 92vw)',
-              maxHeight    : '90vh',
-              overflow     : 'auto',
-              overflowWrap : 'anywhere',
-              border       : '1px solid rgba(221, 208, 160, 0.7)',
-              background   : 'linear-gradient(180deg, rgba(17, 24, 34, 0.98), rgba(9, 13, 19, 0.98))',
-              boxShadow    : '0 18px 48px rgba(0, 0, 0, 0.55)',
-              borderRadius : '6px',
-              color        : '#e8dcc0',
-              padding      : 3,
-              textAlign    : 'center',
-              pointerEvents: viewerError ? 'auto' : 'none',
-            }}
-          >
-            <Typography sx={{ fontSize: 17, mb: 1 }}>{viewerStage}</Typography>
-            {viewerDetail && (
-              <Typography sx={{ fontSize: 13, marginTop: 1 }} color="text.secondary">
-                {viewerDetail}
-              </Typography>
-            )}
-            {viewerError && (
-              <Stack direction="row" spacing={1} justifyContent="center" sx={{ mt: 2 }}>
-                <Button onClick={() => {
-                  setSelectedZone(null); setZoneDialogOpen(true);
-                }}>Main Menu</Button>
-                <Button variant="outlined" onClick={() => setRetry((value) => value + 1)}>Retry</Button>
-              </Stack>
-            )}
-          </Box>
-        </Box>
+        <LoadingOverlay label={`Opening ${selectedZone.long_name || selectedZone.short_name}`} error={viewerError}>
+          <Stack direction="row" spacing={1} justifyContent="center" sx={{ mt: 2 }}>
+            <Button onClick={() => {
+              atlas.current.arrival = null;
+              setSelectedZone(null); setZoneDialogOpen(true);
+            }}>Back to map</Button>
+            <Button variant="outlined" onClick={() => setRetry(value => value + 1)}>Retry</Button>
+          </Stack>
+        </LoadingOverlay>
       )}
       <Box
         sx={{
@@ -295,7 +262,7 @@ export const BabylonZone = () => {
       >
         <Suspense fallback={null}>
           <Box sx={{ width: '100%', height: '100%', pointerEvents: 'none' }}>
-            <SpireOverlay inZone={viewerReady && !!selectedZone} />
+            <SpireOverlay inZone={viewerReady && !!selectedZone} playArrival={playArrival} />
           </Box>
         </Suspense>
       </Box>

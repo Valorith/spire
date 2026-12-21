@@ -2,22 +2,24 @@
   <div class="sage-container">
     <div ref="sage-root" class="sage-root"></div>
     <sage-item-tooltip ref="itemTooltip"/>
-    <div v-if="showStartupOverlay" class="sage-startup-overlay">
-      <div class="sage-startup-card">
-        <div class="sage-startup-title">Preparing Sage</div>
-        <div class="sage-startup-stage">{{ startupStage }}</div>
-        <div v-if="startupDetail" class="sage-startup-detail">
-          {{ startupDetail }}
-        </div>
+    <div v-if="!startupUiVisible" class="sage-loading-overlay">
+      <div v-if="loadError" class="sage-loading-window" role="alert">
+        {{ loadError }}
+        <a class="sage-retry" :href="retryHref">Retry</a>
+        <router-link class="sage-retry" to="/">Spire home</router-link>
       </div>
-    </div>
-    <div v-if="loadError" class="sage-error">
-      {{ loadError }}
+      <div v-else class="sage-loading-window">
+        <div class="sage-loading-label"><p>{{ startupStage }}</p></div>
+        <div class="sage-gauge" role="progressbar" :aria-label="startupStage"></div>
+      </div>
     </div>
   </div>
 </template>
 
 <script>
+import { AppEnv } from "@/app/env/app-env";
+import { getSageLiveAccess } from "@/app/user/server-admin-access";
+import { createLiveSession } from "./live-session";
 import * as SpireApiTypes from "@/app/api";
 import { TrapApi } from "@/app/api/api/trap-api";
 import { SpireApi } from "../../app/api/spire-api";
@@ -27,7 +29,7 @@ import { Zones } from "../../app/zones";
 import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
-import { loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
+import { createEqSageLoader, isEditorAssetLoadError, isLoopbackSageHost, releaseEqSageEmbed } from "./eqsage-loader";
 import SageItemTooltip from "./SageItemTooltip.vue";
 
 export default {
@@ -35,21 +37,15 @@ export default {
   data() {
     return {
       loadError: "",
+      retryHref: "",
       mountAttempt: 0,
       tornDown: false,
       unmount: null,
       canLeaveEditor: null,
-      startupStage: "Loading EQ Sage shell...",
-      startupDetail: "",
+      startupStage: "Opening Game Editor",
       startupUiVisible: false,
       startupTimeout: null,
     }
-  },
-
-  computed: {
-    showStartupOverlay() {
-      return !this.loadError && !this.startupUiVisible
-    },
   },
 
   async beforeRouteLeave(to, from, next) {
@@ -78,8 +74,18 @@ export default {
   },
 
   methods: {
-    getSpireBridge() {
+    getSpireBridge(liveAccess, liveSession) {
+      // A zone ID is only meaningful on the active game server. Give this
+      // mount its own catalog, including the lookup tables used by 3D edits.
+      class EditorZones extends Zones {
+        static zones = []
+        static zonesByShortName = Object.create(null)
+        static zonesById = Object.create(null)
+      }
       return {
+        // Let beforeRouteLeave finish or cancel outstanding editor work.
+        // The callback form also permits the user to decline leaving.
+        goHome: () => this.$router.push("/", () => {}),
         previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
         dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
         registerRouteLeaveGuard: (guard) => {
@@ -88,11 +94,17 @@ export default {
             if (this.canLeaveEditor === guard) this.canLeaveEditor = null
           }
         },
+        mayViewLivePositions: () => liveAccess.view && liveSession.isCurrent(),
+        mayManageLiveEntities: () => liveAccess.manage && liveSession.isCurrent(),
+        mayReadZoneData: resource => liveSession.isCurrent() &&
+          (!liveAccess.readPrefixes || liveAccess.readPrefixes.includes(resource)),
+        liveApi: liveSession,
+        signIn: liveSession.signIn,
         SpireApi,
         SpireApiTypes: { ...SpireApiTypes, TrapApi },
         SpireQueryBuilder,
         Grid,
-        Zones,
+        Zones: EditorZones,
         Spawn,
         Npcs,
       }
@@ -111,24 +123,6 @@ export default {
         return
       }
 
-      const stageLabels = {
-        "embed:mount": "Starting EQ Sage...",
-        "embed:config": "Loading Sage configuration...",
-        "embed:loading": "Loading EQ Sage shell...",
-        "embed:imports": "Loading EQ Sage modules...",
-        "embed:render": "Rendering EQ Sage...",
-        "embed:painted": "Waiting for startup UI...",
-        "embed:mounted": "EQ Sage mounted.",
-        "boot:blank": "Waiting for startup UI...",
-        "boot:status-dialog": "Waiting for EverQuest directory access",
-        "boot:zone-dialog": "Waiting for zone selection",
-        "boot:controller-loading": "Loading viewer controller",
-        "boot:zone-active": "Launching zone editor",
-      }
-
-      this.startupStage = stageLabels[state.stage] || state.detail || this.startupStage
-      this.startupDetail = state.detail || ""
-
       if (state.uiVisible) {
         this.startupUiVisible = true
         if (this.startupTimeout) {
@@ -143,55 +137,72 @@ export default {
     const mountAttempt = ++this.mountAttempt
     const isCurrent = () => !this.tornDown && mountAttempt === this.mountAttempt
     Navbar.collapse()
-    this.startupStage = "Loading EQ Sage shell..."
-    this.startupDetail = "Fetching embed bundle and startup state."
     this.startupUiVisible = false
     this.startupTimeout = window.setTimeout(() => {
       if (!this.tornDown && !this.startupUiVisible && !this.loadError) {
-        this.startupStage = "Sage startup is taking longer than expected"
-        this.startupDetail = "Waiting for the startup UI to become interactive."
+        this.startupStage = "Still opening Game Editor…"
       }
     }, 8000)
 
     try {
-      this.startupStage = "Loading Sage loader..."
-      this.startupDetail = "Resolving the embedded zone editor module."
-      const embed = await loadEqSageEmbed(isCurrent)
-      if (!isCurrent() || !embed) {
+      // Wait for the shared startup read before selecting a file source and
+      // capturing the session. A failed read must leave only the browser picker.
+      if (typeof AppEnv.getEnv() === "undefined") {
+        await AppEnv.waitForStartup()
+        if (!isCurrent()) return
+      }
+      if (AppEnv.isSpireInitialized() === false) {
+        AppEnv.routeCheckSpireInitialized(this.$route, this.$router)
         return
       }
-      const { mountSpireZoneEditor, unmountSpireZoneEditor } = embed
-
+      const liveSession = createLiveSession()
       const container = this.$refs["sage-root"]
       if (!(container instanceof HTMLElement)) {
         return
       }
 
-      this.startupStage = "Mounting EQ Sage..."
-      this.startupDetail = "Creating the embedded zone editor shell."
-      this.unmount = () => unmountSpireZoneEditor(container)
-      await mountSpireZoneEditor(container, {
-        spireBridge: this.getSpireBridge(),
-        onStageChange: this.handleSageStage,
-      })
-      if (!isCurrent()) {
-        unmountSpireZoneEditor(container)
+      const load = createEqSageLoader(isCurrent)
+      const access = getSageLiveAccess(isLoopbackSageHost())
+      const mount = async (fresh) => {
+        const [loaded, liveAccess] = await Promise.all([load(fresh), access])
+        if (!isCurrent() || !loaded) return
+        const { embed, markReady } = loaded
+        this.unmount = () => embed.unmountSpireZoneEditor(container)
+        await embed.mountSpireZoneEditor(container, {
+          spireBridge: this.getSpireBridge(liveAccess, liveSession),
+          onStageChange: this.handleSageStage,
+        })
+        if (isCurrent()) markReady()
+        else embed.unmountSpireZoneEditor(container)
+      }
+      try {
+        await mount(false)
+      } catch (error) {
+        // A deploy can retire either the entry's imports or a chunk requested
+        // during mount. Recover once before the editor has become interactive.
+        if (!isCurrent()) return
+        if (this.startupUiVisible || !isEditorAssetLoadError(error)) throw error
+        this.unmount?.()
+        this.unmount = null
+        await mount(true)
       }
     } catch (error) {
       if (!isCurrent()) {
         return
       }
       console.error("Failed to mount EQ Sage embed", error)
-      this.loadError = "Unable to load the EQ Sage zone editor bundle."
+      const retry = new URL(window.location.href)
+      retry.searchParams.set("sageCacheBust", Date.now().toString(36))
+      this.retryHref = retry.href
+      this.loadError = "Unable to load Game Editor."
       this.startupUiVisible = false
-      this.startupStage = "Failed to load EQ Sage"
-      this.startupDetail = error?.message || "The embedded zone editor failed to initialize."
       Navbar.expand()
     }
   },
 }
 </script>
 
+<style src="../../../eqsage-embed/src/components/spire/sage-loading.css"></style>
 <style>
 .sage-container {
   position: fixed;
@@ -258,49 +269,10 @@ body.sage-fullscreen-route .btn-to-top {
   display: none !important;
 }
 
-.sage-startup-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 2500;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  padding: 24px;
-}
-
-.sage-startup-card {
-  min-width: 320px;
-  max-width: 520px;
-  padding: 24px;
-  border: 1px solid rgba(221, 208, 160, 0.7);
-  border-radius: 6px;
-  background: linear-gradient(180deg, rgba(17, 24, 34, 0.98), rgba(9, 13, 19, 0.98));
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  color: #e8dcc0;
-  text-align: center;
-}
-
-.sage-startup-title {
-  font-size: 24px;
-  margin-bottom: 8px;
-}
-
-.sage-startup-stage {
-  font-size: 16px;
-}
-
-.sage-startup-detail {
+.sage-retry {
+  display: block;
   margin-top: 12px;
-  font-size: 14px;
-  color: rgba(232, 220, 192, 0.78);
-}
-
-.sage-error {
-  color: #f8d7da;
-  background: rgba(55, 10, 10, 0.9);
-  border: 1px solid rgba(248, 215, 218, 0.4);
-  margin: 24px;
-  padding: 16px;
+  color: #ffe194;
+  text-decoration: underline;
 }
 </style>

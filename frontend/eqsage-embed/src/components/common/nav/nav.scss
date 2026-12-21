@@ -1,5 +1,5 @@
 .builder-header {
-    background-image: url('../../images/super_fancy_bg.png');
+    background-image: var(--sage-window-texture);
     background-repeat: repeat;
     background-position: center;
     position: absolute;
@@ -21,7 +21,7 @@
 }
 
 .builder-footer {
-    background-image: url('../../images/super_fancy_bg.png');
+    background-image: var(--sage-window-texture);
     background-repeat: repeat;
     background-position: center;
     width: 60% !important;
@@ -81,7 +81,7 @@
     border-left: 2px solid rgba(0,0,0,0.1);
 }
 .builder-left-nav, .builder-right-nav {
-    background-image: url('../../images/super_fancy_bg.png');
+    background-image: var(--sage-window-texture);
     position: absolute;
     position: fixed !important;
     pointer-events: auto;

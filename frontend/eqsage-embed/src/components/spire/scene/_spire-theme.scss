@@ -1,5 +1,5 @@
 // Matches Spire's EQWindow surface, recessed inputs and selected tab accents.
-$surface: url('../../images/super_fancy_bg.png') #101821;
+$surface: var(--sage-window-texture) #101821;
 $text: #edf1f7;
 $field: #0b0b10;
 $edge: #536273;

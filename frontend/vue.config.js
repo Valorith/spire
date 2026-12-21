@@ -1,6 +1,7 @@
+const crypto = require("crypto");
+const fs = require("fs");
 const path = require("path");
 const BundleAnalyzerPlugin = require('webpack-bundle-analyzer').BundleAnalyzerPlugin;
-
 
 module.exports = {
   // Keep ESLint as an explicit developer check. This legacy Vue CLI 3 app has
@@ -33,6 +34,19 @@ module.exports = {
   // },
   chainWebpack: (config) => {
     config.performance.maxEntrypointSize(40000000).maxAssetSize(40000000);
+
+    // Vite's entry names its hashed chunks. Version it with the stylesheet,
+    // keeping the revision out of process.env and the shared vendor bundle.
+    const editorFiles = ['eqsage-embed.js', 'eqsage-embed.css']
+      .map(name => path.join(__dirname, 'public', 'eqsage-embed', name));
+    if (editorFiles.every(file => fs.existsSync(file))) {
+      const hash = crypto.createHash('sha256');
+      for (const file of editorFiles) hash.update(fs.readFileSync(file));
+      config.plugin('define').tap(args => {
+        args[0].__SPIRE_EDITOR_REVISION__ = JSON.stringify(hash.digest('hex').slice(0, 16));
+        return args;
+      });
+    }
 
     // ignore asset preview during development to keep build times down
     if (process.env.NODE_ENV !== "production") {

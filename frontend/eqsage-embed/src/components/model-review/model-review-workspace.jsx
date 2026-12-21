@@ -577,7 +577,7 @@ export const ModelReviewWorkspace = () => {
       try {
         setRuntimeReady(false);
         setRuntimeError('');
-        setRuntimeStage('Loading Sage runtime');
+        setRuntimeStage('Loading Game Editor');
         const controller = gameController ?? await loadGameController();
         const [{ default: bjs }, modelControllerModule] = await Promise.all([
           import('@bjs'),
@@ -1083,13 +1083,13 @@ export const ModelReviewWorkspace = () => {
   )?.label;
 
   return (
-    <main className="model-review-workspace" aria-label="Sage Model Review">
+    <main className="model-review-workspace" aria-label="Game Editor Model Review">
       <canvas key={settings.webgpu ? 'gpu' : 'gl'} id="modelReviewCanvas" ref={canvasRef}
         aria-label="Model preview canvas" />
 
       <aside className={`model-review-rail${openPanel === 'models' ? ' is-open' : ''}`} aria-label="Model inventory">
         <div className="model-review-brand">
-          <button className="model-review-icon-button" onClick={closeWorkspace} aria-label="Back to Sage">
+          <button className="model-review-icon-button" onClick={closeWorkspace} aria-label="Back to map">
             ←
           </button>
           <strong>Model Review</strong>

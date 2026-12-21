@@ -117,7 +117,7 @@ class ImageProcessor {
     }
     const idx = this.currentWorkerIdx % this.babylonWorkers.length;
     const worker = this.babylonWorkers[idx];
-    this.currentWorker++;
+    this.currentWorkerIdx++;
     const newBuffer = new ArrayBuffer(arr.byteLength);
     const newArray = new Uint8Array(newBuffer);
     newArray.set(arr);
@@ -162,22 +162,23 @@ class ImageProcessor {
     };
 
     const rootHandle = globals.gameController.rootFileSystemHandle;
+    const preview = isSpirePreview();
     if (
-      isSpirePreview() ||
+      preview ||
       !(rootHandle instanceof SageFileSystemDirectoryHandle) ||
       !this.#workers.length
     ) {
       await processImageBatches(unionImages, normalizeTextureName, async ({ name, data, shaderType }) => {
         const normalizedName = normalizeTextureName(name);
         const parsedImage = await withPreviewTimeout(
-          parseTexture(normalizedName, shaderType, data),
+          parseTexture(normalizedName, shaderType, data, preview),
           normalizedName
         );
         if (parsedImage) {
           await writer.write('textures', normalizedName, parsedImage);
         }
         updateProgress();
-      }, isSpirePreview() ? 4 : 1);
+      }, preview ? 4 : 1);
       this.current++;
       return;
     }

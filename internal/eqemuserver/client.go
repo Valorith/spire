@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/EQEmuTools/spire/internal/logger"
 	"github.com/EQEmuTools/spire/internal/telnet"
+	"io"
 	"strings"
 	"sync"
 )
@@ -73,23 +74,86 @@ type WorldZoneList struct {
 	} `json:"data"`
 	ExecutionTime string `json:"execution_time"`
 	Method        string `json:"method"`
+	// Keep console capabilities private to Live's per-viewer checks.
+	spireZoneStart   bool
+	spireZoneControl bool
 }
 
 func (c *Client) GetZoneList() (WorldZoneList, error) {
-	o, err := c.GetTelnetClient().Command(
+	return readZoneList(c.GetTelnetClient())
+}
+
+func readZoneList(console *telnet.Client) (WorldZoneList, error) {
+	var list WorldZoneList
+	if err := list.read(console, &list.Data); err != nil {
+		return WorldZoneList{}, err
+	}
+	return list, nil
+}
+
+// Control checks need to distinguish zero from a missing occupancy or
+// static flag. Allow them to inspect the original rows on their own socket.
+func (list *WorldZoneList) read(console *telnet.Client, rows any) error {
+	o, err := console.Command(
 		telnet.CommandConfig{Command: "api get_zone_list", EnforceJson: true},
 	)
 	if err != nil {
-		return WorldZoneList{}, err
+		return err
 	}
 
-	var zoneList WorldZoneList
-	err = json.Unmarshal([]byte(o), &zoneList)
-	if err != nil {
-		return WorldZoneList{}, err
+	var start, control, failure json.RawMessage
+	if !decodeLiveObject(strings.NewReader(o), map[string]any{
+		"data": rows, "method": &list.Method, "execution_time": &list.ExecutionTime,
+		"spire_zone_start": &start, "spire_zone_control": &control, "error": &failure,
+	}, false) {
+		return fmt.Errorf("invalid get_zone_list response")
 	}
+	list.spireZoneStart = string(start) == "true" && len(failure) == 0
+	list.spireZoneControl = string(control) == "true" && len(failure) == 0
+	return nil
+}
 
-	return zoneList, nil
+// Match top-level keys exactly and reject duplicates. A struct decoder would
+// accept conflicting capability flags, targets or acknowledgements. Discovery
+// tolerates additional World metadata. Start requests and replies are exact.
+func decodeLiveObject(r io.Reader, fields map[string]any, exact bool) bool {
+	seen := decodeLiveFields(r, fields, exact)
+	return seen != nil && (!exact || len(seen) == len(fields))
+}
+
+// Return the exact keys supplied so optional fields can be checked against
+// the requested operation. A present null must not count as an omitted key.
+func decodeLiveFields(r io.Reader, fields map[string]any, rejectUnknown bool) map[string]bool {
+	d := json.NewDecoder(r)
+	if open, err := d.Token(); err != nil || open != json.Delim('{') {
+		return nil
+	}
+	seen := make(map[string]bool, len(fields))
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return nil
+		}
+		dest, known := fields[name]
+		if !known {
+			if rejectUnknown {
+				return nil
+			}
+			dest = new(json.RawMessage)
+		}
+		if err := d.Decode(dest); err != nil {
+			return nil
+		}
+		seen[name] = true
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim('}') {
+		return nil
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil
+	}
+	return seen
 }
 
 type ServerCountsResponse struct {

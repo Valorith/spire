@@ -7,9 +7,9 @@ import { EQG_TEXTURE_CACHE_VERSION, PREVIEW_CHARACTER_MODEL_CACHE_VERSION } from
 import { EQGAnimationWriter } from './eqg-animation';
 import { triangleIndices } from './triangle-indices';
 import { appendSkinWeights } from '../../util/character-geometry';
+import { FastGlbBuilder } from '../../util/fast-glb';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
-const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // Some copied material records point at another model or zone. Prefer
 // the matching image from the same archive when it is available.
@@ -40,14 +40,18 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     await this.assetWriter.appendObjectMetadata(modelFile, `${this.name}.eqg`);
   }
   if (
-    (await getEQFileExists(destination, diskFileName)) &&
     !this.options?.forceWrite &&
+    (await getEQFileExists(destination, diskFileName)) &&
     !modelFile.includes('et_drbanner') &&
     !modelFile.includes('dest') &&
     !modelFile.includes('ggy') &&
     !modelFile.includes('mnr') &&
     !modelFile.includes('zmm')
   ) {
+    return;
+  }
+  if (destination === 'models') {
+    await writeFastModel.call(this, modelFile, mod, destination, diskFileName);
     return;
   }
   const document = new Document();
@@ -63,9 +67,12 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
 
   if (mod.bones.length) {
     for (const bone of mod.bones) {
+      bone.children = [];
       if (bone.childrenCount > 0) {
         let nextIdx = bone.childrenIndex;
-        while (nextIdx !== -1) {
+        const visited = new Set();
+        while (nextIdx >= 0 && nextIdx < mod.bones.length && !visited.has(nextIdx)) {
+          visited.add(nextIdx);
           bone.children.push(nextIdx);
           nextIdx = mod.bones[nextIdx].next;
         }
@@ -204,7 +211,7 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
         : prop.name.includes('Diffuse') ? layers?.diffuse : undefined;
       let name = variants?.[0] ?? prop.valueS.toLowerCase().split('.')[0];
       const localMap = localTextures[this.name]?.[name];
-      if (localMap && this.pfsArchive.files.has(`${localMap}.dds`)) name = localMap;
+      if (localMap && (this.pfsArchive?.files.has(`${localMap}.dds`) ?? this.files[`${localMap}.dds`])) name = localMap;
       if (
         !name || name === 'none' ||
         (mat.name.toLowerCase() === 'failsafeshader' && name === 'grid_standard')
@@ -263,8 +270,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
 
   for (const p of mod.geometry.polys) {
     processedPolygons++;
-    if (processedPolygons % 5000 === 0) {
-      await yieldToBrowser();
+    if (processedPolygons % 512 === 0) {
+      await this.yieldIfBusy();
     }
     if (p.material === -1) {
       continue;
@@ -395,8 +402,8 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     for (const [name, ani] of Object.entries(this.animations)) {
       // Global guild banners are exported together but have distinct rigs.
       if (/^g0[0-4]$/.test(modelFile) && !name.endsWith(`_${modelFile}.ani`)) continue;
-      animWriter.applyAnimation(ani, name);
-      await yieldToBrowser();
+      animWriter.applyAnimation(ani, name, destination === 'models');
+      await this.yieldIfBusy();
     }
 
     const skin = document.createSkin('mesh-skeleton');
@@ -433,6 +440,344 @@ export async function writeModels(modelFile, mod, destination = 'objects') {
     node.setMesh(gltfMesh);
   }
 
+  await this.yieldIfBusy();
   const bytes = await io.writeBinary(document);
+  await this.assetWriter.write(destination, diskFileName, bytes.buffer);
+}
+
+async function writeFastModel(modelFile, mod, destination, diskFileName) {
+  const objectName = mod.name.replace('.mod', '');
+  const glb = new FastGlbBuilder(objectName);
+  const node = glb.addNode(objectName, {
+    scale: [-1, 1, 1],
+    extras: {
+      spireCharacterModelCacheVersion: PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
+      spireEqgSkinningVersion: 1,
+      spireEqgTextureVersion: EQG_TEXTURE_CACHE_VERSION,
+      spireEqgSkinModels: this.skinModels,
+      spireEqgHelms: this.helmOptions,
+      spireFixedAttachments: mod.fullBody === true,
+      spireNativePoseOnly: false,
+    },
+  });
+  glb.addSceneChild(node);
+
+  const skeletonNodes = [];
+  const boneIndices = [];
+  const boneBindWorldMatrices = [];
+
+  if (mod.bones.length) {
+    for (const bone of mod.bones) {
+      bone.children = [];
+      if (bone.childrenCount > 0) {
+        let nextIdx = bone.childrenIndex;
+        const visited = new Set();
+        while (nextIdx >= 0 && nextIdx < mod.bones.length && !visited.has(nextIdx)) {
+          visited.add(nextIdx);
+          bone.children.push(nextIdx);
+          nextIdx = mod.bones[nextIdx].next;
+        }
+      }
+    }
+    let idx = 0;
+    function recurse(i, parentBindMatrix = null) {
+      const bone = mod.bones[i];
+      const translation = vec3.fromValues(bone.x, bone.z, bone.y);
+      const rotation = quat.normalize(
+        quat.create(),
+        quat.fromValues(bone.rotX, bone.rotZ, bone.rotY, bone.rotW)
+      );
+      const scale = vec3.fromValues(
+        Number.isFinite(bone.scaleX) && Math.abs(bone.scaleX) > 0.000001 ? bone.scaleX : 1,
+        Number.isFinite(bone.scaleZ) && Math.abs(bone.scaleZ) > 0.000001 ? bone.scaleZ : 1,
+        Number.isFinite(bone.scaleY) && Math.abs(bone.scaleY) > 0.000001 ? bone.scaleY : 1
+      );
+      const localBindMatrix = mat4.fromRotationTranslationScale(
+        mat4.create(), rotation, translation, scale
+      );
+      const worldBindMatrix = parentBindMatrix
+        ? mat4.multiply(mat4.create(), parentBindMatrix, localBindMatrix)
+        : localBindMatrix;
+      const boneNode = glb.addNode(bone.name, { translation, rotation, scale });
+
+      skeletonNodes.push(boneNode);
+      boneIndices[i] = idx;
+      boneBindWorldMatrices[i] = worldBindMatrix;
+      idx++;
+      for (const child of bone.children) {
+        mod.bones[child].parent = bone;
+        const childNode = recurse(child, worldBindMatrix);
+        glb.addNodeChild(boneNode, childNode);
+      }
+      return boneNode;
+    }
+    recurse(0);
+  }
+
+  const materials = {};
+  const decals = new Map();
+  const usedMaterials = new Set();
+  for (const polygon of mod.geometry.polys) usedMaterials.add(polygon.material);
+  const firstSkin = this.skinLayout?.materials[0]?.diffuse?.[0];
+  const offset = firstSkin && !usedMaterials.has(0) &&
+    mod.geometry.mats[0]?.name.toLowerCase() === 'failsafeshader' &&
+    mod.geometry.mats[1]?.properties.some(prop =>
+      prop.name.includes('Diffuse') && prop.valueS?.toLowerCase().split('.')[0] === firstSkin
+    ) ? 1 : 0;
+
+  for (const [index, mat] of mod.geometry.mats.entries()) {
+    if (!usedMaterials.has(index) || materials[mat.name] !== undefined) continue;
+
+    let roughnessFactor = 1;
+    let specularFactor = 0.0;
+    let specularColorFactor = [0, 0, 0];
+    const extras = {};
+    if (mat.shader === 'Opaque_Default.fx' && !mat.properties.length) {
+      extras.spireVertexColorOnly = true;
+    }
+    const properties = [...mat.properties];
+    if (/^(?:Alpha|Opaque)_MaxCBSGE1\.fx$/i.test(mat.shader)) {
+      const property = key => properties.find(prop => prop.name === key);
+      const name = property('e_TextureEnvironment0')?.valueS?.toLowerCase().split('.')[0];
+      if (name && name !== 'none') {
+        const intensity = property('e_fEnvMapStrength0')?.valueF ?? 1;
+        const shininess = property('e_fShininess0')?.valueF ?? 0;
+        roughnessFactor = Math.sqrt(2 / (Math.max(0, shininess) + 2));
+        specularFactor = 1;
+        specularColorFactor = [1, 1, 1];
+        extras.spireSphereMap = { name: this.modelImages.get(name) ?? name, intensity };
+      }
+    }
+    const finish = modelFile === 'i28' && mat.name === 'marbleblock' ? 'marbleplain'
+      : modelFile === 'b06' && mat.name === 'woodmast' ? 'intmast' : null;
+    if (finish && !properties.some((prop) => prop.name.includes('Diffuse'))) {
+      const source = mod.geometry.mats.find((m) => m.name === finish);
+      for (const prop of source?.properties ?? []) {
+        if (prop.type === 2 && /Diffuse|Normal/.test(prop.name) &&
+            !properties.some((current) => current.name === prop.name)) {
+          properties.push(prop);
+        }
+      }
+    }
+
+    let baseColorTexture;
+    let normalTexture;
+    let decalTexture;
+    for (const prop of properties) {
+      if (prop.type !== 2 || !/Diffuse|Normal|Detail/.test(prop.name)) continue;
+      const layers = this.skinLayout?.materials[index - offset];
+      const variants = prop.name.includes('Normal')
+        ? layers?.normal
+        : prop.name.includes('Diffuse') ? layers?.diffuse : undefined;
+      let name = variants?.[0] ?? prop.valueS.toLowerCase().split('.')[0];
+      const localMap = localTextures[this.name]?.[name];
+      if (localMap && (this.pfsArchive?.files.has(`${localMap}.dds`) ?? this.files[`${localMap}.dds`])) name = localMap;
+      if (
+        !name || name === 'none' ||
+        (mat.name.toLowerCase() === 'failsafeshader' && name === 'grid_standard')
+      ) {
+        continue;
+      }
+      name = this.modelImages.get(name) ?? name;
+      const texExtras = { name };
+      if (variants) {
+        texExtras.spireEqgTextures = Object.fromEntries(
+          Object.entries(variants).map(([skin, key]) => [skin, this.modelImages.get(key) ?? key])
+        );
+      }
+      const texIdx = glb.addTexture(name, { mimeType: 'image/png', extras: texExtras });
+      if (mat.shader === 'Opaque_MaxCBST2_2UV.fx' && prop.name.endsWith('Diffuse1')) {
+        decalTexture = texIdx;
+        continue;
+      }
+      if (prop.name.includes('Normal')) {
+        normalTexture = texIdx;
+      }
+      if (prop.name.includes('Diffuse') || (prop.name.includes('Detail') && baseColorTexture === undefined)) {
+        baseColorTexture = texIdx;
+      }
+    }
+
+    let alphaMode = 'OPAQUE';
+    let alphaCutoff;
+    if (/^Chroma_|^Alpha_.*AT\.fx$/i.test(mat.shader)) {
+      alphaMode = 'MASK';
+      alphaCutoff = 0.4;
+    } else if (mat.shader.startsWith('AddAlpha_')) {
+      alphaMode = 'BLEND';
+      extras.spireAdditive = true;
+    } else if (mat.shader.startsWith('Alpha')) {
+      alphaMode = 'BLEND';
+    }
+
+    const matIdx = glb.addMaterial({
+      name: mat.name,
+      doubleSided: false,
+      roughnessFactor,
+      metallicFactor: 0,
+      baseColorTexture,
+      normalTexture,
+      alphaMode,
+      alphaCutoff,
+      specularFactor,
+      specularColorFactor,
+      extras,
+    });
+    if (decalTexture !== undefined) {
+      decals.set(matIdx, glb.cloneMaterial(matIdx, {
+        name: `${mat.name}-emblem`,
+        alphaMode: 'BLEND',
+        baseColorTexture: decalTexture,
+        normalTexture: null,
+      }));
+    }
+    materials[mat.name] = matIdx;
+  }
+
+  const primitiveMap = {};
+  const flipV = mod.header?.version < 3;
+  const verts = mod.geometry.verts;
+  const mats = mod.geometry.mats;
+  const hasBones = mod.bones.length > 0;
+  const skelLen = skeletonNodes.length;
+  let processedPolygons = 0;
+
+  for (const p of mod.geometry.polys) {
+    processedPolygons++;
+    if (processedPolygons % 512 === 0) await this.yieldIfBusy();
+    if (p.material === -1) continue;
+    const mat = mats[p.material];
+    const linkedMat = materials[mat?.name];
+    if (linkedMat === undefined) {
+      console.warn(`Linked mat not found! ${mat?.name}`);
+      continue;
+    }
+    const v1 = verts[p.verts[0]];
+    const v2 = verts[p.verts[1]];
+    const v3 = verts[p.verts[2]];
+
+    let sharedPrimitive = primitiveMap[mat.name];
+    if (!sharedPrimitive) {
+      sharedPrimitive = primitiveMap[mat.name] = {
+        materialIdx: linkedMat,
+        vertexColorOnly: !!glb.getMaterialExtras(linkedMat).spireVertexColorOnly,
+        hasDecal: decals.has(linkedMat),
+        indices: [],
+        vecs: [],
+        joints: [],
+        weights: [],
+        normals: [],
+        colors: [],
+        uv: [],
+        decalUv: [],
+      };
+    }
+    const ln = sharedPrimitive.indices.length;
+    if (hasBones) {
+      appendSkinWeights(sharedPrimitive, v1.boneAssignment, boneIndices, skelLen);
+      appendSkinWeights(sharedPrimitive, v2.boneAssignment, boneIndices, skelLen);
+      appendSkinWeights(sharedPrimitive, v3.boneAssignment, boneIndices, skelLen);
+    }
+    sharedPrimitive.indices.push(ln, ln + 1, ln + 2);
+    sharedPrimitive.vecs.push(
+      v1.pos[0], v1.pos[2], v1.pos[1],
+      v2.pos[0], v2.pos[2], v2.pos[1],
+      v3.pos[0], v3.pos[2], v3.pos[1],
+    );
+    sharedPrimitive.normals.push(
+      v1.nor[0], v1.nor[2], v1.nor[1],
+      v2.nor[0], v2.nor[2], v2.nor[1],
+      v3.nor[0], v3.nor[2], v3.nor[1],
+    );
+    if (sharedPrimitive.vertexColorOnly) {
+      for (const { col } of [v1, v2, v3]) {
+        sharedPrimitive.colors.push(
+          ((col >>> 16) & 255) / 255, ((col >>> 8) & 255) / 255, (col & 255) / 255, 1
+        );
+      }
+    }
+    sharedPrimitive.uv.push(
+      -v1.tex[0], flipV ? -v1.tex[1] : v1.tex[1],
+      -v2.tex[0], flipV ? -v2.tex[1] : v2.tex[1],
+      -v3.tex[0], flipV ? -v3.tex[1] : v3.tex[1],
+    );
+    if (sharedPrimitive.hasDecal) {
+      if (v1.tex2) sharedPrimitive.decalUv.push(-v1.tex2[0], v1.tex2[1]);
+      if (v2.tex2) sharedPrimitive.decalUv.push(-v2.tex2[0], v2.tex2[1]);
+      if (v3.tex2) sharedPrimitive.decalUv.push(-v3.tex2[0], v3.tex2[1]);
+    }
+  }
+
+  const meshPrimitives = [];
+  for (const { materialIdx, indices, vecs, normals, colors, uv, decalUv, joints, weights } of Object.values(primitiveMap)) {
+    const primIndices = glb.addAccessor(triangleIndices(indices), 'SCALAR', 'indices');
+    const primPositions = glb.addAccessor(new Float32Array(vecs), 'VEC3', 'attributes', { withMinMax: true });
+    const primNormals = glb.addAccessor(new Float32Array(normals), 'VEC3', 'attributes');
+    const primUv = glb.addAccessor(new Float32Array(uv), 'VEC2', 'attributes');
+    const attributes = {
+      POSITION: primPositions,
+      NORMAL: primNormals,
+      TEXCOORD_0: primUv,
+    };
+    if (colors.length) {
+      attributes.COLOR_0 = glb.addAccessor(new Float32Array(colors), 'VEC4', 'attributes');
+    }
+    if (hasBones && joints.length && weights.length) {
+      attributes.JOINTS_0 = glb.addAccessor(new Uint16Array(joints), 'VEC4', 'attributes');
+      attributes.WEIGHTS_0 = glb.addAccessor(new Float32Array(weights), 'VEC4', 'attributes');
+    }
+    meshPrimitives.push({ attributes, indices: primIndices, material: materialIdx });
+    if (decalUv.length && decalUv.length === uv.length) {
+      const decalMat = decals.get(materialIdx);
+      meshPrimitives.push({
+        attributes: {
+          ...attributes,
+          TEXCOORD_0: glb.addAccessor(new Float32Array(decalUv), 'VEC2', 'attributes'),
+        },
+        indices: primIndices,
+        material: decalMat,
+      });
+    }
+  }
+  const gltfMesh = glb.addMesh(modelFile, meshPrimitives);
+
+  if (hasBones) {
+    const animWriter = new EQGAnimationWriter(glb, skeletonNodes, mod.bones, boneIndices);
+    for (const [name, ani] of Object.entries(this.animations)) {
+      if (/^g0[0-4]$/.test(modelFile) && !name.endsWith(`_${modelFile}.ani`)) continue;
+      animWriter.applyAnimation(ani, name, true);
+      await this.yieldIfBusy();
+    }
+
+    const rootBone = skeletonNodes[boneIndices[0]];
+    glb.addNodeChild(node, rootBone);
+    const dummyJoint = glb.addNode('DUMMY_PLACEHOLDER');
+    glb.addNodeChild(node, dummyJoint);
+
+    const joints = [...skeletonNodes, dummyJoint];
+    const inverseBindMatrices = new Float32Array(joints.length * 16);
+    const inverseBySource = new Array(skeletonNodes.length);
+    for (let src = 0; src < boneIndices.length; src++) {
+      if (boneIndices[src] !== undefined) inverseBySource[boneIndices[src]] = src;
+    }
+    const identity = mat4.create();
+    const inv = mat4.create();
+    for (let jointIndex = 0; jointIndex < skeletonNodes.length; jointIndex++) {
+      const worldBindMatrix = boneBindWorldMatrices[inverseBySource[jointIndex]];
+      const m = worldBindMatrix ? mat4.invert(inv, worldBindMatrix) : null;
+      inverseBindMatrices.set(m ?? identity, jointIndex * 16);
+    }
+    inverseBindMatrices.set(identity, skeletonNodes.length * 16);
+    const ibmAccessor = glb.addAccessor(inverseBindMatrices, 'MAT4', 'data');
+    const skin = glb.addSkin('mesh-skeleton', joints, ibmAccessor);
+
+    glb.setNodeMesh(node, gltfMesh);
+    glb.setNodeSkin(node, skin);
+  } else {
+    glb.setNodeMesh(node, gltfMesh);
+  }
+
+  await this.yieldIfBusy();
+  const bytes = glb.toGlb();
   await this.assetWriter.write(destination, diskFileName, bytes.buffer);
 }

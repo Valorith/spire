@@ -177,8 +177,9 @@ const ExporterOverlayComponent = () => {
           toggleDrawer={() => {
             confirm({
               description:
-                'Are you sure you want to purge EQ Sage data? This will delete the subfolders [data, items, models, object, zones] in the eqsage folder in your linked EverQuest directory.',
-              title: 'Purge EQ Sage Folders',
+                'This deletes data, items, models, objects, zones and presets from the eqsage folder in your linked EverQuest directory.',
+              title: 'Delete Game Editor data?',
+              confirmationText: 'Delete',
             })
               .then(async () => {
                 await deleteEqFolder('data');
@@ -187,7 +188,7 @@ const ExporterOverlayComponent = () => {
                 await deleteEqFolder('objects');
                 await deleteEqFolder('zones');
                 await deleteEqFolder('presets');
-                openAlert('Successfully purged EQ Sage folder', 'success');
+                openAlert('Game Editor data deleted', 'success');
               })
               .catch(() => {});
           }}

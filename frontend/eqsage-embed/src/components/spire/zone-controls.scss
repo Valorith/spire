@@ -1,0 +1,114 @@
+@use './scene/spire-theme' as *;
+
+.sage-leather.sage-ribbon, .sage-leather.sage-live, .game-atlas .atlas-location, .spire-editor-header .zone-buttons {
+  button.sage-zone-button {
+    --signal: #94dfb5;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 32px;
+    height: 32px;
+    padding: 0 9px;
+    font: 15px/1.1 Georgia, serif;
+    white-space: nowrap;
+    color: $focus;
+    background: #141714a1;
+    border: 1px solid $edge;
+    border-radius: 5px;
+    cursor: pointer;
+    svg { font-size: 17px; color: var(--signal); }
+    &[data-state=held] { --signal: #6de3d5; border-color: #579c8e; }
+    &[data-state=off] {
+      --signal: #ffda86;
+      border-color: #b28a51;
+      background: linear-gradient(#493925, #2a2119);
+    }
+    &[data-state=wait] { --signal: #e8bf79; }
+    &.sage-zone-refresh { padding: 4px; margin-left: -5px; --signal: #e6cf9c; }
+    &:hover:enabled, &:focus-visible { filter: brightness(1.28); border-color: $gold; }
+    &:disabled { opacity: .6; cursor: wait; }
+  }
+}
+.game-atlas .atlas-location button.sage-zone-button {
+  margin-right: 6px;
+  @media (max-width: 610px) {
+    padding-inline: 5px;
+    span { display: none; }
+  }
+}
+.sage-leather.sage-ribbon, .sage-leather.sage-live {
+  @media (max-width: 1290px) {
+    button.sage-zone-button {
+      padding-inline: 4px;
+      span { display: none; }
+    }
+  }
+}
+// Reserve space in the center for the zone title only when both control
+// groups fit. The minimap still links back to the zone on small screens.
+.sage-ribbon.sage-leather.spire-left-nav:has(.sage-zone-button) {
+  @media (max-width: 1150px) { .sage-zone { display: none; } }
+  .sage-zone { max-width: min(26%, calc(100% - 1080px)); }
+
+  // Keep the 56px header clear of the scene and its minimap. A single
+  // row at phone widths would squeeze Play tools below icon width.
+  @media (max-width: 420px) {
+    .sage-zone-refresh { margin-left: 0; }
+    .sage-play-controls {
+      display: grid;
+      grid-template-rows: repeat(2, 25px);
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      > button {
+        height: 25px;
+        padding-block: 0;
+        &:first-of-type { margin-left: 0; }
+      }
+      .sage-run-speed:has(span) svg { display: none; }
+    }
+  }
+}
+
+.MuiPaper-root.sage-zone-confirm.sage-leather {
+  width: min(360px, calc(100vw - 32px));
+  margin: 16px;
+  padding: 22px;
+  gap: 21px;
+  text-align: center;
+  strong { color: $focus; font: 19px/1.35 Georgia, serif; overflow-wrap: anywhere; }
+  > div { display: flex; justify-content: center; gap: 10px; }
+  button { flex: 1; padding: 7px 12px; border: 1px solid $edge; border-radius: 4px; }
+  button.start { background: $brass; color: #30150a; text-shadow: none; font-weight: bold; }
+  button.start:hover:enabled { filter: brightness(1.15); }
+  .zone-readout {
+    align-items: center;
+    justify-content: space-between;
+    border-block: 1px solid $edge;
+    padding: 9px 0;
+    span { display: inline-flex; gap: 8px; align-items: center; }
+    button { flex: none; padding: 5px; }
+  }
+  .zone-commands { flex-wrap: wrap; gap: 7px; }
+  .zone-commands button { padding-inline: 9px; white-space: nowrap; }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  svg { font-size: 17px; }
+  button.danger { color: #ffc6aa; border-color: #b3624e; background: #702f2682; }
+  button.danger:hover:enabled { background: #883c2f; }
+}
+
+.sage-live-notice.sage-leather {
+  position: fixed;
+  z-index: 100005;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  max-width: min(420px, 90vw);
+  pointer-events: none;
+  padding: 11px 20px;
+  color: $focus;
+  border-inline-start: 3px solid #70f3de;
+  &.sage-inline-wait { border-inline-start-color: $gold; }
+  &[role=alert] { color: #ffc0b4; border-inline-start-color: #ed9180; }
+}

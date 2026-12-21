@@ -121,13 +121,21 @@ export async function deleteEqFileOrFolder(directory, name) {
     await dir.removeEntry(name, { recursive: true });
   }
   deleteCachedRead(client, getCacheKey(directory, name));
-  advanceEQFileDirectoryRevision(client, directory);
+  if (directory === 'models') {
+    deleteHandoffModel(client, name);
+    deleteHandoffLiveModel(client, name);
+  }
+  advanceEQFileDirectoryRevision(client, directory, name);
   if (directory === 'data' && name === 'objectPaths.json') client.objectPaths = null;
 }
 
 // The embed module survives navigation. Cache by directory handle so reads
 // completing after a switch can only populate the previous client's cache.
 const clients = new WeakMap();
+// Reload can reuse the same browser directory handle after the files on
+// disk changed. An outstanding read still belongs to its old cache.
+export const invalidateClientFiles = root => clients.delete(root);
+
 let nextRevision = 0;
 const getClient = () => {
   const root = getActiveRootHandle();
@@ -137,7 +145,13 @@ const getClient = () => {
       root,
       directories : new Map(),
       reads       : new Map(),
+      pendingReads: new Map(),
+      fileVersions: new Map(),
       bytes       : 0,
+      handoffModels: new Map(),
+      handoffBytes : 0,
+      handoffLiveModels: new Map(),
+      handoffLiveBytes : 0,
       revisions   : new Map(),
       initialRevision: ++nextRevision,
     });
@@ -147,11 +161,13 @@ const getClient = () => {
 
 const MAX_PREVIEW_READ_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_PREVIEW_READ_CACHE_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_HANDOFF_MODEL_BYTES = 24 * 1024 * 1024;
 
 const getCacheKey = (directory, name) => `${directory}/${name}`;
 
-const shouldCacheReads = () =>
-  typeof window !== 'undefined' && !!window.__spireSagePreview;
+const canCacheFile = (name) =>
+  typeof window !== 'undefined' && !!window.__spireSagePreview &&
+  !/\.(?:glb|s3d|eqg|pfs)$/i.test(name);
 
 const getByteLength = (contents) => {
   if (contents instanceof ArrayBuffer) {
@@ -161,17 +177,6 @@ const getByteLength = (contents) => {
     return contents.byteLength;
   }
   return 0;
-};
-
-const shouldCacheRead = (name, contents) => {
-  const byteLength = getByteLength(contents);
-  return (
-    shouldCacheReads() &&
-    contents instanceof ArrayBuffer &&
-    byteLength > 0 &&
-    byteLength <= MAX_PREVIEW_READ_CACHE_ENTRY_BYTES &&
-    !/\.glb$/i.test(name)
-  );
 };
 
 const deleteCachedRead = (client, key) => {
@@ -199,28 +204,26 @@ const cloneArrayBuffer = (buffer) => {
 };
 
 const shouldCacheBuffer = (name, buffer) => {
-  if (!shouldCacheReads() || /\.glb$/i.test(name)) {
+  if (!canCacheFile(name)) {
     return false;
   }
   const byteLength = typeof buffer === 'string' ? buffer.length : getByteLength(buffer);
   return byteLength > 0 && byteLength <= MAX_PREVIEW_READ_CACHE_ENTRY_BYTES;
 };
 
-const cacheRead = (client, directory, name, contents, cloneForCache = false) => {
+const cacheRead = (client, directory, name, contents) => {
   const key = getCacheKey(directory, name);
   deleteCachedRead(client, key);
-  if (shouldCacheRead(name, contents)) {
-    const stored = cloneForCache ? cloneArrayBuffer(contents) : contents;
-    client.reads.set(key, stored);
-    client.bytes += stored.byteLength;
-    while (client.bytes > MAX_PREVIEW_READ_CACHE_BYTES && client.reads.size) {
-      deleteCachedRead(client, client.reads.keys().next().value);
-    }
+  if (!(contents instanceof ArrayBuffer) || !shouldCacheBuffer(name, contents)) return false;
+  client.reads.set(key, contents);
+  client.bytes += contents.byteLength;
+  while (client.bytes > MAX_PREVIEW_READ_CACHE_BYTES && client.reads.size) {
+    deleteCachedRead(client, client.reads.keys().next().value);
   }
+  return true;
 };
 
 const getCachedRead = (client, directory, name) => {
-  if (!shouldCacheReads()) return null;
   const key = getCacheKey(directory, name);
   const contents = client.reads.get(key);
   if (contents) {
@@ -230,10 +233,90 @@ const getCachedRead = (client, directory, name) => {
   return contents;
 };
 
+const deleteHandoffModel = (client, name) => {
+  if (!client) return;
+  const existing = client.handoffModels.get(name);
+  if (existing) {
+    client.handoffBytes -= existing.byteLength;
+    client.handoffModels.delete(name);
+  }
+};
+
+// Consume-once handoff for a freshly converted GLB so cold Live loads do not
+// immediately re-read the file back from OPFS while keeping steady-state RAM at 0.
+const setHandoffModel = (client, name, buffer) => {
+  if (!client || typeof window === 'undefined' || !window.__spireSagePreview || !/\.glb$/i.test(name)) {
+    return;
+  }
+  deleteHandoffModel(client, name);
+  deleteHandoffLiveModel(client, name);
+  const byteLength = getByteLength(buffer);
+  if (byteLength <= 0 || byteLength > MAX_HANDOFF_MODEL_BYTES) return;
+  const ab = buffer instanceof ArrayBuffer
+    ? buffer
+    : (ArrayBuffer.isView(buffer) && buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+      ? buffer.buffer
+      : cloneArrayBuffer(buffer));
+  client.handoffModels.set(name, ab);
+  client.handoffBytes += ab.byteLength;
+  while (client.handoffBytes > MAX_HANDOFF_MODEL_BYTES && client.handoffModels.size) {
+    deleteHandoffModel(client, client.handoffModels.keys().next().value);
+  }
+};
+
+const takeHandoffModel = (client, name) => {
+  const ab = client?.handoffModels.get(name);
+  if (!ab) return null;
+  deleteHandoffModel(client, name);
+  return ab;
+};
+
+const deleteHandoffLiveModel = (client, name) => {
+  if (!client) return;
+  const existing = client.handoffLiveModels.get(name);
+  if (existing) {
+    client.handoffLiveBytes -= existing.buffer.byteLength;
+    client.handoffLiveModels.delete(name);
+  }
+};
+
+const setHandoffLiveModel = (client, name, buffer, fullyHydrated) => {
+  if (!client || typeof window === 'undefined' || !window.__spireSagePreview || !/\.glb$/i.test(name)) {
+    return;
+  }
+  deleteHandoffLiveModel(client, name);
+  const byteLength = getByteLength(buffer);
+  if (byteLength <= 0 || byteLength > MAX_HANDOFF_MODEL_BYTES) return;
+  const ab = buffer instanceof ArrayBuffer
+    ? buffer
+    : (ArrayBuffer.isView(buffer) && buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+      ? buffer.buffer
+      : cloneArrayBuffer(buffer));
+  client.handoffLiveModels.set(name, { buffer: ab, fullyHydrated: !!fullyHydrated });
+  client.handoffLiveBytes += ab.byteLength;
+  while (client.handoffLiveBytes > MAX_HANDOFF_MODEL_BYTES && client.handoffLiveModels.size) {
+    deleteHandoffLiveModel(client, client.handoffLiveModels.keys().next().value);
+  }
+};
+
+export const takeHandoffLiveModel = (name) => {
+  const client = getClient();
+  const entry = client?.handoffLiveModels.get(name);
+  if (!entry) return null;
+  deleteHandoffLiveModel(client, name);
+  return entry;
+};
+
 export const clearPreviewReadCache = (client = getClient()) => {
   if (!client) return;
   client.reads.clear();
+  client.pendingReads.clear();
+  client.fileVersions.clear();
   client.bytes = 0;
+  client.handoffModels.clear();
+  client.handoffBytes = 0;
+  client.handoffLiveModels.clear();
+  client.handoffLiveBytes = 0;
 };
 
 // Model and texture lookups compare revisions without holding a root.
@@ -243,15 +326,43 @@ export const getEQFileDirectoryRevision = (directory) => {
   return client?.revisions.get(directory) ?? client?.initialRevision ?? 0;
 };
 
-const advanceEQFileDirectoryRevision = (client, directory) => {
-  client.revisions.set(directory, ++nextRevision);
+const writtenTextureMeta = new WeakMap();
+
+export const getWrittenTextureMeta = (version) => writtenTextureMeta.get(version) ?? null;
+
+// A texture decoded for one character stays valid when a different
+// character is converted. Use weak keys so derived caches can drop all
+// results for a replaced file, without retaining file contents or clients.
+export const getEQFileVersion = (directory, name) => {
+  const client = getClient();
+  if (!client) return {};
+  const versions = client.fileVersions;
+  const key = getCacheKey(directory, name.toLowerCase());
+  if (!versions.has(key)) {
+    if (versions.size >= 8192) versions.delete(versions.keys().next().value);
+    versions.set(key, {});
+  }
+  return versions.get(key);
 };
 
-const getClientDirectory = async (client) => {
-  if (!client.sage) {
-    client.sage = await client.root.getDirectoryHandle(globals.root, { create: true });
+const advanceEQFileDirectoryRevision = (client, directory, name) => {
+  client.revisions.set(directory, ++nextRevision);
+  if (name) client.fileVersions.delete(getCacheKey(directory, name.toLowerCase()));
+};
+
+// Keep the opening promise, including for the shared Sage parent.
+const getClientDirectory = (client, name) => {
+  if (!client.directories.has(name)) {
+    const parent = name === undefined ? Promise.resolve(client.root) : getClientDirectory(client);
+    const opening = parent
+      .then(dir => dir.getDirectoryHandle(name ?? globals.root, { create: true }))
+      .catch(error => {
+        client.directories.delete(name);
+        throw error;
+      });
+    client.directories.set(name, opening);
   }
-  return client.sage;
+  return client.directories.get(name);
 };
 
 export const getEQSageDir = async () => {
@@ -263,9 +374,9 @@ export const getEQRootDir = () => getActiveRootHandle();
 
 // A conversion can finish after Back and another visit to Sage. Its inputs
 // belong to the client that started it, even if a different root is now open.
-export const createAssetWriter = (root = getActiveRootHandle()) => {
+export const createAssetWriter = (root = getActiveRootHandle(), { isCurrent, requireWrites } = {}) => {
   const assertCurrent = () => {
-    if (getActiveRootHandle() !== root) {
+    if (getActiveRootHandle() !== root || (isCurrent && !isCurrent())) {
       throw new DOMException('The EverQuest directory changed', 'AbortError');
     }
   };
@@ -273,11 +384,48 @@ export const createAssetWriter = (root = getActiveRootHandle()) => {
     assertCurrent,
     write(...args) {
       assertCurrent();
-      return writeEQFile(...args);
+      const pending = writeEQFile(...args);
+      if (!requireWrites) return pending;
+      return pending.then(written => {
+        if (!written) throw new Error('Cannot cache ' + args[1]);
+        return true;
+      });
     },
     appendObjectMetadata(...args) {
       assertCurrent();
       return appendObjectMetadata(...args);
+    },
+    getTexturesDir() {
+      assertCurrent();
+      if (typeof FileSystemDirectoryHandle === 'undefined' || !(root instanceof FileSystemDirectoryHandle)) {
+        return Promise.resolve(null);
+      }
+      return getEQDir('textures').then(dir =>
+        dir instanceof FileSystemDirectoryHandle ? dir : null
+      );
+    },
+    markTexturesWritten(entries) {
+      assertCurrent();
+      const client = getClient();
+      if (!client || !entries?.length) return;
+      for (const entry of entries) {
+        const name = typeof entry === 'string' ? entry : entry.name;
+        deleteCachedRead(client, getCacheKey('textures', name));
+        client.fileVersions.delete(getCacheKey('textures', name.toLowerCase()));
+      }
+      client.revisions.set('textures', ++nextRevision);
+      for (const entry of entries) {
+        const name = typeof entry === 'string' ? entry : entry.name;
+        const transparent = typeof entry === 'object' && typeof entry.transparent === 'boolean'
+          ? entry.transparent
+          : undefined;
+        const version = getEQFileVersion('textures', name);
+        writtenTextureMeta.set(version, { exists: true, transparent });
+      }
+    },
+    setLiveModelHandoff(name, data, fullyHydrated) {
+      assertCurrent();
+      setHandoffLiveModel(getClient(), name, data, fullyHydrated);
     },
   };
 };
@@ -285,16 +433,7 @@ export const createAssetWriter = (root = getActiveRootHandle()) => {
 export const getEQDir = async (name) => {
   const client = getClient();
   if (!client) return;
-  try {
-    if (!client.directories.has(name)) {
-      const parent = await getClientDirectory(client);
-      const handle = await parent.getDirectoryHandle(name, { create: true });
-      client.directories.set(name, handle);
-    }
-    return client.directories.get(name);
-  } catch {
-    return null;
-  }
+  return getClientDirectory(client, name).catch(() => null);
 };
 
 /**
@@ -303,49 +442,100 @@ export const getEQDir = async (name) => {
  * @param {string} name
  * @returns {Promise<boolean>}
  */
+const writeQueues = new WeakMap();
+
+const serializeClientWrite = (owner, key, task) => {
+  if (!owner) return task();
+  let map = writeQueues.get(owner);
+  if (!map) {
+    map = new Map();
+    writeQueues.set(owner, map);
+  }
+  const prev = map.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  map.set(key, next);
+  return next.finally(() => {
+    if (map.get(key) === next) map.delete(key);
+  });
+};
+
+const commitWritable = async (fileHandle, data) => {
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(data);
+    await writable.close();
+    return true;
+  } catch (error) {
+    await writable.abort?.().catch(() => {});
+    throw error;
+  }
+};
+
 export const writeEQFile = async (directory, name, buffer, subdir = undefined) => {
   const client = getClient();
-  let eqDir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
-  if (subdir) {
-    eqDir = await eqDir.getDirectoryHandle(subdir, { create: true });
-  }
-  const fileHandle = await eqDir.getFileHandle(name, { create: true }).catch(() => undefined);
-  if (fileHandle) {
-    const writable = await fileHandle.createWritable();
-    while (writable.locked) {
-      console.log('Locked');
-      await new Promise((res) => setTimeout(res, 50));
+  const key = `${directory}/${subdir ?? ''}/${name.toLowerCase()}`;
+  return serializeClientWrite(client, key, async () => {
+    let eqDir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
+    if (!eqDir) return false;
+    if (subdir) {
+      eqDir = await eqDir.getDirectoryHandle(subdir, { create: true }).catch(() => null);
+      if (!eqDir) return false;
     }
-    await writable.write(buffer);
-    await writable.getWriter().releaseLock();
-    await writable.close();
+    const fileHandle = await eqDir.getFileHandle(name, { create: true }).catch(() => undefined);
+    if (!fileHandle) return false;
+    await commitWritable(fileHandle, buffer);
     if (!subdir) {
       if (shouldCacheBuffer(name, buffer)) {
         cacheRead(client, directory, name, cloneArrayBuffer(buffer));
       } else {
         deleteCachedRead(client, getCacheKey(directory, name));
       }
-      advanceEQFileDirectoryRevision(client, directory);
+      if (directory === 'models') {
+        setHandoffModel(client, name, buffer);
+      }
+      advanceEQFileDirectoryRevision(client, directory, name);
     }
     return true;
-  }
-  return false;
+  });
 };
 
 export const writeFile = async (dirHandle, name, data) => {
-  const fileHandle = await dirHandle.getFileHandle(name, { create: true }).catch(() => undefined);
-  if (fileHandle) {
-    const writable = await fileHandle.createWritable();
-    while (writable.locked) {
-      console.log('Locked');
-      await new Promise((res) => setTimeout(res, 50));
-    }
-    await writable.write(data);
-    await writable.getWriter().releaseLock();
-    await writable.close();
-    return true;
+  if (!dirHandle) return false;
+  return serializeClientWrite(dirHandle, name.toLowerCase(), async () => {
+    const fileHandle = await dirHandle.getFileHandle(name, { create: true }).catch(() => undefined);
+    if (!fileHandle) return false;
+    return commitWritable(fileHandle, data);
+  });
+};
+
+const readFile = async (client, directory, name) => {
+  const dir = directory === 'root' ? client.root : await getClientDirectory(client, directory);
+  const fh = await dir.getFileHandle(name).catch(() => undefined);
+  return fh?.getFile().then(file => file.arrayBuffer());
+};
+
+const getPendingRead = (client, directory, name) => {
+  const key = getCacheKey(directory, name);
+  const revision = client.revisions.get(directory);
+  const pending = client.pendingReads.get(key);
+  if (pending && pending.revision === revision) {
+    pending.shared = true;
+    return pending;
   }
-  return false;
+
+  // A single caller can take ownership of an oversized, uncached buffer.
+  const read = { revision, shared: false };
+  read.promise = readFile(client, directory, name).then(contents => {
+    // A clear can replace this request even without a directory revision change.
+    if (client.pendingReads.get(key) === read && client.revisions.get(directory) === revision) {
+      if (cacheRead(client, directory, name, contents)) read.shared = true;
+    }
+    return contents;
+  }).finally(() => {
+    if (client.pendingReads.get(key) === read) client.pendingReads.delete(key);
+  });
+  client.pendingReads.set(key, read);
+  return read;
 };
 
 /**
@@ -357,16 +547,19 @@ export const writeFile = async (dirHandle, name, data) => {
 export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
   const client = getClient();
   if (!client) return false;
-  let contents = getCachedRead(client, directory, name);
-  const fromCache = !!contents;
-  if (!fromCache) {
-    const revision = client.revisions.get(directory);
-    const dir = directory === 'root' ? getEQRootDir() : await getEQDir(directory);
-    const fh = await dir.getFileHandle(name).catch(() => undefined);
-    contents = await fh?.getFile().then((f) => f.arrayBuffer());
-    if (revision === client.revisions.get(directory)) {
-      cacheRead(client, directory, name, contents, true);
-    }
+  if (directory === 'models' && type === 'arrayBuffer') {
+    const handoff = takeHandoffModel(client, name);
+    if (handoff) return handoff;
+  }
+  const preview = canCacheFile(name);
+  let contents = preview && getCachedRead(client, directory, name);
+  let shared = !!contents;
+  if (!preview) {
+    contents = await readFile(client, directory, name);
+  } else if (!contents) {
+    const read = getPendingRead(client, directory, name);
+    contents = await read.promise;
+    shared = read.shared;
   }
   if (!contents) {
     return false;
@@ -376,7 +569,7 @@ export const getEQFile = async (directory, name, type = 'arrayBuffer') => {
     case 'text':
       return textDecoder.decode(new Uint8Array(contents));
     case 'arrayBuffer':
-      return fromCache ? cloneArrayBuffer(contents) : contents;
+      return shared ? cloneArrayBuffer(contents) : contents;
     case 'json': {
       try {
         return contents

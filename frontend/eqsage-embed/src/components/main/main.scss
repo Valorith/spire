@@ -65,7 +65,7 @@ html, body {
     }
     overflow: visible;
     border-radius: 5px;
-    background-image: url('../images/super_fancy_bg.png');
+    background-image: var(--sage-window-texture);
     // background-image: url('../../../public/ui/wnd_bg_light_rock.png');
     background-repeat: repeat;
     background-position: center;

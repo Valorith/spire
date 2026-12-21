@@ -1,4 +1,5 @@
 import BABYLON from '@bjs';
+import { Unzlib, unzlibSync } from 'fflate';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
 import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { createPoseBoundsSampler } from '../helpers/poseBounds';
@@ -24,7 +25,8 @@ import {
 } from '../common/raceModelResolution';
 import raceModelMetadata from '../common/raceModelMetadata.json';
 import { evaluateNameplatePlacement } from '../helpers/nameplateValidation';
-import { createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
+import { NAMEPLATE_HEAD_CLEARANCE } from '../helpers/spawnNameplateLayout';
+import { cleanNameplateName, createSpawnNameplate, zoomNameplate } from '../helpers/spawnNameplate';
 import {
   defaultSkinSlot,
   isCharacterAppearanceMaterialName,
@@ -33,8 +35,9 @@ import {
 } from '../helpers/appearanceValidation';
 import {
   getEQFile,
-  getEQFileDirectoryRevision,
+  getEQFileVersion,
   getEQFileExists,
+  getWrittenTextureMeta,
 } from 'sage-core/util/fileHandler';
 import { getCharacterHeadOrientationPolicy } from 'sage-core/util/character-texture-orientation';
 import { BREAKABLE_MODELS, getSpawnScale, zoneSpawnScale } from 'sage-core/util/character-geometry';
@@ -63,9 +66,9 @@ export const hairTints = [
 const tintedMaterials = new WeakMap();
 
 const INVISIBLE_SPAWN_MODELS = new Set(['tpf', 'tpm', 'tpn']);
-const textureExistsCache = new Map();
-const transparentSentinelTextureCache = new Map();
-const modelExistsCache = new Map();
+const textureExistsCache = new WeakMap();
+const transparentSentinelTextureCache = new WeakMap();
+const modelExistsCache = new WeakMap();
 const animationSafetyByAsset = new WeakMap();
 const pendingAppearanceMaterialsByScene = new WeakMap();
 const APPEARANCE_TEXTURE_DECODE_ATTEMPTS = 2;
@@ -75,7 +78,6 @@ const HEAD_MATERIAL_PATTERN = /^[a-z0-9]{3}he(?:\d{2}|sk)\d{2}$/i;
 const HEAD_BONE_PATTERN = /^(?:he|ne|fa|head_point|hair_point)/i;
 const BODY_VARIANT_CLOTHING_PREFIX_PATTERN = /(?:ch|fa|ua|lg|ft)$/i;
 const POSE_ANIMATION_PATTERN = /^(?:Clone of )?pos$/i;
-const NAMEPLATE_HEAD_CLEARANCE = 0.12;
 const ZONE_GROUND_SNAP_MAX_DROP = 14;
 const ZONE_GROUND_RAY_START_OFFSET = 1.5;
 const ZONE_GROUND_RAY_LENGTH = 64;
@@ -136,7 +138,10 @@ const getPendingAppearanceMaterials = (scene) => {
   return pending;
 };
 
-const getAppearanceTextureData = async (fileName, attempts = 3) => {
+// The converter writes lowercase PNGs. WLD material names retain their
+// original case, which matters on browser storage and case-sensitive disks.
+const getAppearanceTextureData = async (name, attempts = 3) => {
+  const fileName = name.toLowerCase();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const textureData = await getEQFile('textures', fileName).catch(() => false);
     if ((textureData?.byteLength ?? 0) > 0) {
@@ -322,54 +327,228 @@ const isCharacterHeadMaterial = (material) =>
 const isUsableWorldY = (value) =>
   Number.isFinite(value) && Math.abs(value) < 1000000;
 
-const getCachedTextureExists = async (fileName) => {
-  const revision = getEQFileDirectoryRevision('textures');
-  const cached = textureExistsCache.get(fileName);
-  if (cached?.revision === revision) {
-    return cached.promise;
-  }
+const getCachedTextureExists = async (name) => {
+  const fileName = name.toLowerCase();
+  const version = getEQFileVersion('textures', fileName);
+  if (getWrittenTextureMeta?.(version)?.exists) return true;
+  if (textureExistsCache.has(version)) return textureExistsCache.get(version);
   const promise = (async () => {
-    if (!(await getEQFileExists('textures', fileName))) {
-      return false;
-    }
     // A File System Access handle becomes visible when it is created, before
     // its writer necessarily closes. Never classify a zero-byte in-progress
     // texture as ready for Babylon.
     const deadline = performance.now() + 5000;
     do {
       const data = await getEQFile('textures', fileName).catch(() => false);
-      if ((data?.byteLength ?? 0) > 0) {
-        return true;
+      if (data === false || data == null) return false;
+      if (data?.byteLength > 0) return true;
+      if (!((data instanceof ArrayBuffer || ArrayBuffer.isView(data)) && data.byteLength === 0)) {
+        return false;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (performance.now() < deadline);
     return false;
   })();
-  textureExistsCache.set(fileName, { promise, revision });
+  textureExistsCache.set(version, promise);
   const exists = await promise;
-  if (!exists && textureExistsCache.get(fileName)?.promise === promise) {
+  if (!exists && textureExistsCache.get(version) === promise) {
     // Missing character textures can be produced later by an on-demand
     // archive refresh. Negative cache entries must never outlive that event.
-    textureExistsCache.delete(fileName);
+    textureExistsCache.delete(version);
   }
   return exists;
 };
 
-const getCachedTransparentSentinelTexture = async (fileName) => {
-  const revision = getEQFileDirectoryRevision('textures');
-  const cached = transparentSentinelTextureCache.get(fileName);
-  if (cached?.revision === revision) {
-    return cached.promise;
+// Reusable scratch buffer for small-IDAT PNGs (e.g. all-transparent 256x256
+// sentinels whose entire IDAT is < 2 KB) so fflate never repeatedly doubles
+// output buffers on the main thread.
+let pngInflateScratch = null;
+
+// Pure-JS streaming PNG alpha inspector for 8-bit non-interlaced PNGs (which
+// includes every texture produced by Sage). Avoids OffscreenCanvas +
+// getImageData GPU readbacks and stops inflating as soon as any opaque pixel
+// is found (row 0 on nearly all textures). Returns null for uncommon PNG
+// variants so callers fall back to ImageBitmap.
+const checkPngAllTransparentFast = (bytes) => {
+  if (bytes.byteLength < 33) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(12, false) !== 0x49484452) return null; // IHDR
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  const bitDepth = bytes[24];
+  const colorType = bytes[25];
+  const compression = bytes[26];
+  const filter = bytes[27];
+  const interlace = bytes[28];
+  if (width <= 0 || height <= 0 || compression !== 0 || filter !== 0 || interlace !== 0) return null;
+
+  // Collect IDAT chunks and check for tRNS.
+  const idatParts = [];
+  let idatTotal = 0;
+  let hasTrns = false;
+  let pos = 8;
+  while (pos + 12 <= bytes.byteLength) {
+    const len = view.getUint32(pos, false);
+    const type = view.getUint32(pos + 4, false);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.byteLength) return null;
+    if (type === 0x74524e53) { // tRNS
+      hasTrns = true;
+    } else if (type === 0x49444154) { // IDAT
+      if (len > 0) {
+        idatParts.push(bytes.subarray(dataStart, dataEnd));
+        idatTotal += len;
+      }
+    } else if (type === 0x49454e44) { // IEND
+      break;
+    }
+    pos = dataEnd + 4;
   }
+
+  // Opaque grayscale (0) or RGB (2) without tRNS can never be transparent.
+  if ((colorType === 0 || colorType === 2) && !hasTrns) return false;
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 4) || !idatTotal) return null;
+
+  const bpp = colorType === 6 ? 4 : 2;
+  const stride = width * bpp;
+  const rowBytes = stride + 1;
+  const expected = height * rowBytes;
+  const alphaOff = bpp - 1;
+  let prev = new Uint8Array(stride);
+  let curr = new Uint8Array(stride);
+  let rowsDone = 0;
+  let foundOpaque = false;
+  let failed = false;
+
+  const inspectRow = (raw, rowStart) => {
+    const filterType = raw[rowStart];
+    const src = rowStart + 1;
+    if (filterType === 0) {
+      for (let x = 0; x < stride; x++) curr[x] = raw[src + x];
+    } else if (filterType === 1) {
+      for (let x = 0; x < bpp; x++) curr[x] = raw[src + x];
+      for (let x = bpp; x < stride; x++) curr[x] = (raw[src + x] + curr[x - bpp]) & 255;
+    } else if (filterType === 2) {
+      for (let x = 0; x < stride; x++) curr[x] = (raw[src + x] + prev[x]) & 255;
+    } else if (filterType === 3) {
+      for (let x = 0; x < bpp; x++) curr[x] = (raw[src + x] + (prev[x] >>> 1)) & 255;
+      for (let x = bpp; x < stride; x++) curr[x] = (raw[src + x] + ((curr[x - bpp] + prev[x]) >>> 1)) & 255;
+    } else if (filterType === 4) {
+      for (let x = 0; x < bpp; x++) curr[x] = (raw[src + x] + prev[x]) & 255;
+      for (let x = bpp; x < stride; x++) {
+        const a = curr[x - bpp], b = prev[x], c = prev[x - bpp];
+        const p = a + b - c;
+        const pa = p >= a ? p - a : a - p;
+        const pb = p >= b ? p - b : b - p;
+        const pc = p >= c ? p - c : c - p;
+        const pr = pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
+        curr[x] = (raw[src + x] + pr) & 255;
+      }
+    } else {
+      failed = true;
+      return;
+    }
+    for (let x = alphaOff; x < stride; x += bpp) {
+      if (curr[x] !== 0) {
+        foundOpaque = true;
+        return;
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    rowsDone++;
+  };
+
+  // Single-shot inflate into a reusable scratch buffer for small IDATs
+  // (typical for all-transparent sentinels and small textures).
+  if (idatParts.length === 1 && idatTotal <= 4096 && expected <= 262400) {
+    if (!pngInflateScratch || pngInflateScratch.byteLength < expected) {
+      pngInflateScratch = new Uint8Array(262400);
+    }
+    let raw;
+    try {
+      raw = unzlibSync(idatParts[0], { out: pngInflateScratch.subarray(0, expected) });
+    } catch {
+      return null;
+    }
+    if (raw.byteLength < expected) return null;
+    for (let y = 0; y < height && !foundOpaque && !failed; y++) {
+      inspectRow(raw, y * rowBytes);
+    }
+    if (foundOpaque) return false;
+    return failed ? null : true;
+  }
+
+  const rowBuf = new Uint8Array(rowBytes);
+  let rowPos = 0;
+  const decomp = new Unzlib();
+  decomp.ondata = (chunk) => {
+    if (foundOpaque || failed || !chunk.byteLength) return;
+    let off = 0;
+    const len = chunk.byteLength;
+    while (off < len && rowsDone < height && !foundOpaque && !failed) {
+      if (rowPos === 0 && len - off >= rowBytes) {
+        inspectRow(chunk, off);
+        off += rowBytes;
+      } else {
+        const take = Math.min(rowBytes - rowPos, len - off);
+        rowBuf.set(chunk.subarray(off, off + take), rowPos);
+        rowPos += take;
+        off += take;
+        if (rowPos === rowBytes) {
+          rowPos = 0;
+          inspectRow(rowBuf, 0);
+        }
+      }
+    }
+  };
+
+  try {
+    let step = 256;
+    for (let p = 0; p < idatParts.length && !foundOpaque && !failed; p++) {
+      const part = idatParts[p];
+      const isLastPart = p === idatParts.length - 1;
+      for (let off = 0; off < part.byteLength && !foundOpaque && !failed; ) {
+        const end = Math.min(part.byteLength, off + step);
+        const isFinal = isLastPart && end === part.byteLength;
+        decomp.push(part.subarray(off, end), isFinal);
+        off = end;
+        if (step < 32768) step = Math.min(32768, step * 4);
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  if (foundOpaque) return false;
+  if (failed || rowsDone < height) return null;
+  return true;
+};
+
+const getCachedTransparentSentinelTexture = async (name) => {
+  const fileName = name.toLowerCase();
+  const version = getEQFileVersion('textures', fileName);
+  const writtenMeta = getWrittenTextureMeta?.(version);
+  if (typeof writtenMeta?.transparent === 'boolean') return writtenMeta.transparent;
+  const alternative = defaultSkinSlot(fileName);
+  const fallback = alternative && getEQFileVersion('textures', alternative);
+  const cached = transparentSentinelTextureCache.get(version);
+  if (cached && cached.fallback === fallback) return cached.promise;
+  const unavailable = () => {
+    if (transparentSentinelTextureCache.get(version)?.promise === promise) {
+      transparentSentinelTextureCache.delete(version);
+    }
+    return false;
+  };
   const promise = getEQFile('textures', fileName)
     .then(async (data) => {
       // Use the same source as GLB hydration when an SK slot is absent.
-      const alternative = !data && defaultSkinSlot(fileName);
-      if (alternative) {
+      if (!data && alternative) {
         data = await getEQFile('textures', alternative);
       }
       if (!data) {
-        return false;
+        return unavailable();
       }
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
       if (
@@ -379,7 +558,7 @@ const getCachedTransparentSentinelTexture = async (fileName) => {
         bytes[2] !== 0x4e ||
         bytes[3] !== 0x47
       ) {
-        return false;
+        return unavailable();
       }
       const view = new DataView(
         bytes.buffer,
@@ -389,7 +568,12 @@ const getCachedTransparentSentinelTexture = async (fileName) => {
       const width = view.getUint32(16, false);
       const height = view.getUint32(20, false);
       if (width <= 0 || height <= 0) {
-        return false;
+        return unavailable();
+      }
+
+      const fastResult = checkPngAllTransparentFast(bytes);
+      if (fastResult !== null) {
+        return fastResult;
       }
 
       // Character archives use fully transparent PNGs as sentinels for
@@ -401,24 +585,24 @@ const getCachedTransparentSentinelTexture = async (fileName) => {
       const blob = new Blob([bytes], { type: 'image/png' });
       let bitmap = null;
       let objectUrl = null;
-      if (typeof createImageBitmap === 'function') {
-        bitmap = await createImageBitmap(blob);
-      } else if (
-        typeof document !== 'undefined' &&
-        typeof URL !== 'undefined' &&
-        typeof URL.createObjectURL === 'function'
-      ) {
-        objectUrl = URL.createObjectURL(blob);
-        bitmap = await new Promise((resolve, reject) => {
-          const image = document.createElement('img');
-          image.onload = () => resolve(image);
-          image.onerror = () => reject(new Error(`Unable to decode ${fileName}`));
-          image.src = objectUrl;
-        });
-      } else {
-        return false;
-      }
       try {
+        if (typeof createImageBitmap === 'function') {
+          bitmap = await createImageBitmap(blob);
+        } else if (
+          typeof document !== 'undefined' &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+        ) {
+          objectUrl = URL.createObjectURL(blob);
+          bitmap = await new Promise((resolve, reject) => {
+            const image = document.createElement('img');
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error(`Unable to decode ${fileName}`));
+            image.src = objectUrl;
+          });
+        } else {
+          return false;
+        }
         const canvas = typeof OffscreenCanvas === 'function'
           ? new OffscreenCanvas(bitmap.width, bitmap.height)
           : Object.assign(document.createElement('canvas'), {
@@ -427,7 +611,7 @@ const getCachedTransparentSentinelTexture = async (fileName) => {
             });
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) {
-          return false;
+          return unavailable();
         }
         context.drawImage(bitmap, 0, 0);
         const pixels = context.getImageData(
@@ -449,8 +633,8 @@ const getCachedTransparentSentinelTexture = async (fileName) => {
         }
       }
     })
-    .catch(() => false);
-  transparentSentinelTextureCache.set(fileName, { promise, revision });
+    .catch(unavailable);
+  transparentSentinelTextureCache.set(version, { promise, fallback });
   return promise;
 };
 
@@ -496,11 +680,10 @@ const getBodyVariantCoverageTextureName = async (
 };
 
 const getCachedModelExists = async (fileName) => {
-  const revision = getEQFileDirectoryRevision('models');
-  const cached = modelExistsCache.get(fileName);
-  if (cached?.revision === revision) return cached.promise;
+  const version = getEQFileVersion('models', fileName);
+  if (modelExistsCache.has(version)) return modelExistsCache.get(version);
   const promise = getEQFileExists('models', fileName).catch(() => false);
-  modelExistsCache.set(fileName, { revision, promise });
+  modelExistsCache.set(version, promise);
   return promise;
 };
 
@@ -861,12 +1044,17 @@ export class BabylonSpawn {
     if (!textureData?.byteLength || scene.isDisposed) {
       return null;
     }
-    const MaterialClass =
-      typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
-    const newMat = material.clone?.(newFullName) ?? new MaterialClass(
-      newFullName,
-      scene
-    );
+    // Like Babylon's glTF loader, avoid scanning every submesh in the zone
+    // for every setter on a new, unbound material. Never span an await.
+    const blocked = scene.blockMaterialDirtyMechanism;
+    let newMat;
+    try {
+      scene._forceBlockMaterialDirtyMechanism?.(true);
+      const MaterialClass = typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
+      newMat = material.clone?.(newFullName) ?? new MaterialClass(newFullName, scene);
+    } finally {
+      scene._forceBlockMaterialDirtyMechanism?.(blocked);
+    }
     newMat.name = newFullName.slice(texturePrefixFor(material).length);
     if ('metallic' in newMat) {
       newMat.metallic = 0;
@@ -936,6 +1124,59 @@ export class BabylonSpawn {
       : Math.max(0, Math.trunc(Number(this.spawnEntry.helmtexture ?? 0)));
     const bindings = this.getMaterialBindings(rootNode, multiMaterial);
 
+    // Warm sentinel and primary candidate existence/transparency lookups in
+    // parallel so OPFS reads overlap instead of stalling sequentially per slot.
+    // Reuse each pre-warmed source sentinel result directly so a transient read
+    // failure is observed once instead of retried inside the same apply() call.
+    const prewarm = [];
+    const prewarmedSourceSentinel = new Map();
+    for (const { material } of bindings) {
+      const sourceTexture = this.getMaterialTexture(material);
+      if (!sourceTexture || !material?.name) continue;
+      if (!prewarmedSourceSentinel.has(material)) {
+        const check = isTransparentSentinelMaterial(material);
+        prewarmedSourceSentinel.set(material, check);
+        prewarm.push(check);
+      }
+      const isHead = HEAD_MATERIAL_PATTERN.test(material.name);
+      if (!isHead && !isCharacterAppearanceMaterialName(material.name)) continue;
+      const texturePrefix = texturePrefixFor(material);
+      const prefix = texturePrefix + material.name.slice(0, material.name.length - 4);
+      const suffix = material.name.slice(material.name.length - 4);
+      const textVer = suffix.slice(0, 2);
+      const textNum = suffix.slice(2, 4);
+      if (isHead) {
+        if (this.hasAttachedSecondaryHead && !isSecondaryHeadMaterial(material)) continue;
+        const cands = [];
+        if (/^golhe\d{4}$/i.test(material.name) && /^(?:gol|gom)$/.test(this.modelName)) {
+          cands.push(`${prefix}${String(helmTexture || texture).padStart(2, '0')}${textNum}`);
+        } else if (texturePrefix === 'classic_') {
+          cands.push(`${prefix}${textVer}${face}${textNum.slice(-1)}`);
+        } else if (helmTexture > 0) {
+          cands.push(`${prefix}${helmTexture.toString().padStart(2, '0')}${textNum}`);
+        } else {
+          cands.push(`${prefix}sk${face}${textNum.slice(-1)}`, `${prefix}sk${textNum}`);
+          if (face > 0) cands.push(`${prefix}${face.toString().padStart(2, '0')}${textNum}`);
+        }
+        for (const c of new Set(cands)) {
+          prewarm.push(getCachedTextureExists(`${c}.png`).then(ok => ok && getCachedTransparentSentinelTexture(`${c}.png`)));
+        }
+      } else if (canSwapBodyTexture) {
+        const isVariationTexture = texture >= 10;
+        const useBodyVariantTextureFallback = isVariationTexture && this.bodyVariantFallback === true;
+        if (!isVariationTexture || useBodyVariantTextureFallback || /^clk/i.test(material.name)) {
+          let text = useBodyVariantTextureFallback ? texture : isVariationTexture ? texture - 10 : texture;
+          if (/^clk/i.test(material.name)) text += 4;
+          const thisText = text.toString().padStart(2, '0');
+          if (thisText !== textVer) {
+            const candidate = `${prefix}${thisText}${textNum}.png`;
+            prewarm.push(getCachedTextureExists(candidate).then(ok => ok && getCachedTransparentSentinelTexture(candidate)));
+          }
+        }
+      }
+    }
+    if (prewarm.length) await Promise.all(prewarm);
+
     for (const { assign, material } of bindings) {
       const sourceTexture = this.getMaterialTexture(material);
       if (!sourceTexture || !material?.name) {
@@ -944,8 +1185,9 @@ export class BabylonSpawn {
       // Mark unresolved sentinels as well as successfully substituted ones so
       // the validation campaign reports a real placeholder instead of merely
       // flagging every legitimate tiny EQ texture.
-      const sourceIsTransparentSentinel =
-        await isTransparentSentinelMaterial(material);
+      const sourceIsTransparentSentinel = prewarmedSourceSentinel.has(material)
+        ? await prewarmedSourceSentinel.get(material)
+        : await isTransparentSentinelMaterial(material);
 
       const isHead = HEAD_MATERIAL_PATTERN.test(material.name);
       if (!isHead && !isCharacterAppearanceMaterialName(material.name)) {
@@ -1444,14 +1686,6 @@ export class BabylonSpawn {
     };
   }
 
-  getCleanNameplateName(name) {
-    return `${name ?? ''}`
-      .replace(/^#+/, '')
-      .replace(/_/g, ' ')
-      .replace(/\d+$/, '')
-      .trim();
-  }
-
   getNameplateLines() {
     const entries = Array.isArray(this.spawnEntry.spawnentries)
       ? this.spawnEntry.spawnentries
@@ -1461,7 +1695,7 @@ export class BabylonSpawn {
       return ['No Associated Spawns'];
     }
 
-    return [this.getCleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
+    return [cleanNameplateName(entry.npc_type.name) || 'Unknown NPC'];
   }
 
   getVisibleModelMeshes() {
@@ -2422,7 +2656,7 @@ export class BabylonSpawn {
   /**
    * @returns {boolean}
    */
-  async loadSpawnModel(zoneCrowd) {
+  async loadSpawnModel(zoneCrowd, livePose = false) {
     const guide = window.__spireSagePreview && PREVIEW_INVISIBLE_ACTOR_GUIDES[this.modelName];
     this.isInvisibleGuide = !!guide;
     const baseModel = guide || this.modelName;
@@ -2442,7 +2676,7 @@ export class BabylonSpawn {
         await window.gameController.SpawnController.getAssetContainer(
           modelVariation,
           false,
-          { optional: true, generateIfMissing: true }
+          { optional: true, generateIfMissing: true, livePose }
         );
       if (assetContainer) {
         this.loadedModelVariation = modelVariation;
@@ -2451,7 +2685,7 @@ export class BabylonSpawn {
     if (!assetContainer) {
       assetContainer =
         await window.gameController.SpawnController.getAssetContainer(
-          baseModel
+          baseModel, false, { livePose }
         );
       if (assetContainer) {
         this.loadedModelVariation = baseModel;
@@ -2465,7 +2699,7 @@ export class BabylonSpawn {
     // EQG layouts index skins directly, independently of the classic WLD
     // tens digit convention. Cache the resulting model by mesh AND skin.
     const skin = await window.gameController.SpawnController.getEqgSkin(
-      assetContainer, this.spawnEntry.texture
+      assetContainer, this.spawnEntry.texture, livePose
     );
     if (skin) {
       assetContainer = skin.container;
@@ -2480,7 +2714,8 @@ export class BabylonSpawn {
     }
     this.animationSafetyCache = animationSafetyByAsset.get(assetContainer);
     const cloneOptions = zoneCrowd
-      ? zoneSpawnCloneOptions(assetContainer) : undefined;
+      ? zoneSpawnCloneOptions(assetContainer, livePose === 'corpse', livePose === true) : undefined;
+    if (livePose === true) this.liveSkeleton = assetContainer.skeletons?.[0];
     this.instanceContainer =
       window.gameController.SpawnController.instantiateSpawnModel?.(
         this.loadedModelVariation ?? this.modelName, assetContainer, undefined, cloneOptions
@@ -2596,8 +2831,8 @@ export class BabylonSpawn {
 
   // Also used by Play Mode. Build the dressed rig without registering a
   // selectable NPC, a nameplate, a glow target or an idle animation.
-  async initializeCharacter(zoneCrowd, hidden = false) {
-    if (!await this.loadSpawnModel(zoneCrowd)) {
+  async initializeCharacter(zoneCrowd, hidden = false, { livePose = false } = {}) {
+    if (!await this.loadSpawnModel(zoneCrowd, livePose)) {
       return false;
     }
     if (hidden) this.rootNode.setEnabled(false);

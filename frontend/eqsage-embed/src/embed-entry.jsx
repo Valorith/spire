@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 
 import './index.css';
 
-import { setEmbedConfig } from './embed-config';
+import { modelReviewRequested, setEmbedConfig } from './embed-config';
 import { debugSageLog, markStage } from './debug-stage';
 
 const roots = new WeakMap();
@@ -29,10 +29,10 @@ const waitForNextPaint = () =>
   });
 
 const renderApp = async (container, spireBridge, options = {}) => {
-  notifyStage(options, 'embed:loading', 'Loading EQ Sage shell');
+  notifyStage(options, 'embed:loading', 'Loading Game Editor shell');
   markStage('render:imports:start');
   debugSageLog('[SageEmbed]', 'render:imports:start');
-  notifyStage(options, 'embed:imports', 'Loading EQ Sage modules');
+  notifyStage(options, 'embed:imports', 'Loading Game Editor modules');
   const [
     { Main },
     { GlobalStoreProvider },
@@ -45,6 +45,9 @@ const renderApp = async (container, spireBridge, options = {}) => {
     import('./components/main/context'),
     import('./context/settings'),
     import('./context/alerts'),
+    // Load the landing screen in parallel. A missing chunk must reject mount
+    // before React signals a visible UI so Spire can retry the new build.
+    !modelReviewRequested() && import('./components/dialogs/zone-chooser-dialog'),
   ]);
   markStage('render:imports:done');
   debugSageLog('[SageEmbed]', 'render:imports:done');
@@ -86,7 +89,7 @@ export const mountSpireZoneEditor = async (
   container,
   { spireBridge, initialRouteState, onChromeChange, onStageChange } = {}
 ) => {
-  notifyStage({ onStageChange }, 'embed:mount', 'Starting EQ Sage mount');
+  notifyStage({ onStageChange }, 'embed:mount', 'Starting Game Editor mount');
   markStage('mount:start');
   debugSageLog('[SageEmbed]', 'mount:start');
   globalThis.__spireSageEmbedBuild = SPIRE_SAGE_EMBED_BUILD;
@@ -109,7 +112,7 @@ export const mountSpireZoneEditor = async (
   });
   markStage('mount:rendered');
   debugSageLog('[SageEmbed]', 'mount:rendered');
-  notifyStage({ onStageChange }, 'embed:mounted', 'EQ Sage mounted');
+  notifyStage({ onStageChange }, 'embed:mounted', 'Game Editor mounted');
 };
 
 export const unmountSpireZoneEditor = (container) => {

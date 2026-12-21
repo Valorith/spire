@@ -55,7 +55,7 @@ function candidates(scene, ray, pixelSize) {
   return { meshes, reach };
 }
 
-function hitText(hit) {
+export function hitText(hit) {
   const mesh = hit.pickedMesh;
   const { nameWidth, groupU, levelU, planeHeight } = mesh.metadata;
   const uv = hit.getTextureCoordinates();

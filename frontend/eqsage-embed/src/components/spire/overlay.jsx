@@ -1,8 +1,8 @@
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import HomeOutlined from '@mui/icons-material/HomeOutlined';
 import HomeIcon from '@mui/icons-material/Home';
 import PlaceIcon from '@mui/icons-material/Place';
 import ExploreIcon from '@mui/icons-material/Explore';
@@ -15,6 +15,13 @@ import { DoorIcon } from '../common/icons/door';
 import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
+import { LiveMode, useLiveZone } from './live-mode';
+import { hideEditSpawns } from '../../viewer/helpers/liveMarkers';
+import { useLiveFeedback } from './live-feedback';
+import { useZoneControls, useSceneDiscovery } from './use-zone-controls.js';
+import { ZoneButton, ZoneDialog } from './zone-controls';
+import { Delayed } from './sage-loading';
+import { UiState, useSelector } from '../../state';
 import { DoorKeyPicker } from './door-key-picker';
 import { SceneTools } from './scene/scene-tools';
 import { OverlayDialogs } from './dialogs/dialogs';
@@ -26,18 +33,29 @@ import { NavHeader } from '../common/nav/nav-header';
 import { useZoneContext } from '../zone/zone-context';
 import { invalidateArchiveListing } from '../zone/processZone';
 import { useMainContext } from '../main/context';
-import { assetUrl } from '../../embed-config';
+import { Minimap } from './atlas/minimap';
+import { editorPosition } from './atlas/arrival.js';
+import { returnPlan } from './atlas/sheet.js';
+import { EditorName } from './editor-brand';
 
 import './overlay.scss';
 import './scene/encounter.scss';
 import { debugSageLog, markStage } from '../../debug-stage';
 
-const Compass = React.lazy(() =>
-  import('../common/compass/component').then((module) => ({ default: module.Compass }))
-);
 const Drawer = React.lazy(() =>
   import('./drawer').then((module) => ({ default: module.Drawer }))
 );
+
+function RecordProgress({ doorsOnly }) {
+  // The blocking spawn dialog takes over once the database reads finish.
+  const loading = useSelector(UiState.loading);
+  return loading ? null : <Delayed>
+    <span className="sage-inline-wait sage-record-wait" role="status">
+      <span className="sage-wait" aria-hidden="true" />
+      {doorsOnly ? 'Loading doors' : 'Loading zone data'}
+    </span>
+  </Delayed>;
+}
 
 // A new deployment can invalidate a lazy panel bundle while a zone is open.
 // Keep the scene and other tools usable. Never reload over a pending edit.
@@ -116,12 +134,12 @@ function zoneTitle(current) {
     : 'Select a Zone';
 }
 
-export const SpireOverlay = ({ inZone }) => {
+export const SpireOverlay = ({ inZone, playArrival }) => {
   markStage('spire-overlay:render', { inZone });
   debugSageLog('[SpireOverlayRender]', { inZone });
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
   const {
-    Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen, rootFileSystemHandle,
+    Spire, selectedZone, zones, setZoneDialogOpen, setSelectedZone, rightDrawerOpen, rootFileSystemHandle, atlas, gameController,
   } = useMainContext();
   const { flushEdits, recordLoad, retryRecords } = useZoneContext();
   const [locked, setLocked] = useState(false);
@@ -161,7 +179,35 @@ export const SpireOverlay = ({ inZone }) => {
   }, [inZone]);
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
-  const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
+  const generation = inZone && !loadingRecords ? recordLoad.generation : null;
+  const play = usePlayStart(setSession, recordLoad?.loadingDoors ? null : generation);
+  const [actorEntry, setActorEntry] = useState(null);
+  // Use the same door, water and collision checks as a manual player drop.
+  // Consume the request before starting so Exit, Cancel and Reload stay in Edit.
+  useLayoutEffect(() => {
+    if (!play.start || !playArrival?.current) return;
+    const arrival = playArrival.current;
+    playArrival.current = null;
+    if (arrival.generation !== generation) return;
+    if (arrival.liveInstance == null) {
+      play.start(arrival.feet);
+      return;
+    }
+    const entry = { generation, instance: arrival.liveInstance };
+    setActorEntry(entry);
+    play.start(arrival.feet, null, active => setActorEntry({ ...entry, session: active }));
+  }, [play.start, playArrival, generation]);
+  const [liveZone, revokeLive, checking] = useLiveZone(Spire, selectedZone, generation);
+  const [watching, setWatching] = useState(null);
+  const feedback = useLiveFeedback();
+  const live = !!liveZone && watching?.target === liveZone;
+  const exitLive = useCallback(() => setWatching(null), []);
+  const disableLive = useCallback(() => {
+    setWatching(null);
+    revokeLive();
+  }, [revokeLive]);
+  const controls = useZoneControls(Spire, selectedZone?.zoneidnumber, selectedZone?.version, !!liveZone, feedback, atlas.current.plan);
+  useSceneDiscovery(controls, liveZone, live, disableLive);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
 
   useSettingsHook();
@@ -192,7 +238,7 @@ export const SpireOverlay = ({ inZone }) => {
 
   useEffect(() => {
     const zone = window.gameController?.ZoneController;
-    if (!zone || !inZone || dialogState.doors) {
+    if (!zone || !inZone || live || dialogState.doors) {
       return;
     }
     const openDoor = (mesh) => {
@@ -204,11 +250,31 @@ export const SpireOverlay = ({ inZone }) => {
     };
     zone.addClickCallback(openDoor);
     return () => zone.removeClickCallback(openDoor);
-  }, [inZone, dialogState.doors, toggleDialog]);
+  }, [inZone, live, dialogState.doors, toggleDialog]);
 
   const panelOpen = useZonePanel(inZone, session, dialogState, rightDrawerOpen);
 
   const modal = !panelOpen && Object.values(dialogState).some(Boolean);
+  const launch = !!play.start && !locked && !panelOpen && !placement && !modal;
+  const currentEntry = !!actorEntry && actorEntry.generation === generation;
+  const startingActor = currentEntry && !!play.dialog && !actorEntry.session;
+  const enteringLive = currentEntry && launch && !navigation && !!session && actorEntry.session === session;
+  // Never show a possible spawn at a live actor's location while waiting
+  // for access. Keep the same visibility guard through the first snapshot.
+  const hideSpawns = live || startingActor || enteringLive;
+  useLayoutEffect(() => {
+    if (hideSpawns) return hideEditSpawns(gameController);
+  }, [gameController, generation, hideSpawns]);
+  // Play and the access check finish independently. Drop the request if
+  // the user leaves Play or starts editing before the response arrives.
+  useLayoutEffect(() => {
+    if (!actorEntry || startingActor || (enteringLive && checking)) return;
+    if (enteringLive) {
+      if (liveZone) setWatching({ target: liveZone, instance: actorEntry.instance });
+      else feedback.notify({ error: true, text: 'Live is unavailable. Showing the zone in Play.' });
+    }
+    setActorEntry(null);
+  }, [actorEntry, startingActor, enteringLive, checking, liveZone, feedback.notify]);
   useLayoutEffect(() => {
     if (session && (navigation || modal || (locked && !inlineEdit))) return session.pause();
   }, [session, navigation, modal, locked, inlineEdit]);
@@ -231,6 +297,7 @@ export const SpireOverlay = ({ inZone }) => {
   }, [Spire, inZone, leaveEditor]);
 
   const goHome = async () => {
+    if (Spire?.goHome) return Spire.goHome();
     if (!await leaveEditor()) {
       return;
     }
@@ -267,54 +334,83 @@ export const SpireOverlay = ({ inZone }) => {
     </PanelBoundary>
   );
   const headerText = zoneTitle(current);
+  const leaving = useRef(false);
+  const busy = feedback.pending || !!play.dialog || !!controls.dialog;
+  const blocked = useRef(false);
+  useLayoutEffect(() => {
+    blocked.current = busy || !inZone;
+    return () => { blocked.current = true; };
+  }, [busy, inZone]);
+  const backToMap = async () => {
+    if (leaving.current || blocked.current || play.isStarting()) return;
+    const scene = gameController.ZoneController.scene;
+    leaving.current = true;
+    try {
+      if (!await leaveEditor() || blocked.current || play.isStarting() ||
+        gameController.ZoneController.scene !== scene ||
+        (gameController.CameraController.play ?? null) !== session) return;
+      // Play restores the old Edit camera when it exits. Capture feet first.
+      const position = editorPosition(gameController.CameraController);
+      atlas.current.plan = returnPlan(atlas.current, current, rootFileSystemHandle, position);
+      atlas.current.arrival = null;
+      session?.exit();
+      setSelectedZone(null);
+      setZoneDialogOpen(true);
+    } finally {
+      leaving.current = false;
+    }
+  };
+  // Edit and Play share the instance selected in the map or Live. The
+  // worker controls operate on the base zone only.
+  const sceneInstance = atlas.current.plan?.instance;
   const ribbon = {
     zone: current?.long_name ?? headerText,
+    zoneButton: <ZoneButton controls={controls} instance={sceneInstance} refreshable />,
     headerText,
     navigation,
     onMenu: () => setNavigation(!navigation),
-    onZone: async () => {
-      if (await leaveEditor()) {
-        session?.exit();
-        setZoneDialogOpen(true);
-      }
-    },
+    onHome: goHome,
+    onZone: backToMap,
   };
+  if (live) return <LiveMode api={Spire.liveApi ?? Spire.SpireApi} target={liveZone} title={ribbon.zone}
+    controls={controls} actorInstance={watching.instance}
+    plan={atlas.current.plan} backToMap={backToMap} goHome={goHome}
+    canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
+    exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
-  const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
+  const enterLive = launch && liveZone ? async () => {
+    if (await leaveEditor() && !play.isStarting() && (window.gameController?.CameraController?.play ?? null) === session) {
+      setWatching({ target: liveZone });
+      session?.controller.canvas.focus({ preventScroll: true });
+    }
+  } : null;
   return (
     <>
+      {enteringLive && checking && <Delayed>
+        <div className="sage-leather sage-live-notice sage-inline-wait" role="status">
+          <span className="sage-wait" aria-hidden="true" />Checking Live
+        </div>
+      </Delayed>}
+      {feedback.notice}
+      <ZoneDialog controls={controls} title={ribbon.zone} instance={sceneInstance} session={session} />
       {editing && !session && <SageRibbon {...ribbon}>
-        {launch && <PlayLauncher key={recordLoad.generation} start={play.start} />}
+        {(loadingRecords || recordLoad?.loadingDoors) && <RecordProgress doorsOnly={!loadingRecords} />}
+        {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
       </SageRibbon>}
-      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} />}
-      {inZone && session && inspecting == null && <Suspense fallback={null}><Compass playing /></Suspense>}
+      {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} onLive={enterLive} />}
+      {inZone && !panelOpen && !placement && inspecting == null && (
+        <Minimap back={backToMap} playing={!!session} blocked={busy} navigation={navigation} />
+      )}
       {((!session && !editing) || navigation) && <>
-      <img
-        alt=""
-        className={panelOpen ? 'spire-editor-logo has-editor' : 'spire-editor-logo'}
-        src={assetUrl('static/zone-editor.png')}
-        width="155"
-        height="155"
-        style={{
-          left         : '1vw',
-          top          : '-20px',
-          position     : 'fixed',
-          zIndex       : 10000,
-          pointerEvents: 'none',
-        }}
-      />
+      <div className={panelOpen ? 'spire-editor-logo has-editor' : 'spire-editor-logo'}>
+        <EditorName />
+      </div>
       <Box
         className={`spire-left-nav spire-editor-header${panelOpen ? ' has-editor' : ''}`}
         sx={{
           width        : '100vw',
           pointerEvents: 'none',
         }}>
-        {/** Compass */}
-        {inZone && !session && !panelOpen && (
-          <Suspense fallback={null}>
-            <Compass />
-          </Suspense>
-        )}
         <NavHeader
           width={45}
           offset={panelOpen}
@@ -373,14 +469,11 @@ export const SpireOverlay = ({ inZone }) => {
                 justifyContent={'space-evenly'}
                 direction="row"
               >
-                <Button title="Main Menu" aria-label="Main Menu" onClick={async () => {
-                  if (await leaveEditor()) {
-                    setZoneDialogOpen(true);
-                  }
-                }} size="small">
+                <Button title="Back to map" aria-label="Back to map" onClick={backToMap} disabled={busy} size="small">
                   <HomeIcon />
-                  <Typography>Main Menu</Typography>
+                  <Typography>Map</Typography>
                 </Button>
+                {!editing && !session && ribbon.zoneButton}
                 <Button title="Reload" aria-label="Reload" onClick={reload} size="small">
                   <RefreshIcon />
                   <Typography>Reload</Typography>
@@ -427,8 +520,8 @@ export const SpireOverlay = ({ inZone }) => {
           <DrawerButton
             drawerState={{ back: false }}
             drawer="back"
-            text={'Back'}
-            Icon={ArrowBackIcon}
+            text={'Spire home'}
+            Icon={HomeOutlined}
             toggleDrawer={goHome}
           />
           <DrawerButton

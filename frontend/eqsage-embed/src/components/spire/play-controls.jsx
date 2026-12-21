@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Button, CircularProgress, Dialog } from '@mui/material';
+import { Button, Dialog } from '@mui/material';
+import { EditorName, SpireHome } from './editor-brand';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
@@ -13,6 +14,7 @@ import Layers from '@mui/icons-material/Layers';
 import { useView } from './scene/workspace/visibility';
 import { filtered } from '../../viewer/helpers/sceneVisibility';
 import ArrowDropDown from '@mui/icons-material/ArrowDropDown';
+import Menu from '@mui/icons-material/Menu';
 import Add from '@mui/icons-material/Add';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
 import { PlaySession } from '../../viewer/controllers/PlaySession';
@@ -36,15 +38,20 @@ export function usePlayStart(onChange, generation) {
   const pending = useRef(null);
   const [waiting, setWaiting] = useState(false);
   useLayoutEffect(() => () => pending.current?.(), [generation]);
-  const start = (drop, preview) => {
+  const start = (drop, preview, onStarted) => {
     const { CameraController: camera, ZoneController: zone } = window.gameController;
     if (pending.current || !zone.zoneLoaded || zone.loadGeneration !== generation) {
       return false;
     }
     const edits = zone.doorNode && doorEdits(zone.doorNode);
     const regions = zone.ensureRegions();
+    const launch = () => {
+      const session = startPlay(onChange, drop, preview);
+      if (session) onStarted?.(session);
+      return !!session;
+    };
     if (!regions && !edits?.saving) {
-      return !!startPlay(onChange, drop, preview);
+      return launch();
     }
 
     camera.releaseInput();
@@ -63,8 +70,7 @@ export function usePlayStart(onChange, generation) {
       if (pending.current !== cancel) {
         return;
       }
-      if (zone !== window.gameController?.ZoneController || zone.loadGeneration !== generation ||
-          !startPlay(onChange, drop, preview)) {
+      if (zone !== window.gameController?.ZoneController || zone.loadGeneration !== generation || !launch()) {
         cancel();
         return;
       }
@@ -83,19 +89,23 @@ export function usePlayStart(onChange, generation) {
   const cancel = () => pending.current?.();
   const dialog = waiting && <Dialog open aria-labelledby="sage-play-start" onClose={cancel}
     disableRestoreFocus sx={{ zIndex: 200150 }} PaperProps={{ className: 'sage-play-start' }}>
-    <CircularProgress color="inherit" size={16} />
+    <span className="sage-wait" aria-hidden="true" />
     <span id="sage-play-start">Starting Play</span>
     <Button onClick={cancel} color="inherit">Cancel</Button>
   </Dialog>;
   // Both the toolbar and terrain menu must wait for any door-only retry.
-  return { start: generation === null ? null : start, dialog };
+  return { start: generation === null ? null : start, dialog, isStarting: () => !!pending.current };
 }
 
-export function SageRibbon({ zone, headerText, navigation, onMenu, onZone, playing, children }) {
+export function SageRibbon({ zone, zoneButton, headerText, navigation, onMenu, onHome, onZone, playing, children }) {
   return <header className={`sage-leather sage-ribbon spire-left-nav${playing ? ' is-playing' : ''}`}>
-    <button type="button" aria-label="Sage menu" aria-expanded={navigation} onClick={onMenu}
-      title="Sage menu">✧ SAGE</button>
+    <SpireHome goHome={onHome} />
+    <button type="button" className="sage-editor-menu" aria-label="Game Editor menu" aria-expanded={navigation}
+      onClick={onMenu} title="Game Editor menu">
+      <EditorName /><ArrowDropDown className="sage-menu-arrow" /><Menu className="sage-compact-menu" />
+    </button>
     <button type="button" className="sage-zone" title={headerText} onClick={onZone}>{zone} ›</button>
+    {zoneButton}
     {children}
   </header>;
 }
@@ -123,7 +133,7 @@ function SceneButtons() {
   </>;
 }
 
-export function PlayLauncher({ start }) {
+export function PlayLauncher({ start, onLive }) {
   const [armed, setArmed] = useState(false);
   const cancel = useRef(null);
   const marker = useRef(null);
@@ -216,6 +226,7 @@ export function PlayLauncher({ start }) {
     <div className="sage-play-controls">
       <span className="sage-active-mode">Edit</span>
       <button type="button" aria-label="Play" title="Play" onClick={() => start()}><PlayArrow />Play</button>
+      {onLive && <button type="button" className="sage-live-launch" onClick={onLive}>Live</button>}
       <button type="button" aria-label="Drop player" title="Drop player" aria-pressed={armed}
         onPointerDown={arm} onClick={(e) => { if (!e.detail) arm(e); }}>
         <AccessibilityNew />
@@ -226,7 +237,15 @@ export function PlayLauncher({ start }) {
   </>;
 }
 
-export function PlayToolbar({ session, ribbon }) {
+export function PlayCameraButton({ session, onSwitch }) {
+  return <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
+    onSwitch?.();
+    session.zoom(session.distance >= 3 ? -session.distance : 14);
+    session.controller.canvas.focus({ preventScroll: true });
+  }}><SwitchCamera /></button>;
+}
+
+export function PlayToolbar({ session, ribbon, onLive }) {
   const paused = useSyncExternalStore(session.subscribePause, () => session.paused);
   const [adjusting, setAdjusting] = useState(false);
   const [speed, setSpeed] = useState(session.player.runSpeed);
@@ -267,6 +286,7 @@ export function PlayToolbar({ session, ribbon }) {
     <div className="sage-play-controls playing">
       <span className="sage-active-mode">Play</span>
       <button type="button" aria-label="Exit Play" onClick={() => session.exit()} title="Exit Play (Esc)"><Stop />Edit</button>
+      {onLive && <button type="button" className="sage-live-launch" onClick={onLive}>Live</button>}
       <button type="button" ref={speedButton} className="sage-run-speed" aria-label="Run speed" aria-expanded={adjusting}
         title={'Run speed · ' + speed + '×'} onClick={event => {
           setAdjusting(open => !open);
@@ -287,10 +307,7 @@ export function PlayToolbar({ session, ribbon }) {
         </button>
       </div>}
       <button type="button" aria-label="Restart" title="Restart (R)" onClick={() => session.reset()}><Replay /></button>
-      <button type="button" aria-label="Switch camera" title="Switch camera" onClick={() => {
-        session.zoom(session.distance >= 3 ? -session.distance : 14);
-        focusScene();
-      }}><SwitchCamera /></button>
+      <PlayCameraButton session={session} />
       <SceneButtons />
     </div>
   </SageRibbon>;

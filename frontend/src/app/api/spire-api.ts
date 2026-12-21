@@ -87,7 +87,7 @@ export class SpireApi {
     return openApiConfig
   }
 
-  static newAxiosWithConfig() {
+  static newAxiosWithConfig(options: { redirectOnUnauthorized?: boolean } = {}) {
     // @ts-ignore
     let client = axios.create(this.getAxiosConfig())
 
@@ -113,36 +113,26 @@ export class SpireApi {
         return Promise.reject(error);
       }
 
-      // check if jwt signature invalid
-      // { "error": "Code=401, message=invalid or expired jwt, internal=signature is invalid" }
-      if (error.response.data && error.response.data.error) {
-        if (error.response.data.error.includes("invalid or expired jwt")) {
+      // Some routes still use the legacy 422 JWT envelope. A response from
+      // a previous session must not sign out a user who has signed in again.
+      const detail = error.response.data?.error
+      if (options.redirectOnUnauthorized !== false && (error.response.status === 401 || (typeof detail === "string" && detail.includes("invalid or expired jwt")))) {
+        const headers = error.config?.headers
+        const sent = headers?.Authorization ?? headers?.authorization
+        const current = UserContext.getAccessToken()
+        if (current ? sent === "Bearer " + current : !sent) {
           UserContext.deleteAccessToken()
-          // when we're not authorized (logged in)
-          // redirect to login screen
-          window.location.href = ROUTE.LOGIN
-          return
+          UserContext.reset()
+          SpireApi.reloadAxios()
+          // The popup may be replacing an old session with a fresh one.
+          if (window.location.pathname !== ROUTE.LOGIN && window.location.pathname !== "/fe-auth-callback") {
+            window.location.href = ROUTE.LOGIN
+          }
         }
       }
 
-      console.log("401 error", error)
-      if (error.response.status === 401) {
-        console.log("401 error", error.response)
-
-        // when we're not authorized (logged in)
-        // redirect to login screen
-        window.location.href = ROUTE.LOGIN
-        return
-
-        // blanket error for now
-        if (error.response.data && error.response.data.error) {
-          setTimeout(() => {
-            alert(error.response.data.error)
-          }, 500)
-        }
-
-      }
-
+      // A dirty editor may prevent navigation. Preserve the actual rejection
+      // so a refused GM command never looks like a lost acknowledgement.
       return Promise.reject(error);
     });
 

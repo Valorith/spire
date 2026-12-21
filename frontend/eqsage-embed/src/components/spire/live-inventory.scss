@@ -1,0 +1,1531 @@
+@use './scene/spire-theme' as *;
+
+.sage-live-loot.sage-leather {
+  position: fixed;
+  top: var(--live-inspection-top, 64px);
+  right: 14px;
+  z-index: 100007;
+  max-height: calc(100dvh - var(--live-inspection-top, 64px) - 16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+  width: min(388px, calc(100vw - 24px));
+  color: $text;
+  box-shadow: $shadow, 0 18px 44px rgba(0, 0, 0, 0.72);
+  border: 2px solid $frame;
+  border-radius: 6px;
+}
+
+.eq-classic-window {
+  position: fixed;
+  max-height: calc(100dvh - var(--live-inspection-top, 64px) - 12px);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+  color: #edf2f8;
+  font-family: Arial, Helvetica, sans-serif;
+  background: #050811;
+  border: 1px solid #000;
+  border-radius: 3px;
+  box-shadow:
+    inset 1px 1px 0 #6f7c92,
+    inset -1px -1px 0 #1f2532,
+    0 0 0 1px rgba(105, 118, 140, 0.45),
+    0 18px 44px rgba(0, 0, 0, 0.85);
+}
+
+.sage-live-paperdoll.eq-classic-window {
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+}
+
+.is-draggable {
+  cursor: grab;
+  &:active { cursor: grabbing; }
+}
+
+.live-inv-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 9px;
+  background: linear-gradient(180deg, rgba(25, 34, 48, 0.94), rgba(14, 19, 28, 0.92));
+  border-bottom: 1px solid $edge;
+}
+
+.live-inv-title {
+  min-width: 0;
+}
+
+.live-inv-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  strong {
+    color: $focus;
+    font-size: 16px;
+    line-height: 1.2;
+  }
+}
+
+.live-inv-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #b7c8d6;
+}
+
+.live-inv-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border: 1px solid transparent;
+
+  &--loot {
+    background: rgba(182, 146, 73, 0.22);
+    border-color: rgba(233, 196, 125, 0.48);
+    color: $focus;
+  }
+  &--player {
+    background: rgba(65, 132, 184, 0.24);
+    border-color: rgba(114, 184, 236, 0.45);
+    color: #b7e2ff;
+  }
+  &--edit {
+    background: rgba(34, 114, 94, 0.28);
+    border-color: rgba(112, 243, 222, 0.4);
+    color: #8bf5e2;
+  }
+  &--ro {
+    background: rgba(110, 125, 142, 0.22);
+    border-color: rgba(162, 178, 196, 0.35);
+    color: #cbd7e3;
+  }
+}
+
+.live-inv-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    color: $text;
+    background: transparent;
+    cursor: pointer;
+    svg { width: 17px; height: 17px; }
+    &:hover:enabled {
+      background: $hover;
+      border-color: $edge;
+      color: $focus;
+    }
+    &:disabled { opacity: 0.45; cursor: not-allowed; }
+  }
+}
+
+.live-inv-btn-subtle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px !important;
+  font-size: 12px;
+  color: $gold !important;
+  background: rgba(17, 25, 36, 0.72) !important;
+  border: 1px solid $edge !important;
+  border-radius: 4px;
+  cursor: pointer;
+  svg { width: 15px; height: 15px; }
+  &:hover:enabled {
+    background: rgba(182, 146, 73, 0.22) !important;
+    border-color: $gold !important;
+    color: $focus !important;
+  }
+}
+
+.live-inv-error {
+  margin: 8px 12px 0;
+  padding: 7px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(237, 145, 128, 0.55);
+  background: rgba(122, 34, 24, 0.42);
+  color: #ffd0c6;
+  font-size: 13px;
+}
+
+.live-inv-warning {
+  padding: 7px 9px;
+  border-radius: 4px;
+  border: 1px solid rgba(233, 196, 125, 0.5);
+  background: rgba(132, 92, 24, 0.32);
+  color: #ffe3a8;
+  font-size: 12px;
+}
+
+.live-inv-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px 18px;
+  color: $gold;
+  font-size: 14px;
+}
+
+.live-move-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  background: rgba(182, 146, 73, 0.22);
+  border-bottom: 1px solid rgba(233, 196, 125, 0.55);
+  color: $focus;
+  font-size: 13px;
+  span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    svg { width: 16px; height: 16px; }
+  }
+  button {
+    padding: 3px 9px;
+    border-radius: 4px;
+    border: 1px solid $gold;
+    background: rgba(16, 22, 32, 0.8);
+    color: $focus;
+    cursor: pointer;
+    font-size: 12px;
+  }
+}
+
+.live-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 4px;
+  background: #0a0e14;
+  border: 1px solid #3f4e5f;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.75);
+  overflow: hidden;
+  svg { color: #7e93a8; }
+
+  &--xs { width: 22px; height: 22px; > span { transform: scale(0.5); } svg { width: 14px; height: 14px; } }
+  &--sm { width: 28px; height: 28px; > span { transform: scale(0.62); } svg { width: 16px; height: 16px; } }
+  &--md { width: 42px; height: 42px; svg { width: 20px; height: 20px; } }
+}
+
+// Coin displays & editors
+.live-coin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(9, 13, 19, 0.65);
+  border-bottom: 1px solid $edge;
+}
+
+.live-coin-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.live-coin-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  b { color: $focus; font-weight: 700; }
+  small { color: #9db2c4; font-size: 11px; }
+}
+
+.live-coin-form {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+}
+
+.live-coin-inputs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  &--2col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  label {
+    display: grid;
+    gap: 3px;
+    font-size: 11px;
+    color: #c2d3e0;
+    > span { display: inline-flex; align-items: center; gap: 3px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 4px 6px;
+      border-radius: 4px;
+      border: 1px solid $edge;
+      background: $field;
+      color: $text;
+      font: inherit;
+      font-size: 13px;
+      &:focus { outline: 1px solid $gold; border-color: $gold; }
+    }
+  }
+}
+
+// NPC Actual Loot list & form
+.live-inv-filter {
+  padding: 8px 12px 2px;
+  input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 9px;
+    border-radius: 4px;
+    border: 1px solid $edge;
+    background: $field;
+    color: $text;
+    font: inherit;
+    font-size: 13px;
+    &:focus { outline: 1px solid $gold; border-color: $gold; }
+  }
+}
+
+.live-loot-list {
+  flex: 1;
+  min-height: 110px;
+  max-height: 420px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 8px 10px;
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+
+.live-loot-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(83, 98, 115, 0.55);
+  background: rgba(12, 18, 27, 0.72);
+  transition: border-color 0.12s ease, background 0.12s ease;
+  &:hover {
+    border-color: rgba(233, 196, 125, 0.65);
+    background: rgba(25, 37, 54, 0.78);
+  }
+}
+
+.live-loot-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  &:disabled { cursor: default; }
+}
+
+.live-loot-row-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  strong {
+    font-size: 14px;
+    color: $text;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  small {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: #9db2c4;
+  }
+}
+
+.live-pill {
+  font-style: normal;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(93, 116, 140, 0.28);
+  color: #dbe7f2;
+  font-size: 11px;
+  &--equipped {
+    background: rgba(182, 146, 73, 0.25);
+    color: $focus;
+  }
+  &--aug {
+    background: rgba(54, 130, 180, 0.28);
+    color: #a8dcff;
+  }
+}
+
+.live-loot-row-del {
+  flex: none;
+  margin-right: 4px;
+  padding: 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #f3a191;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  svg { width: 17px; height: 17px; }
+  &:hover:enabled { background: rgba(154, 52, 40, 0.48); color: #ffd9d0; }
+}
+
+.live-inv-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 26px 14px;
+  text-align: center;
+  color: #aebfd0;
+  font-size: 13px;
+  svg { width: 28px; height: 28px; color: #708497; }
+}
+
+.live-loot-form {
+  padding: 10px 12px 12px;
+  display: grid;
+  gap: 11px;
+  overflow-y: auto;
+}
+
+.live-loot-form-head strong {
+  color: $focus;
+  font-size: 14px;
+}
+
+.live-loot-picker {
+  display: grid;
+  gap: 8px;
+  .MuiInputBase-root {
+    background: $field;
+    color: $text;
+    font-size: 13px;
+  }
+  .MuiInputLabel-root { color: #b7c8d6; font-size: 13px; }
+  .MuiOutlinedInput-notchedOutline { border-color: $edge; }
+}
+
+.live-field-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #b7c8d6;
+  span { flex: none; }
+  input {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 4px;
+    border: 1px solid $edge;
+    background: $field;
+    color: $text;
+    font: inherit;
+    &:focus { outline: 1px solid $gold; border-color: $gold; }
+  }
+}
+
+.live-loot-selected {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(233, 196, 125, 0.42);
+  background: rgba(12, 18, 28, 0.85);
+  strong { display: block; color: $focus; font-size: 14px; }
+  small { display: block; color: #b5c6d4; font-size: 12px; margin-top: 2px; }
+}
+
+.live-loot-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.live-field {
+  flex: 1 1 110px;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: #c2d3e0;
+  input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 5px 8px;
+    border-radius: 4px;
+    border: 1px solid $edge;
+    background: $field;
+    color: $text;
+    font: inherit;
+    font-size: 13px;
+    &:focus { outline: 1px solid $gold; border-color: $gold; }
+  }
+}
+
+.live-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-size: 13px;
+  color: $text;
+  cursor: pointer;
+  input { accent-color: $gold; width: 15px; height: 15px; }
+}
+
+.live-aug-section {
+  display: grid;
+  gap: 7px;
+}
+
+.live-aug-toggle {
+  justify-self: start;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid $edge;
+  background: rgba(15, 22, 33, 0.7);
+  color: $gold;
+  font-size: 12px;
+  cursor: pointer;
+  &:hover { border-color: $gold; color: $focus; }
+}
+
+.live-aug-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.live-inv-confirm {
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  background: rgba(96, 28, 22, 0.25);
+  border-radius: 5px;
+  border: 1px solid rgba(237, 145, 128, 0.45);
+  p { margin: 0; font-size: 13px; line-height: 1.4; }
+}
+
+.live-inv-footer,
+.live-inv-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 11px;
+    border-radius: 4px;
+    border: 1px solid $edge;
+    background: rgba(18, 25, 36, 0.85);
+    color: $text;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    svg { width: 16px; height: 16px; }
+    &:hover:enabled { border-color: $gold; background: $hover; }
+    &:disabled { opacity: 0.45; cursor: not-allowed; }
+    &.primary {
+      color: #2c1408;
+      text-shadow: none;
+      font-weight: 700;
+      border-color: #d3a652;
+      background: $brass;
+      &:hover:enabled { filter: brightness(1.1); }
+    }
+    &.destructive {
+      color: #fff;
+      border-color: #d37363;
+      background: #822e24;
+      &:hover:enabled { filter: brightness(1.15); }
+    }
+    &.danger-outline {
+      color: #ffb8aa;
+      border-color: rgba(211, 115, 99, 0.65);
+      &:hover:enabled { background: rgba(130, 46, 36, 0.55); color: #ffdfd7; }
+    }
+  }
+}
+
+.live-inv-footer {
+  padding: 9px 12px;
+  border-top: 1px solid $edge;
+  background: rgba(11, 16, 24, 0.78);
+  .primary { flex: 1; }
+}
+
+.live-spacer { flex: 1; }
+
+// =========================================================================
+// True-to-Form EverQuest Inventory Window (EQUI_Inventory.xml & Container)
+// =========================================================================
+
+.eq-win-titlebar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: 24px;
+  padding: 0 5px 0 7px;
+  background: linear-gradient(180deg, #434f63 0%, #2a3342 46%, #181e29 52%, #1d2533 100%);
+  border-bottom: 1px solid #090c12;
+  box-shadow: inset 0 1px 0 rgba(173, 191, 219, 0.38);
+  user-select: none;
+}
+
+.eq-win-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.eq-win-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 15px;
+  border-radius: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  &.is-live {
+    color: #96ffb0;
+    background: rgba(20, 74, 38, 0.72);
+    border: 1px solid rgba(74, 214, 108, 0.5);
+  }
+  &.is-ro {
+    color: #c5d1df;
+    background: rgba(54, 64, 78, 0.7);
+    border: 1px solid rgba(140, 155, 175, 0.4);
+  }
+}
+
+.eq-win-titlebar-text {
+  color: #e4ebf5;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 2px #000;
+}
+
+.eq-win-titlebar-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.eq-win-ctrl-btn {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid;
+  border-color: #7c8ba3 #141a24 #141a24 #7c8ba3;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #424f63, #232b38);
+  color: #e4ebf5;
+  cursor: pointer;
+  svg { width: 12px; height: 12px; }
+  &:hover:enabled {
+    background: linear-gradient(180deg, #54647d, #2d3849);
+    color: #ffe63b;
+  }
+  &:disabled { opacity: 0.45; cursor: not-allowed; }
+}
+
+.eq-paperdoll-workspace {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: #050811;
+}
+
+// Primary EQ Inventory Sheet (left stats + center 4x8 paperdoll + right coin/bags)
+.eq-inv-sheet {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: #050811;
+  padding: 5px 8px 8px;
+}
+
+// Classic EQ Beveled Rounded Top Tabs
+.eq-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 0 2px;
+  border-bottom: 1px solid #596578;
+  margin-bottom: 7px;
+}
+
+.eq-tab {
+  position: relative;
+  height: 22px;
+  padding: 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 12px/1 Arial, Helvetica, sans-serif;
+  color: #cfd8e4;
+  background: linear-gradient(180deg, #27303f 0%, #151b26 100%);
+  border: 1px solid #596578;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  box-shadow: inset 0 1px 0 rgba(173, 190, 214, 0.35);
+  text-shadow: 0 1px 2px #000;
+  cursor: pointer;
+
+  &:hover:not(.is-active) {
+    color: #fff4a3;
+    background: linear-gradient(180deg, #344156 0%, #1b2331 100%);
+  }
+
+  &.is-active {
+    color: #ffe63b;
+    background: linear-gradient(180deg, #212a3a 0%, #050811 100%);
+    border-color: #8290a6;
+    margin-bottom: -1px;
+    padding-bottom: 1px;
+    cursor: default;
+  }
+}
+
+// Authentic EverQuest IW_StatPage (Stats Tab)
+.eq-stats-page {
+  width: 444px;
+  height: 416px;
+  display: flex;
+  flex-direction: column;
+  font: 400 12px/1.35 Arial, Helvetica, sans-serif;
+  color: #eef3fa;
+  text-shadow: 0 1px 1px #000;
+}
+
+.eq-stats-page-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid #354052;
+  strong {
+    color: #ffffff;
+    font-size: 13px;
+    margin-right: 8px;
+  }
+  > div span {
+    font-size: 11px;
+    color: #b7c6d8;
+  }
+}
+
+.eq-stats-page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 6px 4px 4px 2px;
+}
+
+.eq-stats-section-title {
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #ffe63b;
+}
+
+.eq-stats-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 18px;
+}
+
+.eq-stats-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.eq-stat-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+  > span:first-child { color: #dce5f0; }
+}
+
+.eq-stat-val-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.eq-val-cap {
+  font-size: 10.5px;
+  color: #8c9eb4;
+}
+
+.eq-val-heroic {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e8c75e;
+  margin-left: 2px;
+}
+
+.eq-stats-page-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid #2b3545;
+}
+
+.eq-tab-spacer {
+  flex: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: 3px;
+  font-size: 10px;
+  color: #7c8da3;
+}
+
+// Authentic 3-column EQUI_Inventory.xml Body
+.eq-inv-columns {
+  display: grid;
+  grid-template-columns: 146px auto 93px;
+  gap: 10px;
+  align-items: start;
+}
+
+// LEFT COLUMN: Classic EverQuest Character Stats Sidebar
+.eq-stats-sidebar {
+  display: flex;
+  flex-direction: column;
+  padding: 1px 2px 0 1px;
+  font: 400 12px/1.34 Arial, Helvetica, sans-serif;
+  color: #eef3fa;
+  text-shadow: 0 1px 1px #000;
+  user-select: none;
+}
+
+.eq-stats-identity {
+  margin-bottom: 6px;
+}
+
+.eq-stats-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eq-stats-level {
+  display: flex;
+  gap: 9px;
+  color: #eef3fa;
+}
+
+.eq-stats-deity {
+  color: #dce4ef;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eq-stats-vitals,
+.eq-stats-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.eq-stat-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.eq-stat-lbl {
+  color: #eef3fa;
+  letter-spacing: 0.01em;
+}
+
+.eq-stat-ratio {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  b { font-weight: 400; color: #eef3fa; }
+  i { font-style: normal; color: #b9c5d4; }
+  &.is-encumbered b { color: #ff5b5b; font-weight: 700; }
+}
+
+.eq-val-green {
+  font-style: normal;
+  font-weight: 400;
+  color: #2ce82c;
+  font-variant-numeric: tabular-nums;
+}
+
+// Classic EQ olive-gold metallic horizontal divider (A_DividerMiddle)
+.eq-classic-divider {
+  height: 2px;
+  margin: 5px 0;
+  background: linear-gradient(90deg, #3c4232 0%, #8b9172 35%, #a1a685 50%, #8b9172 65%, #3c4232 100%);
+  border-bottom: 1px solid #000;
+}
+
+.eq-stats-gauges {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 1px 0;
+}
+
+.eq-gauge-caption {
+  font-size: 10px;
+  text-align: center;
+  letter-spacing: 0.06em;
+  color: #dce4ef;
+  margin-bottom: 1px;
+}
+
+.eq-classic-gauge {
+  position: relative;
+  height: 9px;
+  background: #0c1018;
+  border: 1px solid;
+  border-color: #2b3342 #68758a #68758a #2b3342;
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.eq-classic-gauge-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  transition: width 0.2s ease;
+}
+
+.eq-classic-gauge--hp .eq-classic-gauge-fill   { background: linear-gradient(180deg, #df3f3f 0%, #9b1c1c 100%); }
+.eq-classic-gauge--mana .eq-classic-gauge-fill { background: linear-gradient(180deg, #3a83e8 0%, #1d4c9c 100%); }
+.eq-classic-gauge--end .eq-classic-gauge-fill  { background: linear-gradient(180deg, #e5a928 0%, #9b6a12 100%); }
+
+.eq-classic-gauge-ticks {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent 11px,
+    rgba(0, 0, 0, 0.55) 11px,
+    rgba(0, 0, 0, 0.55) 12px
+  );
+  pointer-events: none;
+}
+
+.eq-stat-weight {
+  margin-top: 2px;
+}
+
+// CENTER COLUMN: Iconic 4x8 EverQuest Paperdoll (EQUI_Inventory.xml)
+.eq-paperdoll-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.eq-paperdoll-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 44px);
+  grid-template-rows: repeat(8, 44px);
+  gap: 3px;
+}
+
+// Central 2x4 Sunken IW_CharacterView Frame
+.eq-charview-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 42%, #131c2b 0%, #060911 62%, #000000 100%);
+  border: 1px solid #7f8ca1;
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.92);
+  overflow: hidden;
+  padding: 4px 2px 3px;
+}
+
+.eq-charview-emblem {
+  width: 74px;
+  height: 130px;
+  margin-bottom: 18px;
+  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.85));
+}
+
+.eq-charview-caption {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 4px;
+  text-align: center;
+  font-size: 9px;
+  line-height: 1.15;
+  color: #b7c6d7;
+  text-shadow: 0 1px 2px #000;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.eq-paperdoll-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+// Classic EverQuest Beveled Slate Button (BDT_Normal)
+.eq-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid;
+  border-color: #7c8ba4 #121720 #121720 #7c8ba4;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #3c4a60 0%, #263042 48%, #181f2c 52%, #222c3d 100%);
+  box-shadow: inset 0 1px 0 rgba(190, 207, 232, 0.25);
+  color: #f0f4fa;
+  font: 400 12px/1 Arial, Helvetica, sans-serif;
+  text-shadow: 0 1px 2px #000;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover:enabled {
+    background: linear-gradient(180deg, #4b5c77 0%, #313e54 48%, #212a3b 52%, #2d3a50 100%);
+    color: #fff6c2;
+    border-color: #9baac4 #121720 #121720 #9baac4;
+  }
+  &:active:enabled {
+    border-color: #121720 #7c8ba4 #7c8ba4 #121720;
+    background: linear-gradient(180deg, #1b2331 0%, #263042 100%);
+  }
+  &.is-active {
+    border-color: #e6c667 #3f3112 #3f3112 #e6c667;
+    color: #ffe63b;
+  }
+  &--gold {
+    background: linear-gradient(180deg, #997938 0%, #6f5420 50%, #594115 100%);
+    border-color: #e4c57b #2b1f09 #2b1f09 #e4c57b;
+    color: #fff8dc;
+    font-weight: 700;
+  }
+  &:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+}
+
+// Authentic Recessed EverQuest Slot Tile (A_RecessedBox / A_Inv*)
+.eq-inv-slot {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 1px;
+  border: 1px solid;
+  border-color: #1e2633 #56647a #56647a #1e2633;
+  background: radial-gradient(circle at 50% 45%, #121925 0%, #070a11 100%);
+  box-shadow: inset 1px 1px 4px rgba(0, 0, 0, 0.92);
+  color: #4f6177;
+  cursor: pointer;
+  transition: border-color 0.1s ease, box-shadow 0.1s ease, opacity 0.1s ease;
+
+  &:hover:enabled {
+    border-color: #d9c074;
+    box-shadow: inset 0 0 8px rgba(255, 226, 128, 0.25), 0 0 0 1px rgba(255, 226, 128, 0.4);
+  }
+  &.is-filled {
+    background: linear-gradient(180deg, #151e2c 0%, #0a0e16 100%);
+    border-color: #242e3e #607089 #607089 #242e3e;
+  }
+  &.is-bag {
+    border-color: #363022 #8a7852 #8a7852 #363022;
+  }
+  &.is-bag-open {
+    border-color: #ffe63b;
+    box-shadow: 0 0 0 1px #ffe63b, inset 0 0 10px rgba(255, 230, 59, 0.3);
+  }
+  &.is-selected {
+    border-color: #63f5df;
+    box-shadow: 0 0 0 1px #63f5df, inset 0 0 10px rgba(99, 245, 223, 0.3);
+  }
+  &.is-drop-valid {
+    border-style: dashed;
+    border-color: #ffe63b;
+    box-shadow: inset 0 0 10px rgba(255, 230, 59, 0.32);
+  }
+  &.is-drop-invalid {
+    opacity: 0.32;
+  }
+  &:disabled { cursor: default; }
+}
+
+.eq-slot-art {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  pointer-events: none;
+  svg { width: 20px; height: 20px; color: #9db3c7; }
+}
+
+.eq-slot-empty-hint {
+  display: grid;
+  justify-items: center;
+  gap: 0;
+  pointer-events: none;
+  opacity: 0.42;
+  svg { width: 20px; height: 20px; fill: currentColor; }
+  small {
+    font-size: 8px;
+    line-height: 1;
+    color: #7d92a8;
+  }
+}
+
+.eq-slot-qty {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  padding: 0 2px;
+  border-radius: 1px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  font: 700 10px/1.2 Arial, sans-serif;
+  text-shadow: 0 1px 1px #000;
+  pointer-events: none;
+}
+
+.eq-slot-bag-count {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  text-align: center;
+  background: rgba(4, 7, 13, 0.8);
+  color: #ffe63b;
+  font: 700 9px/1.25 Arial, sans-serif;
+  pointer-events: none;
+}
+
+.eq-slot-augs {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+  i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #6de0ff;
+    box-shadow: 0 0 3px #42c9ff;
+  }
+}
+
+.eq-slot-attuned {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #f5b95b;
+  box-shadow: 0 0 3px rgba(245, 185, 91, 0.85);
+  pointer-events: none;
+}
+
+// RIGHT COLUMN: Top EQ Buttons, 4 Stacked Coin Buttons & 2x5 General Bags
+.eq-right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 93px;
+}
+
+.eq-right-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  .eq-btn {
+    width: 100%;
+    padding: 0 6px;
+  }
+}
+
+.eq-coin-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eq-coin-btn {
+  width: 100%;
+  height: 23px;
+  padding: 0 6px 0 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border: 1px solid;
+  border-color: #6b7a91 #131822 #131822 #6b7a91;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #2b3546 0%, #171d28 52%, #1d2533 100%);
+  color: #f4f7fc;
+  font: 400 12px/1 Arial, Helvetica, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 1px #000;
+  cursor: pointer;
+
+  &:hover:enabled {
+    border-color: #d9c074 #261e0c #261e0c #d9c074;
+    background: linear-gradient(180deg, #374459 0%, #1e2635 100%);
+    color: #ffe63b;
+  }
+  &:disabled { cursor: default; }
+}
+
+.eq-coin-glyph {
+  flex: none;
+  display: inline-block;
+  transform: scale(0.92);
+}
+
+.eq-coin-amount {
+  flex: 1;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eq-coin-edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  background: #0b1019;
+  border: 1px solid #596578;
+  border-radius: 2px;
+}
+
+.eq-coin-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  input {
+    width: 100%;
+    min-width: 0;
+    height: 20px;
+    padding: 0 4px;
+    border: 1px solid #4d5b70;
+    background: #050811;
+    color: #fff;
+    font: 400 11px Arial, sans-serif;
+    &:focus { outline: 1px solid #ffe63b; border-color: #ffe63b; }
+  }
+}
+
+.eq-coin-edit-actions {
+  display: flex;
+  .eq-btn { width: 100%; height: 21px; font-size: 11px; }
+}
+
+.eq-general-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 44px);
+  gap: 3px;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+// =========================================================================
+// Independent Floating EverQuest Container / Bag Popup (EQUI_Container.xml)
+// =========================================================================
+
+.eq-bag-popup.eq-classic-window {
+  width: 154px;
+  border-radius: 2px;
+  box-shadow:
+    inset 1px 1px 0 #707d94,
+    inset -1px -1px 0 #1e2533,
+    0 0 0 1px rgba(105, 118, 140, 0.48),
+    0 14px 34px rgba(0, 0, 0, 0.84);
+}
+
+.eq-bag-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 21px;
+  padding: 0 4px 0 7px;
+  background: linear-gradient(180deg, #404c60 0%, #242d3b 50%, #171d27 100%);
+  border-bottom: 1px solid #090c12;
+}
+
+.eq-bag-titlebar-name {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e6edf7;
+  text-shadow: 0 1px 2px #000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eq-bag-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px 4px;
+}
+
+.eq-bag-icon-btn {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid;
+  border-color: #1e2633 #56647a #56647a #1e2633;
+  background: #0c121c;
+  color: #9fb3c7;
+  cursor: pointer;
+  &:hover { border-color: #ffe63b; }
+}
+
+.eq-bag-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: #b7c5d8;
+}
+
+.eq-bag-slots {
+  display: grid;
+  grid-template-columns: repeat(2, 44px);
+  gap: 3px;
+  padding: 5px 8px 7px;
+  justify-content: center;
+}
+
+.eq-bag-footer {
+  display: flex;
+  justify-content: center;
+  padding: 2px 8px 8px;
+  .eq-btn { min-width: 72px; height: 22px; font-size: 11px; }
+}
+
+// =========================================================================
+// Floating EverQuest Item Display / Editor Window (EQUI_ItemDisplay.xml)
+// =========================================================================
+
+.eq-slot-inspector-popup.eq-classic-window {
+  width: 278px;
+  background: #070b14;
+  overflow-y: auto;
+}
+
+.eq-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px 7px;
+  background: linear-gradient(180deg, #273142 0%, #141a24 100%);
+  border-bottom: 1px solid #485468;
+  strong { display: block; color: #ffe63b; font-size: 12px; margin-top: 2px; }
+  button {
+    padding: 2px;
+    border: 1px solid #596578;
+    border-radius: 2px;
+    background: #1b2331;
+    color: #cfd9e6;
+    cursor: pointer;
+    svg { width: 14px; height: 14px; }
+    &:hover { color: #ffe63b; border-color: #ffe63b; }
+  }
+}
+
+.eq-inspector-kicker {
+  display: block;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #95a7bd;
+}
+
+.eq-inspector-body {
+  padding: 10px;
+  display: grid;
+  gap: 9px;
+  align-content: start;
+}
+
+.eq-open-bag-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.eq-tint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #cdd8e6;
+  input[type='color'] {
+    width: 28px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid #596578;
+    border-radius: 2px;
+    background: transparent;
+    cursor: pointer;
+  }
+  small { color: #9db2c4; font-family: monospace; }
+}
+
+.eq-inspector-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  button {
+    flex: 1 1 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 25px;
+    padding: 0 8px;
+    border: 1px solid;
+    border-color: #7c8ba4 #121720 #121720 #7c8ba4;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #3c4a60 0%, #263042 48%, #181f2c 52%, #222c3d 100%);
+    color: #eef3fa;
+    font-size: 12px;
+    cursor: pointer;
+    svg { width: 14px; height: 14px; }
+    &:hover:enabled { border-color: #ffe63b #121720 #121720 #ffe63b; color: #ffe63b; }
+    &:disabled { opacity: 0.45; cursor: not-allowed; }
+    &.danger-outline {
+      color: #ffb8aa;
+      border-color: #a95a4c #21100d #21100d #a95a4c;
+      background: linear-gradient(180deg, #5e2720 0%, #3a1612 100%);
+      &:hover:enabled { color: #ffe2dc; filter: brightness(1.15); }
+    }
+  }
+}
+
+.eq-readonly-facts {
+  font-size: 12px;
+  color: #c2d3e0;
+  ul {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 960px) {
+  .eq-paperdoll-workspace {
+    flex-direction: column;
+  }
+  .eq-open-bags,
+  .eq-slot-inspector {
+    max-width: none;
+    width: auto;
+    border-left: 0;
+    border-top: 1px solid #485468;
+  }
+}
+
+@media (max-width: 580px) {
+  .eq-inv-columns {
+    grid-template-columns: 1fr;
+  }
+  .eq-right-column {
+    width: auto;
+  }
+  .eq-general-grid {
+    grid-template-columns: repeat(5, 44px);
+  }
+}

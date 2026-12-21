@@ -3,6 +3,7 @@ import {
   PREVIEW_ZONE_OBJECT_CACHE_VERSION,
   ZONE_VERSION,
 } from 'sage-core/model/constants';
+import { createAssetWriter, getEQFile, getEQFileExists, invalidateClientFiles } from 'sage-core/util/fileHandler';
 import {
   getCharacterArchiveBaseModelName,
   getCharacterSourceFamilyStem,
@@ -12,6 +13,7 @@ import {
 } from '../../viewer/common/raceModelResolution';
 import raceModelMetadata from '../../viewer/common/raceModelMetadata.json';
 import { classicFaceModels } from '../../viewer/common/raceAppearancePolicies.json';
+import { characterWorkerLimit, convertCharacter, releaseCharacterWorker } from './characterConversion.js';
 
 export const GLOBAL_VERSION = 2.0;
 // Global/zone cache compatibility remains at the last successfully published
@@ -21,13 +23,70 @@ export const GLOBAL_VERSION = 2.0;
 export const PREVIEW_CHARACTER_CACHE_VERSION = CHARACTER_CACHE_VERSION;
 
 const getActiveController = (controller) => controller ?? window.gameController ?? null;
-let processingDepsPromise = null;
-let fileHandlerDepsPromise = null;
 let globalStorePromise = null;
-let characterArchiveQueue = Promise.resolve();
+let characterDecoderReady = Promise.resolve();
+let characterWritesDone = Promise.resolve();
+const pooledCharacterArchives = new Set();
 const characterArchivePromisesByRoot = new WeakMap();
 const characterSourceArchivePromisesByRoot = new WeakMap();
 const rootFileManifestPromises = new WeakMap();
+
+// Pool members may run together, but the foreground exporter can touch
+// their shared textures and animation files. Track only the worker attempt
+// so a retry never waits for itself or for another queued retry.
+function runPooledCharacterArchive(convert) {
+  const pending = characterWritesDone.then(convert);
+  pooledCharacterArchives.add(pending);
+  return pending.finally(() => pooledCharacterArchives.delete(pending));
+}
+
+// Wait for the current pool before entering the ordered queue. Later pool
+// jobs wait on characterWritesDone below. A single decoder can still work
+// one archive ahead while the writer saves the previous result.
+function queueCharacterArchive(writer, convert) {
+  const ready = pooledCharacterArchives.size
+    ? Promise.allSettled([characterDecoderReady, ...pooledCharacterArchives])
+    : characterDecoderReady;
+  const previous = characterWritesDone;
+  let release;
+  characterDecoderReady = new Promise(resolve => { release = resolve; });
+  const beginWrites = async (overlap = false) => {
+    await previous;
+    writer.assertCurrent();
+    if (overlap) release();
+  };
+  const result = ready.then(async () => {
+    try {
+      return await convert(beginWrites);
+    } finally {
+      // Misses, failures and cancellations may never reach beginWrites.
+      await previous;
+      release();
+      writer.assertCurrent();
+    }
+  });
+  characterWritesDone = result.catch(() => {});
+  return result;
+}
+
+// Share an active regeneration even when two callers both request a
+// refresh. Only normal lookups may reuse a completed conversion.
+function rememberConversion(cache, key, pending) {
+  const entry = { pending: true };
+  entry.promise = pending.then(
+    processed => {
+      entry.pending = false;
+      if (!processed && cache.get(key) === entry) cache.delete(key);
+      return processed;
+    },
+    error => {
+      if (cache.get(key) === entry) cache.delete(key);
+      throw error;
+    }
+  );
+  cache.set(key, entry);
+  return entry.promise;
+}
 
 const getRootPromiseMap = (cache, rootFileSystemHandle) => {
   let promiseMap = cache.get(rootFileSystemHandle);
@@ -47,32 +106,9 @@ const throwIfZoneLoadAborted = (signal) => {
   throw error;
 };
 
-const getProcessingDeps = async () => {
-  if (!processingDepsPromise) {
-    processingDepsPromise = Promise.all([
-      import('sage-core/model/file-handle'),
-      import('sage-core/util/fileHandler'),
-    ]).then(([fileHandleModule, fileHandlerModule]) => ({
-      EQFileHandle       : fileHandleModule.EQFileHandle,
-      getEQFile          : fileHandlerModule.getEQFile,
-      getEQFileExists    : fileHandlerModule.getEQFileExists,
-      getFilesRecursively: fileHandlerModule.getFilesRecursively,
-      createAssetWriter  : fileHandlerModule.createAssetWriter,
-    }));
-  }
-  return processingDepsPromise;
-};
-
-const getFileHandlerDeps = async () => {
-  if (!fileHandlerDepsPromise) {
-    fileHandlerDepsPromise = import('sage-core/util/fileHandler').then((fileHandlerModule) => ({
-      getEQFile      : fileHandlerModule.getEQFile,
-      getEQFileExists: fileHandlerModule.getEQFileExists,
-      createAssetWriter: fileHandlerModule.createAssetWriter,
-    }));
-  }
-  return fileHandlerDepsPromise;
-};
+// Keep the full foreground decoder graph off the page on a cached zone
+// visit when a worker handles all requested characters.
+const getProcessingDeps = () => import('sage-core/model/file-handle');
 
 const getGlobalStore = async () => {
   if (!globalStorePromise) {
@@ -190,7 +226,7 @@ export async function processGlobal(
   reportStage = null,
   { objectsOnly = false } = {}
 ) {
-  const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
+  const [{ EQFileHandle }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
   ]);
@@ -338,15 +374,17 @@ export async function processCharacterModelArchive(
     characterSourceArchivePromisesByRoot,
     rootFileSystemHandle
   );
+  const isCurrent = () =>
+    characterSourceArchivePromisesByRoot.get(rootFileSystemHandle) === characterSourceArchivePromises;
   const forceReload = settings?.forceReload && !classicArchive;
-  const existingPromise = forceReload
-    ? null
-    : characterArchivePromises.get(normalizedModelName);
-  if (existingPromise) {
+  const requestKey = JSON.stringify([normalizedModelName, stopAfterFirstSuccessfulSource, requestedSourceFiles]);
+  const existing = characterArchivePromises.get(requestKey);
+  if (existing && (!forceReload || existing.pending)) {
     emitStage(reportStage, 'Reusing character archive request', normalizedModelName);
-    return existingPromise;
+    return existing.promise;
   }
 
+  const writer = createAssetWriter(rootFileSystemHandle, { isCurrent, requireWrites: true });
   const processSourceArchive = async (requestedSourceFile) => {
     const sourceFile = `${requestedSourceFile ?? ''}`.trim().toLowerCase();
     if (!sourceFile || !/\.(?:eqg|s3d)$/i.test(sourceFile)) {
@@ -358,19 +396,20 @@ export async function processCharacterModelArchive(
       ? baseModel : null;
     const sourceKey = classicArchive ? `variants/${sourceFile}` :
       targetCharacter ? `${normalizedModelName}/${sourceFile}` : sourceFile;
-    const existingSourcePromise = forceReload
-      ? null
-      : characterSourceArchivePromises.get(sourceKey);
-    if (existingSourcePromise) {
+    const existingSource = characterSourceArchivePromises.get(sourceKey);
+    if (existingSource && (!forceReload || existingSource.pending)) {
       emitStage(reportStage, 'Reusing character source archive', sourceFile);
-      return existingSourcePromise;
+      return existingSource.promise;
     }
 
-    const pendingSourcePromise = characterArchiveQueue.then(async () => {
+    const canPoolWorker = isPreviewBridge() && targetCharacter && !zoneObjectSources &&
+      (/_chr\d*\.s3d$/i.test(sourceFile) || sourceFile === `${baseModel}.eqg`);
+
+    const runSource = async (beginWrites) => {
+      writer.assertCurrent();
       const archiveName = sourceFile.replace(/\.(?:eqg|s3d)$/i, '');
       const escapedArchiveName = archiveName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       emitStage(reportStage, 'Searching character source archive', sourceFile);
-      const { EQFileHandle } = await getProcessingDeps();
       const handles = await collectMatchingRootFiles(
         rootFileSystemHandle,
         new RegExp(
@@ -400,55 +439,50 @@ export async function processCharacterModelArchive(
           }))
         : [];
       emitStage(reportStage, 'Loading character source archive', sourceFile);
-      const archive = new EQFileHandle(
-        archiveName,
-        zoneObjectSources ? handles.filter((h) => h.name.toLowerCase() === sourceFile) : handles,
-        rootFileSystemHandle,
-        {
-          ...settings,
-          forceReload: true,
-        },
-        {
-          classicFaceModels, classicVariantsOnly: !!classicArchive, targetCharacter, eqgSkinModel,
-          supplementalTextures,
-          eqgObjectModel: zoneObjectSources && sourceFile.endsWith('.eqg') ? baseModel : null,
-        }
-      );
-      await archive.initialize();
-      const processed = await archive.process();
+      const inputs = zoneObjectSources ? handles.filter((h) => h.name.toLowerCase() === sourceFile) : handles;
+      const options = {
+        classicFaceModels, classicVariantsOnly: !!classicArchive, targetCharacter, eqgSkinModel,
+        supplementalTextures,
+        eqgObjectModel: zoneObjectSources && sourceFile.endsWith('.eqg') ? baseModel : null,
+      };
+      // Single targeted archives always regenerate their character assets.
+      // Keep bulk, paired and zone conversions on the normal dependency path.
+      let processed = null;
+      if (canPoolWorker && inputs.length === 1) {
+        const attempt = () => convertCharacter(rootFileSystemHandle, inputs[0], options, writer, getEQFile, beginWrites);
+        processed = await (beginWrites ? attempt() : runPooledCharacterArchive(attempt));
+      }
+      if (processed == null) {
+        const runForeground = async (fgBeginWrites) => {
+          if (fgBeginWrites) await fgBeginWrites();
+          const { EQFileHandle } = await getProcessingDeps();
+          writer.assertCurrent();
+          const archive = new EQFileHandle(archiveName, inputs, rootFileSystemHandle,
+            { ...settings, forceReload: true }, { ...options, assetWriter: writer });
+          await archive.initialize();
+          return archive.process();
+        };
+        processed = beginWrites ? await runForeground(beginWrites) : await queueCharacterArchive(writer, runForeground);
+      }
+      writer.assertCurrent();
       emitStage(
         reportStage,
         'Character source archive translation complete',
         `${sourceFile}: result=${processed === true ? 'exported' : String(processed)}; handles=${handles.map((handle) => handle.name).join(',')}`
       );
       return processed === true;
-    });
+    };
 
-    const sourcePromise = pendingSourcePromise.then(
-      (processed) => {
-        if (
-          !processed &&
-          characterSourceArchivePromises.get(sourceKey) === sourcePromise
-        ) {
-          characterSourceArchivePromises.delete(sourceKey);
-        }
-        return processed;
-      },
-      (error) => {
-        if (characterSourceArchivePromises.get(sourceKey) === sourcePromise) {
-          characterSourceArchivePromises.delete(sourceKey);
-        }
-        throw error;
-      }
-    );
+    const pendingSourcePromise = canPoolWorker && characterWorkerLimit() > 1
+      ? runSource(null)
+      : queueCharacterArchive(writer, runSource);
 
-    characterSourceArchivePromises.set(sourceKey, sourcePromise);
-    characterArchiveQueue = sourcePromise.catch(() => false);
-    return sourcePromise;
+    return rememberConversion(characterSourceArchivePromises, sourceKey, pendingSourcePromise);
   };
 
   const pendingProcessingPromise = (async () => {
     let processedAnySource = false;
+    let sourceError;
     const expandedSourceFiles = [];
     for (const sourceFile of requestedSourceFiles) {
       if (!expandedSourceFiles.includes(sourceFile)) {
@@ -489,6 +523,8 @@ export async function processCharacterModelArchive(
           break;
         }
       } catch (error) {
+        if (error?.name === 'AbortError') throw error;
+        sourceError = error;
         emitStage(
           reportStage,
           'Character source archive error',
@@ -501,52 +537,36 @@ export async function processCharacterModelArchive(
       }
     }
     if (processedAnySource || classicArchive || eqgSkinModel) {
+      if (!processedAnySource && sourceError) throw sourceError;
       return processedAnySource;
     }
 
+    // A fallback scan can miss or fail without ever entering the queue.
     const escapedName = normalizedModelName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const handles = await collectMatchingRootFiles(
       rootFileSystemHandle,
       new RegExp(`^${escapedName}(?:_chr\\d*\\.s3d|\\.s3d|\\.eqg)$`, 'i')
-    );
+    ).finally(writer.assertCurrent);
 
     for (const handle of handles) {
+      if (expandedSourceFiles.includes(handle.name.toLowerCase())) continue;
       processedAnySource =
         (await processSourceArchive(handle.name)) || processedAnySource;
     }
 
+    // A read or write failure is retryable. Do not remember it as a
+    // confirmed absence just because the other source archives were missing.
+    if (!processedAnySource && sourceError) throw sourceError;
     return processedAnySource;
   })();
 
-  const processingPromise = pendingProcessingPromise.then(
-    (processed) => {
-      if (
-        !processed &&
-        characterArchivePromises.get(normalizedModelName) === processingPromise
-      ) {
-        characterArchivePromises.delete(normalizedModelName);
-      }
-      return processed;
-    },
-    (error) => {
-      if (
-        characterArchivePromises.get(normalizedModelName) === processingPromise
-      ) {
-        characterArchivePromises.delete(normalizedModelName);
-      }
-      throw error;
-    }
-  );
-
-  characterArchivePromises.set(normalizedModelName, processingPromise);
-  return processingPromise;
+  return rememberConversion(characterArchivePromises, requestKey, pendingProcessingPromise);
 }
 
 // A ground placement needs just one actor. Leave the bulk equipment
 // importer's completion marker and the zone object catalog alone.
 export async function prepareGroundItem(model, root, isCancelled) {
   if (!root || !/^it\d+$/.test(model)) return false;
-  const { getEQFileExists } = await getFileHandlerDeps();
   if (await getEQFileExists('items', `${model}.glb`)) return true;
   const { S3DDecoder } = await import('sage-core/s3d/s3d-decoder');
   const files = await collectMatchingRootFiles(root, /^gequip\d*\.s3d$/i);
@@ -619,7 +639,7 @@ export async function prepareDoorModels(zone, models, root, isCancelled) {
 }
 
 export async function processEquip(settings, rootFileSystemHandle, standalone = false, controller = null, reportStage = null) {
-  const [{ EQFileHandle, createAssetWriter }, GlobalStore] = await Promise.all([
+  const [{ EQFileHandle }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
   ]);
@@ -714,6 +734,10 @@ export async function processEquip(settings, rootFileSystemHandle, standalone = 
 // Both the converter and Spire's filesystem bridge remember the directory
 // listing. An explicit Reload or Retry must see newly restored client files.
 export function invalidateArchiveListing(root) {
+  releaseCharacterWorker(root);
+  invalidateClientFiles(root);
+  characterArchivePromisesByRoot.delete(root);
+  characterSourceArchivePromisesByRoot.delete(root);
   rootFileManifestPromises.delete(root);
   root?.invalidateListing?.();
 }
@@ -730,10 +754,7 @@ export async function processZone(
 ) {
   throwIfZoneLoadAborted(signal);
   if (refreshDirectory) invalidateArchiveListing(rootFileSystemHandle);
-  const [{ getEQFile, getEQFileExists, createAssetWriter }, GlobalStore] = await Promise.all([
-    getFileHandlerDeps(),
-    getGlobalStore(),
-  ]);
+  const GlobalStore = await getGlobalStore();
   throwIfZoneLoadAborted(signal);
   const startedAt = performance.now();
   const activeGameController = getActiveController(controller);

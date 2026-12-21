@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Box,
   Button,
   Dialog,
   DialogActions,
@@ -45,55 +44,8 @@ export const ObjectDialog = ({ open, setOpen, models: modelNames }) => {
         style={{ margin: '0 auto', textAlign: 'center' }}
         id="draggable-dialog-title"
       >
-        Import New Model
-        <Tooltip
-          componentsProps={{
-            tooltip: {
-              sx: {
-                minWidth  : '400px !important',
-                background: 'rgba(0,0,0,0.3)',
-              },
-            },
-          }}
-          title={
-            <Box
-              style={{
-                padding        : '10px',
-                backgroundColor: 'black',
-                margin         : '0px',
-                border         : '0px',
-              }}
-            >
-              <Typography
-                sx={{
-                  fontSize  : 15,
-                  textAlign : 'center',
-                  userSelect: 'none',
-                }}
-                color="text.secondary"
-                gutterBottom
-              >
-                Models are generated from loading zones directly from the Sage
-                entrypoint in associated eqg or s3d files. Global equipment
-                models are loaded through the model exporter, found through the
-                main landing page.
-              </Typography>
-            </Box>
-          }
-        >
-          <Typography
-            sx={{
-              fontSize  : 17,
-              width     : '100%',
-              fontStyle : 'italic',
-              textAlign : 'center',
-              userSelect: 'none',
-            }}
-            color="text.secondary"
-            gutterBottom
-          >
-            How do I generate more models?
-          </Typography>
+        <Tooltip describeChild title="Open a zone in the Game Editor to load its models. For equipment, open Model Review.">
+          <span>Import New Model</span>
         </Tooltip>
       </DialogTitle>
       <DialogContent

@@ -1,16 +1,22 @@
 package spa
 
 import (
-	"github.com/EQEmuTools/spire/internal/http/routes"
-	"github.com/EQEmuTools/spire/internal/logger"
-	"github.com/gobuffalo/packr"
-	"github.com/labstack/echo/v4"
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/EQEmuTools/spire/internal/http/routes"
+	"github.com/EQEmuTools/spire/internal/logger"
+	"github.com/gobuffalo/packr"
+	"github.com/labstack/echo/v4"
 )
 
 // Packaged SPA is a single page application that is compiled into the resulting
@@ -24,6 +30,7 @@ type Packer struct {
 	box     packr.Box
 	logger  *logger.AppLogger
 	config  PackedSpaServeConfig
+	baseAbs string
 }
 
 func (s Packer) Handler() echo.HandlerFunc {
@@ -46,19 +53,82 @@ func NewPackedSpaService(logger *logger.AppLogger, config PackedSpaServeConfig) 
 	s.box = packr.NewBox(s.config.LocalBasePath)
 	s.fs = http.FileServer(s.box)
 	s.handler = WrapCachedHandler(http.StripPrefix(s.config.BasePath, s.fs))
+	if abs, err := filepath.Abs(s.config.LocalBasePath); err == nil {
+		s.baseAbs = abs
+	}
 
 	return s
 }
 
 func WrapCachedHandler(h http.Handler) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		if contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, c.Request().RequestURI) {
-			c.Response().Header().Set("Vary", "Accept-Encoding")
-			c.Response().Header().Set("Cache-Control", "public, max-age=7776000")
-		}
+		setAssetCacheHeaders(c, c.Request().URL.Path)
 		h.ServeHTTP(c.Response(), c.Request())
 		return nil
 	}
+}
+
+func isEditorEntry(name string) bool {
+	base := path.Base(name)
+	return base == "eqsage-embed.js" || base == "eqsage-embed.css"
+}
+
+func setAssetCacheHeaders(c echo.Context, name string) {
+	if !contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, name) {
+		return
+	}
+	header := c.Response().Header()
+	header.Set("Vary", "Accept-Encoding")
+	if isEditorEntry(name) {
+		// These fixed names can change independently of the Vue build.
+		// The entry imports content-hashed chunks, which stay cacheable.
+		header.Set("Cache-Control", "no-cache")
+	} else {
+		header.Set("Cache-Control", "public, max-age=7776000")
+	}
+}
+
+func (s Packer) fallback(c echo.Context, name string) error {
+	// An old entry can refer to a chunk removed in a newer deployment.
+	// Never return the HTML shell as a successful module or stylesheet.
+	if strings.HasPrefix(name, "eqsage-embed/") && (strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css")) {
+		c.Response().Header().Del(echo.HeaderContentEncoding)
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return c.NoContent(http.StatusNotFound)
+	}
+	return s.serveIndex(c)
+}
+
+func (s Packer) normalizePath(raw string) (string, bool) {
+	trimmed := raw
+	if s.config.BasePath != "" && s.config.BasePath != "/" {
+		trimmed = strings.TrimPrefix(trimmed, s.config.BasePath)
+	}
+	cleaned := path.Clean("/" + trimmed)
+	if cleaned == "/" {
+		return "", true
+	}
+	return strings.TrimPrefix(cleaned, "/"), false
+}
+
+func (s Packer) resolveLocalPath(cleanPath string) (string, bool) {
+	if cleanPath == "" || strings.ContainsRune(cleanPath, '\\') {
+		return "", false
+	}
+	baseAbs := s.baseAbs
+	if baseAbs == "" {
+		var err error
+		baseAbs, err = filepath.Abs(s.config.LocalBasePath)
+		if err != nil {
+			return "", false
+		}
+	}
+	localAbs := filepath.Join(baseAbs, filepath.FromSlash(cleanPath))
+	rel, err := filepath.Rel(baseAbs, localAbs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return localAbs, true
 }
 
 // Find takes a slice and looks for an element in it. If found it will
@@ -91,8 +161,7 @@ func (s Packer) serveIndex(c echo.Context) error {
 }
 
 func (s Packer) serve(c echo.Context) error {
-	requestPath := c.Request().URL.Path
-	p := requestPath
+	p := c.Request().URL.Path
 	var err error
 	if strings.HasSuffix(c.Path(), "*") {
 		p = c.Param("*")
@@ -103,26 +172,39 @@ func (s Packer) serve(c echo.Context) error {
 		return err
 	}
 
-	name := filepath.Join(s.config.BasePath, path.Clean("/"+p))
-	if name == "/" || name == "\\" {
+	cleanPath, isRoot := s.normalizePath(p)
+	if isRoot {
 		return s.serveIndex(c)
 	}
 
-	cleanPath := strings.TrimPrefix(strings.Replace(requestPath, s.config.BasePath, "", -1), "/")
-	localPath := filepath.Join(s.config.LocalBasePath, cleanPath)
-	if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
-		if contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, cleanPath) {
-			c.Response().Header().Set("Vary", "Accept-Encoding")
-			c.Response().Header().Set("Cache-Control", "public, max-age=7776000")
+	if localPath, ok := s.resolveLocalPath(cleanPath); ok {
+		if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
+			setAssetCacheHeaders(c, cleanPath)
+			return c.File(localPath)
 		}
-		return c.File(localPath)
 	}
 
-	if _, boxErr := s.box.Find(cleanPath); boxErr == nil {
-		return s.handler(c)
+	if f, boxErr := s.box.Open(cleanPath); boxErr == nil {
+		defer f.Close()
+		if info, statErr := f.Stat(); statErr == nil && !info.IsDir() {
+			if isEditorEntry(cleanPath) {
+				// Packed files have no stable modification time. Reuse the bytes
+				// read from this open handle, including for conditional requests.
+				if data, readErr := io.ReadAll(f); readErr == nil {
+					setAssetCacheHeaders(c, cleanPath)
+					c.Response().Header().Set("ETag", fmt.Sprintf(`W/"%x"`, sha256.Sum256(data)))
+					http.ServeContent(c.Response(), c.Request(), cleanPath, time.Time{}, bytes.NewReader(data))
+					return nil
+				}
+			} else {
+				setAssetCacheHeaders(c, cleanPath)
+				http.ServeContent(c.Response(), c.Request(), cleanPath, info.ModTime(), f)
+				return nil
+			}
+		}
 	}
 
-	return s.serveIndex(c)
+	return s.fallback(c, cleanPath)
 }
 
 // MiddlewareHandler returns a middleware handler for the PackedSpaService
@@ -148,34 +230,32 @@ func (s Packer) MiddlewareHandler() echo.MiddlewareFunc {
 				return
 			}
 
-			name := filepath.Join(s.config.BasePath, path.Clean("/"+p))
-			if name == "/" || name == "\\" {
+			cleanPath, isRoot := s.normalizePath(p)
+			if isRoot {
 				return s.serveIndex(c)
 			}
 
 			// If we find a valid non-index file in the box, continue the request as normal
 			// and let the static asset handler pick up the request later
-			fileRequest := strings.Replace(c.Request().RequestURI, s.config.BasePath, "", -1)
-			// Clean path for filesystem lookups (strip query string)
-			cleanPath := strings.TrimPrefix(strings.Replace(c.Request().URL.Path, s.config.BasePath, "", -1), "/")
-			_, err = s.box.Find(fileRequest)
-			if err == nil {
-				return next(c)
+			// Ignore the asset revision query in both Packr and filesystem lookups.
+			if f, boxErr := s.box.Open(cleanPath); boxErr == nil {
+				info, statErr := f.Stat()
+				_ = f.Close()
+				if statErr == nil && !info.IsDir() {
+					return next(c)
+				}
 			}
 
 			// Packr box didn't have the file — check local filesystem as fallback
 			// This handles newly built frontend assets that aren't embedded in the binary
-			localPath := filepath.Join(s.config.LocalBasePath, cleanPath)
-			if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
-				// Set cache headers for static assets
-				if contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, cleanPath) {
-					c.Response().Header().Set("Vary", "Accept-Encoding")
-					c.Response().Header().Set("Cache-Control", "public, max-age=7776000")
+			if localPath, ok := s.resolveLocalPath(cleanPath); ok {
+				if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
+					setAssetCacheHeaders(c, cleanPath)
+					return c.File(localPath)
 				}
-				return c.File(localPath)
 			}
 
-			return s.serveIndex(c)
+			return s.fallback(c, cleanPath)
 		}
 	}
 }

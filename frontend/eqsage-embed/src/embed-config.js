@@ -21,6 +21,18 @@ export const setEmbedConfig = (nextConfig = {}) => {
 
 export const getEmbedConfig = () => embedConfig;
 
+export const modelReviewRequested = () => {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const validationMode = `${params.get('sageValidation') ?? ''}`.toLowerCase();
+  return params.has('sageModelReview') ||
+    params.has('sageValidateModels') ||
+    params.has('sageValidationModels') ||
+    ['model', 'models', 'model-review'].includes(validationMode);
+};
+
 export const assetUrl = (assetPath = '') => {
   const normalizedBase = (embedConfig.assetBase || defaultConfig.assetBase).replace(/\/+$/, '');
   const normalizedPath = `${assetPath}`.replace(/^\/+/, '');

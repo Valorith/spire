@@ -1,3 +1,5 @@
+import { AppEnv } from '@/app/env/app-env'
+
 type EqSageEmbedModule = {
   mountSpireZoneEditor: (
     container: HTMLElement,
@@ -17,10 +19,10 @@ type EqSageEmbedModule = {
 
 const defaultBaseUrl = '/eqsage-embed'
 const cssId = 'eqsage-embed-style'
-let embedCacheKey: string | null = null
-// This revision is part of the dynamic-import URL, so a rebuilt embed cannot be
-// mistaken for a previously cached entry module when a tester reloads Sage.
-const embedRuntimeRevision = 'zone-models-v29'
+// A separately hosted editor may not exist when the Vue shell is built.
+declare const __SPIRE_EDITOR_REVISION__: string
+const embedRevision = typeof __SPIRE_EDITOR_REVISION__ === 'string'
+  ? __SPIRE_EDITOR_REVISION__ : Date.now().toString(36)
 
 const defaultEqDir = 'C:/EQEmuCW-Live'
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
@@ -56,40 +58,17 @@ const getBackendBaseUrl = () =>
       : window.location.origin
   )
 
+export const isLoopbackSageHost = () =>
+  loopbackHosts.has(window.location.hostname) &&
+  loopbackHosts.has(new URL(getBackendBaseUrl(), window.location.origin).hostname)
+
 const getSageFsApiBase = () => `${getBackendBaseUrl()}/api/v1/app/sage-fs`
 
 const getEmbedCacheKey = () => {
   const explicitCacheBust = new URLSearchParams(window.location.search).get('sageCacheBust')
-  if (explicitCacheBust) {
-    return `embed-${explicitCacheBust}-${embedRuntimeRevision}`
-  }
-
-  if (embedCacheKey) {
-    return embedCacheKey
-  }
-
-  const scriptSources = Array.from(document.scripts)
-    .map((script) => script.src || '')
-    .filter(Boolean)
-
-  const patterns = [
-    /\/app\.([^.]+)\.js(?:$|\?)/,
-    /\/js\/chunk-[^.]+\.([^.]+)\.js(?:$|\?)/,
-    /\/js\/chunk-vendors\.([^.]+)\.js(?:$|\?)/,
-  ]
-
-  for (const source of scriptSources) {
-    for (const pattern of patterns) {
-      const match = source.match(pattern)
-      if (match?.[1]) {
-        embedCacheKey = `${match[1]}-${embedRuntimeRevision}`
-        return embedCacheKey
-      }
-    }
-  }
-
-  embedCacheKey = `embed-${embedRuntimeRevision}`
-  return embedCacheKey
+  return explicitCacheBust
+    ? `embed-${encodeURIComponent(explicitCacheBust)}-${embedRevision}`
+    : `embed-${embedRevision}`
 }
 
 const getEmbedBaseUrl = () => {
@@ -98,22 +77,27 @@ const getEmbedBaseUrl = () => {
   return trimTrailingSlash(windowConfig || envConfig || defaultBaseUrl)
 }
 
-const ensureStyle = (baseUrl: string) => {
-  const cacheKey = getEmbedCacheKey()
-  const href = `${baseUrl}/eqsage-embed.css?v=${cacheKey}`
-  if (document.getElementById(cssId)) {
-    const existing = document.getElementById(cssId) as HTMLLinkElement | null
-    if (existing && existing.href !== href) {
-      existing.href = href
-    }
-    return
-  }
+let releaseStyle: (() => void) | null = null
+class EditorStyleLoadError extends Error {}
 
-  const link = document.createElement('link')
-  link.id = cssId
-  link.rel = 'stylesheet'
-  link.href = href
-  document.head.appendChild(link)
+const loadStyle = (baseUrl: string, cacheKey: string) => {
+  releaseStyle?.()
+  return new Promise<void>((resolve, reject) => {
+    const link = document.createElement('link')
+    link.id = cssId
+    link.rel = 'stylesheet'
+    link.href = `${baseUrl}/eqsage-embed.css?v=${cacheKey}`
+    link.onload = () => resolve()
+    link.onerror = () => reject(new EditorStyleLoadError('Could not load the Game Editor stylesheet'))
+    releaseStyle = () => {
+      link.onload = link.onerror = null
+      link.remove()
+      releaseStyle = null
+      // A removed link may never fire load or error. Let an obsolete visit finish.
+      resolve()
+    }
+    document.head.appendChild(link)
+  })
 }
 
 const sageDialogOverlayId = 'spire-sage-directory-dialog-overlay'
@@ -123,7 +107,7 @@ let detachFileBridge: (() => void) | null = null
 export const releaseEqSageEmbed = () => {
   closeSageNotice?.()
   detachFileBridge?.()
-  document.getElementById(cssId)?.remove()
+  releaseStyle?.()
 }
 
 const createSageDialog = (title: string) => {
@@ -227,7 +211,7 @@ const sageFsUrl = (operation: string, root: string, filePath?: string) => {
 
 const validateSageFsRoot = async (
   root: string
-): Promise<{ root: string | null; bridgeAvailable: boolean; error?: string }> => {
+): Promise<{ root: string | null; error?: string }> => {
   try {
     const response = await fetch(`${getSageFsApiBase()}/validate`, {
       body: JSON.stringify({ root }),
@@ -236,11 +220,6 @@ const validateSageFsRoot = async (
       },
       method: 'POST',
     })
-    const bridgeAvailable =
-      response.status >= 200 &&
-      response.status < 500 &&
-      response.status !== 403 &&
-      response.status !== 404
     if (!response.ok) {
       let error = `Selected EverQuest directory was rejected (${response.status})`
       try {
@@ -251,16 +230,15 @@ const validateSageFsRoot = async (
       } catch {
         // Keep the generic status message when the response is not JSON.
       }
-      return { root: null, bridgeAvailable, error }
+      return { root: null, error }
     }
 
     const payload = await response.json()
     return {
       root: typeof payload.root === 'string' ? payload.root : null,
-      bridgeAvailable,
     }
   } catch {
-    return { root: null, bridgeAvailable: false }
+    return { root: null }
   }
 }
 
@@ -299,20 +277,20 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
     detachFileBridge = null
   }
 
+  // A private forward can make a production site look like localhost.
+  // Only a local Spire process can serve the desktop filesystem bridge.
+  if (!AppEnv.isAppLocal() || !isLoopbackSageHost()) return
+
   // Converting assets can write to this directory. A rejected selection
   // must lead back to the picker, even if another installation is valid.
   const selected = params.get('sageEqDir') ?? params.get('sagePreviewEqDir')
     ?? localStorage.getItem('eqdir') ?? (process.env.VUE_APP_EQSAGE_EQ_DIR || defaultEqDir)
   const resolved = selected.trim()
     ? await validateSageFsRoot(selected.trim())
-    : { root: null, bridgeAvailable: false }
+    : { root: null }
   // An earlier visit can finish validating after a new one has connected.
   if (!isCurrent()) return
 
-  const isLocalPreviewHost = loopbackHosts.has(window.location.hostname)
-  if (!resolved.root && !resolved.bridgeAvailable && !isLocalPreviewHost) {
-    return
-  }
   let activeRoot = resolved.root
   if (activeRoot) {
     localStorage.setItem('eqdir', activeRoot)
@@ -320,7 +298,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
 
   const requestOk = async (operation: string, filePath: string, init: RequestInit = {}) => {
     if (!activeRoot) {
-      throw new Error('Select an EverQuest directory before accessing Sage files')
+      throw new Error('Select an EverQuest directory before accessing Game Editor files')
     }
     const response = await fetch(sageFsUrl(operation, activeRoot, filePath), init)
     if (!response.ok) {
@@ -332,7 +310,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
         // Preserve the status-only error when the response has no JSON body.
       }
       throw new Error(
-        `Sage filesystem ${operation} failed${detail ? `: ${detail}` : ''} (${response.status})`
+        `Game Editor filesystem ${operation} failed${detail ? `: ${detail}` : ''} (${response.status})`
       )
     }
     // fetch resolves at the headers. Finish the small acknowledgement before
@@ -407,7 +385,7 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
           await waitBeforeRetry(attempt)
         }
       }
-      throw new Error(`Sage filesystem read-file exhausted retries: ${filePath}`)
+      throw new Error(`Game Editor filesystem read-file exhausted retries: ${filePath}`)
     } finally {
       readTransferSlots.release()
     }
@@ -621,22 +599,41 @@ const installSpireSageFileBridge = async (isCurrent: () => boolean) => {
   console.log('[SageBridge] local Spire filesystem bridge ready', { root: activeRoot })
 }
 
-export const loadEqSageEmbed = async (isCurrent: () => boolean): Promise<EqSageEmbedModule | null> => {
+// Native import() failures differ across Chromium, Firefox and WebKit.
+// A regular mount error must never cause the application to run twice.
+export const isEditorAssetLoadError = (error: unknown) =>
+  error instanceof EditorStyleLoadError ||
+  (error instanceof TypeError &&
+    /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed/i.test(error.message))
+
+// Browsers remember failed module imports for the life of the document.
+// Reuse a successful recovery on same-tab navigation until the build or host changes.
+let recovered: { baseUrl: string, revision: string, cacheKey: string } | undefined
+
+export const createEqSageLoader = (isCurrent: () => boolean) => {
   const baseUrl = getEmbedBaseUrl()
-  const cacheKey = getEmbedCacheKey()
   ;(window as any).__SPIRE_EQSAGE_EMBED_CONFIG__ = {
     assetBase: baseUrl,
   }
-  // Attach the global stylesheet synchronously so a quick Back can always
-  // remove it, even while the client directory is still being checked.
-  ensureStyle(baseUrl)
-  // Fetch the embed entry module in parallel with local bridge validation
-  // so startup does not pay the two HTTP round-trips sequentially.
-  const [, module] = await Promise.all([
-    installSpireSageFileBridge(isCurrent),
-    import(/* webpackIgnore: true */ `${baseUrl}/eqsage-embed.js?v=${cacheKey}`) as Promise<EqSageEmbedModule>,
-  ])
-  if (!isCurrent()) return null
-
-  return module
+  // One bridge per visit, even if an outdated entry fails before validation
+  // finishes. Start loading code and styles without waiting for the bridge.
+  const bridge = installSpireSageFileBridge(isCurrent)
+  const revision = getEmbedCacheKey()
+  const initialKey = recovered?.baseUrl === baseUrl && recovered.revision === revision
+    ? recovered.cacheKey : revision
+  return async (fresh = false) => {
+    const cacheKey = fresh ? `${revision}-retry-${Date.now()}` : initialKey
+    const [, module] = await Promise.all([
+      bridge,
+      import(/* webpackIgnore: true */ `${baseUrl}/eqsage-embed.js?v=${cacheKey}`) as Promise<EqSageEmbedModule>,
+      loadStyle(baseUrl, cacheKey),
+    ])
+    if (!isCurrent()) return null
+    return {
+      embed: module,
+      markReady() {
+        if (fresh && isCurrent()) recovered = { baseUrl, revision, cacheKey }
+      },
+    }
+  }
 }

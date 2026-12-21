@@ -170,8 +170,7 @@ export const SageValidationHarness = () => {
 
   useEffect(() => {
     selectedZoneRef.current = selectedZone?.short_name ?? null;
-    // MainProvider opens the chooser after the previous scene unmounts.
-    // Waiting for that render avoids racing it on a busy WebGL thread.
+    // Wait for the atlas render so the previous scene has unmounted.
     if (!selectedZone && zoneDialogOpen && pendingSelectionRef.current) {
       const commitSelection = pendingSelectionRef.current;
       pendingSelectionRef.current = null;
@@ -249,11 +248,8 @@ export const SageValidationHarness = () => {
       const nextStatus = `Loading ${nextZone.long_name ?? nextZone.short_name}`;
       setStatus(nextStatus);
       persistReports(reportsRef.current, nextStatus);
-      setZoneDialogOpen(false);
       const commitSelection = () => {
         selectedZoneRef.current = nextZone.short_name;
-        // Clearing the current zone briefly causes MainProvider to reopen the
-        // chooser; close it again before remounting the validation viewer.
         setZoneDialogOpen(false);
         setSelectedZone(nextZone);
         void loadGameController()
@@ -269,11 +265,11 @@ export const SageValidationHarness = () => {
           });
       };
       if (selectedZoneRef.current === zoneName) {
-        // React ignores setting the same zone object again. Explicitly unmount
-        // the viewer before a same-zone validation cycle so cleanup, scene
-        // disposal, filesystem reads, and texture decoding are all exercised.
+        // React ignores setting the same zone object again. Return to the
+        // atlas explicitly to exercise scene disposal and a fresh load.
         pendingSelectionRef.current = commitSelection;
         setSelectedZone(null);
+        setZoneDialogOpen(true);
       } else {
         commitSelection();
       }
@@ -462,7 +458,7 @@ export const SageValidationHarness = () => {
             view: expected.view,
             label: expected.label,
             faceFocus: expected.faceFocus,
-            loadError: { message: 'Model is not present in the Sage model inventory' },
+            loadError: { message: 'Model is missing from the Game Editor inventory' },
             pass: {
               appearance: false,
               animation: false,
@@ -565,7 +561,7 @@ export const SageValidationHarness = () => {
       }}
     >
       <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
-        {config.mode === 'models' ? 'Sage Model Validation' : 'Sage Validation'}
+        {config.mode === 'models' ? 'Game Editor Model Validation' : 'Game Editor Validation'}
       </Typography>
       <Typography sx={{ fontSize: 12, marginBottom: 0.5 }}>
         {status}

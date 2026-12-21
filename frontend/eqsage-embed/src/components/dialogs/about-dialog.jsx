@@ -13,7 +13,7 @@ export const AboutDialog = ({ open, setOpen }) => {
       aria-labelledby="spire-zone-about-title"
     >
       <DialogTitle id="spire-zone-about-title" align="center">
-        About the Spire Zone Editor
+        About Game Editor
       </DialogTitle>
       <DialogContent>
         <Stack alignItems="center">

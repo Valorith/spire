@@ -1,8 +1,9 @@
 import React, { Suspense, useEffect, useState } from 'react';
-import { Box, Stack, ThemeProvider, Typography, createTheme } from '@mui/material';
+import { Box, Stack, ThemeProvider, createTheme } from '@mui/material';
 import { ConfirmProvider } from 'material-ui-confirm';
 import { useMainContext } from './context';
-import { GlobalStore } from '@/state';
+import { LoadingOverlay } from '../spire/sage-loading';
+import { LoadingDialog } from '../spire/dialogs/loading-dialog';
 import { assetUrl } from '../../embed-config';
 
 import './main.scss';
@@ -52,9 +53,6 @@ const StatusDialog = React.lazy(() =>
 const ZoneChooserDialog = React.lazy(() =>
   import('../dialogs/zone-chooser-dialog').then((module) => ({ default: module.ZoneChooserDialog }))
 );
-const LoadingDialog = React.lazy(() =>
-  import('../spire/dialogs/loading-dialog').then((module) => ({ default: module.LoadingDialog }))
-);
 const SageValidationHarness = React.lazy(() =>
   import('../validation/validation-harness').then((module) => ({ default: module.SageValidationHarness }))
 );
@@ -68,50 +66,6 @@ const ModelReviewWorkspace = React.lazy(() =>
   import('../model-review/model-review-workspace').then((module) => ({
     default: module.ModelReviewWorkspace,
   }))
-);
-
-const ZoneLoadingOverlay = ({
-  title = 'Preparing Zone Editor',
-  message,
-  error,
-}) => (
-  <Box
-    sx={{
-      position      : 'fixed',
-      inset         : 0,
-      zIndex        : 2400,
-      display       : 'flex',
-      alignItems    : 'center',
-      justifyContent: 'center',
-      padding       : 3,
-      pointerEvents : 'none',
-    }}
-  >
-    <Box
-      sx={{
-        minWidth    : 320,
-        border      : '1px solid rgba(221, 208, 160, 0.7)',
-        background  : 'linear-gradient(180deg, rgba(17, 24, 34, 0.98), rgba(9, 13, 19, 0.98))',
-        boxShadow   : '0 18px 48px rgba(0, 0, 0, 0.55)',
-        borderRadius: '6px',
-        color       : '#e8dcc0',
-        padding     : 3,
-        textAlign   : 'center',
-      }}
-    >
-      <Typography sx={{ fontSize: 18, marginBottom: 1 }}>
-        {title}
-      </Typography>
-      <Typography sx={{ fontSize: 15 }} color="text.secondary">
-        {message}
-      </Typography>
-      {error && (
-        <Typography sx={{ fontSize: 13, marginTop: 1.5 }} color="error.main">
-          {error}
-        </Typography>
-      )}
-    </Box>
-  </Box>
 );
 
 export const Main = ({ onBootStateChange } = {}) => {
@@ -130,11 +84,12 @@ export const Main = ({ onBootStateChange } = {}) => {
     requestPermissions,
     permissionStatus,
     onFolderSelected,
+    reset,
   } = useMainContext();
   const [unsupported, setUnsupported] = useState(false);
   const [ZoneProviderComponent, setZoneProviderComponent] = useState(null);
   const [BabylonZoneComponent, setBabylonZoneComponent] = useState(null);
-  const [zoneShellStage, setZoneShellStage] = useState('Waiting for zone launch');
+  const opening = modelExporter ? 'Opening Model Review' : `Opening ${selectedZone?.long_name || selectedZone?.short_name || 'zone'}`;
   const [zoneShellError, setZoneShellError] = useState(null);
   const [auditHarnesses] = useState(getRequestedAuditHarnesses);
   const [sessionBg] = useState(
@@ -153,13 +108,6 @@ export const Main = ({ onBootStateChange } = {}) => {
       (async () => {
         const hasStandalone = await window.electronAPI?.hasStandalone?.();
         if (!hasStandalone) {
-          GlobalStore.actions.setLoading(true);
-          GlobalStore.actions.setLoadingTitle(
-            'Unsupported Version: Breaking Changes'
-          );
-          GlobalStore.actions.setLoadingText(
-            'The legacy standalone client is no longer supported. Use the embedded zone editor inside Spire instead.'
-          );
           setUnsupported(true);
         }
       })();
@@ -181,7 +129,6 @@ export const Main = ({ onBootStateChange } = {}) => {
       setZoneProviderComponent(null);
       setBabylonZoneComponent(null);
       setZoneShellError(null);
-      setZoneShellStage('Waiting for zone launch');
       return () => {
         current = false;
       };
@@ -190,7 +137,6 @@ export const Main = ({ onBootStateChange } = {}) => {
     setZoneProviderComponent(null);
     setBabylonZoneComponent(null);
     setZoneShellError(null);
-    setZoneShellStage('Loading zone context');
 
     (async () => {
       try {
@@ -203,13 +149,11 @@ export const Main = ({ onBootStateChange } = {}) => {
         }
         setZoneProviderComponent(() => zoneContextModule.ZoneProvider);
         setBabylonZoneComponent(() => zoneModule.BabylonZone);
-        setZoneShellStage('Zone viewer shell ready');
       } catch (error) {
         if (!current) {
           return;
         }
         setZoneShellError(error);
-        setZoneShellStage('Failed to load zone viewer shell');
         console.error('[SageMain] failed to load zone view shell', error);
       }
     })();
@@ -305,9 +249,7 @@ export const Main = ({ onBootStateChange } = {}) => {
 
   return (
     <Box>
-      <Suspense fallback={null}>
-        <LoadingDialog />
-      </Suspense>
+      <LoadingDialog />
       {!unsupported ? (
         <ThemeProvider theme={sageTheme}>
           <ConfirmProvider defaultOptions={confirmDefaultOptions}>
@@ -330,19 +272,12 @@ export const Main = ({ onBootStateChange } = {}) => {
                 inset         : 0,
                 zIndex        : 0,
                 pointerEvents : 'none',
-                background    : sessionBg,
+                background    : zoneDialogOpen && !statusDialogOpen ? '#0b393c' : sessionBg,
                 backgroundSize: 'cover',
               }}
               className="sage-main"
             />
-            <Suspense
-              fallback={
-                <ZoneLoadingOverlay
-                  title="Preparing Sage"
-                  message="Loading startup dialog..."
-                />
-              }
-            >
+            <Suspense fallback={<LoadingOverlay label="Opening Game Editor" />}>
               {statusDialogOpen && (
                 <StatusDialog
                   fsHandle={rootFileSystemHandle}
@@ -351,59 +286,35 @@ export const Main = ({ onBootStateChange } = {}) => {
                   open={true}
                   requestPermissions={requestPermissions}
                   onFolderSelected={onFolderSelected}
+                  onCancel={() => {
+                    if (modelExporter) {
+                      const url = new URL(window.location.href);
+                      url.searchParams.delete('sageModelReview');
+                      window.history.replaceState(window.history.state, '', url);
+                    }
+                    reset();
+                  }}
                 />
               )}
-              {zoneDialogOpen && <ZoneChooserDialog open={true} />}
+              {zoneDialogOpen && !statusDialogOpen && <ZoneChooserDialog />}
             </Suspense>
             {!statusDialogOpen && !zoneDialogOpen && !selectedZone && !modelExporter && (
-              <ZoneLoadingOverlay
-                title="Preparing Sage"
-                message={
-                  rootFileSystemHandle
-                    ? 'Restoring startup UI...'
-                    : 'Checking local EverQuest directory access...'
-                }
-                error="Startup did not reach the directory or zone chooser dialogs."
-              />
+              <LoadingOverlay label="Opening Game Editor" />
             )}
             {!statusDialogOpen && !zoneDialogOpen && (!!selectedZone || modelExporter) && !gameController && (
-              <ZoneLoadingOverlay
-                message={
-                  controllerLoadStage ||
-                  (modelExporter
-                    ? 'Loading viewer modules for model review.'
-                    : `Loading viewer modules for ${selectedZone.long_name ?? selectedZone.short_name}.`)
-                }
-                error={
-                  gameControllerLoadError
-                    ? 'Viewer bootstrap failed. Reopen Sage or choose the zone again after refresh.'
-                    : null
-                }
-              />
+              <LoadingOverlay label={opening}
+                error={gameControllerLoadError && 'Could not start the viewer. Reload Game Editor to try again.'} />
             )}
             {!statusDialogOpen && !zoneDialogOpen && modelExporter && !!gameController && (
-              <Suspense
-                fallback={
-                  <ZoneLoadingOverlay
-                    title="Preparing Model Review"
-                    message="Loading review workspace…"
-                  />
-                }
-              >
+              <Suspense fallback={<LoadingOverlay label={opening} />}>
                 <ModelReviewWorkspace />
               </Suspense>
             )}
             {!statusDialogOpen && !zoneDialogOpen && !modelExporter && !!selectedZone && !!gameController && (
               <>
                 {!ZoneProviderComponent || !BabylonZoneComponent ? (
-                  <ZoneLoadingOverlay
-                    message={zoneShellStage || 'Loading zone view...'}
-                    error={
-                      zoneShellError
-                        ? 'Zone viewer shell failed to load. Refresh Sage and try the zone again.'
-                        : null
-                    }
-                  />
+                  <LoadingOverlay label={opening}
+                    error={zoneShellError && 'Could not open the zone. Reload Game Editor to try again.'} />
                 ) : (
                   <ZoneProviderComponent>
                     <BabylonZoneComponent />
@@ -413,7 +324,9 @@ export const Main = ({ onBootStateChange } = {}) => {
             )}
           </ConfirmProvider>
         </ThemeProvider>
-      ) : null}
+      ) : (
+        <LoadingOverlay error="The legacy standalone client is no longer supported. Open the zone editor in Spire." />
+      )}
     </Box>
   );
 };

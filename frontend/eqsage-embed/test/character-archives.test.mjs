@@ -5,13 +5,43 @@ import { MDS } from '../sage/lib/eqg/model/mds.js';
 import { triangleIndices } from '../sage/lib/eqg/gltf-export/triangle-indices.js';
 import { BoneAssignment, Lit, Model } from '../sage/lib/eqg/model/model.js';
 import { TypedArrayReader } from '../sage/lib/util/typed-array-reader.js';
-import { Animation } from '../sage/lib/s3d/animation/animation.js';
+import { Animation, sharedCharacterAnimations } from '../sage/lib/s3d/animation/animation.js';
 import { TrackFragment } from '../sage/lib/s3d/animation/track.js';
 import { getCharacterAnimationCompatibility, sharedAnimationArchive } from '../sage/lib/util/character-animation-policy.js';
 import {
   appendSkinWeights, characterMaterialGroups, characterMeshes, getSpawnScale, mapEquipmentJoints, needsHipScaleRepair,
   repairCachedHipScale, zoneSpawnScale,
 } from '../sage/lib/util/character-geometry.js';
+
+test('shared WLD frames preserve the exported pose without retaining the source archive', () => {
+  const clip = new Animation();
+  const first = {
+    translation: new Float32Array([1.25, -0.75, 100]),
+    rotation: new Float32Array([0, .7071, 0, .7071]),
+    scale: 1.5,
+  };
+  const track = {
+    wld: {}, reader: {}, frameMs: 50, modelName: 'elm',
+    trackDefFragment: { frames: [first, { ...first, scale: undefined }, { ...first, scale: 0 }] },
+  };
+  clip.addTrack(track, 'ELMHEAD_DAG', 'elmhead', 'head');
+  const { o01 } = sharedCharacterAnimations({ o01: clip });
+  const cached = o01.tracksCleanedStripped.head;
+  const frames = cached.trackDefFragment.frames;
+  assert.equal(o01.frameCount, 3);
+  assert.equal(o01.animationTimeMs, 150);
+  assert.equal(cached.wld, undefined);
+  assert.equal(cached.reader, undefined);
+  assert.equal(o01.tracks.ELMHEAD_DAG.trackDefFragment.frames, frames);
+  assert.equal(o01.tracksCleaned.elmhead.trackDefFragment.frames, frames);
+  assert.equal(frames.length, 3);
+  assert.deepEqual(frames.at(0), first);
+  assert.equal(frames.at(1).scale, undefined);
+  assert.equal(frames.at(2).scale, 0);
+  assert.equal(frames.at(3), undefined);
+  first.translation[0] = 17;
+  assert.equal(frames.at(0).translation[0], 1.25);
+});
 
 test('partial native animation sets reject a mismatched donor without losing playable tracks', () => {
   const target = {
@@ -199,9 +229,47 @@ test('loads the matching shared skeleton without depending on an earlier export'
   assert.equal(sharedAnimationArchive('elm', 104), 'globalelm_chr');
   assert.equal(sharedAnimationArchive('ikm', 39), 'global4_chr');
   assert.equal(sharedAnimationArchive('ikm', 105), 'globalikm_chr');
+  // The two player rigs share one WLD. Their donor is distinct from the
+  // compact Froglok NPC, which also lends tracks to another model.
+  assert.equal(sharedAnimationArchive('frm', 128), 'globalpcfroglok_chr');
+  assert.equal(sharedAnimationArchive('fro', 24), 'cabeast_chr');
   assert.equal(sharedAnimationArchive('gnn', 26), 'blackburrow_chr');
   assert.equal(sharedAnimationArchive('dra', 70), 'dra_chr');
   assert.equal(sharedAnimationArchive('gar', 36), 'befallen_chr');
+});
+
+test('EQG terrain and models preserve vertex layout, UV signs and triangle alignment', () => {
+  for (const [magic, version, dual] of [['EQGT', 2, false], ['EQGT', 3, false], ['EQGM', 4, true]]) {
+    const header = magic === 'EQGM' ? 28 : 24;
+    const strings = Buffer.from(dual ? 'mat\0flag_2UV.fx\0' : 'mat\0rock.fx\0');
+    const bytes = new Uint8Array(header + strings.length + 16 + 3 * (version < 3 ? 32 : 44) + 20);
+    const view = new DataView(bytes.buffer);
+    bytes.set(Buffer.from(magic));
+    let offset = 4;
+    const uint = value => { view.setUint32(offset, value, true); offset += 4; };
+    const float = value => { view.setFloat32(offset, value, true); offset += 4; };
+    [version, strings.length, 1, 3, 1].forEach(uint);
+    bytes.set(strings, header);
+    offset = header + strings.length;
+    [0, 0, 4, 0].forEach(uint);
+    for (let i = 0; i < 3; i++) {
+      [i, -2, 3, -0.5, 0.25, 1].forEach(float);
+      if (version >= 3) uint(0xff112233);
+      [0.25, 0.75].forEach(float);
+      if (version >= 3) [0.5, -0.125].forEach(float);
+    }
+    [2, 0, 1, 0xffffffff, 0x80000000].forEach(uint);
+    const model = new Model(bytes, {}, 'sample');
+    const vert = model.geometry.verts[2];
+    assert.deepEqual([...vert.pos], [-2, 2, 3]);
+    assert.deepEqual([...vert.nor], [0.5, -0.25, 1]);
+    assert.deepEqual([...vert.tex], version < 3 ? [-0.25, -0.75] : [0.25, 0.75]);
+    assert.deepEqual(vert.tex2 && [...vert.tex2], dual ? [0.5, -0.125] : undefined);
+    assert.equal(vert.col, version < 3 ? 0xffffffff : 0xff112233);
+    assert.deepEqual({ ...model.geometry.polys[0] }, { verts: [2, 0, 1], material: -1, flags: 0x80000000 });
+    assert.equal(model.reader.getCursor(), bytes.length);
+    assert.throws(() => new Model(bytes.slice(0, -1), {}, 'truncated'), RangeError);
+  }
 });
 
 test('EQG materials keep missing shader references out of the binary records', () => {

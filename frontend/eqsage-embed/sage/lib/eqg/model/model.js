@@ -370,23 +370,22 @@ export class Model {
 
     // Guild banner emblems use a different UV layout from the fabric.
     const useSecondUv = this.geometry.mats.some((mat) => /_2UV\.fx$/i.test(mat.shader));
+    // Read straight into the final vectors. Large zones would otherwise build
+    // temporary arrays and bound callbacks for every vertex and triangle.
     for (let i = 0; i < vertCount; i++) {
       const vert = new Vertex();
+      vert.pos = vec3.fromValues(-reader.readFloat32(), -reader.readFloat32(), reader.readFloat32());
+      vert.nor = vec3.fromValues(-reader.readFloat32(), -reader.readFloat32(), reader.readFloat32());
       if (version < 3) {
-        const [x, y, z, i, j, k, u, v] = reader.readManyFloat32(8);
-        vert.pos = vec3.fromValues(-x, -y, z);
-        vert.nor = vec3.fromValues(-i, -j, k);
-        vert.tex = vec2.fromValues(-u, -v);
+        vert.tex = vec2.fromValues(-reader.readFloat32(), -reader.readFloat32());
         vert.col = 0xffffffff;
       } else {
-        const [x, y, z, i, j, k] = reader.readManyFloat32(6);
-        const color = reader.readUint32();
-        const [uv1, uv2, u, v] = reader.readManyFloat32(4);
-        vert.pos = vec3.fromValues(-x, -y, z);
-        vert.nor = vec3.fromValues(-i, -j, k);
-        vert.tex = vec2.fromValues(uv1, uv2);
+        vert.col = reader.readUint32();
+        vert.tex = vec2.fromValues(reader.readFloat32(), reader.readFloat32());
+        // The second pair is present in the record even for a single-UV shader.
+        const u = reader.readFloat32();
+        const v = reader.readFloat32();
         if (useSecondUv) vert.tex2 = vec2.fromValues(u, v);
-        vert.col = color;
       }
 
       this.geometry.verts.push(vert);
@@ -395,12 +394,10 @@ export class Model {
     // Polygons
     for (let i = 0; i < triCount; i++) {
       const poly = new Polygon();
-      poly.verts = reader.readManyUint32(3);
+      poly.verts = [reader.readUint32(), reader.readUint32(), reader.readUint32()];
       poly.material = reader.readInt32();
       poly.flags = reader.readUint32();
       this.geometry.polys.push(poly);
-      if (poly.material >= 0) {
-      }
     }
 
     // Bones

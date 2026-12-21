@@ -58,18 +58,48 @@ const valueComponents = (value) => {
 };
 
 const valuesDiffer = (left, right) => {
+  if (left === right) return false;
+  if (typeof left === 'number' && typeof right === 'number') {
+    if (Number.isFinite(left) && Number.isFinite(right)) {
+      return Math.abs(left - right) > VALUE_EPSILON;
+    }
+    return left !== right;
+  }
+  if (left && right && typeof left === 'object' && typeof right === 'object' &&
+      !Array.isArray(left) && !ArrayBuffer.isView(left) &&
+      !Array.isArray(right) && !ArrayBuffer.isView(right)) {
+    const lx = left.x, rx = right.x;
+    if (typeof lx === 'number' && typeof rx === 'number') {
+      const ly = left.y, ry = right.y;
+      if (Number.isFinite(lx) && Number.isFinite(rx) &&
+          Number.isFinite(ly) && Number.isFinite(ry)) {
+        const lz = left.z, rz = right.z;
+        const lw = left.w, rw = right.w;
+        const hasLz = Number.isFinite(lz), hasRz = Number.isFinite(rz);
+        const hasLw = Number.isFinite(lw), hasRw = Number.isFinite(rw);
+        if (hasLz !== hasRz || hasLw !== hasRw) return true;
+        if (Math.abs(lx - rx) > VALUE_EPSILON || Math.abs(ly - ry) > VALUE_EPSILON) return true;
+        if (hasLz && Math.abs(lz - rz) > VALUE_EPSILON) return true;
+        if (hasLw && Math.abs(lw - rw) > VALUE_EPSILON) return true;
+        return false;
+      }
+    }
+  }
   const leftValues = valueComponents(left);
   const rightValues = valueComponents(right);
   if (leftValues.length !== rightValues.length) {
     return true;
   }
-  return leftValues.some((value, index) => {
+  for (let index = 0; index < leftValues.length; index++) {
+    const value = leftValues[index];
     const other = rightValues[index];
     if (Number.isFinite(value) && Number.isFinite(other)) {
-      return Math.abs(value - other) > VALUE_EPSILON;
+      if (Math.abs(value - other) > VALUE_EPSILON) return true;
+    } else if (value !== other) {
+      return true;
     }
-    return value !== other;
-  });
+  }
+  return false;
 };
 
 const targetedAnimationKey = (targetedAnimation) => {
@@ -93,7 +123,8 @@ const getPoseValues = (poseGroup) => {
 };
 
 export const inspectAnimationGroupVitality = (animationGroup, poseGroup = null) => {
-  const poseValues = getPoseValues(poseGroup);
+  const poseValues = poseGroup ? getPoseValues(poseGroup) : null;
+  const hasPoseValues = !!poseValues?.size;
   let keyedTargetCount = 0;
   let dynamicTargetCount = 0;
   let poseMatchedTargetCount = 0;
@@ -102,20 +133,27 @@ export const inspectAnimationGroupVitality = (animationGroup, poseGroup = null) 
 
   for (const targetedAnimation of animationGroup?.targetedAnimations ?? []) {
     const keys = getAnimationKeys(targetedAnimation);
-    if (keys.length === 0) {
+    const keyCount = keys.length;
+    if (keyCount === 0) {
       continue;
     }
     keyedTargetCount++;
-    maximumKeyCount = Math.max(maximumKeyCount, keys.length);
-    if (keys.slice(1).some((key) => valuesDiffer(keys[0].value, key.value))) {
-      dynamicTargetCount++;
+    if (keyCount > maximumKeyCount) maximumKeyCount = keyCount;
+    const firstValue = keys[0].value;
+    for (let i = 1; i < keyCount; i++) {
+      if (valuesDiffer(firstValue, keys[i].value)) {
+        dynamicTargetCount++;
+        break;
+      }
     }
 
-    const poseValue = poseValues.get(targetedAnimationKey(targetedAnimation));
-    if (poseValue !== undefined) {
-      poseMatchedTargetCount++;
-      if (valuesDiffer(keys[0].value, poseValue)) {
-        poseDeltaTargetCount++;
+    if (hasPoseValues) {
+      const poseValue = poseValues.get(targetedAnimationKey(targetedAnimation));
+      if (poseValue !== undefined) {
+        poseMatchedTargetCount++;
+        if (valuesDiffer(firstValue, poseValue)) {
+          poseDeltaTargetCount++;
+        }
       }
     }
   }
@@ -361,37 +399,193 @@ export const selectPreferredVisualAnimationGroup = (
   );
 };
 
+// Classic models use D05. Native EQG files call the collapse CRMP.
+export const isDeathClip = name => /^(?:d05|crmp_.*\.ani-nooffset|death|dying)$/i.test(normalizeVisualAnimationName(name));
+
+// Classic archives call walking L01. Prefer an unmounted native EQG
+// cycle, with a run (e.g. spiders) or swim for rigs without a walk.
+function travelRank(value) {
+  const name = normalizeVisualAnimationName(value);
+  if (name === 'l01' || /^walk(?:_ba_|$)/.test(name)) return 1;
+  if (/^walk_/.test(name) && !name.startsWith('walk_mt_')) return 2;
+  if (name === 'l02' || /^runn?(?:_ba_|$)/.test(name)) return 3;
+  if (name === 'l09' || /^swim(?:_ba_|$)/.test(name)) return 4;
+  return 0;
+}
+
+export function liveWalkClips(groups) {
+  return groups.filter(group => travelRank(group.name) && group.to > group.from &&
+    inspectAnimationGroupVitality(group).dynamicTargetCount)
+    .sort((a, b) => travelRank(a.name) - travelRank(b.name));
+}
+
+// Compact json.accessors down to only accessors referenced by geometry, skins,
+// and the retained Live animation clips. Leaves BIN chunk byte offsets intact
+// so restoring fullClips + fullAccessors on fallback is lossless.
+function compactRetainedAccessors(json) {
+  const original = json.accessors;
+  if (!original?.length) return null;
+  const map = new Map();
+  const compacted = [];
+  const remap = idx => {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= original.length) return idx;
+    let next = map.get(idx);
+    if (next === undefined) {
+      next = compacted.length;
+      map.set(idx, next);
+      compacted.push(original[idx]);
+    }
+    return next;
+  };
+  for (const mesh of json.meshes ?? []) {
+    for (const prim of mesh.primitives ?? []) {
+      if (prim.indices !== undefined) prim.indices = remap(prim.indices);
+      if (prim.attributes) {
+        for (const key of Object.keys(prim.attributes)) {
+          prim.attributes[key] = remap(prim.attributes[key]);
+        }
+      }
+      for (const target of prim.targets ?? []) {
+        for (const key of Object.keys(target)) target[key] = remap(target[key]);
+      }
+    }
+  }
+  for (const skin of json.skins ?? []) {
+    if (skin.inverseBindMatrices !== undefined) {
+      skin.inverseBindMatrices = remap(skin.inverseBindMatrices);
+    }
+  }
+  const clonedAnimations = (json.animations ?? []).map(anim => ({
+    ...anim,
+    samplers: (anim.samplers ?? []).map(sampler => ({
+      ...sampler,
+      input: remap(sampler.input),
+      output: remap(sampler.output),
+    })),
+  }));
+  if (compacted.length >= original.length) return null;
+  json.animations = clonedAnimations;
+  json.accessors = compacted;
+  return { original, map };
+}
+
+// Live bakes poses once per appearance. Skip decoding combat and
+// emote tracks before Babylon allocates their keyframes.
+// Keep the pose, idle and fallback candidates used by zoneSpawnCloneOptions.
+// Return true only if the loader will have to verify a reduced set.
+export function retainLivePoseClips({ json }, snapshot = null) {
+  const clips = json.animations;
+  if (!clips?.length) return false;
+  const classic = clips.some(clip => /^o01$/i.test(clip.name)) &&
+    clips.some(clip => POSE_ANIMATION_PATTERN.test(clip.name));
+  const eqg = clips.some(clip => /^idle_.*\.ani-nooffset$/i.test(clip.name)) &&
+    clips.some(clip => /^stnd_.*\.ani-nooffset$/i.test(clip.name));
+  if (!classic && !eqg) return false;
+  const fallback = clips.find(clip => /^p04$/i.test(clip.name)) ??
+    clips.find(clip => !POSE_ANIMATION_PATTERN.test(clip.name));
+  const retained = clips.filter(clip =>
+    clip === fallback || POSE_ANIMATION_PATTERN.test(clip.name) ||
+    isNeutralIdleAnimationName(clip.name) || isDeathClip(clip.name) || travelRank(clip.name) || /^p01$/i.test(clip.name)
+  );
+  if (retained.length >= clips.length) return false;
+  if (snapshot) {
+    snapshot.clips = clips;
+    snapshot.accessors = json.accessors;
+  }
+  json.animations = retained;
+  const compacted = compactRetainedAccessors(json);
+  if (snapshot && compacted) {
+    // Save remapped inverse so fallback can restore original indices cleanly.
+    snapshot.remapped = compacted.map;
+  }
+  return true;
+}
+
+export async function loadLivePoseContainer(load, isStale, fullSnapshot, reloadFull) {
+  // Hydrated GLBs may already be filtered (and optionally binary-compacted).
+  // Self-contained ones still use the loader hook.
+  let reduced = !!fullSnapshot;
+  const container = await load(fullSnapshot ? undefined : data => { reduced = retainLivePoseClips(data); });
+  if (!reduced) return container;
+
+  // Only a moving idle is guaranteed to outrank every omitted clip in
+  // selectPreferredVisualAnimationGroup. Some rigs have static IDLE/STND
+  // tracks. Reuse the original GLB bytes for those rigs' full selection.
+  if (container.animationGroups.some(group =>
+    isNeutralIdleAnimationName(group.name) &&
+    inspectAnimationGroupVitality(group).dynamicTargetCount > 0
+  )) return container;
+  container.dispose();
+  if (isStale()) return null;
+  if (fullSnapshot?.binCompacted && reloadFull) return reloadFull();
+  if (!fullSnapshot) return load();
+  // Support both legacy array form and snapshot object form.
+  const clips = Array.isArray(fullSnapshot) ? fullSnapshot : fullSnapshot.clips;
+  const accessors = Array.isArray(fullSnapshot) ? null : fullSnapshot.accessors;
+  const remapped = Array.isArray(fullSnapshot) ? null : fullSnapshot.remapped;
+  return load(({ json }) => {
+    json.animations = clips;
+    if (accessors && remapped) {
+      const reverse = new Array(remapped.size);
+      for (const [origIdx, newIdx] of remapped) reverse[newIdx] = origIdx;
+      for (const mesh of json.meshes ?? []) {
+        for (const prim of mesh.primitives ?? []) {
+          if (prim.indices !== undefined) prim.indices = reverse[prim.indices] ?? prim.indices;
+          if (prim.attributes) {
+            for (const key of Object.keys(prim.attributes)) {
+              prim.attributes[key] = reverse[prim.attributes[key]] ?? prim.attributes[key];
+            }
+          }
+          for (const target of prim.targets ?? []) {
+            for (const key of Object.keys(target)) target[key] = reverse[target[key]] ?? target[key];
+          }
+        }
+      }
+      for (const skin of json.skins ?? []) {
+        if (skin.inverseBindMatrices !== undefined) {
+          skin.inverseBindMatrices = reverse[skin.inverseBindMatrices] ?? skin.inverseBindMatrices;
+        }
+      }
+      json.accessors = accessors;
+    }
+  });
+}
+
 // A zone instance only plays its chosen idle. Clone that clip, the authored
 // pose and the neutral fallback used by applyNeutralSkeletonPose. Keep all
 // idle candidates for the animation checks. The source container stays intact
 // for model review, animation donors and selection-time promotion.
-const zoneCloneOptions = new WeakMap();
+// Edit, corpses and moving bodies retain different clips. Weak keys let the
+// predicates and their animation groups go with the source zone or archive.
+const zoneCloneOptions = Array.from({ length: 4 }, () => new WeakMap());
 
-export function zoneSpawnCloneOptions(container) {
+export function zoneSpawnCloneOptions(container, corpse = false, walk = false) {
   const groups = container.animationGroups;
   if (!groups?.length || container.__spirePreviewAnimationDonor?.donorContainer) {
     return undefined;
   }
-  if (zoneCloneOptions.has(groups)) {
-    return zoneCloneOptions.get(groups);
-  }
+  const cache = zoneCloneOptions[(corpse ? 1 : 0) | (walk ? 2 : 0)];
+  if (cache.has(groups)) return cache.get(groups);
   const preferred = selectPreferredVisualAnimationGroup(groups);
   if (!preferred) {
     // Leave unfamiliar or pose-only rigs to the existing full pose checks.
-    zoneCloneOptions.set(groups, undefined);
+    cache.set(groups, undefined);
     return undefined;
   }
   const playable = groups.filter((group) =>
     !POSE_ANIMATION_PATTERN.test(group.name) && group.targetedAnimations?.length
   );
   const fallback = playable.find((group) => normalizeVisualAnimationName(group.name) === 'p04') ?? playable[0];
+  // A dynamic walk can still have invalid bounds when sampled. Keep the
+  // other travel clips on this temporary rig until a cycle succeeds.
   const omitted = new Set(playable.filter((group) =>
-    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name)
+    group !== preferred && group !== fallback && !isNeutralIdleAnimationName(group.name) &&
+    !(walk && travelRank(group.name)) && !(corpse && isDeathClip(group.name))
   ));
   // Babylon applies this predicate to meshes and skeletons too. Exclude
   // only animation group objects from this exact asset.
   const options = omitted.size ? { predicate: (asset) => !omitted.has(asset) } : undefined;
-  zoneCloneOptions.set(groups, options);
+  cache.set(groups, options);
   return options;
 }
 

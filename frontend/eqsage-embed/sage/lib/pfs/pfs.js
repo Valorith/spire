@@ -1,4 +1,5 @@
-import { deflate, inflate } from 'pako';
+import { deflate } from 'pako';
+import { unzlibSync } from 'fflate';
 import { Buffer } from 'buffer';
 
 const polynomial = 0x04C11DB7;
@@ -41,9 +42,10 @@ function inflateBlocks(blocks, size) {
     const compressed = readUInt32LE(blocks, offset);
     const decoded = readUInt32LE(blocks, offset + 4);
     const end = offset + 8 + compressed;
-    const bytes = inflate(blocks.subarray(offset + 8, end));
+    const target = output.subarray(written, written + decoded);
+    const bytes = unzlibSync(blocks.subarray(offset + 8, end), { out: target });
     if (bytes?.length !== decoded) throw new Error('Incomplete PFS block');
-    output.set(bytes, written);
+    if (bytes !== target) output.set(bytes, written);
     written += decoded;
     offset = end;
   }

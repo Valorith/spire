@@ -21,6 +21,7 @@ import {
 import { fragmentNameCleaner } from '../util/util';
 import { characterMaterialGroups, characterMeshes } from '../util/character-geometry';
 import { S3DAnimationWriter, animationMap } from '../util/animation-helper';
+import { sharedCharacterAnimations } from './animation/animation';
 import { EQGDecoder } from '../eqg/eqg-decoder';
 import { PFSArchive } from '../pfs/pfs';
 import { Sound } from './sound/sound';
@@ -37,13 +38,16 @@ import {
   sharedAnimationArchive,
   STATIC_POSE_ONLY_CHARACTER_MODELS,
 } from '../util/character-animation-policy';
+import { archiveYield } from '../util/archive-yield';
+import { FastGlbBuilder } from '../util/fast-glb';
 
 const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
 
 const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const isSpirePreview = () =>
-  typeof window !== 'undefined' && !!window.__spireSagePreview;
+const isSpirePreview = () => !!globals.characterWorker || (
+  typeof window !== 'undefined' && !!window.__spireSagePreview
+);
 
 const getActiveSettings = () =>
   globals.gameController?.settings ??
@@ -105,8 +109,8 @@ const loadSharedTracks = async (root, name) => {
     if (!track.isNameParsed) track.parseTrackData();
     rigs.get(track.modelName)?.addTrackData(track);
   }
-  // Keep the track data without retaining the entire world and meshes.
-  return new Map([...rigs].map(([key, rig]) => [key, rig.serializeAnimations()]));
+  // Keep the shared clips independent of the world, meshes and file reader.
+  return new Map([...rigs].map(([key, rig]) => [key, sharedCharacterAnimations(rig.animations)]));
 };
 
 const getSharedAnimations = async (source, boneCount) => {
@@ -131,6 +135,7 @@ const shouldSkipPreviewImages = (fileName, zoneName) =>
   !isZoneObjectArchive(fileName);
 
 const getImageProcessor = async () => {
+  if (globals.characterWorker) return globals.characterWorker;
   if (typeof window !== 'undefined' && window.imageProcessor) {
     return window.imageProcessor;
   }
@@ -163,7 +168,7 @@ export class S3DDecoder {
 
   constructor(fileHandle, options = {}) {
     this.#fileHandle = fileHandle;
-    this.assetWriter = createAssetWriter(fileHandle?.rootFileHandle);
+    this.assetWriter = options.assetWriter ?? createAssetWriter(fileHandle?.rootFileHandle);
     this.options = options;
     this.targetExported = false;
   }
@@ -322,6 +327,12 @@ export class S3DDecoder {
     for (const image of images) {
       image.shaderType = this.shaderMap[image.sourceName];
     }
+    // A targeted worker job exports from the parsed WLD. Let the raw
+    // archive and bitmaps go before building the animation graph.
+    if (globals.characterWorker) {
+      this.pfsArchive = null;
+      this.files = null;
+    }
     console.log(`Processed - ${file.name}`);
     if (this.options.rawImageWrite) {
       console.log('Using raw image write');
@@ -367,9 +378,7 @@ export class S3DDecoder {
         continue;
       }
       const scrubbedName = material.name.split('_')[0].toLowerCase();
-      const document = new Document(scrubbedName);
-      const buffer = document.createBuffer();
-      const scene = document.createScene(scrubbedName);
+      const glb = new FastGlbBuilder(scrubbedName);
       const secondary = /he\d+/.test(baseName);
       // Do not let generation order decide whether a known compact rig gets
       // its native pose. Without this marker, a cached GLB can be loaded as a
@@ -409,11 +418,9 @@ export class S3DDecoder {
         const existingAnimations =
           wld.skeletons.find((s) => s.modelBase === animationSource)?.animations ??
           (await getSharedAnimations(animationSource, skeleton.skeleton.length)) ??
-          (await getEQFile(
-            'data',
-            `${animationSource}-animations.json`,
-            'json'
-          ));
+          (await (globals.characterWorker
+            ? globals.characterWorker.readAnimations(animationSource)
+            : getEQFile('data', `${animationSource}-animations.json`, 'json')));
         if (existingAnimations) {
           animationCompatibility = getCharacterAnimationCompatibility({
             targetPoseTracks:
@@ -440,35 +447,38 @@ export class S3DDecoder {
         }
       }
 
-      const node = document.createNode(scrubbedName).setTranslation([0, 0, 0]);
-
-      node.setExtras({
-        secondaryMeshes: skeleton.secondaryMeshes.length,
-        // In WLD, HE00 may contain a robe, wings or most of the body.
-        // Head materials on the main mesh do not make this part optional.
-        spireFixedAttachments: mesh.fixed === true,
-        spireCharacterSource: wld.name.toLowerCase().replace(/\.wld$/, '.s3d'),
-        spireTargetedCharacter: !!this.options.targetCharacter,
-        spireHasSplitMesh: path === 'models' && !fish && !mesh.fixed && !secondary && skeleton.meshes.some((part) =>
-          part.name.split('_')[0].toLowerCase() === `${baseName.slice(0, 3)}he00`
-        ),
-        spireMeshPartCount: mesh.parts?.length ?? 1,
-        spireCharacterModelCacheVersion:
-          PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
-        spireNativePoseOnly: nativePoseOnly,
-        spireAnimationExactBoneCoverage:
-          animationCompatibility?.exactCoverage ?? null,
+      const node = glb.addNode(scrubbedName, {
+        extras: {
+          secondaryMeshes: skeleton.secondaryMeshes.length,
+          // In WLD, HE00 may contain a robe, wings or most of the body.
+          // Head materials on the main mesh do not make this part optional.
+          spireFixedAttachments: mesh.fixed === true,
+          spireCharacterSource: wld.name.toLowerCase().replace(/\.wld$/, '.s3d'),
+          spireTargetedCharacter: !!this.options.targetCharacter,
+          spireHasSplitMesh: path === 'models' && !fish && !mesh.fixed && !secondary && skeleton.meshes.some((part) =>
+            part.name.split('_')[0].toLowerCase() === `${baseName.slice(0, 3)}he00`
+          ),
+          spireMeshPartCount: mesh.parts?.length ?? 1,
+          spireCharacterModelCacheVersion:
+            PREVIEW_CHARACTER_MODEL_CACHE_VERSION,
+          spireNativePoseOnly: nativePoseOnly,
+          spireAnimationExactBoneCoverage:
+            animationCompatibility?.exactCoverage ?? null,
+        },
       });
 
       if (baseName === 'eye' && mesh.rigidJoints && mesh.parts[0].maxDistance > 0) {
         // This rigid sphere is authored facing sideways at a radius of
         // about 22.6. Fit its diameter to the default spawn size of six.
         const scale = 3 / mesh.parts[0].maxDistance;
-        scene.addChild(document.createNode('eye-origin')
-          .setRotation([0, Math.SQRT1_2, 0, Math.SQRT1_2])
-          .setScale([scale, scale, scale]).addChild(node));
+        const eyeOrigin = glb.addNode('eye-origin', {
+          rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+          scale: [scale, scale, scale],
+        });
+        glb.addNodeChild(eyeOrigin, node);
+        glb.addSceneChild(eyeOrigin);
       } else {
-        scene.addChild(node);
+        glb.addSceneChild(node);
       }
 
       const equipment = isSpirePreview() && path === 'models'
@@ -481,26 +491,23 @@ export class S3DDecoder {
         })
         : { parts: [], tips: [] };
       const parts = [...(mesh.parts ?? [mesh]), ...equipment.parts];
-      const materials = await this.getMaterials(
+      const materials = this.getFastMaterials(
         material.materialList.concat(equipment.parts.flatMap((part) =>
           part.materialGroups.map((group) => part.materialList.materialList[group.materialIndex]))),
-        document,
+        glb,
         { archive: wld.name }
       );
       const primitiveMap = {};
 
-      const gltfMesh = document.createMesh(baseName);
-
       for (const { part, group: mat, start, joints: boneIndices } of characterMaterialGroups({ ...mesh, parts })) {
-        const name = part.materialList.materialList[mat.materialIndex].name;
-        const gltfMat = materials[name];
-        if (!gltfMat) {
-          console.warn(`S3D model had no material link ${name}`);
+        const matName = part.materialList.materialList[mat.materialIndex].name;
+        const gltfMat = materials[matName];
+        if (gltfMat === undefined) {
+          console.warn(`S3D model had no material link ${matName}`);
           continue;
         }
-        const headOrientation = getCharacterHeadOrientationPolicy(name);
-        gltfMat.setExtras({
-          ...(gltfMat.getExtras?.() ?? {}),
+        const headOrientation = getCharacterHeadOrientationPolicy(matName);
+        glb.mergeMaterialExtras(gltfMat, {
           ...(part.appearance && { spireAppearance: part.appearance }),
           spireCharacterHead   : headOrientation.isCharacterHead,
           spireSkinnedVFlipped : true,
@@ -508,123 +515,82 @@ export class S3DDecoder {
             headOrientation.runtimeTextureVFlipped,
         });
 
-        let sharedPrimitive = primitiveMap[name];
+        let sharedPrimitive = primitiveMap[matName];
         if (!sharedPrimitive) {
-          sharedPrimitive = primitiveMap[name] = {
-            gltfMesh: gltfMesh,
-            gltfPrim: document
-              .createPrimitive(name)
-              .setMaterial(gltfMat)
-              .setName(name),
+          sharedPrimitive = primitiveMap[matName] = {
+            materialIdx : gltfMat,
             indices     : [],
             joints      : [],
             vecs        : [],
             normals     : [],
             uv          : [],
-            polygonCount: 0,
           };
-          gltfMesh.addPrimitive(sharedPrimitive.gltfPrim);
         }
 
+        const { indices: outIndices, joints: outJoints, vecs, normals, uv } = sharedPrimitive;
+        const cx = part.center[0], cy = part.center[1], cz = part.center[2];
+        const pVerts = part.vertices;
+        const pNorms = part.normals;
+        const pUvs = part.textureUvCoordinates;
+        const pIndices = part.indices;
         for (let i = 0; i < mat.polygonCount; i++) {
-          const idc = part.indices[start + i];
+          const idc = pIndices[start + i];
+          const i1 = idc.v1, i2 = idc.v2, i3 = idc.v3;
+          const b1 = boneIdx !== -1 ? boneIdx : boneIndices[i1];
+          const b2 = boneIdx !== -1 ? boneIdx : boneIndices[i2];
+          const b3 = boneIdx !== -1 ? boneIdx : boneIndices[i3];
+          const v1 = pVerts[i1], v2 = pVerts[i2], v3 = pVerts[i3];
+          const n1 = pNorms[i1], n2 = pNorms[i2], n3 = pNorms[i3];
+          const u1 = pUvs[i1], u2 = pUvs[i2], u3 = pUvs[i3];
 
-          const idxArr = [idc.v1, idc.v2, idc.v3];
-
-          const [b1, b2, b3] = idxArr.map((idx) =>
-            boneIdx !== -1 ? boneIdx : boneIndices[idx]
+          const ln = outIndices.length;
+          // Reversed winding order matches the original post-pass swap.
+          outIndices.push(ln + 2, ln + 1, ln);
+          outJoints.push(b1, 0, 0, 0, b2, 0, 0, 0, b3, 0, 0, 0);
+          vecs.push(
+            -(v1[0] + cx), v1[2] + cz, v1[1] + cy,
+            -(v2[0] + cx), v2[2] + cz, v2[1] + cy,
+            -(v3[0] + cx), v3[2] + cz, v3[1] + cy,
           );
-          const [v1, v2, v3] = idxArr.map((idx) => part.vertices[idx]);
-          const [n1, n2, n3] = idxArr.map((idx) => part.normals[idx]);
-          const [u1, u2, u3] = idxArr.map(
-            (idx) => part.textureUvCoordinates[idx]
+          // Double X-negation cancels out cleanly.
+          normals.push(
+            n1[0], n1[2], n1[1],
+            n2[0], n2[2], n2[1],
+            n3[0], n3[2], n3[1],
           );
-          const transformedPositions = [v1, v2, v3].map((v) => [
-            -1 * (v[0] + part.center[0]),
-            v[2] + part.center[2],
-            v[1] + part.center[1],
-          ]);
-          const { vecs, normals, uv } = sharedPrimitive;
-          const ln = sharedPrimitive.indices.length;
-          const newIndices = [ln + 0, ln + 1, ln + 2];
-          sharedPrimitive.indices.push(...newIndices);
-          // Joints are vec4
-          const newJoints = [b1, 0, 0, 0, b2, 0, 0, 0, b3, 0, 0, 0];
-          sharedPrimitive.joints.push(...newJoints);
-
-          vecs.push(...transformedPositions.flat());
-          normals.push(...[n1, n2, n3].flatMap((v) => [v[0] * -1, v[2], v[1]]));
-          uv.push(...[u1, u2, u3].flatMap((v) => [v[0], -v[1]]));
+          uv.push(
+            u1[0], -u1[1],
+            u2[0], -u2[1],
+            u3[0], -u3[1],
+          );
         }
       }
 
-      for (const [
-        name,
-        { gltfPrim, indices, vecs, normals, uv, joints },
-      ] of Object.entries(primitiveMap)) {
-        const primIndices = document
-          .createAccessor()
-          .setType(Accessor.Type.SCALAR)
-          .setArray(new Uint16Array(indices))
-          .setBuffer(buffer);
-        const primPositions = document
-          .createAccessor()
-          .setType(Accessor.Type.VEC3)
-          .setArray(new Float32Array(vecs))
-          .setBuffer(buffer);
-        const primNormals = document
-          .createAccessor()
-          .setArray(new Float32Array(normals))
-          .setType(Accessor.Type.VEC3);
-        const primJoints = document
-          .createAccessor()
-          .setArray(new Uint16Array(joints))
-          .setType(Accessor.Type.VEC4);
-        const primWeights = document
-          .createAccessor()
-          .setArray(
-            new Float32Array(joints.map((_, idx) => (idx % 4 === 0 ? 1 : 0)))
-          )
-          .setType(Accessor.Type.VEC4);
-
-        const primUv = document
-          .createAccessor()
-          .setType(Accessor.Type.VEC2)
-          .setArray(new Float32Array(uv));
-
-        gltfPrim
-          .setName(name)
-          .setIndices(primIndices)
-          .setAttribute('POSITION', primPositions)
-          .setAttribute('NORMAL', primNormals)
-          .setAttribute('TEXCOORD_0', primUv)
-          .setAttribute('JOINTS_0', primJoints)
-          .setAttribute('WEIGHTS_0', primWeights);
-        const normalAccessor = gltfPrim.getAttribute('NORMAL');
-        if (normalAccessor) {
-          const normals = normalAccessor.getArray();
-          for (let i = 0; i < normals.length; i += 3) {
-            normals[i] = -normals[i]; // Negate the X component of normals
-          }
-          normalAccessor.setArray(normals);
-        }
-
-        // Reverse vertex winding order for each triangle
-        const indices2 = gltfPrim.getIndices();
-        if (indices2) {
-          const indexArray = indices2.getArray();
-          for (let i = 0; i < indexArray.length; i += 3) {
-            // Swap the first and last indices to reverse the winding order
-            [indexArray[i], indexArray[i + 2]] = [
-              indexArray[i + 2],
-              indexArray[i],
-            ];
-          }
-          indices2.setArray(indexArray);
-        }
+      const meshPrimitives = [];
+      for (const { materialIdx, indices, vecs, normals, uv, joints } of Object.values(primitiveMap)) {
+        const primIndices = glb.addAccessor(new Uint16Array(indices), 'SCALAR', 'indices');
+        const primPositions = glb.addAccessor(new Float32Array(vecs), 'VEC3', 'attributes', { withMinMax: true });
+        const primNormals = glb.addAccessor(new Float32Array(normals), 'VEC3', 'attributes');
+        const primJoints = glb.addAccessor(new Uint16Array(joints), 'VEC4', 'attributes');
+        const weights = new Float32Array(joints.length);
+        for (let i = 0; i < weights.length; i += 4) weights[i] = 1;
+        const primWeights = glb.addAccessor(weights, 'VEC4', 'attributes');
+        const primUv = glb.addAccessor(new Float32Array(uv), 'VEC2', 'attributes');
+        meshPrimitives.push({
+          attributes: {
+            POSITION: primPositions,
+            NORMAL: primNormals,
+            TEXCOORD_0: primUv,
+            JOINTS_0: primJoints,
+            WEIGHTS_0: primWeights,
+          },
+          indices: primIndices,
+          material: materialIdx,
+        });
       }
+      const gltfMesh = glb.addMesh(baseName, meshPrimitives);
 
-      const animWriter = new S3DAnimationWriter(document);
+      const animWriter = new S3DAnimationWriter(glb);
       const skeletonNodes = animWriter.addNewSkeleton(skeleton);
 
       if (isCharacterAnimation) {
@@ -638,6 +604,9 @@ export class S3DDecoder {
       }
 
       if (!secondary) {
+        // A single playable rig can have 70+ clips. Let the editor render
+        // between them without dropping tracks from the cached model.
+        const yieldIfBusy = isCharacterAnimation && isSpirePreview() && !globals.characterWorker && archiveYield(this.assetWriter);
         for (const animationKey of Object.keys(skeleton.animations)) {
           animWriter.applyAnimationToSkeleton(
             skeleton,
@@ -646,28 +615,27 @@ export class S3DDecoder {
             false,
             skeletonNodes
           );
+          if (yieldIfBusy) await yieldIfBusy();
         }
       }
 
-      for (const { name, parent, pose } of equipment.tips) {
-        const joint = document.createNode(name);
+      for (const { name: tipName, parent, pose } of equipment.tips) {
         const [x, y, z] = pose.translation;
         const [qx, qy, qz, qw] = pose.rotation;
-        joint.setTranslation([-x, z, -y]).setRotation([-qx, qz, qy, qw])
-          .setScale([pose.scale, pose.scale, pose.scale]);
-        skeletonNodes[parent].addChild(joint);
+        const joint = glb.addNode(tipName, {
+          translation: [-x, z, -y],
+          rotation: [-qx, qz, qy, qw],
+          scale: [pose.scale, pose.scale, pose.scale],
+        });
+        glb.addNodeChild(skeletonNodes[parent], joint);
         skeletonNodes.push(joint);
       }
-      const skin = document.createSkin('mesh-skeleton');
-      for (const n of skeletonNodes) {
-        skin.addJoint(n);
-      }
+      const skin = glb.addSkin('mesh-skeleton', skeletonNodes);
 
-      node.setMesh(gltfMesh).setSkin(skin).addChild(skeletonNodes[0]);
-      // await document.transform(
-      //   draco({ ...DRACO_DEFAULTS, quantizationVolume: 'scene' })
-      // );
-      const bytes = await io.writeBinary(document);
+      glb.setNodeMesh(node, gltfMesh);
+      glb.setNodeSkin(node, skin);
+      glb.addNodeChild(node, skeletonNodes[0]);
+      const bytes = glb.toGlb();
 
       await this.assetWriter.write(path, `${baseName}.glb`, bytes);
       if (path === 'models' && baseName === this.options.targetCharacter) {
@@ -944,12 +912,7 @@ export class S3DDecoder {
       // }
 
       const bytes = await io.writeBinary(document);
-      // A character skeleton can own alternate body meshes such as HUM01
-      // (robes). Writing every mesh under the skeleton name silently
-      // overwrites hum.glb and makes the requested hum01.glb impossible to
-      // resolve at runtime. `baseName` preserves the primary skeleton alias
-      // while keeping distinct appearance meshes addressable.
-      await this.assetWriter.write(path, `${baseName}.glb`, bytes);
+      await this.assetWriter.write(path, `${skeleton.modelBase}.glb`, bytes);
     }
   }
   /**
@@ -1726,6 +1689,85 @@ export class S3DDecoder {
     const bytes = await io.writeBinary(document);
     const zoneName = `${wld.name.replace('wld', 'glb')}`;
     await this.assetWriter.write('zones', zoneName, bytes.buffer);
+  }
+
+  getFastMaterials(materialList, glb, options = { unlit: false }) {
+    const materials = {};
+    for (const eqMaterial of materialList) {
+      if (materials[eqMaterial.name] !== undefined) continue;
+      let [name] = eqMaterial.name.toLowerCase().split(/_mdf/i);
+      const bitmapNames = eqMaterial.bitmapInfo?.reference?.bitmapNames ?? [];
+      if (bitmapNames.length > 0) name = bitmapNames[0].name;
+      const texturePrefix = this.archiveTexturePrefix(options.archive, name);
+      let extras = {
+        ...(texturePrefix && { spireTexturePrefix: texturePrefix }),
+        eqShader: eqMaterial.shaderType,
+      };
+      if (eqMaterial.bitmapInfo?.reference?.flags?.isAnimated) {
+        name = eqMaterial.bitmapInfo.reference.bitmapNames[0].name;
+        extras = {
+          ...extras,
+          animationDelay: eqMaterial.bitmapInfo.reference.animationDelayMs,
+          frames: eqMaterial.bitmapInfo.reference.bitmapNames.map((m) => m.name.toLowerCase()),
+        };
+      }
+      let baseColorTexture;
+      if (bitmapNames.length > 0) {
+        const textureName = texturePrefix + name;
+        baseColorTexture = glb.addTexture(textureName.toLowerCase(), {
+          mimeType: 'image/png',
+          extras: { name: textureName, eqShader: eqMaterial.shaderType },
+        });
+      }
+      let alphaMode = 'OPAQUE';
+      let doubleSided = false;
+      let alphaCutoff;
+      let baseColorFactor;
+      switch (eqMaterial.shaderType) {
+        case ShaderType.TransparentMasked:
+          alphaMode = 'MASK';
+          doubleSided = true;
+          alphaCutoff = 0.5;
+          break;
+        case ShaderType.Transparent25:
+        case ShaderType.Transparent50:
+        case ShaderType.Transparent75:
+        case ShaderType.TransparentAdditive:
+        case ShaderType.TransparentAdditiveUnlit:
+        case ShaderType.TransparentSkydome:
+        case ShaderType.TransparentAdditiveUnlitSkydome:
+          alphaMode = 'BLEND';
+          break;
+        case ShaderType.Boundary:
+          alphaMode = 'BLEND';
+          baseColorFactor = [1, 1, 1, 0];
+          extras = { boundary: true };
+          break;
+        case ShaderType.Invisible:
+          alphaMode = 'BLEND';
+          baseColorFactor = [1, 1, 1, 0];
+          extras = { ...extras, invisible: true };
+          break;
+        default:
+          alphaMode = 'OPAQUE';
+          break;
+      }
+      materials[eqMaterial.name] = glb.addMaterial({
+        name,
+        doubleSided,
+        roughnessFactor: 1,
+        metallicFactor: 0,
+        baseColorFactor,
+        baseColorTexture,
+        alphaMode,
+        alphaCutoff,
+        specularFactor: 0.0,
+        specularColorFactor: [0, 0, 0],
+        unlit: !!options.unlit,
+        extras,
+      });
+    }
+    return materials;
   }
 
   /**

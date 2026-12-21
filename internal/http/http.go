@@ -150,7 +150,30 @@ func first(str string) string {
 	return string(tmp)
 }
 
+const (
+	liveZoneStartPath   = "/api/v1/eqemuserver/live-zone-start"
+	liveZoneControlPath = "/api/v1/eqemuserver/live-zone-control"
+)
+
 func errorHandler(err error, c echo.Context) {
+	if c.Response().Committed {
+		return
+	}
+	// An expired session is rejected by middleware before Live can respond.
+	// Preserve that signal on renewal without exposing token parser details.
+	switch c.Path() {
+	case "/api/v1/eqemuserver/live-positions",
+		"/api/v1/eqemuserver/live-inspect",
+		"/api/v1/eqemuserver/live-inventory",
+		"/api/v1/eqemuserver/live-action",
+		liveZoneStartPath,
+		liveZoneControlPath:
+		var failure *echo.HTTPError
+		if errors.As(err, &failure) && failure.Code == http.StatusUnauthorized {
+			_ = c.JSON(http.StatusUnauthorized, echo.Map{"error": "Session expired"})
+			return
+		}
+	}
 	_ = c.JSON(http.StatusUnprocessableEntity, echo.Map{"error": first(err.Error())})
 }
 
@@ -158,6 +181,17 @@ func BootstrapMiddleware(e *echo.Echo, router *routes.Router) {
 	for _, m := range router.GlobalPreMiddlewares() {
 		e.Pre(m)
 	}
+	// The regular request log captures the full URI, and query JWT auth runs
+	// before the controller. Reject these URLs before either sees a credential.
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if c.Request().URL.RawQuery != "" && (c.Path() == liveZoneStartPath || c.Path() == liveZoneControlPath) {
+				c.Response().Header().Set("Cache-Control", "no-store, no-transform")
+				return c.JSON(http.StatusForbidden, echo.Map{"status": "disabled"})
+			}
+			return next(c)
+		}
+	})
 	for _, m := range router.GlobalMiddlewares() {
 		e.Use(m)
 	}

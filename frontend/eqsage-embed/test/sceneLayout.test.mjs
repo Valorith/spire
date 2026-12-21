@@ -30,6 +30,17 @@ test('scene checks distinguish missing records from models that are intentionall
   assert.deepEqual(checkScene({ ...data, models: new Set(['object/50']) }), issues);
 });
 
+test('only a loaded waypoint list can establish that a patrol has no points', () => {
+  const data = {
+    spawns: [{ id: 1, pathgrid: 7, x: 5, y: 7, z: 0 }],
+    doors: [], locations: {}, zones: [],
+  };
+  const patrols = extra => checkScene({ ...data, ...extra }).filter(issue => issue.action === 'patrol');
+  assert.deepEqual(patrols({ waypointsLoaded: false }), []);
+  assert.deepEqual(patrols({ failures: ['waypoints'] }), []);
+  assert.equal(patrols({ waypointsLoaded: true })[0].reason, 'No points for grid #7');
+});
+
 function target(x, id) {
   const row = { id, x, y: 5, z: -10, heading: 128, version: 0, zone: 'befallen', spawngroup_id: 7 };
   return { kind: 'npc', point: entityPoint('npc', row), row, npc: { id: 48, size: 0 }, nativeSize: 6 };
