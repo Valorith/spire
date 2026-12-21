@@ -587,4 +587,17 @@ test('ice dungeons avoid pure-white blowout, dungeon water avoids raised stone r
   const meadow = (Math.floor(roadMap.height * 0.85) * roadMap.width + Math.floor(roadMap.width * 0.15)) * 4;
   // Diagonal road vertex picks up warm road pigment (higher red channel than surrounding meadow).
   assert.ok(roadMap.pixels[corner] > roadMap.pixels[meadow] + 12, 'diagonal road corner should bridge smoothly');
+
+  // Classic/Kunark/Velious terrain material classification regressions:
+  // Nedaria forest floor (JPC1*), Swamp/Firiona marsh grass (SWGD/SWGS),
+  // Surefall grass-dirt (grasdrt1), Kerra basalt rock (Lava2), Kunark cave/cliff
+  // rock (CVBASE/CVFL/TUWA/TUFL/CF02A), and Felwithe marble walls (citywl*).
+  for (const mat of ['JPC1A', 'JPC1D', 'SWGD03A', 'SWGS01A']) {
+    assert.equal(classifyMaterial(mat), classifyMaterial('forestfloor'), mat);
+  }
+  assert.equal(classifyMaterial('grasdrt1'), classifyMaterial('SGRASS'));
+  for (const mat of ['Lava2', 'MAGLAVA01', 'YKLAVACLF02', 'CVBASE01A', 'CVFL01A', 'TUWA01A', 'TUFL01A', 'CF02A']) {
+    assert.equal(classifyMaterial(mat), classifyMaterial('rock'), mat);
+  }
+  assert.equal(classifyMaterial('citywl01'), classifyMaterial('stone'));
 });

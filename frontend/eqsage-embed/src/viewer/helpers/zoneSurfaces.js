@@ -6,8 +6,12 @@ export const isHiddenMaterialName = name => numbered.test(name) || isHiddenSurfa
 export const isPassThroughName = name => /-passthrough(?:$|[._-])/i.test(name);
 
 // Guard architectural and terrain compounds first so textures like LavaBrick,
-// lava_rock_ground01, riverbanks and water walls stay solid surfaces.
-const solidSurface = /rock|wall|wal(?:\d|$)|wll|stone|ground|grnd|gnd|bank|bed|brick|brik|floor|flor|flo\d|ceil|ciel|roof|tile|wood|trim|step|stair|door|pillar|arch|pipe|metal|statue|carpet|rug|sign|moss|^slava$/i;
+// lava_rock_ground01, static basalt Lava2/MAGLAVA01, riverbanks and water walls stay solid surfaces.
+const solidSurface = new RegExp(
+  'rock|wall|wal(?:\\d|$)|wll|stone|ground|grnd|gnd|bank|bed|brick|brik|floor|flor|flo\\d|ceil|ciel|' +
+  'roof|tile|wood|trim|step|stair|door|pillar|arch|pipe|metal|statue|carpet|rug|sign|moss|clf|^slava$|^lava2$|^maglava\\d*$',
+  'i',
+);
 
 export function surfaceLiquid(name) {
   if (solidSurface.test(name)) {
@@ -16,7 +20,7 @@ export function surfaceLiquid(name) {
   if (/lava|magma|^(?:hl|l)fall\d*$|^newlav\d*$/i.test(name)) {
     return 'lava';
   }
-  if (/^w\d+(?:anim\d*)?$|water|ocean|river|stream|waves?|pond|^(?:icy|gnew|new|b|grn|fake)w(?:at|tr)\d*$|^wf\d+s$|^(?:cd_|niwtr|bhnwtr)?falls?\d*$|^niwtrfl\d*$|^bhnwtrfl/i.test(name)) {
+  if (/^w\d+(?:anim\d*)?$|water|ocean|river|stream|waves?|pond|^(?:icy|gnew|new|b|grn|fake)w(?:at|tr)\d*$|^wf\d+s$|^wafl\d*$|^jpcsea\d*$|^(?:cd_|niwtr|bhnwtr)?falls?\d*$|^niwtrfl\d*$|^bhnwtrfl/i.test(name)) {
     return 'water';
   }
   return null;

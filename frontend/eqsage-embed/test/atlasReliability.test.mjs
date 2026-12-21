@@ -231,6 +231,30 @@ test('planLabels nudges edge labels inside parchment bounds while keeping dotX e
     assert.equal(arcs[0].x, marks[0].dotX);
     assert.equal(fills[0].fillStyle, '#ffc17e');
     assert.ok(strokes[0].strokeStyle.includes('18,13,9'), 'dark dungeon labels should use dark halo stroke');
+
+    // Outdoor top-edge label flips below its dot so it never collides with the
+    // upper burnt deckle border, and side-edge labels stay clear of the outer rim.
+    const outBounds = { minX: -500, maxX: 500, minY: -500, maxY: 500 };
+    const outSheet = makeSheet(
+      { short_name: 'eastwastes', long_name: 'Eastern Wastes', castoutdoor: 1 },
+      {
+        bounds: outBounds,
+        lines : [{ x1: -500, y1: -500, z1: 0, x2: 500, y2: 500, z2: 0 }],
+        labels: [
+          { x: -180, y: 580, z: 0, name: 'Safe Tree' },
+          { x: 500, y: 0, z: 0, name: 'to Great Divide' },
+        ],
+      },
+      null,
+      [],
+      { width: 64, height: 64 },
+    );
+    const outFrame = frameFor({ width: 1024, height: 768 }, outSheet.bounds, null, false);
+    const outMarks = planLabels(ctx, outFrame, outSheet);
+    const topMark = outMarks.find(m => m.title === 'Safe Tree');
+    const westMark = outMarks.find(m => m.title === 'to Great Divide');
+    assert.ok(topMark && topMark.below === true, 'top-edge outdoor label should flip below its dot');
+    assert.ok(westMark && westMark.x > westMark.dotX, 'west-edge outdoor label should nudge inside the deckle border');
   } finally {
     delete globalThis.Path2D;
     delete globalThis.window;

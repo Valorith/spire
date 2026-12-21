@@ -36,7 +36,7 @@ const icy = new Set([
 const forest = new Set([
   'beastdomain', 'burningwood', 'crescent', 'elddar', 'emeraldjungle', 'eviltree', 'feerrott',
   'feerrott2', 'fungalforest', 'gfaydark', 'grimling', 'growthplane', 'hollowshade', 'jaggedpine',
-  'kithforest', 'kithicor', 'lfaydark', 'mistmoore', 'misty', 'mistythicket', 'nektulos',
+  'kithforest', 'kithicor', 'lfaydark', 'mistmoore', 'misty', 'mistythicket', 'nedaria', 'nektulos',
   'nektulosa', 'oldkithicor', 'poair', 'postorms', 'potranquility', 'povalor', 'qrg', 'shadeweaver',
   'stonebrunt', 'tox', 'toxxulia', 'trakanon', 'twilight', 'wakening', 'warslikswood',
 ]);

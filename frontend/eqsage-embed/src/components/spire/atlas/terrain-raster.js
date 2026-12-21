@@ -59,15 +59,15 @@ const snowExclude = /(?:pum|just|off|serv|latt|chal|mal|sl|pr|vo|cho|sp)ice/i;
 const roadPattern = /road|path|trail|street|cobb?l|pave|mountrd|hw_rd\d|^xp45|^(?:k|n)pend$|^tr(?:0[12]|2_|ang|end|t\d|rt|trn)|^jtr0|^nicob\d/i;
 const roadExclude = /vtrail|(?:^|[^t])rail|trim|wall|wal\d|sgd$|pog$/i;
 const deadGrassPattern = /dead.*grass|grass.*dead/i;
-const grassTransPattern = /grass.*(?:dirt|mud|sand|rock)|(?:dirt|mud|sand|rock).*grass|rkgrass|^(?:sfrg|frdrg|frlrg|rgr|fgr|ngnr|ngks|kgks|kghr|spg|cpg|kwpg|drds|drdg|dgdd|dddm|dsdg|csg|cscd|pgsg|sg01|pg01)/i;
+const grassTransPattern = /grass?.*(?:dirt|drt|mud|sand|rock)|(?:dirt|drt|mud|sand|rock).*grass?|rkgrass|^(?:sfrg|frdrg|frlrg|rgr|fgr|ngnr|ngks|kgks|kghr|spg|cpg|kwpg|drds|drdg|dgdd|dddm|dsdg|csg|cscd|pgsg|sg01|pg01)/i;
 const earthTransPattern = /^(?:csg|cscd|drds|dddm|pgsg|sg01|pg01)/i;
-const forestFloorPattern = /jung(?:le)?floor|forestfloor|jpinebase|^ponitebase|^dizbase|treeleaves|ground_leaves|upper_leaves/i;
+const forestFloorPattern = /jung(?:le)?floor|forestfloor|jpinebase|^ponitebase|^dizbase|^jpc\d+[a-z]?$|^swg[ds]\d|treeleaves|ground_leaves|upper_leaves/i;
 const outdoorGrassBase = /^tranqbase|^povalorbase|^sbase\d|^airgrnd|^timgrnd|^twibase|dryflowers/i;
 // Natural rocky ground & canyon cliffs (including classic S3D outdoor boulder
 // ground quads like CAULSTONE, KSTONE, KSTONEISLE, NSTONE, CANWALL1, stone_brown).
-const rockPattern = /cave|mtn|mnt|mountain|cliff|clff|crag|bould|gravel|shale|strata|obsidian|volc|^slava$|rock|rck|roc\d|rok\d|rkmt|dtrk|tunn(?:el|\d)|diztun|cf01a|soldungrk|niburnrk|droroc|kaeroc|grottocaves|pumice|rust|flatstone|basestone|^umbralbase|^canwall|^stone_brown$|stoneterrain|^(?:caul|k|n|f|r|s|p|d|e|m|g|w|c)stone(?:isle)?\d*$/i;
+const rockPattern = /cave|mtn|mnt|mountain|cliff|clff|clf|crag|bould|gravel|shale|strata|obsidian|volc|^slava$|^lava2$|^maglava\d*$|^cv(?:base|fl)\d|^tu(?:wa|fl)\d|rock|rck|roc\d|rok\d|rkmt|dtrk|tunn(?:el|\d)|diztun|cf0[12]a|soldungrk|niburnrk|droroc|kaeroc|grottocaves|pumice|rust|flatstone|basestone|^umbralbase|^canwall|^stone_brown$|stoneterrain|^(?:caul|k|n|f|r|s|p|d|e|m|g|w|c)stone(?:isle)?\d*$/i;
 const woodPattern = /wood|plank|dock|board|bark|timber|deck|mahogany|bamboo|bridges?|gtkwd|dkwd|drowod|thclwd|wdhorz|wdvert/i;
-const stonePattern = /stone|brick|brik|brk|floor|flor|flr|flo\d|wall|wal(?:\d|$)|wll|xwl|nwl|marb|block|blok|tile|stair|step|trim|trm|pill?ar|pil\d|pilon|column|arch|conc|stucco|plaster|granite|slate|ruin|palace|chess|metal|iron|bronze|steel|gold|carpet|rug|stnwrk|cywleav|yellopla|faywall|fayfloor|^keep\d*$|breccia|arabesca|arghona|citytop|aquaduc|freetop|girder|pipe_base|mosaic/i;
+const stonePattern = /stone|brick|brik|brk|floor|flor|flr|flo\d|wall|wal(?:\d|$)|wll|xwl|nwl|citywl|marb|block|blok|tile|stair|step|trim|trm|pill?ar|pil\d|pilon|column|arch|conc|stucco|plaster|granite|slate|ruin|palace|chess|metal|iron|bronze|steel|gold|carpet|rug|stnwrk|cywleav|yellopla|faywall|fayfloor|^keep\d*$|breccia|arabesca|arghona|citytop|aquaduc|freetop|girder|pipe_base|mosaic/i;
 const stoneExclude = /dirtfloor|seafloor|slime|sandstone|moss|bhfloor|^droflr|ruin_grnd|ruin_sand|ruins_ground|flatstone|basestone/i;
 const sandPattern = /sand|silt|desert|dune|beach|dust|(?:^|[_0-9])snd|snd(?:tx|wal|drk|stone)|fibone|^scardes/i;
 const dirtPattern = /dirt|drt|mud|muck|soil|ash|clay|mulch|humus|slime|hayplow|bhfloor|bhnwesttr|^droflr|^bwash|^ashgs|^lvash/i;

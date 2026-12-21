@@ -188,16 +188,20 @@ export function planLabels(ctx, f, sheet) {
   ctx.font = `bold ${size}px Georgia, serif`;
   const marks = [];
   const limit = Math.min(80, Math.max(6, Math.floor(f.width * f.height / (dense ? 21500 : 62500))));
-  // Keep text inside the parchment sheet's horizontal bounds (as well as the
-  // viewport) so edge labels never hang off a narrow sheet into the dark backdrop.
+  const dark = Boolean(sheet.style?.dungeon);
+  // Keep text inside the safe interior of the parchment sheet (clear of the
+  // burnt outer deckle border on outdoor maps) so edge labels never spill onto
+  // the ragged edge or dark backdrop.
   let minTextLeft = 8, maxTextRight = f.width - 8;
+  let minTextTop = 28;
   if (sheet.bounds) {
     const border = paperMargin(sheet.bounds) * f.scale;
     const nw = project(f, { x: sheet.bounds.maxX, y: sheet.bounds.maxY });
     const se = project(f, { x: sheet.bounds.minX, y: sheet.bounds.minY });
-    const pad = Math.max(6, Math.min(18, border * 0.16));
-    minTextLeft = Math.max(minTextLeft, nw.x - border + pad);
-    maxTextRight = Math.min(maxTextRight, se.x + border - pad);
+    const inset = dark ? Math.max(6, Math.min(18, border * 0.18)) : Math.max(12, border * 0.54);
+    minTextLeft = Math.max(minTextLeft, nw.x - border + inset);
+    maxTextRight = Math.min(maxTextRight, se.x + border - inset);
+    minTextTop = Math.max(minTextTop, nw.y - border + inset + size);
   }
   for (const entry of labelInfo(sheet.labels)) {
     const { label } = entry;
@@ -220,7 +224,7 @@ export function planLabels(ctx, f, sheet) {
     }
     // Gently nudge edge labels inward so they stay inside the parchment margin
     // while keeping the text anchored directly over its map dot.
-    const maxShift = w * 0.44;
+    const maxShift = w * 0.49;
     let textX = x;
     if (textX - w / 2 < minTextLeft) {
       textX = Math.min(x + maxShift, minTextLeft + w / 2);
@@ -228,10 +232,12 @@ export function planLabels(ctx, f, sheet) {
     if (textX + w / 2 > maxTextRight) {
       textX = Math.max(x - maxShift, maxTextRight - w / 2);
     }
-    if (textX < w / 2 || textX > f.width - w / 2 || !reserve(textX, y - 9, w + 26, dense ? 38 : 58)) {
+    const below = y - 10 < minTextTop;
+    const reserveY = below ? y + 10 : y - 9;
+    if (textX < w / 2 || textX > f.width - w / 2 || !reserve(textX, reserveY, w + 26, dense ? 38 : 58)) {
       continue;
     }
-    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x: textX, dotX: x, y, w });
+    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x: textX, dotX: x, y, below, w });
     titles.add(title);
     if (marks.length >= limit) {
       break;
@@ -242,13 +248,15 @@ export function planLabels(ctx, f, sheet) {
 
 function drawLabels(ctx, f, marks, placeLink, dark = false) {
   ctx.save();
-  ctx.font = `bold ${f.zoom > 2 ? 15 : 13}px Georgia, serif`;
+  const size = f.zoom > 2 ? 15 : 13;
+  ctx.font = `bold ${size}px Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
   ctx.lineWidth = dark ? 3.5 : 3.2;
   ctx.strokeStyle = dark ? 'rgba(18,13,9,.92)' : 'rgba(248,232,194,.90)';
-  for (const { label, title, exit, x, dotX, y, w } of marks) {
+  for (const { label, title, exit, x, dotX, y, below, w } of marks) {
     const isExit = exit ?? /^to\s/i.test(title);
+    const textY = below ? y + size + 3 : y - 10;
     ctx.fillStyle = dark
       ? (isExit ? '#ffc17e' : '#f4e2bc')
       : (isExit ? '#6c2710' : '#322113');
@@ -256,9 +264,9 @@ function drawLabels(ctx, f, marks, placeLink, dark = false) {
     ctx.arc(dotX ?? x, y, 2.4, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fill();
-    ctx.strokeText(title, x, y - 10);
-    ctx.fillText(title, x, y - 10);
-    placeLink?.(label, x, y, w);
+    ctx.strokeText(title, x, textY);
+    ctx.fillText(title, x, textY);
+    placeLink?.(label, x, below ? y + size + 14 : y, w);
   }
   ctx.restore();
 }

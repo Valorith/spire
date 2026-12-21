@@ -97,14 +97,14 @@ test('only correct inverted height hints on a layer with clear local evidence', 
 });
 
 test('volcanic rock, lava masonry and riverbanks do not become liquid surfaces', () => {
-  for (const name of ['SLAVA', 'lava_rock_01', 'rock_lava', 'riverbank', 'waterwall',
+  for (const name of ['SLAVA', 'Lava2', 'MAGLAVA01', 'YKLAVACLF02', 'lava_rock_01', 'rock_lava', 'riverbank', 'waterwall',
     'LavaBrick', 'Lavabrickfloor', 'LavaBrickRoof', 'WtrWall1', 'lava_rock_ground01']) {
     assert.equal(liquidInk(name), null, name);
   }
-  for (const name of ['lava001', 'magma', 'lava_lake01', 'HLFALL01', 'NEWLAV1']) {
+  for (const name of ['lava001', 'magma', 'lava_lake01', 'HLFALL01', 'LFALL01', 'NEWLAV1']) {
     assert.equal(liquidInk(name), 'lava', name);
   }
-  for (const name of ['sea_water', 'ICYWAT1', 'GNEWWAT1', 'BWAT1', 'w2anim1', 'WF00S', 'CD_FALLS01']) {
+  for (const name of ['sea_water', 'JPCSEA1', 'Wafl1', 'ICYWAT1', 'GNEWWAT1', 'BWAT1', 'w2anim1', 'WF00S', 'CD_FALLS01']) {
     assert.equal(liquidInk(name), 'water', name);
   }
   for (const name of ['roof', 'TownShingle', 'FPCLING2', '4celinga', 'et_sp_cieling', 'brownrf1']) {
@@ -146,6 +146,7 @@ test('mapStyle assigns accurate biome flags across icy, swamp, dark forest, jung
   assert.equal(mapStyle({ short_name: 'pellucid' }).crystal, true);
   assert.equal(mapStyle({ short_name: 'burningwood' }).lava, true);
   assert.equal(mapStyle({ short_name: 'citymist' }).jungle, true);
+  assert.equal(mapStyle({ short_name: 'nedaria' }).forest, true);
   assert.equal(isRoofMaterial('rooc1'), true);
 });
 
