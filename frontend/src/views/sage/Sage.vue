@@ -6,6 +6,7 @@
       <div v-if="loadError" class="sage-loading-window" role="alert">
         {{ loadError }}
         <a class="sage-retry" :href="$route.fullPath">Retry</a>
+        <router-link class="sage-retry" to="/">Spire home</router-link>
       </div>
       <div v-else class="sage-loading-window">
         <div class="sage-loading-label"><p>{{ startupStage }}</p></div>
@@ -81,6 +82,9 @@ export default {
         static zonesById = Object.create(null)
       }
       return {
+        // Let beforeRouteLeave finish or cancel outstanding editor work.
+        // The callback form also permits the user to decline leaving.
+        goHome: () => this.$router.push("/", () => {}),
         previewItem: (anchor, item) => this.$refs.itemTooltip?.show(anchor, item),
         dismissItemPreview: (anchor) => this.$refs.itemTooltip?.dismiss(anchor),
         registerRouteLeaveGuard: (guard) => {

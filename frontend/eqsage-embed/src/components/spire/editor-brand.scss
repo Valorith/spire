@@ -1,0 +1,58 @@
+.spire-editor-name {
+  position: relative;
+  display: inline-block;
+  white-space: nowrap;
+  font: 18px/1.15 Georgia, 'Times New Roman', serif;
+  letter-spacing: .25px;
+  padding-top: 11px;
+  b {
+    position: absolute;
+    top: -1px;
+    left: -2px;
+    font: bold 10px/12px Georgia, serif;
+    text-transform: uppercase;
+    letter-spacing: 1.1px;
+    text-shadow: 0 1px #fff3ba66;
+    color: #321b0a;
+    background: linear-gradient(#ffe8a8, #d4a15a);
+    border-radius: 2px;
+    padding: 0 4px;
+    transform: rotate(-9deg);
+    box-shadow: inset 0 0 0 1px #f1cd82, 0 1px 2px #06080ce0;
+  }
+}
+
+.spire-editor-logo {
+  position: fixed;
+  left: 12px;
+  top: 18px;
+  z-index: 10000;
+  pointer-events: none;
+  padding: 7px;
+  border-radius: 5px;
+  color: #f4d591;
+  background: #111a21ed;
+  box-shadow: inset 0 0 0 1px #b5965a, 0 2px 4px #0008;
+  .spire-editor-name { font-size: 15px; }
+}
+
+a.spire-home {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 40px;
+  min-height: 40px;
+  color: #f4d591;
+  border-radius: 5px;
+  text-decoration: none;
+  > svg { width: 36px; height: 36px; }
+  &:hover, &:focus-visible {
+    text-decoration: none;
+    color: #ffedbd;
+    background: #ffe4a417;
+    > svg { filter: brightness(1.2); }
+  }
+  &:focus-visible { outline: 2px solid #ffda7c; outline-offset: -2px; }
+}

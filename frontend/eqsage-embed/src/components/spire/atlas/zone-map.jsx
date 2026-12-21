@@ -10,6 +10,8 @@ import { dropHeight, useSheet } from './sheet.js';
 import { zoneExits, zoneName } from './world.js';
 import { Players, PlayerDots, PlayersHere, coordinates, playerPanel, useMarkerObstacles } from './players';
 import { playerNames, playerKey, playerMarkers, playerStack } from './player-markers.js';
+import { NpcDots, NpcInfo } from './npcs';
+import { npcMarkers } from './npc-markers.js';
 import { Mannequin, Rose, ZoomTools } from './tools';
 import { Delayed } from '../sage-loading';
 
@@ -34,11 +36,23 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     return refs;
   }, [links, targets]);
   const [choice, setChoice] = useState(null);
+  const [npcKey, setNpcKey] = useState(null);
   const [placing, setPlacing] = useState(false);
   const selection = live.players.find(p => playerKey(p) === choice);
+  const viewActor = actor => {
+    const current = live.latestActor?.(actor);
+    if (current) open(current, 'play');
+  };
   const pins = live.players;
-  const limits = useMemo(() => panLimits(sheet.bounds, [...pins, sheet.safe, plan.position]),
+  const baseLimits = useMemo(() => panLimits(sheet.bounds, [...pins, sheet.safe, plan.position]),
     [pins, sheet, plan.position]);
+  const limits = useMemo(() => live.npcs ? panLimits(baseLimits, live.npcs) : baseLimits, [baseLimits, live.npcs]);
+  const selectNpc = marker => {
+    if (!marker) return;
+    setChoice(null);
+    setNpcKey(marker.npc.key);
+    setPanel('npc');
+  };
   const drop = ({ x, y }) => {
     if (!contains(sheet.bounds, { x, y })) {
       return;
@@ -49,6 +63,8 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   const nav = useMapNavigation({
     world: false, bounds: sheet.bounds, limits, memory: plan, onZoomOut: back,
     onTap(point) {
+      const hit = !placing && npcs?.nearest(project(f, point));
+      if (hit) return selectNpc(hit);
       close();
       setChoice(null);
       if (placing) {
@@ -56,6 +72,9 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       }
     },
     onHover(point) {
+      if (npcs) {
+        nav.plane.current?.classList.toggle('npc-hover', !placing && !nav.dragging && !!npcs.nearest(project(f, point)));
+      }
       if (readout.current) {
         readout.current.textContent = contains(sheet.bounds, point) ?
           `${point.y.toFixed(1)}, ${point.x.toFixed(1)}` : '';
@@ -64,12 +83,38 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   });
   const { frame: f } = nav;
   const safe = useMemo(() => sheet.safe && project(f, sheet.safe), [sheet.safe, f]);
+  const last = useMemo(() => plan.position && project(f, plan.position), [plan.position, f]);
   const landmarks = useMemo(() => planLabels(measure, f, sheet), [measure, f, sheet]);
   const names = useMemo(() => playerNames(pins, measure, roster.current), [pins, measure]);
   useLayoutEffect(() => { roster.current = names; }, [names]);
-  const controls = useMarkerObstacles(nav.plane, f, !!pins.length);
+  const controls = useMarkerObstacles(nav.plane, f, !!pins.length || !!live.npcs);
   const markers = useMemo(() => playerMarkers(f, names, choice, landmarks, safe, controls),
     [f, names, choice, landmarks, safe, controls]);
+  const npcs = useMemo(() => {
+    if (!live.npcs) return null;
+    const reserved = [...controls];
+    if (last && onScreen(f, last, 12)) {
+      reserved.push({ left: last.x - 12, right: last.x + 12, top: last.y - 12, bottom: last.y + 12 });
+    }
+    for (const { dot, label } of markers) {
+      reserved.push(dot);
+      if (label) reserved.push(label.rect);
+    }
+    if (safe && onScreen(f, safe)) {
+      reserved.push({ left: safe.x - 13, right: safe.x + 13, top: safe.y - 13, bottom: safe.y + 13 });
+    }
+    for (const { x, y, w, label } of landmarks) {
+      const zone = links.get(label);
+      if (zone && (!filter.length || filter.includes(Number(zone.expansion)))) {
+        reserved.push({ left: x - w / 2 - 6, right: x + w / 2 + 6, top: y - 26, bottom: y + 7 });
+      }
+    }
+    return npcMarkers(f, live.npcs, reserved);
+  }, [f, live.npcs, markers, controls, safe, last, landmarks, links, filter]);
+  const npc = panel === 'npc' ? npcs?.visible.find(m => m.npc.key === npcKey) : null;
+  useLayoutEffect(() => {
+    if (panel === 'npc' && !npc) setPanel('');
+  }, [panel, npc, setPanel]);
   const groupKey = panel.startsWith('stack:') ? panel.slice(6) : null;
   const previous = useRef(null);
   const stack = groupKey && playerStack(markers, groupKey, previous.current);
@@ -127,13 +172,14 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     return () => window.removeEventListener('keydown', cancel, true);
   }, [panel, placing, choice]);
   const anchor = selection && project(f, selection);
-  const last = plan.position && project(f, plan.position);
   const scale = gridStep(f.scale);
   const fallback = !sheet.terrain && !sheet.survey;
   return <>
     <div {...nav.bind} className={`atlas-plane atlas-paper${placing ? ' placing' : ''}${nav.dragging ? ' panning' : ''}`}
+      data-atlas-popover={npc ? true : undefined}
       role="region" aria-label={`${zoneName(plan.zone)} map`} tabIndex={0}>
       <canvas ref={canvas} className="atlas-plan" aria-hidden="true" />
+      {npcs && <NpcDots frame={f} markers={npcs} selected={npc} select={selectNpc} placing={placing} />}
       {[...links].map(([label, zone], i) => filter.length && !filter.includes(Number(zone.expansion)) ? null :
         <button type="button" key={i} className="atlas-exit" aria-label={`Map of ${zoneName(zone)}`}
           ref={targetRefs.get(label)}
@@ -145,6 +191,11 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
         style={{ left: last.x, top: last.y }} />}
       {placing && <div className="atlas-crosshair" aria-hidden="true" />}
     </div>
+    {npc && <NpcInfo frame={f} markers={npcs} selected={npc} select={selectNpc} controls={controls}
+      open={viewActor} close={() => {
+        nav.plane.current?.querySelector('.atlas-npc-key')?.focus({ preventScroll: true });
+        close();
+      }} />}
     {stack && <PlayersHere key={groupKey} marker={stack} frame={f} select={select} close={() => {
       nav.plane.current?.querySelector('.atlas-player-stack[aria-expanded="true"]')?.focus({ preventScroll: true });
       close();
@@ -154,7 +205,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       <strong>{selection.name} · {selection.level}</strong>
       <button type="button" onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>
       <output>{coordinates(selection)}</output>
-      <button type="button" className="atlas-action" onClick={() => open(selection, 'play')}>View in 3D</button>
+      <button type="button" className="atlas-action" onClick={() => viewActor(selection)}>View in 3D</button>
     </section>}
     <Players live={live} opened={panel === 'players'} toggle={() => setPanel(panel === 'players' ? '' : 'players')} focus={focus} />
     <Rose />
@@ -169,6 +220,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
     <ZoomTools nav={nav}>
       <Mannequin nav={nav} bounds={sheet.bounds} placing={placing}
         setPlacing={v => {
+          close();
           setChoice(null); setPlacing(v);
         }} drop={drop} />
     </ZoomTools>
@@ -196,8 +248,10 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
         <ArrowBack fontSize="small" /><span>Norrath</span>
       </button>
       <strong title={zoneName(zone)}>{zoneName(zone)}</strong>
+      {sheet && live.toggleNpcs && <button type="button" className="atlas-npc-toggle"
+        aria-label="Show NPCs" aria-pressed={!!live.npcs} onClick={live.toggleNpcs}>NPCs</button>}
       <button type="button" className="atlas-action" aria-label="Open 3D editor" onClick={() => open(null)}>
-        <ViewInAr fontSize="small" />Open 3D
+        <ViewInAr fontSize="small" /><span><span className="atlas-open-verb">Open </span>3D</span>
       </button>
     </div>
   </>;

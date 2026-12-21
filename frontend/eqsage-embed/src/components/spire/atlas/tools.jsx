@@ -1,12 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Add from '@mui/icons-material/Add';
 import Remove from '@mui/icons-material/Remove';
 import CenterFocusStrong from '@mui/icons-material/CenterFocusStrong';
 import { localPoint } from './use-map-navigation.js';
 import { contains, onScreen, unproject } from './projection.js';
 
-export function Rose({ small = false }) {
-  return <svg viewBox="-60 -60 120 120" aria-hidden="true" className={small ? 'atlas-seal' : 'atlas-rose'}>
+export function Rose() {
+  return <svg viewBox="-60 -60 120 120" aria-hidden="true" className="atlas-rose">
     <circle r="40" fill="#131d1c" stroke="#b8a069" strokeWidth="2" />
     <circle r="36" fill="none" stroke="#dbbf82" strokeDasharray="1 4.6549" strokeWidth="4" />
     <circle r="29" fill="#3c4236" stroke="#bb9c5e" />
@@ -16,7 +16,7 @@ export function Rose({ small = false }) {
         <path d="M0 -47 L8 -8 L0 1 Z" fill={angle ? '#aa7e40' : '#c3502a'} stroke="#3b2c16" strokeWidth="0.7" />
       </g>)}
     <circle r="5.5" fill="#f6d690" stroke="#624719" strokeWidth="2" />
-    {!small && <text x="0" y="-48" textAnchor="middle">N</text>}
+    <text x="0" y="-48" textAnchor="middle">N</text>
   </svg>;
 }
 
@@ -48,12 +48,13 @@ function Figure() {
 export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
   const start = useRef(null);
   const [ghost, setGhost] = useState(null);
-  const cancel = () => {
+  const dragging = Boolean(ghost);
+  const cancel = useCallback(() => {
     start.current = null;
     setGhost(null);
-  };
+  }, []);
   useEffect(() => {
-    if (!ghost) {
+    if (!dragging) {
       return;
     }
     const onKey = event => {
@@ -69,7 +70,7 @@ export function Mannequin({ nav, bounds, placing, setPlacing, drop }) {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('blur', cancel);
     };
-  }, [ghost]);
+  }, [dragging, cancel]);
   const position = event => {
     const plane = nav.plane.current;
     if (!plane) {

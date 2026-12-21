@@ -2,6 +2,8 @@
 
 Open **Game Editor** at `/game-editor`. Bookmarks under `/sage` still work. Select **Game Editor → Link EQ Directory** to read the maps and models in your local EverQuest installation. For a hosted Spire, open the HTTPS site in a browser that supports directory selection. The client directory stays on the computer running the browser.
 
+Choose the house beside **Spire Game Editor** to return to the Spire homepage from the atlas, Edit, Play or Live. The editor checks for unsaved changes before leaving.
+
 ## Find a zone
 
 - Zoom in over a name or marker, or select it directly. Click a continent to move closer. Drag to pan, use a wheel or pinch to zoom and press **Home** to fit the map.
@@ -19,13 +21,16 @@ A connection with zone read access supplies its own catalog. The bundled fallbac
 
 The navigator shows a coordinate grid when no local terrain or usable map lines are available. A survey without geometry can be viewed in 2D. Entering 3D requires a compatible zone asset in the linked client.
 
-## Players and permissions
+## Players, NPCs and permissions
 
 See [Live setup and hosted connections](sage-scene-tools.md) for the game rules, grants and deployment settings. The map and 3D camera work without Live.
 
 - Zone player dots require **Game Editor Live Positions** read permission and the zone’s `Zone:EnableSpireLivePositions` rule. Select an instance and a player, then choose **View in 3D** to start Play at that player’s last reported location. This places your local editor avatar and leaves the live character in place.
 - When players overlap, the map shows one name and the number of other players at that spot. Select the group to choose an individual by name and level, including players on different floors. Use the arrow keys and **Enter** to choose, or **Esc** to close. Zoom in to separate nearby positions.
 - The browser places names and animates the teal rings using the existing player stream. The rings stay still with reduced motion enabled. The map reuses name measurements and terrain artwork as players move.
+- **NPCs** starts off. On a connected zone map, turn it on to see red dots for the NPCs in the selected instance. Select a dot for the name, level, race and coordinates. Where dots overlap, use the name menu to choose by level, elevation or entity ID. With the keyboard, tab to the NPC layer, use the arrow keys and press **Enter**. **Esc** closes the panel.
+- A short line links a displaced dot to its actual position when a player or map control covers it. **View in 3D** uses the latest position and elevation received for the selected actor. It opens Play without moving the NPC or player.
+- The NPC layer shares the existing zone feed. Turning it on requires no new grant, connection or server scan. The map never starts a zone or keeps it awake. To start an offline base zone, [enter Play and open Live](sage-scene-tools.md#start-an-offline-zone).
 - World counts additionally require **Server Zone Servers** read permission. They use World’s zone totals, which can include hidden GMs and offline traders. Only players visible in the selected zone stream get names and dots. Counts can differ.
 - The stored permission identifiers remain `SAGE_LIVE_POSITIONS` and `SAGE_LIVE_GM_ACTIONS`. Map navigation requires no GM action grant. The atlas adds no game-server rule.
 - Only a visible world map requests the summary. Spire checks grants and saved rule overrides before querying World, filters out disabled zone versions and validates the lifetime of running instances. When no zone is enabled, the check stops before World discovery. Spire still performs its own permission and rule checks.

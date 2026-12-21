@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, Dialog } from '@mui/material';
-import Menu from '@mui/icons-material/Menu';
+import { EditorName, SpireHome } from './editor-brand';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import AccessibilityNew from '@mui/icons-material/AccessibilityNew';
 import Replay from '@mui/icons-material/Replay';
@@ -14,6 +14,7 @@ import Layers from '@mui/icons-material/Layers';
 import { useView } from './scene/workspace/visibility';
 import { filtered } from '../../viewer/helpers/sceneVisibility';
 import ArrowDropDown from '@mui/icons-material/ArrowDropDown';
+import Menu from '@mui/icons-material/Menu';
 import Add from '@mui/icons-material/Add';
 import { makePlayAvatar } from '../../viewer/helpers/playAvatar';
 import { PlaySession } from '../../viewer/controllers/PlaySession';
@@ -92,10 +93,13 @@ export function usePlayStart(onChange, generation) {
   return { start: generation === null ? null : start, dialog, isStarting: () => !!pending.current };
 }
 
-export function SageRibbon({ zone, headerText, navigation, onMenu, onZone, playing, children }) {
+export function SageRibbon({ zone, headerText, navigation, onMenu, onHome, onZone, playing, children }) {
   return <header className={`sage-leather sage-ribbon spire-left-nav${playing ? ' is-playing' : ''}`}>
-    <button type="button" aria-label="Game Editor menu" aria-expanded={navigation} onClick={onMenu}
-      title="Game Editor menu"><Menu fontSize="small" /> <span>Game Editor</span></button>
+    <SpireHome goHome={onHome} />
+    <button type="button" className="sage-editor-menu" aria-label="Game Editor menu" aria-expanded={navigation}
+      onClick={onMenu} title="Game Editor menu">
+      <EditorName /><ArrowDropDown className="sage-menu-arrow" /><Menu className="sage-compact-menu" />
+    </button>
     <button type="button" className="sage-zone" title={headerText} onClick={onZone}>{zone} ›</button>
     {children}
   </header>;

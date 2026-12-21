@@ -8,6 +8,30 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   @media (min-width: 881px) { padding-inline: 10px; }
 }
 
+.sage-live.sage-leather button.live-start-zone {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: $focus;
+  border-color: #b28a51;
+  background: linear-gradient(#493925, #2a2119);
+  svg { font-size: 17px; }
+  &:hover:enabled, &:focus-visible { filter: brightness(1.25); }
+}
+
+.MuiPaper-root.sage-zone-confirm.sage-leather {
+  width: min(360px, calc(100vw - 32px));
+  margin: 16px;
+  padding: 22px;
+  gap: 21px;
+  text-align: center;
+  strong { color: $focus; font: 19px/1.35 Georgia, serif; overflow-wrap: anywhere; }
+  div { display: flex; justify-content: center; gap: 10px; }
+  button { flex: 1; padding: 7px 12px; border: 1px solid $edge; border-radius: 4px; }
+  button.start { background: $brass; color: #30150a; text-shadow: none; font-weight: bold; }
+  button.start:hover:enabled { filter: brightness(1.15); }
+}
+
 .sage-live-launch, .sage-live button.live-toggle {
   &::before {
     display: inline-block;
@@ -36,6 +60,11 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   gap: 6px;
   padding: 8px 14px;
   min-height: 56px;
+  .spire-home { padding-right: 6px; }
+  @media (max-width: 1340px) {
+    .spire-home { padding-right: 0; }
+    .spire-editor-name { display: none; }
+  }
   button.active-mode {
     color: #30150a;
     background: $brass;
@@ -401,7 +430,6 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
     .live-filters { font-size: 13px; gap: 3px; }
     [aria-pressed]::before { margin-right: 3px; }
   }
-  .sage-ribbon.is-playing:has(.sage-live-launch) .sage-play-controls { gap: 1px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -413,7 +441,8 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   .sage-ribbon.spire-left-nav:not(.is-playing):has(.sage-live-launch) .sage-zone {
     max-width: min(32%, calc(100% - 760px));
   }
-  .sage-ribbon.is-playing:has(.sage-live-launch) .sage-zone {
-    max-width: min(32%, calc(100% - 900px));
-  }
+}
+
+@media (min-width: 1061px) {
+  .sage-ribbon.is-playing:has(.sage-live-launch) .sage-zone { max-width: min(32%, calc(100% - 900px)); }
 }

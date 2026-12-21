@@ -7,7 +7,7 @@ import History from '@mui/icons-material/History';
 import { useConfirm } from 'material-ui-confirm';
 import { expansions } from 'sage-core/model/constants';
 import { zoneKey, zoneName } from './world.js';
-import { Rose } from './tools';
+import { EditorName, SpireHome } from '../editor-brand';
 
 const normalize = value => value.trim().toLowerCase();
 const collator = new Intl.Collator(undefined, { numeric: true });
@@ -15,7 +15,7 @@ const optionLabel = z => `${z.long_name || z.short_name} - ${z.short_name}${Numb
 const matchesId = (z, query) => z.zoneidnumber != null && String(z.zoneidnumber) === query;
 const matchesKey = (z, query) => z.short_name.toLowerCase() === query || matchesId(z, query);
 
-export function IndexBar({ zones, loading, unavailable, recent, removeRecent, root, directory, modelReview,
+export function IndexBar({ Spire, zones, loading, unavailable, recent, removeRecent, root, directory, modelReview,
   about, panel, setPanel, choose, openZone, filter, setFilter }) {
   const search = useRef(null);
   const confirm = useConfirm();
@@ -142,9 +142,10 @@ export function IndexBar({ zones, loading, unavailable, recent, removeRecent, ro
   };
   return <div data-atlas-popover className="atlas-index">
     <div className="atlas-chrome atlas-bar">
+      <SpireHome goHome={Spire?.goHome} />
       <button type="button" className="atlas-brand" aria-label="Game Editor menu"
         aria-expanded={panel === 'menu'} onClick={() => toggle('menu')}>
-        <Rose small /><span>Game Editor</span><ExpandMore />
+        <EditorName /><ExpandMore />
       </button>
       <label className="atlas-search">
         <Search />

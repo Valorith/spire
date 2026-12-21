@@ -2,7 +2,7 @@ import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useR
 
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import SettingsIcon from '@mui/icons-material/Settings';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import HomeOutlined from '@mui/icons-material/HomeOutlined';
 import HomeIcon from '@mui/icons-material/Home';
 import PlaceIcon from '@mui/icons-material/Place';
 import ExploreIcon from '@mui/icons-material/Explore';
@@ -32,7 +32,7 @@ import { useMainContext } from '../main/context';
 import { Minimap } from './atlas/minimap';
 import { editorPosition } from './atlas/arrival.js';
 import { returnPlan } from './atlas/sheet.js';
-import { assetUrl } from '../../embed-config';
+import { EditorName } from './editor-brand';
 
 import './overlay.scss';
 import './scene/encounter.scss';
@@ -262,6 +262,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   }, [Spire, inZone, leaveEditor]);
 
   const goHome = async () => {
+    if (Spire?.goHome) return Spire.goHome();
     if (!await leaveEditor()) {
       return;
     }
@@ -329,10 +330,11 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
     headerText,
     navigation,
     onMenu: () => setNavigation(!navigation),
+    onHome: goHome,
     onZone: backToMap,
   };
   if (live) return <LiveMode api={Spire.liveApi ?? Spire.SpireApi} target={liveZone} title={ribbon.zone}
-    plan={atlas.current.plan} backToMap={backToMap}
+    plan={atlas.current.plan} backToMap={backToMap} goHome={goHome}
     canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
     exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
@@ -355,20 +357,9 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
         <Minimap back={backToMap} playing={!!session} blocked={busy} navigation={navigation} />
       )}
       {((!session && !editing) || navigation) && <>
-      <img
-        alt=""
-        className={panelOpen ? 'spire-editor-logo has-editor' : 'spire-editor-logo'}
-        src={assetUrl('static/zone-editor.png')}
-        width="155"
-        height="155"
-        style={{
-          left         : '1vw',
-          top          : '-20px',
-          position     : 'fixed',
-          zIndex       : 10000,
-          pointerEvents: 'none',
-        }}
-      />
+      <div className={panelOpen ? 'spire-editor-logo has-editor' : 'spire-editor-logo'}>
+        <EditorName />
+      </div>
       <Box
         className={`spire-left-nav spire-editor-header${panelOpen ? ' has-editor' : ''}`}
         sx={{
@@ -483,8 +474,8 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
           <DrawerButton
             drawerState={{ back: false }}
             drawer="back"
-            text={'Back'}
-            Icon={ArrowBackIcon}
+            text={'Spire home'}
+            Icon={HomeOutlined}
             toggleDrawer={goHome}
           />
           <DrawerButton

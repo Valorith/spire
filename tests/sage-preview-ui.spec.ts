@@ -1491,7 +1491,8 @@ test.describe('Sage preview UI', () => {
     await menu.click()
     for (const width of [320, 390, 768, 1024, 1280]) {
       await page.setViewportSize({ width, height: 720 })
-      for (const action of [atlas, menu, zoneSearch(page), about, unlink, review]) {
+      for (const action of [atlas, menu, zoneSearch(page), about, unlink, review,
+        atlas.getByRole('link', { name: 'Spire home' }), atlas.locator('.spire-editor-name b')]) {
         await expect(action).toBeInViewport({ ratio: 1 })
       }
     }
@@ -6635,6 +6636,7 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('button', {name: 'Play', exact: true}).click()
     await expect(page.getByRole('button', {name: 'Exit Play'})).toBeVisible()
     await expect(page.getByRole('button', {name: 'Live', exact: true})).toHaveCount(0)
+    await expect(page.getByRole('button', {name: 'Start zone'})).toHaveCount(0)
     expect(actions).toEqual(['atlas', 'check'])
     expect(errors).toEqual([])
   })
@@ -6649,6 +6651,7 @@ test.describe('Sage preview UI', () => {
       const w = window as any
       const original = window.fetch
       w.connections = []
+      w.playStreams = []
       w.liveActions = actions
       window.fetch = async (url, init) => {
         if (!String(url).includes('live-positions?') || !String(url).includes('action=stream')) return original(url, init)
@@ -6657,6 +6660,8 @@ test.describe('Sage preview UI', () => {
         const stream = new ReadableStream({
           start(controller) {
             w.connections.push('start-' + instance)
+            const play = new URL(String(url)).searchParams.get('play')
+            w.playStreams.push(play)
             const encoder = new TextEncoder()
             let ended = false
             let timer: number | undefined
@@ -6676,7 +6681,7 @@ test.describe('Sage preview UI', () => {
             }
             w.liveFrame = send
             init?.signal?.addEventListener('abort', abort, {once: true})
-            send({full: true, removed: [], changes})
+            send({full: true, removed: [], changes, play_active: play && w.liveActions ? true : undefined})
             if (heartbeats) timer = window.setInterval(() => send({changes: [], removed: []}), 2000)
           },
           cancel() { stop(false) },
@@ -6746,6 +6751,58 @@ test.describe('Sage preview UI', () => {
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
     return gameEditor(page).getByRole('region', { name: 'Befallen map', exact: true })
   }
+
+  test('zone map NPCs are opt-in, selectable by dot and keyboard, and share one Live stream', async ({ page }) => {
+    const guard = [8, 1, 780, 460, 6, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]
+    const scout = [9, 1, 780, 460, 12, 64, 'Scout', 102, 0, 1, 0, 0, 6, 3, 33, 102, 119]
+    const map = await openPlayerMap(page, [
+      [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119], guard, scout,
+    ])
+    const toggle = page.getByRole('button', { name: 'Show NPCs' })
+    const dots = map.locator('canvas.atlas-npcs')
+    const info = page.locator('.atlas-npc-info')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(dots).toHaveCount(0)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(dots).toHaveCount(1)
+    await expect(map.locator('.atlas-player')).toHaveCount(1)
+    const focus = map.locator('.atlas-npc-key')
+    const dot = await focus.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      const x = r.x + r.width / 2, y = r.y + r.height / 2
+      const canvas = document.querySelector('canvas.atlas-npcs') as HTMLCanvasElement
+      const box = canvas.getBoundingClientRect()
+      const [red, green, blue] = canvas.getContext('2d')!.getImageData(
+        Math.floor((x - box.x) * canvas.width / box.width), Math.floor((y - box.y) * canvas.height / box.height), 1, 1).data
+      return { x, y, red, green, blue }
+    })
+    expect(dot.red).toBeGreaterThan(Math.max(dot.green, dot.blue) + 50)
+    await page.mouse.click(dot.x, dot.y)
+    await expect(info).toContainText('Level 15')
+    await info.getByRole('combobox', {name: 'NPCs here'}).selectOption('9')
+    await expect(info).toContainText('Level 33')
+    await expect(info.getByRole('button', {name: 'View in 3D'})).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(info).toHaveCount(0)
+    await expect(map).toBeVisible()
+    await focus.press('Home')
+    await focus.press('Enter')
+    await expect(info).toContainText('Level 15')
+    // An illusion refreshes the panel. A repop using the same runtime id
+    // must never transfer the selection to the next occupant.
+    await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}),
+      [...guard.slice(0, 9), 54, ...guard.slice(10, 14), 27, 101, 119])
+    await expect(info).toContainText('Level 27')
+    await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}),
+      [...guard.slice(0, 15), 997, 119])
+    await expect(info).toHaveCount(0)
+    await toggle.click()
+    await expect(dots).toHaveCount(0)
+    await expect(focus).toHaveCount(0)
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0'])
+    expect(await page.evaluate(() => (window as any).playStreams)).toEqual([null])
+  })
 
   test('zone map mannequin follows the pointer and Escape cancels the drag without leaving the zone', async ({ page }) => {
     const map = await openPlayerMap(page, [])
@@ -7150,6 +7207,179 @@ test.describe('Sage preview UI', () => {
       await release.evaluate(resume => resume())
       await release.dispose()
     }
+    expect(errors).toEqual([])
+  })
+
+  test('Play starts an offline zone only after confirmation and joins its base without replay', async ({ page }) => {
+    await mockLiveFeed(page, [[8, 1, 0, -81, 3.75, 0, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]], true)
+    const posts: unknown[] = []
+    let discoveries = 0
+    let accepted = false
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      const query = new URL(route.request().url()).searchParams
+      if (query.get('action') !== 'instances') return route.fallback()
+      discoveries++
+      return route.fulfill({ json: {status: 'ok', actions: true, can_start: !accepted,
+        instances: !accepted ? [] : discoveries < 3 ? [31] : [0, 31]} })
+    })
+    await page.route('**/eqemuserver/live-zone-start*', route => {
+      posts.push([route.request().method(), new URL(route.request().url()).search, route.request().postDataJSON()])
+      accepted = true
+      return route.fulfill({json: {status: 'starting'}})
+    })
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    await button('Live').click()
+    await expect(page.getByText('Zone offline', {exact: true})).toBeVisible()
+    await expect(button('Start zone')).toHaveCount(0)
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    const session = await page.evaluateHandle(() => (window as any).gameController.CameraController.play)
+    const dialog = page.getByRole('dialog', {name: /Start .*Befallen.* on the game server/i})
+    await button('Start zone').click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', {name: 'Cancel'}).click()
+    await expect(dialog).toHaveCount(0)
+    await button('Start zone').click()
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(button('Exit Play')).toBeVisible()
+    expect(posts).toEqual([])
+    expect(discoveries).toBe(1)
+    await button('Start zone').click()
+    await dialog.getByRole('button', { name: 'Start zone' }).click()
+    await expect(page.getByRole('status').filter({hasText: /Starting .*Befallen/})).toBeVisible()
+    await expect(page.getByRole('combobox', {name: 'Zone instance'})).toHaveValue('0')
+    await expect(button('Start zone')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => (window as any).playStreams)).toEqual(['1'])
+    const list = page.getByRole('combobox', {name: 'Follow entity'})
+    await expect(list.getByRole('option', {name: /Guard/})).toHaveCount(1)
+    expect(await page.evaluate(play => (window as any).gameController.CameraController.play === play, session)).toBe(true)
+    await button('Exit Play').click()
+    await expect.poll(() => page.evaluate(() => (window as any).playStreams)).toEqual(['1', null])
+    await expect(list.getByRole('option', {name: /Guard/})).toHaveCount(1)
+    expect(posts).toEqual([['POST', '', {zone: 36, version: 0, instance: 0, confirm: true}]])
+    expect(discoveries).toBe(3)
+    expect(errors).toEqual([])
+  })
+
+  for (const lost of ['zone activity', 'GM permission']) {
+    test('Play stops keeping a zone active after losing ' + lost, async ({ page }) => {
+      await mockLiveFeed(page, [[7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 119]], true)
+      let starts = 0
+      await page.route('**/eqemuserver/live-positions?*', route => {
+        if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+        return route.fulfill({json: {status: 'ok', instances: starts ? [0] : [], actions: true, can_start: !starts}})
+      })
+      await page.route('**/eqemuserver/live-zone-start*', route => {
+        starts++
+        return route.fulfill({json: {status: 'starting'}})
+      })
+      await page.route('**/eqemuserver/live-action?*', route => route.fulfill({status: 403, json: {error: 'Permission denied'}}))
+      await page.setViewportSize({width: 1440, height: 840})
+      const errors = await openBefallen(page)
+      const button = (name: string) => page.getByRole('button', {name, exact: true})
+      await button('Play').click()
+      await button('Live').click()
+      await button('Start zone').click()
+      await page.getByRole('dialog').getByRole('button', {name: 'Start zone'}).click()
+      await expect(button('Summon Mirae')).toBeVisible()
+      if (lost === 'zone activity') {
+        await page.evaluate(() => (window as any).liveFrame({changes: [], removed: [], play_active: false}))
+        await expect(page.getByRole('alert')).toContainText('could not stay active')
+      } else {
+        await page.evaluate(() => { (window as any).liveActions = false })
+        await button('Go to Mirae').click()
+        await button('Heal').click()
+        await expect(page.getByRole('alert')).toContainText('permission')
+        await expect(button('Summon Mirae')).toHaveCount(0)
+      }
+      await expect.poll(() => page.evaluate(() => (window as any).playStreams)).toEqual(['1', null])
+      await expect(button('Go to Mirae')).toBeVisible()
+      await expect(button('Exit Play')).toBeVisible()
+      expect(starts).toBe(1)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('Play can recheck an uncertain base start from another instance and drops a denied grant', async ({ page }) => {
+    await mockLiveFeed(page, [[7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 119]], true)
+    let starts = 0, discoveries = 0
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      discoveries++
+      return route.fulfill({json: {status: 'ok', instances: [31], actions: true, can_start: true}})
+    })
+    await page.route('**/eqemuserver/live-zone-start*', route => {
+      starts++
+      return starts === 1 ? route.fulfill({json: {status: 'unknown'}}) :
+        route.fulfill({status: 403, json: {status: 'disabled'}})
+    })
+    await page.setViewportSize({width: 1440, height: 840})
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    const attempt = async () => {
+      await button('Start base zone').click()
+      await page.getByRole('dialog').getByRole('button', {name: 'Start zone'}).click()
+    }
+    await button('Play').click()
+    await button('Live').click()
+    await expect(button('Summon Mirae')).toBeVisible()
+    await attempt()
+    await expect(page.getByRole('alert')).toContainText('Start unconfirmed')
+    await expect(button('Start base zone')).toHaveCount(0)
+    await expect(button('Summon Mirae')).toBeVisible()
+    await button('Reconnect').click()
+    await expect(page.getByRole('combobox', {name: 'Zone instance'})).toHaveValue('31')
+    await expect(button('Start base zone')).toBeVisible()
+    expect(discoveries).toBe(2)
+    expect(starts).toBe(1)
+    await attempt()
+    await expect(page.getByRole('alert')).toContainText('no longer available')
+    await expect(button('Summon Mirae')).toHaveCount(0)
+    await expect(button('Start base zone')).toHaveCount(0)
+    await expect(button('Go to Mirae')).toBeVisible()
+    await expect(button('Reconnect')).toBeVisible()
+    expect(starts).toBe(2)
+    expect(await page.evaluate(() => (window as any).playStreams)).toEqual([null, null])
+    expect(errors).toEqual([])
+  })
+
+  test('Play respects offline capabilities and never retries an uncertain zone start', async ({ page }) => {
+    await mockLiveFeed(page, [], true)
+    let starts = 0, discoveries = 0
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      discoveries++
+      return route.fulfill({json: {status: 'ok', instances: [], actions: discoveries !== 2, can_start: discoveries > 1}})
+    })
+    await page.route('**/eqemuserver/live-zone-start*', route => {
+      starts++
+      return route.fulfill({json: {status: starts === 1 ? 'no_capacity' : 'unknown'}})
+    })
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    expect(discoveries).toBe(0)
+    await button('Live').click()
+    for (let i = 1; i <= 2; i++) {
+      await expect.poll(() => discoveries).toBe(i)
+      await expect(page.getByText('Zone offline', {exact: true})).toBeVisible()
+      await expect(button('Start zone')).toHaveCount(0)
+      await button('Reconnect').click()
+    }
+    for (const message of ['No idle zone server', 'Start unconfirmed']) {
+      await button('Start zone').click()
+      await page.getByRole('dialog').getByRole('button', {name: 'Start zone'}).click()
+      await expect(page.getByRole('alert')).toContainText(message)
+    }
+    await button('Reconnect').click()
+    await expect.poll(() => discoveries).toBe(4)
+    await button('Exit Live').click()
+    await expect(button('Exit Play')).toBeVisible()
+    expect(starts).toBe(2)
     expect(errors).toEqual([])
   })
 
@@ -13545,6 +13775,52 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Spire home leaves the world or zone map through the router and releases Live', async ({ page }) => {
+    await mockLiveFeed(page, [])
+    await page.goto(previewBaseUrl + '/game-editor')
+    await page.evaluate(() => { (window as any).spireNavigation = true })
+    const home = page.getByRole('link', {name: 'Spire home', exact: true})
+    for (const zoom of [false, true]) {
+      await expect(zoneSearch(page)).toBeVisible()
+      if (zoom) {
+        await zoneSearch(page).fill('befallen')
+        await page.getByRole('option', {name: 'Befallen - befallen', exact: true}).press('Enter')
+        await expect.poll(() => page.evaluate(() => (window as any).connections)).toEqual(['start-0'])
+      }
+      await expect(gameEditor(page).locator('.spire-editor-name')).toHaveText('Spire Game Editor')
+      await expect(home).toHaveAttribute('href', '/')
+      await home.press('Enter')
+      await expect(page).toHaveURL(previewBaseUrl + '/')
+      await expect(page.locator('.sage-root')).toHaveCount(0)
+      expect(await page.evaluate(() => (window as any).spireNavigation)).toBe(true)
+      if (zoom) {
+        await expect.poll(() => page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0'])
+      } else {
+        await page.goBack()
+      }
+    }
+  })
+
+  test('Spire home works in Edit, Play and Live without a hard reload', async ({ page }) => {
+    await mockLiveFeed(page, [])
+    const errors = await openBefallen(page)
+    const home = page.getByRole('link', {name: 'Spire home', exact: true})
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    await page.evaluate(() => { (window as any).spireNavigation = true })
+    await expect(home).toBeVisible()
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    await expect(home).toBeVisible()
+    await button('Live').click()
+    await expect(page.getByRole('combobox', {name: 'Follow entity'})).toBeVisible()
+    await home.click()
+    await expect(page).toHaveURL(previewBaseUrl + '/')
+    await expect(page.locator('.sage-root')).toHaveCount(0)
+    expect(await page.evaluate(() => (window as any).spireNavigation)).toBe(true)
+    await expect.poll(() => page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0'])
+    expect(errors).toEqual([])
+  })
+
   test('restores Spire scrolling, fonts and responsive zoom on browser Back and Forward', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(previewBaseUrl + '/')
@@ -13611,7 +13887,7 @@ test.describe('Sage preview UI', () => {
       await expect(keep).toBeVisible()
       await dismiss()
       await expect(keep).toHaveCount(0)
-      await expect(page).toHaveURL(previewBaseUrl + '/sage')
+      await expect(page).toHaveURL(previewBaseUrl + '/game-editor')
       await expect(name).toHaveValue('Befallen Review')
     }
     await page.goBack()
@@ -13625,6 +13901,24 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Spire home lets the user keep a pending Locations draft or discard it before leaving', async ({ page }) => {
+    const { btn, errors } = await openSceneTools(page)
+    await chooseGameEditorMenuItem(page, 'Locations')
+    await btn('New Zone Point').click()
+    const panel = page.getByRole('complementary', {name: 'Locations'})
+    const field = panel.getByRole('spinbutton', {name: 'X', exact: true})
+    await field.fill('47')
+    const home = btn('Spire home')
+    await home.click()
+    await btn('Keep editing').click()
+    await expect(field).toHaveValue('47')
+    await home.click()
+    await btn('Discard').click()
+    await expect(page).toHaveURL(previewBaseUrl + '/')
+    await expect(page.locator('.sage-root')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
   test('browser Back checks unsaved spawn properties and group entries', async ({ page }) => {
     const errors = await openBefallen(page, { fromHome: true })
     const [row] = await (await page.request.get(previewBaseUrl + '/api/v1/spawn_2s?where=zone__befallen')).json()
@@ -13633,7 +13927,7 @@ test.describe('Sage preview UI', () => {
       await field.fill('37')
       await page.goBack()
       await page.getByRole('button', { name: 'Keep editing' }).click()
-      await expect(page).toHaveURL(previewBaseUrl + '/sage')
+      await expect(page).toHaveURL(previewBaseUrl + '/game-editor')
       await expect(field).toHaveValue('37')
     }
     await page.getByRole('button', { name: 'Rules', exact: true }).click()
@@ -13687,7 +13981,7 @@ test.describe('Sage preview UI', () => {
     } finally {
       release()
     }
-    await expect(page).toHaveURL(previewBaseUrl + '/sage')
+    await expect(page).toHaveURL(previewBaseUrl + '/game-editor')
     await expect(x).toHaveValue(String(row.x))
     await x.fill(String(row.x + 7))
     await page.goBack()

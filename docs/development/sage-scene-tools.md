@@ -1,6 +1,6 @@
 # Editing a zone in the Game Editor
 
-Start from the [Norrath map](game-editor-atlas.md) to find a zone, place the camera or locate a player.
+Start from the [Norrath map](game-editor-atlas.md) to find a zone, place your Play character or locate a player or NPC. **Map** returns to the zone map. The house beside **Spire Game Editor** returns to the Spire homepage.
 
 Open **Scene tools** in the toolbar in Edit or Play. To try a layout without saving, select a spawn, press **T**, drag an axis, then cancel. In Play, you can walk while browsing, placing and transforming content. If an inspector frames a distant record, focus the scene and move to return to your player.
 
@@ -63,7 +63,7 @@ ssh -NT -D 127.0.0.1:1088 -o BatchMode=yes -o StrictHostKeyChecking=yes \
 
 Limit that SSH account to local forwarding and use [PermitOpen](https://man.openbsd.org/sshd_config.5) to allow only the World console and the exact configured zone API destinations on `127.0.0.1`. Disable shell and other session access. The local SOCKS listener has no client authentication. Isolate it with Spire in a private network namespace or on a host reserved for trusted services. The forward carries Live console and WebSocket traffic. Configure Spire’s database access separately. A failed forward never falls back to a local game server.
 
-**Reverse proxy** — Preserve the bearer header, Host, HTTPS scheme and client forwarding headers. Stream `/api/v1/eqemuserver/live-positions` without response buffering or caching. Spire sends `X-Accel-Buffering: no`. For [nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), set `proxy_buffering off` on that route and allow responses lasting two minutes. Keep `/api/v1/eqemuserver/live-action` out of automatic proxy retries.
+**Reverse proxy** — Preserve the bearer header, Host, HTTPS scheme and client forwarding headers. Stream `/api/v1/eqemuserver/live-positions` without response buffering or caching. Spire sends `X-Accel-Buffering: no`. For [nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), set `proxy_buffering off` on that route and allow responses lasting two minutes. Exclude `/api/v1/eqemuserver/live-action` and `/api/v1/eqemuserver/live-zone-start` from automatic proxy retries.
 
 **Game assets** — Use a browser that supports the [directory picker](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker) in a secure context. Select the EverQuest directory on the machine running the browser. The hosted editor uses browser file handles and local asset conversion. It ignores saved server paths and does not use Spire’s local filesystem bridge.
 
@@ -80,6 +80,16 @@ Deploy the character conversion and texture writer bundles alongside the other G
 - **Reconnect** refreshes the running instances, retaining the selected instance when available. Otherwise the editor selects the first available instance or shows **Zone offline**. **Session expired** offers **Sign in**. Disabling the rule and reloading the zone ends the stream.
 - Each stream renews after 105–120 seconds. Spire rechecks access on renewal and before every GM action. Viewing is limited to 16 simultaneous streams per account, 64 per instance and 256 per process. Each account can have two GM commands in flight, with 16 across Spire. A rate-limited command never reaches the zone.
 - Changing accounts in another tab ends Live and dismisses pending confirmations. Reopen the Game Editor to load the new account’s permissions. If Spire denies an action after a permissions change, the GM controls disappear. Camera navigation remains available while you can view the stream. Reconnect after access is restored.
+
+### Start an offline zone
+
+1. Enter **Play**, then turn on **Live**. When the base zone is offline, choose **Start zone**. If other instances are running, choose **Start base zone**.
+2. Check the zone name and confirm **Start zone**. Spire asks World once and checks for the base zone to appear. If the result is uncertain, use **Reconnect** to check its status.
+3. Stay in Play with Live visible to keep an empty zone active. Leaving Play, switching instances or hiding the tab releases that request. After 20 seconds without renewal, the zone follows its normal idle and shutdown settings. Returning to a tab never starts the zone again automatically.
+
+The button requires version 0, both Live grants, a writable installation and matching World and zone builds with both Live rules enabled. Reload the rules in World and the affected zones. World needs a free dynamic zone worker. Locked zones and new instances cannot be started here. The editor avatar occupies no game account or client slot.
+
+Spire checks the saved rules and operator access again before dispatch. It records the attempt and result under `SAGE_LIVE_ZONE_START` and limits starts to one in flight per process and one per user per five seconds. While keeping the zone active, Spire rechecks the grant every ten seconds on the existing feed. A position feed can remain available after Play activity expires.
 
 ### GM actions
 

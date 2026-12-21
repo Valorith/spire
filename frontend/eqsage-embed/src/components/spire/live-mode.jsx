@@ -3,6 +3,8 @@ import { colors, hideEditSpawns, liveKinds, liveMarkers } from '../../viewer/hel
 import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/helpers/livePositions';
 import { LiveActions, liveActorName } from './live-actions';
 import { LiveClients } from './live-clients';
+import { LiveZoneStart } from './live-zone-start';
+import { EditorName, SpireHome } from './editor-brand';
 import { Minimap } from './atlas/minimap';
 import { LiveNpcLoot } from './live-npc-loot';
 import { LivePlayerInventory } from './live-player-inventory';
@@ -92,13 +94,19 @@ const ModelProgress = React.forwardRef(function ModelProgress(_, ref) {
   </Delayed>;
 });
 
-export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play, plan, backToMap }) {
+const noAccess = { grant: null, startedBy: null };
+
+export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play, plan, backToMap, goHome }) {
   const starting = !!play.dialog;
   const [instances, setInstances] = useState([]);
   const [instance, select] = useState(null);
   const [status, setStatus] = useState('Connecting…');
   const expired = status === 'Session expired';
   const [attempt, setAttempt] = useState(0);
+  const [startState, setStartState] = useState(null);
+  const [{ grant, startedBy }, setAccess] = useState(noAccess);
+  const keepActive = instance === 0 && !!session && session === startedBy && canManage;
+  const { notify } = feedback;
   const preferredInstance = useRef(plan?.instance ?? null);
   useEffect(() => {
     if (plan && instance != null) plan.instance = instance;
@@ -106,11 +114,10 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const [roster, setRoster] = useState({ actors: [] });
   const [visible, setVisible] = useState(() => liveKinds.map(() => true));
   const [following, setFollowing] = useState(0);
-  const [grant, setGrant] = useState(null);
   const manage = canManage && grant !== null;
   // A late rejection belongs to the lease that dispatched the command,
   // even when a renewal keeps the same instance, layer and target.
-  const revoke = () => setGrant(active => active === grant ? null : active);
+  const revoke = () => setAccess(active => active.grant === grant ? noAccess : active);
   const [selection, setSelection] = useState(null);
   const selected = selection?.actor;
   const [inspectingKey, setInspectingKey] = useState(null);
@@ -159,15 +166,21 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   useLayoutEffect(() => {
     layer.current?.follow(0, true);
     setFollowing(0);
+    setAccess(active => active.startedBy && active.startedBy !== session ? { ...active, startedBy: null } : active);
   }, [session]);
 
   useEffect(() => {
     if (instance != null || hidden || expired) return;
+    setStartState(null);
     if (api.isCurrent?.() === false) return disable();
     let current = true;
     api.v1().get(endpoint, { params: { ...target, action: 'instances' }, timeout: liveIdleMs }).then(({data}) => {
       if (!current) return;
       if (data.status === 'disabled') return disable();
+      if (data.status === 'ok' && data.actions === true && data.can_start === true &&
+          Number(target.version) === 0 && Array.isArray(data.instances) && !data.instances.includes(0)) {
+        setStartState('available');
+      }
       if (!data.instances?.length) return setStatus('Zone offline');
       setInstances(data.instances);
       select(data.instances.includes(preferredInstance.current) ? preferredInstance.current : data.instances[0]);
@@ -182,6 +195,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
 
   useLayoutEffect(() => {
     setSelection(null);
+    setRoster({ actors: [] });
     if (instance == null) return;
     const markers = liveMarkers(window.gameController, (actors, id) => {
       // Re-render permissions and levels immediately, while reusing the
@@ -202,12 +216,16 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
 
   useLayoutEffect(() => {
     const markers = layer.current;
-    setGrant(null);
+    setAccess(active => active.grant ? { ...active, grant: null } : active);
     if (!markers || expired) return;
     setStatus('Connecting…');
-    setRoster({ actors: [] });
     setFollowing(0);
-    if (hidden) return markers.suspend();
+    // Switching from Play to viewing the same zone retains its models.
+    // An identical full snapshot does not emit a second roster change.
+    if (hidden) {
+      setRoster({ actors: [] });
+      return markers.suspend();
+    }
     const cancel = new AbortController();
     const { signal } = cancel;
     async function connect() {
@@ -217,13 +235,20 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
           // The header is fixed for this HTTP response. A later full
           // snapshot cannot undo a denial received during the same lease.
           let first = true;
-          result = await readPositions(api, { ...target, instance }, signal, (frame, actions) => {
+          const params = { ...target, instance };
+          if (keepActive) params.play = 1;
+          result = await readPositions(api, params, signal, (frame, actions) => {
             if (signal.aborted) return;
             markers.apply(frame);
             if (frame.full && first) {
               first = false;
-              setGrant(actions === 'true' ? Symbol() : null);
+              const next = actions === 'true' ? Symbol() : null;
+              setAccess(active => next ? { ...active, grant: next } : noAccess);
               setStatus('');
+            }
+            if (keepActive && actions === 'true' && frame.play_active === false) {
+              setAccess(active => ({ ...active, startedBy: null }));
+              notify({ error: true, text: 'The zone is online but could not stay active for Play.' });
             }
           });
         } while (!signal.aborted && result === 'renew');
@@ -232,7 +257,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       }
       if (!signal.aborted) {
         if (result === 'disabled') return disable();
-        setGrant(null);
+        setAccess(active => ({ ...active, grant: null }));
         markers.apply({ full: true, changes: [], removed: [] });
         if (result === 'expired') {
           setInstances([]);
@@ -242,7 +267,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     }
     connect();
     return () => cancel.abort();
-  }, [api, target, instance, hidden, disable, expired]);
+  }, [api, target, instance, hidden, disable, expired, keepActive, notify]);
 
   const follow = (id, choose = false) => {
     layer.current?.follow(id, choose);
@@ -272,6 +297,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   };
   return <>
     <header ref={header} className="sage-leather sage-live">
+      <SpireHome goHome={goHome}><EditorName /></SpireHome>
       <button type="button" onClick={() => { session?.exit(); exit(); }}>Edit</button>
       {session ? <button type="button" className="active-mode" aria-label="Exit Play" title="Exit Play (Esc)"
         onClick={() => session.exit()}>Play ×</button> :
@@ -283,22 +309,35 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       {feedback.notice}
       <span className="live-zone">{title}</span>
       {!!instances.length && <select aria-label="Zone instance" value={instance ?? ''}
-        onChange={e => select(Number(e.target.value))}>
+        onChange={e => { setAccess(noAccess); select(Number(e.target.value)); }}>
         {instances.map(id => <option key={id} value={id}>{id ? 'Instance ' + id : 'Base zone'}</option>)}
       </select>}
-      {status ? <>
-        <span role="status" className="sage-inline-wait">
-          {status === 'Connecting…' && <span className="sage-wait" aria-hidden="true" />}
-          {status}
-        </span>
-        {expired ? <button type="button" onClick={signIn}>Sign in</button> : status !== 'Connecting…' && <button type="button" onClick={() => {
-          if (instance != null) preferredInstance.current = instance;
-          select(null);
-          setInstances([]);
-          setStatus('Connecting…');
-          setAttempt(n => n + 1);
-        }}>Reconnect</button>}
-      </> : <>
+      {status && <span role="status" className="sage-inline-wait">
+        {status === 'Connecting…' && <span className="sage-wait" aria-hidden="true" />}
+        {status}
+      </span>}
+      {session && !hidden && !starting && canManage && startState === 'available' &&
+        (status === 'Zone offline' || (!status && manage)) &&
+        <LiveZoneStart api={api} target={target} title={title} session={session} instance={instance}
+          feedback={feedback} revoke={revoke} recheck={() => setStartState('recheck')} ready={ids => {
+            setStartState(null);
+            setAccess({ grant: null, startedBy: session });
+            preferredInstance.current = 0;
+            setInstances(ids);
+            select(0);
+          }} />}
+      {expired ? <button type="button" onClick={signIn}>Sign in</button> :
+        (status ? status !== 'Connecting…' : startState === 'recheck') &&
+          <button type="button" disabled={feedback.pending} onClick={() => {
+            if (instance != null) preferredInstance.current = instance;
+            setAccess(noAccess);
+            setStartState(null);
+            select(null);
+            setInstances([]);
+            setStatus('Connecting…');
+            setAttempt(n => n + 1);
+          }}>Reconnect</button>}
+      {!status && <>
         {!!clients.length && !hidden && <LiveClients key={instance} clients={clients} selected={selected}
           canSummon={!!session && manage} pending={feedback.pending} onClient={onClient} />}
         <div className="live-filters">

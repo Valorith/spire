@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
 import { liveIdleMs, LiveKind, readPositions } from '../../../viewer/helpers/livePositions.js';
+import { NpcRoster } from './npc-live.js';
 
 const endpoint = 'eqemuserver/live-positions';
 const refreshMs = 15000;
@@ -7,7 +8,7 @@ const refreshMs = 15000;
 // Only a deadline is retained, never a list of players or prior grants.
 const nextOverview = new WeakMap();
 const movementMs = 500;
-const empty = { counts: [], players: [], instances: [], instance: 0, setInstance: () => {} };
+const empty = { counts: [], players: [], npcs: null, instances: [], instance: 0, setInstance: () => {} };
 const disabled = { ...empty, status: 'disabled' };
 const connecting = { ...empty, status: 'connecting' };
 const unsigned = value => Number.isSafeInteger(value) && value >= 0;
@@ -15,8 +16,8 @@ const validZone = (zone, version) => unsigned(zone) && zone > 0 && zone <= 0xfff
 const validInstance = id => unsigned(id) && id <= 65535;
 const canRead = (Spire, api) => !!api?.v1 && !!Spire?.mayViewLivePositions?.() && api.isCurrent?.() !== false;
 
-// Only keep player rows. A five-column movement update has no kind or
-// identity, so it can only move a player already in this lease's snapshot.
+// A five-column movement update has no kind or identity, so it can
+// only move a player already in this lease's snapshot.
 function applyPlayers(players, { full, changes, removed }) {
   const seen = full ? new Set() : null;
   let roster = false, moved = false;
@@ -73,16 +74,42 @@ function applyPlayers(players, { full, changes, removed }) {
   return { roster, moved };
 }
 
-async function streamPlayers(api, params, signal, current, update) {
+async function streamZone(api, params, signal, current, preference, update) {
   let result;
   do {
     const players = new Map();
-    let first = true, timer = null;
-    const flush = () => {
-      timer = null;
-      if (current()) {
-        update([...players.values()]);
+    const npcs = new NpcRoster();
+    npcs.show(preference.showNpcs);
+    let first = true, timer = null, ended = false;
+    let pins, dots, playersDirty = true, npcsDirty = true;
+    // Rendering is coalesced, but a Play handoff needs the latest floor.
+    // Never follow a recycled entity ID or a selection from another lease.
+    const latestActor = actor => {
+      if (ended || !current()) return;
+      if (actor.key) {
+        const npc = npcs.dots?.get(actor.id);
+        if (npc?.key === actor.key) return npc;
+      } else {
+        const player = players.get(actor.id);
+        if (player && player.token === actor.token && player.name === actor.name) return player;
       }
+    };
+    const flush = () => {
+      clearTimeout(timer);
+      timer = null;
+      if (!current()) return;
+      // NPC motion must not trigger player name measurements or layout.
+      if (playersDirty) pins = [...players.values()];
+      if (npcsDirty) dots = npcs.dots ? [...npcs.dots.values()] : null;
+      playersDirty = npcsDirty = false;
+      update({ players: pins, npcs: dots, toggleNpcs, latestActor });
+    };
+    const toggleNpcs = () => {
+      if (ended || !current()) return;
+      preference.showNpcs = !npcs.dots;
+      npcs.show(preference.showNpcs);
+      npcsDirty = true;
+      flush();
     };
     // A renewal rechecks access and starts from its own full snapshot.
     update(null);
@@ -94,17 +121,25 @@ async function streamPlayers(api, params, signal, current, update) {
         if (first && !frame.full) {
           throw new Error('Missing Live snapshot');
         }
-        const { roster, moved } = applyPlayers(players, frame);
-        if (first || roster) {
-          clearTimeout(timer);
+        const player = applyPlayers(players, frame);
+        const npc = npcs.apply(frame);
+        playersDirty ||= player.roster || player.moved;
+        npcsDirty ||= npc.roster || npc.moved;
+        if (first || player.roster || npc.roster) {
           flush();
-        } else if (moved && timer === null) {
+        } else if ((player.moved || npc.moved) && timer === null) {
           timer = setTimeout(flush, movementMs);
         }
         first = false;
       });
     } finally {
+      ended = true;
       clearTimeout(timer);
+      // A stale toggle may briefly outlive its lease during unmount.
+      pins = dots = null;
+      players.clear();
+      npcs.rows.clear();
+      npcs.show(false);
     }
     if (first) {
       break;
@@ -204,8 +239,8 @@ function observeAtlas({ Spire, api, zone, version, preference }, publish) {
     preference.current = selected = instance;
     const pending = { ...connecting, instances, instance, setInstance };
     run(async (signal, current) => {
-      const result = await streamPlayers(api, { ...params, instance }, signal, current,
-        players => publish(players ? { ...pending, players, status: 'connected' } : pending));
+      const result = await streamZone(api, { ...params, instance }, signal, current, preference,
+        actors => publish(actors ? { ...pending, ...actors, status: 'connected' } : pending));
       if (current()) {
         stop(result === 'disabled' || result === 'expired' ? 'disabled' : 'offline');
       }
@@ -275,8 +310,9 @@ export function useAtlasLive(Spire, zone, preferredInstance, active = true) {
   // Never return the previous target's data, even before effect cleanup.
   // An explicit retry rediscovers running instances but keeps the chosen
   // one if it still exists. Never share that choice across connections.
-  const source = useMemo(() => enabled ? { Spire, api, zone: id, version, preference: { current: preferred } } : null,
-    [enabled, Spire, api, id, version, preferred]);
+  const source = useMemo(() => enabled ? {
+    Spire, api, zone: id, version, preference: { current: preferred, showNpcs: false },
+  } : null, [enabled, Spire, api, id, version, preferred]);
   const target = useMemo(() => source && { ...source, attempt }, [source, attempt]);
   const [snapshot, setSnapshot] = useState(null);
   useLayoutEffect(() => {
