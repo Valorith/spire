@@ -210,6 +210,13 @@ func TestLiveCommandOnDelayedSamples(t *testing.T) {
 }
 
 func TestLivePlayAcknowledgements(t *testing.T) {
+	demands := []liveDemand{
+		{snapshot: true},
+		{snapshot: true, play: true},
+		{snapshot: true, play: true, playBoot: liveControlToken},
+		{snapshot: true, play: true, playBoot: liveControlToken},
+		{snapshot: true},
+	}
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
 		defer conn.Close()
 		var login any
@@ -218,17 +225,26 @@ func TestLivePlayAcknowledgements(t *testing.T) {
 		}
 		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		active := true
-		for i := range 4 {
-			var request struct{ Params struct{ Play bool } }
+		for i, want := range demands {
+			var request struct {
+				Method string
+				Params struct {
+					Play     bool
+					PlayBoot *string `json:"play_boot"`
+					Since    int
+				}
+			}
 			if websocket.JSON.Receive(conn, &request) != nil {
 				return
 			}
-			if request.Params.Play != (i > 0) {
-				t.Errorf("unexpected Play flag on sample %d", i)
+			p := request.Params
+			if request.Method != "get_live_positions" || p.Since != i || p.Play != want.play ||
+				(p.PlayBoot != nil) != (want.playBoot != "") || (p.PlayBoot != nil && *p.PlayBoot != want.playBoot) {
+				t.Errorf("unexpected position cursor or Play binding on sample %d", i)
 			}
 			frame := liveFrame{Status: "ok", Full: i == 0, Seq: uint32(i + 1), Rows: "[]", Removed: json.RawMessage("[]")}
 			// No acknowledgement from an older zone, then an active one,
-			// then an expired grant. No actor moved between samples.
+			// then an expired grant and a map alone. No actor moved.
 			if i == 2 || i == 3 {
 				active = i == 2
 				frame.PlayActive = &active
@@ -242,7 +258,10 @@ func TestLivePlayAcknowledgements(t *testing.T) {
 	samples, received := 0, 0
 	streamLiveZone(ctx, liveSource{address: server.Listener.Addr().String()}, func() liveDemand {
 		samples++
-		return liveDemand{snapshot: true, play: samples > 1}
+		if samples > len(demands) {
+			return liveDemand{}
+		}
+		return demands[samples-1]
 	}, func(data, fresh []byte) {
 		if data == nil && fresh == nil {
 			return
@@ -253,12 +272,15 @@ func TestLivePlayAcknowledgements(t *testing.T) {
 			if err := json.Unmarshal(bytes, &frame); err != nil {
 				t.Fatalf("decode: %v", err)
 			}
-			if received == 1 && frame.PlayActive != nil || received > 1 && (frame.PlayActive == nil || *frame.PlayActive != (received == 3)) {
+			if strings.Contains(string(bytes), liveControlToken) || strings.Contains(string(bytes), "play_boot") {
+				t.Fatal("relayed a private Play binding")
+			}
+			if (frame.PlayActive != nil) != demands[received-1].play || (frame.PlayActive != nil && *frame.PlayActive != (received == 3)) {
 				t.Fatalf("sample %d: %s", received, bytes)
 			}
 		}
 	}, nil)
-	if received != 4 {
+	if received != len(demands) {
 		t.Fatalf("received %d Play transitions", received)
 	}
 }

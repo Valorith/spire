@@ -50,12 +50,20 @@ func parseLiveStart(r io.Reader) (liveZone, bool) {
 // Only an offline base zone on a supporting World has no existing status.
 // A worker can be reserved before it has a usable client port.
 func (list WorldZoneList) startStatus(zone liveZone) string {
-	if !list.spireZoneStart || zone.Zone == 0 || zone.Zone > math.MaxUint16 || zone.Version != 0 || zone.Instance != 0 {
+	if !list.spireZoneStart {
+		return "disabled"
+	}
+	return list.baseStatus(zone)
+}
+
+func (list WorldZoneList) baseStatus(zone liveZone) string {
+	if zone.Zone == 0 || zone.Zone > math.MaxUint16 || zone.Version != 0 || zone.Instance != 0 {
 		return "disabled"
 	}
 	if list.Data == nil || (list.Method != "" && list.Method != "get_zone_list") {
 		return "unavailable"
 	}
+	status := ""
 	for i := range list.Data {
 		s := &list.Data[i]
 		if s.ZoneID != int(zone.Zone) {
@@ -67,31 +75,42 @@ func (list WorldZoneList) startStatus(zone liveZone) string {
 		if s.InstanceID != 0 {
 			continue
 		}
+		if status != "" {
+			return "unavailable" // conflicting base workers during a transition
+		}
 		if s.BootingUp {
-			return "starting"
+			status = "starting"
+		} else if _, ok := list.liveZoneAt(i); ok {
+			status = "running"
+		} else {
+			return "unavailable"
 		}
-		if _, ok := list.liveZoneAt(i); ok {
-			return "running"
-		}
-		return "unavailable"
 	}
-	return ""
+	return status
 }
 
-func (a *Controller) liveZoneStart(c echo.Context) error {
+func liveZonePostBody(c echo.Context) (io.Reader, error) {
 	c.Response().Header().Set("Cache-Control", "no-store, no-transform")
-	reply := func(code int, status string) error {
-		return c.JSON(code, echo.Map{"status": status})
-	}
 	r := c.Request()
 	if r.URL.RawQuery != "" || !liveStartOrigin(c) {
-		return reply(http.StatusForbidden, "disabled")
+		return nil, c.JSON(http.StatusForbidden, echo.Map{"status": "disabled"})
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
-		return reply(http.StatusUnsupportedMediaType, "invalid")
+		return nil, c.JSON(http.StatusUnsupportedMediaType, echo.Map{"status": "invalid"})
 	}
-	zone, ok := parseLiveStart(http.MaxBytesReader(c.Response(), r.Body, 512))
+	return http.MaxBytesReader(c.Response(), r.Body, 512), nil
+}
+
+func (a *Controller) liveZoneStart(c echo.Context) error {
+	body, err := liveZonePostBody(c)
+	if body == nil {
+		return err
+	}
+	reply := func(code int, status string) error {
+		return c.JSON(code, echo.Map{"status": status})
+	}
+	zone, ok := parseLiveStart(body)
 	if !ok {
 		return reply(http.StatusBadRequest, "invalid")
 	}
@@ -104,7 +123,7 @@ func (a *Controller) liveZoneStart(c echo.Context) error {
 	if !manage || route.world == "" {
 		return reply(http.StatusOK, "disabled")
 	}
-	ctx := r.Context()
+	ctx := c.Request().Context()
 	snapshot, err := a.discoverLive(ctx, route)
 	if err != nil {
 		return reply(http.StatusServiceUnavailable, "unavailable")
@@ -117,7 +136,7 @@ func (a *Controller) liveZoneStart(c echo.Context) error {
 	// actual admin socket before sending a mutating command.
 	console := a.liveStartConsole(ctx, route)
 	defer console.Close()
-	defer a.liveWorld.invalidateStart(route)
+	defer a.invalidateLiveZone(route)
 	list, err := readZoneList(console)
 	if err != nil {
 		return reply(http.StatusServiceUnavailable, "unavailable")
@@ -129,65 +148,114 @@ func (a *Controller) liveZoneStart(c echo.Context) error {
 	if current, _, allowed := a.liveAccess(c, zone); !allowed || current != route {
 		return reply(http.StatusOK, "disabled")
 	}
-	return a.dispatchLiveStart(c, console, zone)
+	return a.dispatchLiveStart(c, console, zone, list.spireZoneControl)
 }
 
 func (a *Controller) liveStartConsole(ctx context.Context, route liveRoute) *telnet.Client {
+	// Telnet debug logging includes the raw reply, which can contain a
+	// private boot token. Keep the application's other loggers unchanged.
+	log := a.logger
+	if log != nil {
+		private := *log
+		private.SetDebugLevel(0)
+		log = &private
+	}
 	dialed := false
-	return telnet.NewClientWithDial(a.logger, func() (net.Conn, error) {
+	return telnet.NewClientWithDial(log, func() (net.Conn, error) {
 		if dialed {
 			return nil, net.ErrClosed // never reconnect between discovery and dispatch
 		}
 		dialed = true
-		return dialLive(ctx, route.world, route.tunnel)
+		return route.dialWorld(ctx)
 	})
 }
 
-func (a *Controller) dispatchLiveStart(c echo.Context, console *telnet.Client, zone liveZone) error {
+func (a *Controller) dispatchLiveStart(c echo.Context, console *telnet.Client, zone liveZone, tracked bool) error {
+	return a.auditLiveZone(c, zone, "start", func() liveZoneReply {
+		return issueLiveStart(console, zone, tracked)
+	})
+}
+
+// A restart has already recorded its own attempt. It uses the same one-shot
+// command and acknowledgement check without creating a second audit event.
+func issueLiveStart(console *telnet.Client, zone liveZone, tracked bool) liveZoneReply {
+	command := "spirezonestart " + strconv.FormatUint(uint64(zone.Zone), 10)
+	if tracked {
+		command += " tracked"
+	}
+	line, err := console.Command(telnet.CommandConfig{Command: command, EnforceJson: true})
+	if err != nil {
+		return liveZoneReply{Status: "unknown"}
+	}
+	return liveStartReply(line, zone.Zone, tracked)
+}
+
+func (a *Controller) invalidateLiveZone(route liveRoute) {
+	a.liveWorld.invalidate(route)
+	if a.cache != nil {
+		a.cache.Delete("zoneserver_list")
+		a.cache.Delete("server_stats_response")
+	}
+}
+
+// Only explicit, validated operator actions reach this point. Keep boot
+// tokens and private World/zone addresses out of the audit and webhook.
+func (a *Controller) auditLiveZone(c echo.Context, zone liveZone, op string, dispatch func() liveZoneReply) error {
 	event := struct {
 		liveZone
-		Status string `json:"status"`
-	}{zone, "requested"}
+		Status          string `json:"status"`
+		PreviousStopped bool   `json:"previous_stopped,omitempty"`
+	}{liveZone: zone, Status: "requested"}
 	payload, _ := json.Marshal(event)
 	if a.userevent == nil {
 		return c.JSON(http.StatusServiceUnavailable, echo.Map{"status": "unavailable"})
 	}
-	id, err := a.userevent.BeginEditorAction(c, "SAGE_LIVE_ZONE_START", string(payload))
+	id, err := a.userevent.BeginEditorAction(c, "SAGE_LIVE_ZONE_"+strings.ToUpper(op), string(payload))
 	if err != nil || id == 0 {
 		return c.JSON(http.StatusServiceUnavailable, echo.Map{"status": "unavailable"})
 	}
 
-	// Cancellation is only safe until dispatch. After that, let the bounded
-	// console read finish and record its result even if the browser left.
-	event.Status = "unavailable"
+	// Never replay after dispatch. A departing browser cannot undo a sent
+	// command, so finish the bounded read and record its result.
+	reply := liveZoneReply{Status: "unavailable"}
 	if c.Request().Context().Err() == nil {
-		target := strconv.FormatUint(uint64(zone.Zone), 10)
-		line, err := console.Command(telnet.CommandConfig{Command: "spirezonestart " + target, EnforceJson: true})
-		event.Status = "unknown"
-		if err == nil {
-			event.Status = liveStartReply(line, zone.Zone)
-		}
+		reply = dispatch()
 	}
+	event.Status = reply.Status
+	event.PreviousStopped = reply.PreviousStopped
 	payload, _ = json.Marshal(event)
-	notification, _ := json.Marshal(echo.Map{"event_id": id, "action": "zone_start", "status": event.Status})
-	if err := a.userevent.FinishEditorAction(c, id, string(payload), string(notification)); err != nil {
-		c.Logger().Errorf("Could not record result for live zone start %d (status=%q)", id, event.Status)
+	summary := echo.Map{"event_id": id, "action": "zone_" + op, "status": event.Status}
+	if reply.PreviousStopped {
+		summary["previous_stopped"] = true
 	}
-	return c.JSON(http.StatusOK, echo.Map{"status": event.Status})
+	notification, _ := json.Marshal(summary)
+	if err := a.userevent.FinishEditorAction(c, id, string(payload), string(notification)); err != nil {
+		c.Logger().Errorf("Could not record result for live zone %s %d (status=%q)", op, id, event.Status)
+	}
+	return c.JSON(http.StatusOK, reply)
 }
 
-func liveStartReply(line string, target uint32) string {
+func liveStartReply(line string, target uint32, tracked bool) liveZoneReply {
+	unknown := liveZoneReply{Status: "unknown"}
 	if len(line) > 256 || strings.ContainsAny(line, "\r\n") {
-		return "unknown"
+		return unknown
 	}
 	var zone uint32
-	var status string
-	if !decodeLiveObject(strings.NewReader(line), map[string]any{"zone": &zone, "status": &status}, true) || zone != target {
-		return "unknown"
+	var reply liveZoneReply
+	seen := decodeLiveFields(strings.NewReader(line), map[string]any{
+		"zone": &zone, "status": &reply.Status, "token": &reply.Token,
+	}, true)
+	if seen == nil || !seen["zone"] || zone != target {
+		return unknown
 	}
-	switch status {
+	// "starting" alone may describe someone else's existing reservation.
+	// Only World can identify a new boot dispatched by this tracked command.
+	if seen["token"] && (!tracked || reply.Status != "starting" || !validLiveBootToken(reply.Token)) {
+		return unknown
+	}
+	switch reply.Status {
 	case "starting", "running", "disabled", "locked", "invalid", "no_capacity", "unavailable":
-		return status
+		return reply
 	}
-	return "unknown"
+	return unknown
 }

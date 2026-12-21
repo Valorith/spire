@@ -150,6 +150,7 @@ func TestServerUtilityPermissions(t *testing.T) {
 		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-action", http.MethodPost},
 		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-inventory", http.MethodPost},
 		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-zone-start", http.MethodPost},
+		{"Sage Live GM Actions", "/api/v1/eqemuserver/live-zone-control", http.MethodPost},
 		{"Server Database Backup", "/api/v1/backup/mysql-dump-download/test.sql", http.MethodGet},
 		{"Server Process Management", "/api/v1/admin/launcherconfig", http.MethodGet},
 		{"Server Process Management", "/api/v1/admin/launcherconfig", http.MethodPost},
@@ -193,7 +194,10 @@ func TestGameEditorPreservesLiveGrants(t *testing.T) {
 }
 
 func TestLiveActionsRequireTheirOwnWriteGrant(t *testing.T) {
-	for _, path := range []string{"/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory", "/api/v1/eqemuserver/live-zone-start"} {
+	for _, path := range []string{
+		"/api/v1/eqemuserver/live-action", "/api/v1/eqemuserver/live-inventory",
+		"/api/v1/eqemuserver/live-zone-start", "/api/v1/eqemuserver/live-zone-control",
+	} {
 		for _, tc := range []struct {
 			observe, manage, want bool
 		}{

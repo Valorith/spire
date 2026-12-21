@@ -43,7 +43,7 @@ func TestLiveAdmissionLocalViewers(t *testing.T) {
 }
 
 func TestLiveAdmissionConcurrency(t *testing.T) {
-	for class, action := range []string{"instances", "stream", "command", "zone-start"} {
+	for class, action := range []string{"instances", "stream", "command", "zone-start", "zone-control", "zone-status", "zone-keep"} {
 		t.Run(action, func(t *testing.T) {
 			var l liveLimits
 			now := time.Unix(1, 0)
@@ -77,7 +77,7 @@ func TestLiveAdmissionConcurrency(t *testing.T) {
 }
 
 func TestLiveAdmissionStartRates(t *testing.T) {
-	for class, action := range []string{"check", "stream", "command", "zone-start"} {
+	for class, action := range []string{"check", "stream", "command", "zone-start", "zone-control", "zone-status", "zone-keep"} {
 		t.Run(action, func(t *testing.T) {
 			var l liveLimits
 			now := time.Unix(1, 0)
@@ -109,6 +109,24 @@ func TestLiveAdmissionStartRates(t *testing.T) {
 			admitLiveAt(t, &l, now.Add(refill), 1, action, true)()
 		})
 	}
+}
+
+func TestLiveZoneControlAdmission(t *testing.T) {
+	var l liveLimits
+	now := time.Unix(1, 0)
+	start := admitLiveAt(t, &l, now, 1, "zone-start", true)
+	admitLiveAt(t, &l, now, 2, "zone-control", false)
+	start()
+	for range liveBudgets[liveZoneChecks].account.burst {
+		admitLiveAt(t, &l, now, 1, "zone-status", true)()
+	}
+	admitLiveAt(t, &l, now, 1, "zone-status", false)
+	admitLiveAt(t, &l, now, 1, "zone-keep", true)()
+	control := admitLiveAt(t, &l, now, 1, "zone-control", true)
+	admitLiveAt(t, &l, now, 2, "zone-start", false)
+	admitLiveAt(t, &l, now, 2, "zone-control", false)
+	control()
+	admitLiveAt(t, &l, now, 2, "zone-start", true)()
 }
 
 func TestLiveAdmissionPrunesIdleAccounts(t *testing.T) {

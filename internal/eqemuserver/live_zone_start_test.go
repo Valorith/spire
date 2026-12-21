@@ -162,8 +162,10 @@ func TestLiveZoneStartOrigin(t *testing.T) {
 
 func TestLiveZoneStartReply(t *testing.T) {
 	for _, status := range []string{"starting", "running", "disabled", "locked", "invalid", "no_capacity", "unavailable"} {
-		if got := liveStartReply(`{"status":"`+status+`","zone":4}`, 4); got != status {
-			t.Errorf("got %q, want %q", got, status)
+		for _, tracked := range []bool{false, true} {
+			if got := liveStartReply(`{"status":"`+status+`","zone":4}`, 4, tracked); got != (liveZoneReply{Status: status}) {
+				t.Errorf("unexpected reply for %q (tracked=%v)", status, tracked)
+			}
 		}
 	}
 	for _, line := range []string{
@@ -174,8 +176,39 @@ func TestLiveZoneStartReply(t *testing.T) {
 		`{"zone":4,"status":"disabled","status":"running"}`, `{"zone":4,"status":"running"}{}`,
 		"{\"zone\":4,\n\"status\":\"running\"}", strings.Repeat(" ", 256) + `{"zone":4,"status":"running"}`,
 	} {
-		if got := liveStartReply(line, 4); got != "unknown" {
-			t.Errorf("invalid acknowledgement %q returned %q", line, got)
+		for _, tracked := range []bool{false, true} {
+			if got := liveStartReply(line, 4, tracked); got != (liveZoneReply{Status: "unknown"}) {
+				t.Errorf("accepted invalid acknowledgement %q (tracked=%v)", line, tracked)
+			}
+		}
+	}
+}
+
+func TestLiveZoneStartTrackedReply(t *testing.T) {
+	const ack = `{"zone":4,"status":"starting","token":"` + liveControlToken + `"}`
+	if got := liveStartReply(ack, 4, true); got != (liveZoneReply{Status: "starting", Token: liveControlToken}) {
+		t.Fatal("tracked start lost its boot token")
+	}
+	unknown := liveZoneReply{Status: "unknown"}
+	if liveStartReply(ack, 4, false) != unknown {
+		t.Fatal("untracked start accepted an unsolicited boot token")
+	}
+	for _, bad := range []string{
+		strings.Replace(ack, `"zone":4`, `"zone":5`, 1),
+		strings.Replace(ack, `"token"`, `"Token"`, 1),
+		strings.Replace(ack, `"token"`, `"token":null,"token"`, 1),
+		strings.Replace(ack, "starting", "running", 1),
+		strings.Replace(ack, "starting", "locked", 1),
+		strings.Replace(ack, `"`+liveControlToken+`"`, "null", 1),
+		strings.Replace(ack, liveControlToken, "", 1),
+		strings.Replace(ack, liveControlToken, strings.ToUpper(liveControlToken), 1),
+		strings.Replace(ack, liveControlToken, strings.ReplaceAll(liveControlToken, "-", ""), 1),
+		strings.Replace(ack, liveControlToken, "00000000-0000-0000-0000-000000000000", 1),
+		strings.Replace(ack, "}", `,"private":"secret"}`, 1),
+		ack + "{}",
+	} {
+		if got := liveStartReply(bad, 4, true); got != unknown {
+			t.Error("accepted malformed or unrelated tracked acknowledgement")
 		}
 	}
 }
@@ -189,6 +222,7 @@ type liveStartDB struct {
 	revokeAdmin, revokeWrite int
 	failBegin, failFinish    bool
 	cancelAfterBegin         context.CancelFunc
+	eventName                string
 	audit                    chan string
 }
 
@@ -254,7 +288,7 @@ func (db *liveStartDB) ExecContext(ctx context.Context, query string, args []dri
 	}
 	switch {
 	case strings.HasPrefix(query, "INSERT"):
-		if args[2].Value != "SAGE_LIVE_ZONE_START" {
+		if args[2].Value != db.eventName {
 			db.t.Error("wrong event", args)
 		}
 		if db.failBegin {
@@ -280,9 +314,17 @@ func (db *liveStartDB) ExecContext(ctx context.Context, query string, args []dri
 
 func (db *liveStartDB) checkAudit(t *testing.T, owner, status string) {
 	t.Helper()
+	db.checkZoneAudit(t, owner, status, false)
+}
+
+func (db *liveStartDB) checkZoneAudit(t *testing.T, owner, status string, previousStopped bool) {
+	t.Helper()
 	select {
 	case got := <-db.audit:
 		want := owner + ` {"zone":4,"version":0,"instance":0,"status":"` + status + `"}`
+		if previousStopped {
+			want = strings.TrimSuffix(want, "}") + `,"previous_stopped":true}`
+		}
 		if got != want {
 			t.Fatalf("audit %q, want %q", got, want)
 		}
@@ -304,7 +346,7 @@ func newLiveStartFixture(t *testing.T) (*Controller, *net.TCPListener, *liveStar
 	paths := pathmgmt.NewPathManagement(log)
 	paths.SetServerPath(root)
 	a := &Controller{logger: log, serverconfig: eqemuserverconfig.NewConfig(log, paths)}
-	data := &liveStartDB{t: t, audit: make(chan string, 8)}
+	data := &liveStartDB{t: t, eventName: "SAGE_LIVE_ZONE_START", audit: make(chan string, 8)}
 	pool := sql.OpenDB(data)
 	t.Cleanup(func() { pool.Close() })
 	// The MySQL dialector still describes the configured pool. Swap the
@@ -314,6 +356,7 @@ func newLiveStartFixture(t *testing.T) (*Controller, *net.TCPListener, *liveStar
 	db.SkipDefaultTransaction = true
 	db.Logger = gormlog.Default.LogMode(gormlog.Silent)
 	store := cache.New(cache.NoExpiration, 0)
+	a.cache = store
 	store.SetDefault("active-user-db-connection-2", models.UserServerDatabaseConnection{})
 	a.db = database.NewResolver(database.NewConnections(db, db, log), log, nil, store)
 	a.userevent = auditlog.NewUserEvent(a.db, store)
@@ -432,12 +475,20 @@ func TestLiveZoneStartHostedAccess(t *testing.T) {
 				t.Setenv("IS_HOSTED_READ_ONLY_MODE", "1")
 				checks = 0
 			}
-			postLiveStart(t, f.controller, func(c echo.Context) {
+			setup := func(c echo.Context) {
 				c.Set("user", models.User{ID: 2, IsAdmin: true})
 				request.SetAuthorizedConnectionID(c, 7)
-			})(200, `{"status":"disabled"}`)
-			if len(f.queries) != checks || (checks == 1 && f.queries[0] != "spire_users") {
-				t.Fatalf("unexpected grant queries %v", f.queries)
+			}
+			for _, route := range []struct{ path, body string }{
+				{"live-zone-start", liveStartBody},
+				{"live-zone-control", liveControlBody("status")},
+				{"live-zone-control", liveControlBody("stop")},
+			} {
+				f.queries = nil
+				startHTTPRequest(t, f.controller, http.MethodPost, route.path, route.body, setup)(200, `{"status":"disabled"}`)
+				if len(f.queries) != checks || (checks == 1 && f.queries[0] != "spire_users") {
+					t.Fatalf("unexpected grant queries %v", f.queries)
+				}
 			}
 			assertNoLiveDial(t, tunnel)
 			assertNoLiveDial(t, f.world)
@@ -501,7 +552,7 @@ func TestLiveZoneStartTunnel(t *testing.T) {
 					console.Close() // Command must not dial another World.
 				}
 				done := make(chan error, 1)
-				go func() { done <- a.dispatchLiveStart(c, console, zone) }()
+				go func() { done <- a.dispatchLiveStart(c, console, zone, false) }()
 				want := "unknown"
 				if mode == "started" {
 					if line, err := reader.ReadString('\n'); err != nil || line != "spirezonestart 4\n" {
@@ -573,7 +624,11 @@ func TestLiveZoneStartAlreadyReservedOrUnsupported(t *testing.T) {
 			a, world, db := newLiveStartFixture(t)
 			get := startHTTPRequest(t, a, http.MethodGet, liveStartInstances, "", nil)
 			liveStartDiscovery(t, world, tc.snapshot)
-			get(200, `{"actions":true,"instances":`+tc.instances+`,"status":"ok"}`)
+			extra := ""
+			if tc.status == "starting" {
+				extra = `,"starting":true`
+			}
+			get(200, `{"actions":true,"instances":`+tc.instances+extra+`,"status":"ok"}`)
 			postLiveStart(t, a, nil)(200, `{"status":"`+tc.status+`"}`)
 			if len(db.audit) != 0 {
 				t.Fatal("unneeded write")
@@ -594,6 +649,7 @@ func TestLiveZoneStartRechecksBeforeMutation(t *testing.T) {
 		{"conflicting lists", `{"spire_zone_start":true,"data":[{"zone_id":4,"booting_up":true}],"data":[]}`, 503, "unavailable"},
 		{"malformed World reply", `private diagnostic`, 503, "unavailable"},
 		{"reserved", liveStartPending, 200, "starting"},
+		{"tracked reservation", `{"spire_zone_start":true,"spire_zone_control":true,"data":[{"zone_id":4,"booting_up":true}]}`, 200, "starting"},
 		{"someone entered", liveStartRunning, 200, "running"},
 		{"grant revoked", liveStartOffline, 200, "disabled"},
 		{"rule revoked", liveStartOffline, 200, "disabled"},
@@ -668,18 +724,99 @@ func TestLiveZoneStartInvalidatesInFlightDiscovery(t *testing.T) {
 	}
 	old := discover()
 	late := acceptLiveTest(t, world)
-	a.liveWorld.invalidateStart(route)
+	a.liveWorld.invalidate(route)
 	fresh := discover()
 	liveStartDiscovery(t, world, liveStartRunning)
 	zone := liveZone{Zone: 4}
 	if (<-fresh).startStatus(zone) != "running" {
 		t.Fatal("post-start lookup joined the older request")
 	}
-	expectLiveStartClosed(t, liveStartHandshake(t, late, liveStartOffline))
-	if (<-old).spireZoneStart || (<-discover()).startStatus(zone) != "running" {
+	expectLiveStartClosed(t, liveStartHandshake(t, late, liveControlIdle))
+	stale := <-old
+	if stale.spireZoneStart || stale.spireZoneControl || (<-discover()).startStatus(zone) != "running" {
 		t.Fatal("late offline response re-enabled Start or replaced the new snapshot")
 	}
 	assertNoLiveDial(t, world)
+}
+
+func TestLiveZoneStartTrackedDispatch(t *testing.T) {
+	const (
+		tracked    = "spirezonestart 4 tracked"
+		legacy     = "spirezonestart 4"
+		starting   = `{"zone":4,"status":"starting"}`
+		dispatched = `{"zone":4,"status":"starting","token":"` + liveControlToken + `"}`
+	)
+	for _, tc := range []struct{ name, cached, fresh, command, ack, status, token string }{
+		{"new dispatch", liveStartOffline, liveControlIdle, tracked, dispatched, "starting", liveControlToken},
+		{"already reserved", liveControlIdle, liveControlIdle, tracked, starting, "starting", ""},
+		{"lost reply", liveControlIdle, liveControlIdle, tracked, "", "unknown", ""},
+		{"malformed token", liveControlIdle, liveControlIdle, tracked, strings.Replace(dispatched, liveControlToken, "bad", 1), "unknown", ""},
+		{"capability lost", liveControlIdle, liveStartOffline, legacy, starting, "starting", ""},
+		{"unrequested token", liveControlIdle, liveStartOffline, legacy, dispatched, "unknown", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, world, db := newLiveStartFixture(t)
+			post := postLiveStart(t, a, liveStartAdmin)
+			liveStartDiscovery(t, world, tc.cached)
+			conn := acceptLiveTest(t, world)
+			reader := liveStartHandshake(t, conn, tc.fresh)
+			replyLiveControlWorld(t, conn, reader, tc.command, tc.ack)
+			if tc.ack != "" {
+				expectLiveStartClosed(t, reader)
+			}
+			want := `{"status":"` + tc.status + `"`
+			if tc.token != "" {
+				want += `,"token":"` + tc.token + `"`
+			}
+			post(200, want+"}")
+			db.checkAudit(t, "2/0", "requested")
+			db.checkAudit(t, "2/0", tc.status)
+			if len(db.audit) != 0 {
+				t.Fatal("duplicate start audit")
+			}
+			assertNoLiveDial(t, world)
+		})
+	}
+}
+
+func TestLiveZoneStartPrivateReply(t *testing.T) {
+	a, world, db := newLiveStartFixture(t)
+	t.Setenv("TELNET_DEBUG", "3")
+	file, err := os.CreateTemp(t.TempDir(), "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	// AppLogger captures its writer at construction. Restore stderr before
+	// running any requests, including the shared World discovery.
+	func() {
+		stderr := os.Stderr
+		os.Stderr = file
+		defer func() { os.Stderr = stderr }()
+		a.logger = logger.NewAppLogger()
+	}()
+	a.logger.SetDebugLevel(3)
+	db.failFinish = true
+	var fallback bytes.Buffer
+	post := postLiveStart(t, a, func(c echo.Context) {
+		liveStartAdmin(c)
+		c.Logger().SetOutput(&fallback)
+	})
+	liveStartDiscovery(t, world, liveControlIdle)
+	conn := acceptLiveTest(t, world)
+	reader := liveStartHandshake(t, conn, liveControlIdle)
+	replyLiveControlWorld(t, conn, reader, "spirezonestart 4 tracked", `{"zone":4,"status":"starting","token":"`+liveControlToken+`"}`)
+	expectLiveStartClosed(t, reader)
+	post(200, `{"status":"starting","token":"`+liveControlToken+`"}`)
+	a.logger.DebugVvv().Msg("debug still enabled")
+	logs, err := os.ReadFile(file.Name())
+	if err != nil || !bytes.Contains(logs, []byte("get_zone_list")) || !bytes.Contains(logs, []byte("debug still enabled")) ||
+		!strings.Contains(fallback.String(), "start 41") {
+		t.Fatal("missing debug output or audit fallback", err)
+	}
+	if bytes.Contains(logs, []byte(liveControlToken)) || strings.Contains(fallback.String(), liveControlToken) {
+		t.Fatal("boot token exposed in logs")
+	}
 }
 
 func TestLiveZoneStartDispatch(t *testing.T) {

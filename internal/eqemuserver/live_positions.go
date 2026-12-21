@@ -21,6 +21,7 @@ import (
 
 const liveRule = "Zone:EnableSpireLivePositions"
 const liveActionRule = "Zone:EnableSpireLiveActions"
+const liveBootHeader = "X-Spire-Live-Boot"
 const liveServerRuleset = `(SELECT r.ruleset_id FROM rule_sets r JOIN variables g ON g.value = r.name WHERE g.varname = 'RuleSet' LIMIT 1)`
 
 type liveZone struct {
@@ -199,6 +200,17 @@ func liveAddress(host, port string) string {
 	return net.JoinHostPort(host, port)
 }
 
+// World supplies only the port. Resolve it on the already authorized host
+// and tunnel, never via a client address in the request or in a World row.
+func (route liveRoute) zoneSource(zone liveZone, port int) (liveSource, bool) {
+	host, _, err := net.SplitHostPort(route.world)
+	if err != nil {
+		return liveSource{}, false
+	}
+	addr := liveAddress(host, strconv.Itoa(port))
+	return liveSource{liveZone: zone, address: addr, liveRoute: route}, addr != ""
+}
+
 // Use the same running servers for the atlas and individual Live views.
 // World doesn't supply a version, so nonzero instances still need a lookup.
 func (list WorldZoneList) liveZoneAt(i int) (liveZone, bool) {
@@ -259,6 +271,8 @@ func liveResponse(c echo.Context, err error) error {
 
 func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error {
 	c.Response().Header().Set("Cache-Control", "no-store, no-transform")
+	boots := c.Request().Header.Values(liveBootHeader)
+	c.Request().Header.Del(liveBootHeader)
 	action := c.QueryParam("action")
 	if command != nil {
 		action = "command"
@@ -305,6 +319,16 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 		command.liveZone = zone
 		return a.dispatchLiveAction(c, source, *command)
 	}
+	// Only an authorized base stream may renew Play. A malformed binding
+	// must never turn into a legacy unbound renewal.
+	play := action == "stream" && manage && zone.Instance == 0 && zone.Version == 0 && c.QueryParam("play") == "1" && liveStartOrigin(c)
+	var boot string
+	if play && len(boots) != 0 {
+		if len(boots) != 1 || !validLiveBootToken(boots[0]) {
+			return c.JSON(http.StatusBadRequest, liveZoneReply{Status: "invalid"})
+		}
+		boot = boots[0]
+	}
 	snapshot, err := a.discoverLive(ctx, route)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
@@ -320,8 +344,19 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 		reply := echo.Map{"status": "ok", "instances": ids, "actions": manage}
-		if manage && liveStartOrigin(c) && snapshot.startStatus(zone) == "" {
-			reply["can_start"] = true
+		if manage && (snapshot.spireZoneStart || snapshot.spireZoneControl) && liveStartOrigin(c) {
+			switch snapshot.baseStatus(zone) {
+			case "":
+				if snapshot.spireZoneStart {
+					reply["can_start"] = true
+				}
+			case "starting":
+				reply["starting"] = true
+			case "running":
+				if snapshot.spireZoneControl {
+					reply["can_control"] = true
+				}
+			}
 		}
 		return c.JSON(http.StatusOK, reply)
 	}
@@ -332,15 +367,14 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 
 	// Stream the shared frames on the authenticated HTTP request. No browser
 	// access to server credentials, zone ports, or JWTs in logged URLs.
-	host, _, err := net.SplitHostPort(route.world)
-	if err != nil {
+	source, ok := route.zoneSource(zone, port)
+	if !ok {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "World unavailable")
 	}
-	source := liveSource{liveZone: zone, address: net.JoinHostPort(host, strconv.Itoa(port)), liveRoute: route}
-	// A read-only subscriber can never extend Play. The zone itself only
-	// accepts renewals for a still-active, explicitly initiated World boot.
-	play := manage && zone.Instance == 0 && zone.Version == 0 && c.QueryParam("play") == "1" && liveStartOrigin(c)
-	frames, leave := a.live.join(source, play, streamLiveZone)
+	frames, leave, stale := a.live.joinViewer(source, play, boot, streamLiveZone)
+	if stale {
+		return c.JSON(http.StatusConflict, liveZoneReply{Status: "stale"})
+	}
 	if frames == nil {
 		return c.JSON(http.StatusTooManyRequests, echo.Map{"error": "Live viewer limit reached"})
 	}

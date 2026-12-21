@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"sync"
 	"time"
 
@@ -44,6 +45,7 @@ type liveFeed struct {
 type liveViewer struct {
 	waiting   bool      // no baseline delivered yet
 	playUntil time.Time // a blocked HTTP writer or permission lookup cannot keep a zone awake
+	playBoot  string    // immutable for this viewer's grant, empty for legacy Play
 	sizes     [liveViewerQueue]int
 }
 
@@ -68,12 +70,32 @@ func (v *liveViewer) enqueue(ch chan []byte, data []byte) bool {
 	}
 }
 
-// Publishing two nil frames ends the feed before any socket close handshake.
 type liveDemand struct {
 	snapshot bool
 	play     bool
+	playBoot string
 }
 
+// Bound grants take precedence over legacy Play regardless of map order.
+// Derive the token from current viewers so it leaves with the last holder.
+func (f *liveFeed) demandLocked(now time.Time) liveDemand {
+	var d liveDemand
+	for _, viewer := range f.viewers {
+		d.snapshot = d.snapshot || viewer.waiting
+		if now.Before(viewer.playUntil) {
+			d.play = true
+			if viewer.playBoot != "" {
+				d.playBoot = viewer.playBoot
+			}
+		}
+		if d.snapshot && d.playBoot != "" {
+			break
+		}
+	}
+	return d
+}
+
+// Publishing two nil frames ends the feed before any socket close handshake.
 type liveProducer func(context.Context, liveSource, func() liveDemand, func([]byte, []byte), <-chan liveCommand)
 
 func (h *liveHub) retireLocked(source liveSource, f *liveFeed) {
@@ -89,14 +111,46 @@ func (h *liveHub) retireLocked(source liveSource, f *liveFeed) {
 	clear(f.viewers)
 }
 
+// A dynamic worker can boot again on the very same port. Its old baseline,
+// actor tokens and Play grants belong to the previous lifetime.
+func (h *liveHub) retireZone(route liveRoute, zone liveZone) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for source, f := range h.feeds {
+		if source.liveRoute == route && source.liveZone == zone {
+			for ch := range f.viewers {
+				h.dropViewerLocked(f, ch)
+			}
+			h.retireLocked(source, f)
+		}
+	}
+}
+
+func (h *liveHub) dropViewerLocked(f *liveFeed, ch chan []byte) {
+	delete(f.viewers, ch)
+	h.viewers--
+	close(ch)
+	// A disconnected viewer must not play back stale positions.
+	for range ch {
+	}
+}
+
 // Serialize only membership and non-blocking sends. A dropped delta would
 // leave ghost actors, so terminate lagging streams rather than queue history.
-func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []byte, func()) {
+func (h *liveHub) joinViewer(source liveSource, play bool, boot string, run liveProducer) (frames chan []byte, leave func(), stale bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	f := h.feeds[source]
+	now := time.Now()
+	// A stale tab may reconnect on a reused port. It cannot displace a
+	// current holder or receive that holder's Play acknowledgement.
+	if play && boot != "" && f != nil {
+		if active := f.demandLocked(now).playBoot; active != "" && active != boot {
+			return nil, nil, true
+		}
+	}
 	if h.viewers >= liveTotalViewers || (f != nil && len(f.viewers) >= liveZoneViewers) {
-		return nil, nil
+		return nil, nil, false
 	}
 	if h.feeds == nil {
 		h.feeds = make(map[liveSource]*liveFeed)
@@ -105,22 +159,10 @@ func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []b
 		ctx, cancel := context.WithCancel(context.Background())
 		f = &liveFeed{cancel: cancel, viewers: make(map[chan []byte]*liveViewer), commands: make(chan liveCommand), done: ctx.Done()}
 		h.feeds[source] = f
-		// Aggregate both flags under the existing membership lock. A map
-		// viewer can share this socket without keeping an empty zone awake.
 		demand := func() liveDemand {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			var d liveDemand
-			for _, viewer := range f.viewers {
-				d.snapshot = d.snapshot || viewer.waiting
-				if !d.play && !viewer.playUntil.IsZero() && time.Now().Before(viewer.playUntil) {
-					d.play = true
-				}
-				if d.snapshot && d.play {
-					break
-				}
-			}
-			return d
+			return f.demandLocked(time.Now())
 		}
 		publish := func(frame, snapshot []byte) {
 			h.mu.Lock()
@@ -138,12 +180,7 @@ func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []b
 					continue // A join raced the producer. Never send a delta first.
 				}
 				if !viewer.enqueue(ch, data) {
-					delete(f.viewers, ch)
-					h.viewers--
-					close(ch)
-					// A disconnected viewer must not play back stale positions.
-					for range ch {
-					}
+					h.dropViewerLocked(f, ch)
 				}
 			}
 			if len(f.viewers) == 0 {
@@ -158,7 +195,8 @@ func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []b
 	ch := make(chan []byte, liveViewerQueue)
 	viewer := &liveViewer{waiting: true}
 	if play {
-		viewer.playUntil = time.Now().Add(livePlayGrantTTL)
+		viewer.playUntil = now.Add(livePlayGrantTTL)
+		viewer.playBoot = boot
 	}
 	f.viewers[ch] = viewer
 	h.viewers++
@@ -173,7 +211,7 @@ func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []b
 		if len(f.viewers) == 0 {
 			h.retireLocked(source, f)
 		}
-	}
+	}, false
 }
 
 // A successful recheck may extend an existing grant, never promote a
@@ -201,14 +239,27 @@ type liveFrame struct {
 	PlayActive *bool           `json:"play_active,omitempty"`
 }
 
-func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDemand, publish func([]byte, []byte), commands <-chan liveCommand) {
+func (source liveSource) dialZone(ctx context.Context) (*websocket.Config, net.Conn, error) {
 	addr := source.address
 	config, err := websocket.NewConfig("ws://"+addr+"/", "http://"+addr)
 	if err != nil {
-		return
+		return nil, nil, err
 	}
 	config.Header.Set("X-Spire-Live", "1")
 	socket, err := dialLive(ctx, addr, source.tunnel)
+	return config, socket, err
+}
+
+// Conn.Close tears down TCP immediately, cancelling EQEmu's close
+// acknowledgement. Give the peer a bounded chance to reply.
+func closeLiveZone(conn *websocket.Conn) {
+	if conn.SetDeadline(time.Now().Add(liveCloseGrace)) == nil && conn.WriteClose(1000) == nil {
+		io.Copy(io.Discard, conn)
+	}
+}
+
+func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDemand, publish func([]byte, []byte), commands <-chan liveCommand) {
+	config, socket, err := source.dialZone(ctx)
 	if err != nil {
 		return
 	}
@@ -235,11 +286,7 @@ func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDe
 		if publish != nil && ctx.Err() == nil {
 			publish(nil, nil)
 		}
-		// Conn.Close tears down TCP immediately, cancelling EQEmu's close
-		// acknowledgement. Give the peer a bounded chance to reply.
-		if socket.SetDeadline(time.Now().Add(liveCloseGrace)) == nil && conn.WriteClose(1000) == nil {
-			io.Copy(io.Discard, conn)
-		}
+		closeLiveZone(conn)
 	}()
 	conn.MaxPayloadBytes = liveFrameLimit
 
@@ -302,8 +349,9 @@ func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDe
 
 	req := struct {
 		liveZone
-		Since uint32 `json:"since"`
-		Play  bool   `json:"play,omitempty"`
+		Since    uint32 `json:"since"`
+		Play     bool   `json:"play,omitempty"`
+		PlayBoot string `json:"play_boot,omitempty"`
 		// Ask for combat only on this shared connection. Older zone
 		// servers ignore the field and continue to return normal rows.
 		Combat bool `json:"combat"`
@@ -319,7 +367,10 @@ func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDe
 	for ctx.Err() == nil {
 		d := demand()
 		waiting := d.snapshot
-		req.Play = d.play
+		req.Play, req.PlayBoot = d.play, ""
+		if d.play {
+			req.PlayBoot = d.playBoot
+		}
 		// Count the round trip toward this sample's budget. Start a
 		// fresh interval on every request so a slow zone never builds up
 		// missed ticks to replay. The zone also enforces its 180 ms limit.

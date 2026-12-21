@@ -31,6 +31,12 @@ import (
 	"gorm.io/gorm"
 )
 
+// Tests of ordinary map and legacy Play subscriptions never supply a boot.
+func (h *liveHub) join(source liveSource, play bool, run liveProducer) (chan []byte, func()) {
+	frames, leave, _ := h.joinViewer(source, play, "", run)
+	return frames, leave
+}
+
 func TestLivePlayDemandFollowsOnlyCurrentManagers(t *testing.T) {
 	var hub liveHub
 	source := liveSource{liveZone: liveZone{Zone: 54}}
@@ -72,6 +78,153 @@ func TestLivePlayDemandFollowsOnlyCurrentManagers(t *testing.T) {
 	leaveSecond()
 	if demand().play || starts.Load() != 1 {
 		t.Fatal("a map kept the zone awake or another feed was opened")
+	}
+}
+
+func TestLivePlayBootGrants(t *testing.T) {
+	var hub liveHub
+	source := liveSource{liveZone: liveZone{Zone: 4}}
+	ready := make(chan func() liveDemand, 1)
+	var starts atomic.Int32
+	run := func(ctx context.Context, _ liveSource, demand func() liveDemand, _ func([]byte, []byte), _ <-chan liveCommand) {
+		starts.Add(1)
+		ready <- demand
+		<-ctx.Done()
+	}
+	view, leave := hub.join(source, false, run)
+	defer leave()
+	demand := <-ready
+	join := func(boot string) (chan []byte, func()) {
+		t.Helper()
+		frames, leave, stale := hub.joinViewer(source, true, boot, run)
+		if stale || frames == nil {
+			t.Fatal("rejected a compatible Play grant")
+		}
+		t.Cleanup(leave)
+		return frames, leave
+	}
+	_, leaveLegacy := join("")
+	owner, leaveOwner := join(liveControlToken)
+	same, _ := join(liveControlToken)
+	if frames, leave, stale := hub.joinViewer(source, true, liveNextToken, run); !stale || frames != nil || leave != nil {
+		t.Fatal("conflicting viewer joined a bound feed")
+	}
+	if !hub.extendPlay(source, owner) || hub.extendPlay(source, view) {
+		t.Fatal("Play recheck crossed viewers")
+	}
+	leaveOwner()
+	if d := demand(); !d.play || d.playBoot != liveControlToken || hub.extendPlay(source, owner) {
+		t.Fatal("a departing viewer displaced another holder")
+	}
+	hub.mu.Lock()
+	hub.feeds[source].viewers[same].playUntil = time.Now().Add(-time.Second)
+	hub.mu.Unlock()
+	if d := demand(); !d.play || d.playBoot != "" || hub.extendPlay(source, same) {
+		t.Fatal("an expired holder retained its binding or disabled legacy Play")
+	}
+	_, leaveNew := join(liveNextToken)
+	leaveLegacy()
+	if d := demand(); !d.play || d.playBoot != liveNextToken {
+		t.Fatal("expired grant blocked a replacement")
+	}
+	leaveNew()
+	if d := demand(); d.play || d.playBoot != "" || starts.Load() != 1 {
+		t.Fatal("retained a grant after leave or started another producer")
+	}
+}
+
+func TestLivePlayBootInvalidHeader(t *testing.T) {
+	a, world, _ := newLiveStartFixture(t)
+	for _, values := range [][]string{
+		{""}, {"bad"}, {strings.ToUpper(liveControlToken)}, {"00000000-0000-0000-0000-000000000000"},
+		{liveControlToken + " "}, {liveControlToken, liveControlToken}, {liveControlToken, liveNextToken},
+		{liveControlToken + ", " + liveNextToken},
+	} {
+		startHTTPRequest(t, a, http.MethodGet, "live-positions?action=stream&zone=4&version=0&instance=0&play=1", "", func(c echo.Context) {
+			for _, value := range values {
+				c.Request().Header.Add(liveBootHeader, value)
+			}
+		})(400, `{"status":"invalid"}`)
+	}
+	assertNoLiveDial(t, world)
+}
+
+func TestLivePlayBootStream(t *testing.T) {
+	for _, tc := range []struct {
+		name, boot, existing string
+		play                 bool
+	}{
+		{"bound", liveControlToken, "", true},
+		{"legacy", "", "", true},
+		{"no play flag", liveControlToken, "", false},
+		{"read only", liveControlToken, "", false},
+		{"wrong origin", liveControlToken, "", false},
+		{"instance", liveControlToken, "", false},
+		{"matching", liveControlToken, liveControlToken, true},
+		{"conflict", liveNextToken, liveControlToken, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, world, db := newLiveStartFixture(t)
+			db.noWrite = tc.name == "read only"
+			target := liveZone{Zone: 4}
+			if tc.name == "instance" {
+				target.Version, target.Instance = 1, 8
+			}
+			route := liveRoute{world: world.Addr().String()}
+			zone := liveTestListener(t)
+			port := zone.Addr().(*net.TCPAddr).Port
+			source, _ := route.zoneSource(target, port)
+			ready := make(chan func() liveDemand, 1)
+			_, leave, _ := a.live.joinViewer(source, tc.existing != "", tc.existing,
+				func(ctx context.Context, _ liveSource, demand func() liveDemand, _ func([]byte, []byte), _ <-chan liveCommand) {
+					ready <- demand
+					<-ctx.Done()
+				})
+			defer leave()
+			demand := <-ready
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			path := fmt.Sprintf("live-positions?action=stream&zone=4&version=%d&instance=%d", target.Version, target.Instance)
+			if tc.name != "no play flag" {
+				path += "&play=1"
+			}
+			var got liveDemand
+			stream := startHTTPRequest(t, a, http.MethodGet, path, "", func(c echo.Context) {
+				liveStartAdmin(c)
+				c.SetRequest(c.Request().WithContext(ctx))
+				if tc.name == "wrong origin" {
+					c.Request().Header.Set("Origin", "http://localhost:9999")
+				}
+				if tc.boot != "" {
+					c.Request().Header.Set("X-Spire-Live-Boot", tc.boot)
+				}
+				// Inspect the grant at the first HTTP flush, then disconnect.
+				c.Response().Before(func() {
+					got = demand()
+					if c.Response().Header().Get(liveBootHeader) != "" || c.Request().Header.Get(liveBootHeader) != "" {
+						t.Error("retained the private boot header")
+					}
+					cancel()
+				})
+			})
+			liveStartDiscovery(t, world, fmt.Sprintf(`{"data":[{"zone_id":4,"instance_id":%d,"client_port":%d}]}`, target.Instance, port))
+			if tc.name == "conflict" {
+				stream(409, `{"status":"stale"}`)
+				if !got.play || got.playBoot != tc.existing {
+					t.Fatal("stale join changed the current holder")
+				}
+			} else {
+				stream(200, "")
+				if got.play != tc.play || (tc.play && got.playBoot != tc.boot) || (!tc.play && got.playBoot != "") {
+					t.Fatal("unexpected stream renewal")
+				}
+			}
+			if d := demand(); d.play != (tc.existing != "") || d.playBoot != tc.existing {
+				t.Fatal("disconnect leaked a renewal or displaced another holder")
+			}
+			assertNoLiveDial(t, zone)
+			assertNoLiveDial(t, world)
+		})
 	}
 }
 

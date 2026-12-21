@@ -13,7 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-func TestLiveZoneStartRejectsQueryBeforeLogsAndAuth(t *testing.T) {
+func TestLiveZoneRejectsQueryBeforeLogsAndAuth(t *testing.T) {
 	e := echo.New()
 	var logged []string
 	log := func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -23,20 +23,23 @@ func TestLiveZoneStartRejectsQueryBeforeLogsAndAuth(t *testing.T) {
 		}
 	}
 	BootstrapMiddleware(e, routes.NewHttpRouter(nil, []echo.MiddlewareFunc{log}, nil))
-	e.POST(liveZoneStartPath, func(c echo.Context) error {
-		return c.NoContent(http.StatusNoContent)
-	}, user.NewContextMiddleware(nil, nil).HandleQuerystring())
-	for _, query := range []string{"?jwt=private", "?%6a%77%74=private", "?zone=7"} {
-		res := httptest.NewRecorder()
-		e.ServeHTTP(res, httptest.NewRequest(http.MethodPost, liveZoneStartPath+query, nil))
-		if res.Code != http.StatusForbidden || strings.TrimSpace(res.Body.String()) != `{"status":"disabled"}` || len(logged) != 0 {
-			t.Fatal("query reached request log or authentication")
+	for _, path := range []string{liveZoneStartPath, liveZoneControlPath} {
+		logged = nil
+		e.POST(path, func(c echo.Context) error {
+			return c.NoContent(http.StatusNoContent)
+		}, user.NewContextMiddleware(nil, nil).HandleQuerystring())
+		for _, query := range []string{"?jwt=private", "?%6a%77%74=private", "?zone=7", "?token=private"} {
+			res := httptest.NewRecorder()
+			e.ServeHTTP(res, httptest.NewRequest(http.MethodPost, path+query, nil))
+			if res.Code != http.StatusForbidden || strings.TrimSpace(res.Body.String()) != `{"status":"disabled"}` || len(logged) != 0 {
+				t.Fatal(path, "query reached request log or authentication")
+			}
 		}
-	}
-	res := httptest.NewRecorder()
-	e.ServeHTTP(res, httptest.NewRequest(http.MethodPost, liveZoneStartPath, nil))
-	if res.Code != http.StatusNoContent || len(logged) != 1 || logged[0] != liveZoneStartPath {
-		t.Fatal("ordinary start bypassed middleware")
+		res := httptest.NewRecorder()
+		e.ServeHTTP(res, httptest.NewRequest(http.MethodPost, path, nil))
+		if res.Code != http.StatusNoContent || len(logged) != 1 || logged[0] != path {
+			t.Fatal(path, "ordinary request bypassed middleware")
+		}
 	}
 }
 
@@ -60,6 +63,7 @@ func TestLiveExpiredSession(t *testing.T) {
 		{http.MethodGet, "/api/v1/eqemuserver/live-positions", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/eqemuserver/live-action", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/eqemuserver/live-zone-start", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/eqemuserver/live-zone-control", http.StatusUnauthorized},
 		{http.MethodGet, "/api/v1/eqemuserver/zoneserver-list", http.StatusUnprocessableEntity},
 	} {
 		e.Add(tc.method, tc.path, func(echo.Context) error {

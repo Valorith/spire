@@ -3,6 +3,7 @@ package eqemuserver
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -22,6 +23,23 @@ type liveRoute struct {
 
 func (r liveRoute) discoveryKey() string { return r.world + "/" + r.tunnel }
 
+// Telnet reads up to a prompt. Bound the total bytes from one Live console,
+// including the handful of zone lists a restart can request on that socket.
+type liveWorldSocket struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (s *liveWorldSocket) Read(p []byte) (int, error) { return s.reader.Read(p) }
+
+func (r liveRoute) dialWorld(ctx context.Context) (net.Conn, error) {
+	conn, err := dialLive(ctx, r.world, r.tunnel)
+	if err != nil {
+		return nil, err
+	}
+	return &liveWorldSocket{Conn: conn, reader: io.LimitReader(conn, 32<<20)}, nil
+}
+
 // Keep the original request boundary with the rows, including for callers
 // that join an in-flight request or reuse the result after it completes.
 type liveWorldSnapshot struct {
@@ -40,9 +58,9 @@ type liveWorldCache struct {
 	generation uint64
 }
 
-// After an explicit start, even an in-flight lookup can be too old. Let its
-// original readers finish, but never reuse it or offer a start from its rows.
-func (d *liveWorldCache) invalidateStart(route liveRoute) {
+// An in-flight lookup can predate a start or stop. Let its original readers
+// finish, but never cache it or offer controls from its rows.
+func (d *liveWorldCache) invalidate(route liveRoute) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.generation++
@@ -69,7 +87,7 @@ func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWor
 		// No viewer owns the shared call. Dial and console deadlines bound
 		// its lifetime even if the original viewer closes the tab.
 		console := telnet.NewClientWithDial(a.logger, func() (net.Conn, error) {
-			return dialLive(context.Background(), route.world, route.tunnel)
+			return route.dialWorld(context.Background())
 		})
 		defer console.Close()
 		started := time.Now()
@@ -81,6 +99,7 @@ func (a *Controller) discoverLive(ctx context.Context, route liveRoute) (liveWor
 				d.route, d.snapshot, d.expires = route, snapshot, time.Now().Add(2*time.Second)
 			} else {
 				snapshot.spireZoneStart = false
+				snapshot.spireZoneControl = false
 			}
 			d.mu.Unlock()
 		}

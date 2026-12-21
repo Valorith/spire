@@ -12,6 +12,9 @@ const (
 	liveStreams
 	liveCommands
 	liveZoneStarts
+	liveZoneControls
+	liveZoneChecks
+	liveZoneKeeps
 	liveClasses
 )
 
@@ -36,6 +39,11 @@ var liveBudgets = [liveClasses]struct{ account, global liveBudget }{
 	// Serialize explicit boots for the single configured World. Give each
 	// operator one attempt per five seconds, independent of ordinary GM actions.
 	liveZoneStarts: {liveBudget{1, rate.Every(5 * time.Second), 1}, liveBudget{1, 1, 2}},
+	// A start must leave room for a subsequent explicit stop or restart.
+	// Status refreshes and active hold renewals cannot exhaust either budget.
+	liveZoneControls: {liveBudget{1, 1, 2}, liveBudget{1, 2, 4}},
+	liveZoneChecks:   {liveBudget{2, 2, 4}, liveBudget{8, 8, 16}},
+	liveZoneKeeps:    {liveBudget{2, 1, 3}, liveBudget{8, 4, 8}},
 }
 
 type liveQuota struct {
@@ -86,7 +94,19 @@ func (l *liveLimits) acquireLocked(userID uint, action string, now time.Time) (f
 		class = liveCommands
 	case "zone-start":
 		class = liveZoneStarts
+	case "zone-control":
+		class = liveZoneControls
+	case "zone-status":
+		class = liveZoneChecks
+	case "zone-keep":
+		class = liveZoneKeeps
 	default:
+		return nil, false
+	}
+	// Start and control have separate rate limits but share one World.
+	// A restart owns its slot through both stop and the single new boot.
+	if (class == liveZoneStarts || class == liveZoneControls) &&
+		(l.global.active[liveZoneStarts] != 0 || l.global.active[liveZoneControls] != 0) {
 		return nil, false
 	}
 
