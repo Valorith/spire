@@ -13,6 +13,7 @@ import {
   generalSlotsForCharacter,
   hexToColorInt,
   indexPlayerInventory,
+  initialItemCharges,
   isBagItem,
   isPossessionSlotEnabled,
   itemFitsBag,
@@ -20,9 +21,46 @@ import {
   itemSizeName,
   LIVE_ACTION_EDIT_INVENTORY,
   LIVE_ACTION_EDIT_LOOT,
+  liveItemCharges,
   mapLiveInventoryError,
   PAPERDOLL_GRID,
+  parseLiveItemId,
 } from '../src/components/spire/live-inventory-helpers.js';
+
+test('item IDs must be positive whole numbers in the unsigned 32-bit range', () => {
+  for (const id of ['', '0', '-1', '1005.5', '1005x', '1e3', '4294967296']) {
+    assert.equal(parseLiveItemId(id), null, `Item ID "${id}"`);
+  }
+  assert.equal(parseLiveItemId('1'), 1);
+  assert.equal(parseLiveItemId('4294967295'), 4294967295);
+});
+
+test('new items start with finite charges and stacks respect both item and server limits', () => {
+  assert.equal(initialItemCharges({ stackable: false, maxcharges: 65535 }), 1);
+  assert.equal(initialItemCharges({ stackable: false, maxcharges: 8 }), 8);
+  assert.equal(initialItemCharges({ stackable: false, max_charges: 32767 }), 1);
+  assert.equal(initialItemCharges({ stackable: true, max_charges: 8 }), 1);
+  for (const count of ['', ' ', '-1', '1.5', '32767', '65535']) {
+    assert.equal(liveItemCharges(count, null).value, null, `Direct item charges "${count}"`);
+  }
+  assert.equal(liveItemCharges('0', null).value, 0);
+  assert.equal(liveItemCharges('32766', null).value, 32766);
+  for (const stack of [{ stackable: true, stacksize: 7 }, { stackable: true, stack_size: 7 }]) {
+    assert.equal(liveItemCharges('0', stack).value, null);
+    assert.equal(liveItemCharges('1', stack).value, 1);
+    assert.equal(liveItemCharges('7', stack).value, 7);
+    assert.equal(liveItemCharges('8', stack).value, null);
+    assert.equal(liveItemCharges('-1', stack, -1).value, null);
+  }
+  assert.equal(liveItemCharges('32767', { stackable: true, stacksize: 65535 }).value, null);
+});
+
+test('only existing non-stackable items can retain unlimited charges', () => {
+  const wand = { stackable: false, charges: -1 };
+  assert.equal(liveItemCharges('-1', wand).value, null);
+  assert.equal(liveItemCharges('-1', wand, wand.charges).value, -1);
+  assert.equal(liveItemCharges('-1', { stackable: false }, 4).value, null);
+});
 
 test('EQ paperdoll grid covers all 23 equipment slots plus cursor without overlapping the center plaque', () => {
   assert.equal(PAPERDOLL_GRID.length, 24);

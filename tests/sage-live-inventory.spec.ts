@@ -20,35 +20,6 @@ test.use({
   launchOptions: { args: [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`, '--enable-unsafe-swiftshader'] },
 })
 
-test('Player inventory validates whole item IDs, stack sizes and retained unlimited charges', async () => {
-  const { initialItemCharges, parseLiveItemId, liveItemCharges } =
-    await import('../frontend/eqsage-embed/src/components/spire/live-inventory-helpers.js')
-
-  for (const id of ['', '0', '-1', '1005.5', '1005x', '1e3', '4294967296']) {
-    expect(parseLiveItemId(id), `Item ID "${id}"`).toBeNull()
-  }
-  expect(parseLiveItemId('4294967295')).toBe(4294967295)
-  expect(initialItemCharges({stackable: false, maxcharges: 65535})).toBe(1)
-  expect(initialItemCharges({stackable: false, maxcharges: 8})).toBe(8)
-  for (const count of ['', ' ', '-1', '1.5', '32767', '65535']) {
-    expect(liveItemCharges(count, null).value, `Direct item charges "${count}"`).toBeNull()
-  }
-  expect(liveItemCharges('0', null).value).toBe(0)
-  expect(liveItemCharges('32766', null).value).toBe(32766)
-
-  for (const stack of [{stackable: true, stacksize: 7}, {stackable: true, stack_size: 7}]) {
-    expect(liveItemCharges('0', stack).value).toBeNull()
-    expect(liveItemCharges('7', stack).value).toBe(7)
-    expect(liveItemCharges('8', stack).value).toBeNull()
-    expect(liveItemCharges('-1', stack, -1).value).toBeNull()
-  }
-  expect(liveItemCharges('32767', {stackable: true, stacksize: 65535}).value).toBeNull()
-  const wand = {stackable: false, charges: -1}
-  expect(liveItemCharges('-1', wand).value).toBeNull()
-  expect(liveItemCharges('-1', wand, wand.charges).value).toBe(-1)
-  expect(liveItemCharges('-1', {stackable: false}, 4).value).toBeNull()
-})
-
 test('Live mode inspects and edits actual spawned NPC loot and live player EQ paperdoll with openable bags', async ({ page }) => {
   test.skip(!selfsigned || !archives.every(name => fs.existsSync(path.join(client, name))),
     'requires frontend dependencies and local Befallen + player archives')
