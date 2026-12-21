@@ -170,3 +170,69 @@ test('wide diagonal triangles rasterize all interior heights accurately across a
     assert.ok(sampled !== null && Math.abs(sampled - cz) < 0.6, `centroid (${cx},${cy}) got ${sampled}, want ~${cz}`);
   }
 });
+
+test('planLabels nudges edge labels inside parchment bounds while keeping dotX exact and dark dungeons use light label ink', () => {
+  const fills = [];
+  const strokes = [];
+  const arcs = [];
+  const ctx = {
+    textAlign  : 'start',
+    font       : '',
+    fillStyle  : '',
+    strokeStyle: '',
+    lineWidth  : 1,
+    lineJoin   : 'miter',
+    save() {},
+    restore() {},
+    setTransform() {},
+    translate() {},
+    scale() {},
+    clearRect() {},
+    fillRect() {},
+    drawImage() {},
+    beginPath() {},
+    arc(x, y) {
+      arcs.push({ x, y });
+    },
+    stroke() {},
+    fill() {},
+    strokeText(text, x) {
+      strokes.push({ text, x, strokeStyle: this.strokeStyle });
+    },
+    fillText(text, x) {
+      fills.push({ text, x, fillStyle: this.fillStyle });
+    },
+    measureText(text) {
+      return { width: text.length * 8 };
+    },
+  };
+  const canvas = { width: 0, height: 0, getContext: () => ctx };
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.Path2D = class {
+    moveTo() {}
+    lineTo() {}
+  };
+  try {
+    // Tall narrow dungeon map in a wide viewport: a label right on the west
+    // boundary must nudge inward while keeping its dot at the true map edge.
+    const bounds = { minX: -200, maxX: 200, minY: -1000, maxY: 1000 };
+    const sheet = makeSheet(
+      { short_name: 'befallen', long_name: 'Befallen' },
+      { bounds, lines: [{ x1: -200, y1: -1000, z1: 0, x2: 200, y2: 1000, z2: 0 }], labels: [{ x: 200, y: 0, z: 0, name: 'to West Commonlands' }] },
+      null,
+      [],
+      { width: 64, height: 64 },
+    );
+    const frame = frameFor({ width: 1200, height: 800 }, sheet.bounds, null, false);
+    const marks = planLabels(ctx, frame, sheet);
+    assert.equal(marks.length, 1);
+    assert.ok(marks[0].x > marks[0].dotX, 'west-edge label text should nudge inward from its dot');
+    drawPlan(canvas, frame, sheet, false, undefined, marks);
+    assert.equal(arcs[0].x, marks[0].dotX);
+    assert.equal(fills[0].fillStyle, '#ffc17e');
+    assert.ok(strokes[0].strokeStyle.includes('18,13,9'), 'dark dungeon labels should use dark halo stroke');
+  } finally {
+    delete globalThis.Path2D;
+    delete globalThis.window;
+  }
+});

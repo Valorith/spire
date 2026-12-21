@@ -44,7 +44,7 @@ const wetland = new Set([
   'feerrott', 'feerrott2', 'innothule', 'innothuleb', 'moors', 'podisease', 'swampofnohope',
 ]);
 const darkForest = new Set([
-  'hollowshade', 'kithforest', 'kithicor', 'lopingplains', 'mistmoore', 'nektulos',
+  'fearplane', 'hollowshade', 'kithforest', 'kithicor', 'lopingplains', 'mistmoore', 'nektulos',
   'nektulosa', 'oldkithicor', 'ponightmare', 'shadeweaver', 'unrest',
 ]);
 const jungle = new Set([
@@ -57,7 +57,9 @@ const redArid = new Set([
   'mesa', 'scarlet',
 ]);
 const ashenGround = new Set([
-  'devastation', 'dranik', 'umbral',
+  'bloodfields', 'causeway', 'dawnshroud', 'devastation', 'dranik', 'draniksscar',
+  'kodtaz', 'letalis', 'maiden', 'mseru', 'nightmareb', 'qvic', 'tenebrous',
+  'thegrey', 'umbral', 'wallofslaughter', 'yxtta',
 ]);
 const bloodSea = new Set([
   'potorment',

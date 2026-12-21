@@ -418,11 +418,23 @@ test('classifyMaterial prevents dungeon green/ground mispaints, outdoor stone ch
   assert.equal(classifyMaterial('TR01_01SGD'), fallbackInk);
   assert.equal(classifyMaterial('ruin_grnd01'), fallbackInk);
   assert.equal(classifyMaterial('keep1'), stoneInk);
+  // Pass 1 catalog audit additions: forest floors, foliage, tunnels, mountains,
+  // aqueducts, mechanical girders and wooden bridges.
+  for (const m of ['ab_forestfloor_c', 'ab_dg_treeleaves', 'ground_leaves', 'upper_leaves_c']) {
+    assert.equal(classifyMaterial(m), forestInk, m);
+  }
+  for (const m of ['NTUNN01', 'sp_tunn05', 'tunn07', 'DIZTUN03', 'xorbb_mountain_01_c']) {
+    assert.equal(classifyMaterial(m), rockInk, m);
+  }
+  for (const m of ['aquaduc1', 'freetop1', 'pilon', 'girder01_c', 'pipe_base01_c', 'cr_up_mosaic']) {
+    assert.equal(classifyMaterial(m), stoneInk, m);
+  }
+  assert.equal(classifyMaterial('bridges'), classifyMaterial('wood'));
 });
 
 test('dungeon rendering skips roofs, clips protruding unsupported liquids and preserves enclosed pits', () => {
   const box = (name, z, x0, x1, y0, y1) => ({
-    name, points: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+    name, points : [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
     indices: [0, 1, 2, 0, 2, 3],
   });
   // Build a synthetic dungeon: a solid stone ring (x=[0,40], y=[0,40]) enclosing a deep
@@ -534,4 +546,45 @@ test('forest ground avoids overhead canopy quadrant 0 and uses seamless non-mirr
   // Green channel stays dominant over blue/red (never tainted by quadrant 0 magenta).
   assert.ok(forestMap.pixels[center + 1] > forestMap.pixels[center + 2] + 20);
   assert.ok(forestMap.pixels[center + 1] > forestMap.pixels[center]);
+});
+
+test('ice dungeons avoid pure-white blowout, dungeon water avoids raised stone rims, and diagonal roads bridge cleanly', () => {
+  const size = 128;
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 180; data[i + 1] = 190; data[i + 2] = 198; data[i + 3] = 255;
+  }
+  const swatch = { data, width: size, height: size };
+  const box = (name, z, x0, x1, y0, y1) => ({
+    name, points : [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+    indices: [0, 1, 2, 0, 2, 3],
+  });
+
+  // Ice dungeon snow stays cool glacier-slate instead of blowing out to pure white.
+  const iceGeom = readTerrainGeometry(glb([box('snow', 0, 0, 80, 0, 80)]));
+  const iceMap = rasterizeGeometry(iceGeom, swatch, 'velketor', swatch, mapStyle({ short_name: 'velketor' }));
+  const ic = (Math.floor(iceMap.height / 2) * iceMap.width + Math.floor(iceMap.width / 2)) * 4;
+  assert.ok(iceMap.pixels[ic] < 225 && iceMap.pixels[ic + 1] < 235, 'ice dungeon snow should not blow out');
+
+  // Dungeon water touching void gets recessed dark shading, never a bright raised stone lip.
+  const moatGeom = readTerrainGeometry(glb([
+    box('stone', 10, 0, 40, 0, 80),
+    box('water', 0, 0, 80, 20, 60),
+  ]));
+  const moat = rasterizeGeometry(moatGeom, swatch, 'karnor', swatch, mapStyle({ short_name: 'karnor' }));
+  const waterMid = (Math.floor(moat.height / 2) * moat.width + Math.floor(moat.width * 0.7)) * 4;
+  const waterEdge = (Math.floor(moat.height / 2) * moat.width + (moat.width - 2)) * 4;
+  assert.ok(moat.pixels[waterEdge + 2] <= moat.pixels[waterMid + 2] + 15, 'dungeon moat edge should stay recessed');
+
+  // Corner-touching diagonal S3D road quads bridge across the corner vertex cleanly.
+  const diagRoad = readTerrainGeometry(glb([
+    box('grass', 0, 0, 100, 0, 100),
+    box('road', 1, 20, 50, 20, 50),
+    box('road', 1, 50, 80, 50, 80),
+  ]));
+  const roadMap = rasterizeGeometry(diagRoad, swatch, 'commons', swatch, mapStyle({ short_name: 'commons' }));
+  const corner = (Math.floor(roadMap.height / 2) * roadMap.width + Math.floor(roadMap.width / 2)) * 4;
+  const meadow = (Math.floor(roadMap.height * 0.85) * roadMap.width + Math.floor(roadMap.width * 0.15)) * 4;
+  // Diagonal road vertex picks up warm road pigment (higher red channel than surrounding meadow).
+  assert.ok(roadMap.pixels[corner] > roadMap.pixels[meadow] + 12, 'diagonal road corner should bridge smoothly');
 });

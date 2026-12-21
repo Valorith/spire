@@ -139,6 +139,10 @@ test('mapStyle assigns accurate biome flags across icy, swamp, dark forest, jung
   assert.equal(mapStyle({ short_name: 'mesa' }).redDesert, true);
   assert.equal(mapStyle({ short_name: 'devastation' }).ashen, true);
   assert.equal(mapStyle({ short_name: 'umbral' }).ashen, true);
+  for (const name of ['thegrey', 'letalis', 'tenebrous', 'maiden', 'bloodfields', 'kodtaz', 'qvic', 'yxtta', 'nightmareb']) {
+    assert.equal(mapStyle({ short_name: name }).ashen, true, name);
+  }
+  assert.equal(mapStyle({ short_name: 'fearplane' }).darkForest, true);
   assert.equal(mapStyle({ short_name: 'pellucid' }).crystal, true);
   assert.equal(mapStyle({ short_name: 'burningwood' }).lava, true);
   assert.equal(mapStyle({ short_name: 'citymist' }).jungle, true);

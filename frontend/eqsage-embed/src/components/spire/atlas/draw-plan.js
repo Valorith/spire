@@ -4,10 +4,79 @@ import { labelSpace, onScreen, paperMargin, project, unproject } from './project
 // the survey, and moving a player never rebuilds them or repaints the plan.
 const drawings = new WeakMap();
 const labelMeta = new WeakMap();
+const framedTerrains = new WeakMap();
 const palette = {
   wall   : '#392b22', path   : '#76441d', water  : '#075866', foliage: '#36562d',
   feature: '#833b24', other  : '#50412b',
 };
+
+// When terrain geometry (commonly ocean planes or snowfields) extends beyond
+// the survey frame into the parchment margin, softly dissolve those overflow
+// edges into the parchment instead of letting the ragged paper border clip
+// them sharply. Cached per terrain image so panning and zooming do zero work.
+function framedTerrainImage(terrain, bounds, dungeon) {
+  const image = terrain?.image;
+  if (!image || dungeon || typeof document === 'undefined' || !image.width || !image.height) {
+    return image;
+  }
+  const tb = terrain.bounds;
+  const tw = tb.maxX - tb.minX, th = tb.maxY - tb.minY;
+  if (!(tw > 0) || !(th > 0)) {
+    return image;
+  }
+  const margin = paperMargin(bounds);
+  const pad = margin * 0.36;
+  const overLeft = tb.maxX > bounds.maxX + pad;
+  const overRight = tb.minX < bounds.minX - pad;
+  const overTop = tb.maxY > bounds.maxY + pad;
+  const overBottom = tb.minY < bounds.minY - pad;
+  if (!overLeft && !overRight && !overTop && !overBottom) {
+    return image;
+  }
+  const key = `${bounds.minX.toFixed(1)}:${bounds.maxX.toFixed(1)}:${bounds.minY.toFixed(1)}:${bounds.maxY.toFixed(1)}`;
+  const cached = framedTerrains.get(image);
+  if (cached && cached.key === key) {
+    return cached.canvas;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return image;
+  }
+  ctx.drawImage(image, 0, 0);
+  ctx.globalCompositeOperation = 'destination-in';
+  const sx = image.width / tw, sy = image.height / th;
+  const fade = margin * 0.42;
+  const fadeSide = (x0, y0, x1, y1) => {
+    const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.28, 'rgba(0,0,0,0.22)');
+    grad.addColorStop(0.65, 'rgba(0,0,0,0.78)');
+    grad.addColorStop(1, 'rgba(0,0,0,1)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  };
+  if (overLeft) {
+    const outer = (tb.maxX - (bounds.maxX + pad)) * sx;
+    fadeSide(outer, 0, outer + fade * sx, 0);
+  }
+  if (overRight) {
+    const outer = (tb.maxX - (bounds.minX - pad)) * sx;
+    fadeSide(outer, 0, outer - fade * sx, 0);
+  }
+  if (overTop) {
+    const outer = (tb.maxY - (bounds.maxY + pad)) * sy;
+    fadeSide(0, outer, 0, outer + fade * sy);
+  }
+  if (overBottom) {
+    const outer = (tb.maxY - (bounds.minY - pad)) * sy;
+    fadeSide(0, outer, 0, outer - fade * sy);
+  }
+  framedTerrains.set(image, { key, canvas });
+  return canvas;
+}
 
 function labelInfo(labels) {
   let info = labelMeta.get(labels);
@@ -119,6 +188,17 @@ export function planLabels(ctx, f, sheet) {
   ctx.font = `bold ${size}px Georgia, serif`;
   const marks = [];
   const limit = Math.min(80, Math.max(6, Math.floor(f.width * f.height / (dense ? 21500 : 62500))));
+  // Keep text inside the parchment sheet's horizontal bounds (as well as the
+  // viewport) so edge labels never hang off a narrow sheet into the dark backdrop.
+  let minTextLeft = 8, maxTextRight = f.width - 8;
+  if (sheet.bounds) {
+    const border = paperMargin(sheet.bounds) * f.scale;
+    const nw = project(f, { x: sheet.bounds.maxX, y: sheet.bounds.maxY });
+    const se = project(f, { x: sheet.bounds.minX, y: sheet.bounds.minY });
+    const pad = Math.max(6, Math.min(18, border * 0.16));
+    minTextLeft = Math.max(minTextLeft, nw.x - border + pad);
+    maxTextRight = Math.min(maxTextRight, se.x + border - pad);
+  }
   for (const entry of labelInfo(sheet.labels)) {
     const { label } = entry;
     const { x, y } = project(f, label);
@@ -138,10 +218,20 @@ export function planLabels(ctx, f, sheet) {
         entry.shortWidth = w;
       }
     }
-    if (x < w / 2 || x > f.width - w / 2 || !reserve(x, y - 9, w + 26, dense ? 38 : 58)) {
+    // Gently nudge edge labels inward so they stay inside the parchment margin
+    // while keeping the text anchored directly over its map dot.
+    const maxShift = w * 0.44;
+    let textX = x;
+    if (textX - w / 2 < minTextLeft) {
+      textX = Math.min(x + maxShift, minTextLeft + w / 2);
+    }
+    if (textX + w / 2 > maxTextRight) {
+      textX = Math.max(x - maxShift, maxTextRight - w / 2);
+    }
+    if (textX < w / 2 || textX > f.width - w / 2 || !reserve(textX, y - 9, w + 26, dense ? 38 : 58)) {
       continue;
     }
-    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x, y, w });
+    marks.push({ label, title, exit: dense ? entry.fullExit : entry.shortExit, x: textX, dotX: x, y, w });
     titles.add(title);
     if (marks.length >= limit) {
       break;
@@ -150,17 +240,20 @@ export function planLabels(ctx, f, sheet) {
   return marks;
 }
 
-function drawLabels(ctx, f, marks, placeLink) {
+function drawLabels(ctx, f, marks, placeLink, dark = false) {
   ctx.save();
   ctx.font = `bold ${f.zoom > 2 ? 15 : 13}px Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(255,236,194,.96)';
-  for (const { label, title, exit, x, y, w } of marks) {
-    ctx.fillStyle = (exit ?? /^to\s/i.test(title)) ? '#642610' : '#322113';
+  ctx.lineWidth = dark ? 3.5 : 3.2;
+  ctx.strokeStyle = dark ? 'rgba(18,13,9,.92)' : 'rgba(248,232,194,.90)';
+  for (const { label, title, exit, x, dotX, y, w } of marks) {
+    const isExit = exit ?? /^to\s/i.test(title);
+    ctx.fillStyle = dark
+      ? (isExit ? '#ffc17e' : '#f4e2bc')
+      : (isExit ? '#6c2710' : '#322113');
     ctx.beginPath();
-    ctx.arc(x, y, 2.4, 0, Math.PI * 2);
+    ctx.arc(dotX ?? x, y, 2.4, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fill();
     ctx.strokeText(title, x, y - 10);
@@ -243,7 +336,8 @@ export function drawPlan(canvas, f, sheet, mini = false, placeLink, marks) {
   if (terrain) {
     const { maxX, minX, maxY, minY } = terrain.bounds;
     const { x, y } = project(f, { x: maxX, y: maxY });
-    ctx.drawImage(terrain.image, x, y, (maxX - minX) * f.scale, (maxY - minY) * f.scale);
+    const img = mini ? terrain.image : framedTerrainImage(terrain, bounds, sheet.style.dungeon);
+    ctx.drawImage(img, x, y, (maxX - minX) * f.scale, (maxY - minY) * f.scale);
   }
   if (!terrain && !sheet.survey) {
     drawGrid(ctx, f, !mini, dark);
@@ -253,6 +347,6 @@ export function drawPlan(canvas, f, sheet, mini = false, placeLink, marks) {
     drawInk(ctx, f, sheet.survey, mini, terrain, dark);
   }
   if (!mini) {
-    drawLabels(ctx, f, marks ?? planLabels(ctx, f, sheet), placeLink);
+    drawLabels(ctx, f, marks ?? planLabels(ctx, f, sheet), placeLink, dark);
   }
 }

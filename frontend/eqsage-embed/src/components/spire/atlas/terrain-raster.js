@@ -61,13 +61,13 @@ const roadExclude = /vtrail|(?:^|[^t])rail|trim|wall|wal\d|sgd$|pog$/i;
 const deadGrassPattern = /dead.*grass|grass.*dead/i;
 const grassTransPattern = /grass.*(?:dirt|mud|sand|rock)|(?:dirt|mud|sand|rock).*grass|rkgrass|^(?:sfrg|frdrg|frlrg|rgr|fgr|ngnr|ngks|kgks|kghr|spg|cpg|kwpg|drds|drdg|dgdd|dddm|dsdg|csg|cscd|pgsg|sg01|pg01)/i;
 const earthTransPattern = /^(?:csg|cscd|drds|dddm|pgsg|sg01|pg01)/i;
-const forestFloorPattern = /jung(?:le)?floor|jpinebase|^ponitebase|^dizbase/i;
-const outdoorGrassBase = /^tranqbase|^povalorbase|^sbase\d|^airgrnd|^timgrnd|^twibase/i;
+const forestFloorPattern = /jung(?:le)?floor|forestfloor|jpinebase|^ponitebase|^dizbase|treeleaves|ground_leaves|upper_leaves/i;
+const outdoorGrassBase = /^tranqbase|^povalorbase|^sbase\d|^airgrnd|^timgrnd|^twibase|dryflowers/i;
 // Natural rocky ground & canyon cliffs (including classic S3D outdoor boulder
 // ground quads like CAULSTONE, KSTONE, KSTONEISLE, NSTONE, CANWALL1, stone_brown).
-const rockPattern = /cave|mtn|mnt|cliff|clff|crag|bould|gravel|shale|strata|obsidian|volc|^slava$|rock|rck|roc\d|rok\d|rkmt|dtrk|jptunnel|cf01a|soldungrk|niburnrk|droroc|kaeroc|grottocaves|pumice|rust|flatstone|basestone|^umbralbase|^canwall|^stone_brown$|stoneterrain|^(?:caul|k|n|f|r|s|p|d|e|m|g|w|c)stone(?:isle)?\d*$/i;
-const woodPattern = /wood|plank|dock|board|bark|timber|deck|mahogany|bamboo|gtkwd|dkwd|drowod|thclwd|wdhorz|wdvert/i;
-const stonePattern = /stone|brick|brik|brk|floor|flor|flr|flo\d|wall|wal(?:\d|$)|wll|xwl|nwl|marb|block|blok|tile|stair|step|trim|trm|pill?ar|pil\d|column|arch|conc|stucco|plaster|granite|slate|ruin|palace|chess|metal|iron|bronze|steel|gold|carpet|rug|stnwrk|cywleav|yellopla|faywall|fayfloor|^keep\d*$|breccia|arabesca|arghona|citytop/i;
+const rockPattern = /cave|mtn|mnt|mountain|cliff|clff|crag|bould|gravel|shale|strata|obsidian|volc|^slava$|rock|rck|roc\d|rok\d|rkmt|dtrk|tunn(?:el|\d)|diztun|cf01a|soldungrk|niburnrk|droroc|kaeroc|grottocaves|pumice|rust|flatstone|basestone|^umbralbase|^canwall|^stone_brown$|stoneterrain|^(?:caul|k|n|f|r|s|p|d|e|m|g|w|c)stone(?:isle)?\d*$/i;
+const woodPattern = /wood|plank|dock|board|bark|timber|deck|mahogany|bamboo|bridges?|gtkwd|dkwd|drowod|thclwd|wdhorz|wdvert/i;
+const stonePattern = /stone|brick|brik|brk|floor|flor|flr|flo\d|wall|wal(?:\d|$)|wll|xwl|nwl|marb|block|blok|tile|stair|step|trim|trm|pill?ar|pil\d|pilon|column|arch|conc|stucco|plaster|granite|slate|ruin|palace|chess|metal|iron|bronze|steel|gold|carpet|rug|stnwrk|cywleav|yellopla|faywall|fayfloor|^keep\d*$|breccia|arabesca|arghona|citytop|aquaduc|freetop|girder|pipe_base|mosaic/i;
 const stoneExclude = /dirtfloor|seafloor|slime|sandstone|moss|bhfloor|^droflr|ruin_grnd|ruin_sand|ruins_ground|flatstone|basestone/i;
 const sandPattern = /sand|silt|desert|dune|beach|dust|(?:^|[_0-9])snd|snd(?:tx|wal|drk|stone)|fibone|^scardes/i;
 const dirtPattern = /dirt|drt|mud|muck|soil|ash|clay|mulch|humus|slime|hayplow|bhfloor|bhnwesttr|^droflr|^bwash|^ashgs|^lvash/i;
@@ -499,10 +499,11 @@ function blurTwice(src, dst, tmpA, tmpB, w, h, radius) {
   boxBlurPass(tmpA, dst, tmpB, w, h, radius);
 }
 
-// Estimate typical road half-width in pixels (using the median interior road
-// Chamfer distance) so coarse 30-50px S3D staircase quads get smoothed into
-// continuous curving roads without erasing narrow forest trails (e.g. Jaggedpine).
-function estimateRoadRadius(elevations, inks, w, h) {
+// Estimate typical road half-width in pixels (using the 60th-percentile interior
+// Chamfer distance) so coarse S3D staircase road quads can be morphologically
+// closed and smoothed into continuous curving ribbons without widening straight
+// roads or erasing narrow forest trails (e.g. Jaggedpine).
+function estimateRoadHalfWidth(elevations, inks, w, h) {
   const dist = chamferDistance(w, h, 400, i => elevations[i] === -Infinity || inks[i] !== ROAD);
   const hist = new Uint32Array(41);
   let total = 0;
@@ -514,10 +515,10 @@ function estimateRoadRadius(elevations, inks, w, h) {
     }
   }
   if (!total) {
-    return 5;
+    return 4;
   }
   const target = total * 0.60;
-  let seen = 0, p60 = 5;
+  let seen = 0, p60 = 4;
   for (let b = 0; b <= 40; b++) {
     seen += hist[b];
     if (seen >= target) {
@@ -525,12 +526,14 @@ function estimateRoadRadius(elevations, inks, w, h) {
       break;
     }
   }
-  return Math.max(4, Math.min(18, Math.round(p60 * 1.52)));
+  return Math.max(2, Math.min(18, p60));
 }
 
 // Smooth outdoor ground elevations for relief shading only (never alters the
 // exact elevation array returned for height queries). Masked to natural ground
 // + roads so roofs, bridges, walls and water keep crisp elevation steps.
+// Two box-blur passes approximate a Gaussian filter, melting coarse S3D quad
+// creases on dunes and rolling hills while preserving macro ridges and cliffs.
 function smoothOutdoorRelief(elevations, inks, w, h, radius) {
   const n = w * h;
   const val = new Float32Array(n);
@@ -546,8 +549,8 @@ function smoothOutdoorRelief(elevations, inks, w, h, radius) {
   }
   const sVal = new Float32Array(n);
   const sWgt = new Float32Array(n);
-  boxBlurPass(val, sVal, tmpA, w, h, radius);
-  boxBlurPass(wgt, sWgt, tmpB, w, h, radius);
+  blurTwice(val, sVal, tmpA, tmpB, w, h, radius);
+  blurTwice(wgt, sWgt, tmpA, tmpB, w, h, radius);
   for (let i = 0; i < n; i++) {
     const z = elevations[i];
     if (z !== -Infinity && (IS_NATURAL[inks[i]] || inks[i] === ROAD) && sWgt[i] > 0.05) {
@@ -566,12 +569,12 @@ function brushes(paint, stone, style, scale) {
   const { dungeon, forest, darkForest, jungle, swamp, underwater, desert, redDesert, ashen, blood, crystal, ice, lava } = style;
   const floor = dungeon
     ? (underwater ? [92, 144, 156] : crystal ? [124, 134, 152] : ice ? [146, 162, 174] : lava ? [146, 134, 128] : [132, 141, 146])
-    : (ice ? [178, 192, 200] : blood ? [142, 122, 122] : [196, 178, 148]);
+    : (ice ? [178, 192, 200] : blood ? [142, 122, 122] : [182, 172, 154]);
   const rockColor = underwater ? [78, 128, 140] : crystal ? [116, 124, 142] : ice ? [178, 194, 204] :
-    (lava && dungeon) ? [134, 110, 98] : lava ? [98, 74, 64] :
-    ashen ? [108, 98, 90] : blood ? [112, 86, 84] :
-    redDesert ? [168, 102, 72] : desert ? [188, 138, 90] : dungeon ? [122, 115, 111] :
-    darkForest ? [136, 126, 114] : [156, 134, 106];
+    (lava && dungeon) ? [134, 110, 98] : lava ? [136, 112, 100] :
+    ashen ? [132, 126, 120] : blood ? [118, 92, 90] :
+    redDesert ? [176, 114, 82] : desert ? [196, 154, 108] : dungeon ? [122, 115, 111] :
+    swamp ? [120, 118, 98] : darkForest ? [136, 126, 114] : [156, 134, 106];
   const brush = (image, quadrant, opacity, color, frequency = 1) => {
     const tile = seamlessTile(image, quadrant);
     return { tile, opacity, color, frequency };
@@ -587,38 +590,41 @@ function brushes(paint, stone, style, scale) {
   // outdoor sandy dirt roads (fixes bright desert sand corridors in Highkeep/Runnyeye).
   const road = dungeon
     ? brush(stone, 1, 0.38, underwater ? [102, 148, 158] : [152, 149, 142], Math.min(3.0, Math.max(0.85, 6 / scale)))
-    : brush(stone, 2, ice ? 0.16 : 0.22, ice ? [196, 204, 210] : (lava || ashen) ? [146, 132, 114] : [206, 184, 146], 1.25);
+    : brush(stone, 2, ice ? 0.16 : 0.22, ice ? [196, 204, 210] : (lava || ashen) ? [154, 142, 128] : [206, 184, 146], 1.25);
   // Keep flat snowfields luminous and calm (low swatch opacity) so relief,
-  // roads and forts read cleanly, while icy cliffs keep crisp glacial crags.
-  const snow = brush(stone, 3, 0.22, [222, 232, 236], 0.85);
+  // roads and forts read cleanly; inside ice dungeons use cool glacier-slate
+  // so corridors and survey ink never blow out to pure white.
+  const snow = dungeon
+    ? brush(stone, 3, 0.30, [172, 190, 202], 0.85)
+    : brush(stone, 3, 0.22, [222, 232, 236], 0.85);
   const slate = brush(stone, 1, 0.44, floor, Math.min(3.2, Math.max(0.85, 6.5 / scale)));
-  const stoneBrush = dungeon ? slate : brush(stone, 1, 0.28, floor, Math.min(2.6, Math.max(0.85, 5 / scale)));
+  const stoneBrush = dungeon ? slate : brush(stone, 1, 0.34, floor, Math.min(2.6, Math.max(0.85, 5 / scale)));
   const wood = brush(paint, 3, 0.16, underwater ? [96, 134, 136] : [173, 126, 82]);
-  const cliff = (lava || ashen || crystal) ? brush(stone, 0, dungeon ? 0.42 : 0.54, rockColor) :
+  const cliff = (lava || ashen || crystal) ? brush(stone, 0, dungeon ? 0.42 : lava ? 0.30 : 0.36, rockColor) :
     ice ? brush(stone, 3, 0.48, [166, 182, 194], 0.88) :
     underwater ? brush(stone, 1, 0.32, rockColor, 1.1) :
-    brush(paint, 3, 0.50, rockColor, 0.92);
+    brush(paint, 3, desert ? 0.38 : 0.46, rockColor, 0.92);
   // Subterranean dungeon sand renders as muted sandstone/grit rather than sunny beach dunes.
   const sand = underwater ? brush(stone, 2, 0.30, [108, 148, 148], 0.9) :
     crystal ? brush(stone, 0, 0.32, [138, 146, 160], 0.95) :
     dungeon ? brush(paint, 3, 0.24, [156, 142, 118], 0.95) :
     ice ? brush(stone, 3, 0.26, [186, 196, 202], 0.9) :
-    ashen ? brush(paint, 3, 0.34, [138, 126, 110], 0.95) :
-    redDesert ? brush(stone, 2, 0.36, [206, 138, 94], 0.88) :
-    brush(stone, 2, 0.44, [224, 182, 118], 0.88);
+    ashen ? brush(paint, 3, 0.30, [148, 142, 134], 0.95) :
+    redDesert ? brush(stone, 2, 0.32, [206, 138, 94], 0.88) :
+    brush(stone, 2, 0.34, [222, 186, 130], 0.88);
   const dirtColor = underwater ? [88, 132, 138] : ice ? [170, 180, 188] :
-    ashen ? [128, 116, 102] : blood ? [126, 94, 90] :
-    lava ? (forest ? [144, 136, 124] : dungeon ? [142, 122, 108] : [116, 94, 80]) :
+    ashen ? [142, 134, 124] : blood ? [126, 94, 90] :
+    lava ? (forest ? [144, 136, 124] : dungeon ? [142, 122, 108] : [132, 110, 96]) :
     dungeon ? [142, 128, 110] :
-    redDesert ? [184, 122, 86] : desert ? [204, 168, 118] : swamp ? [126, 118, 88] :
+    redDesert ? [184, 122, 86] : desert ? [204, 168, 118] : swamp ? [126, 120, 92] :
     darkForest ? [148, 132, 102] : [178, 154, 114];
   const dirt = brush(paint, 3, dungeon ? 0.28 : 0.32, dirtColor, 0.95);
   // Distinct, authentic watercolor woodland/jungle/swamp/scorched ground palettes
   // (using meadow ground brushwork, NEVER overhead tree-canopy leaves).
   const forestFloor = dungeon ? brush(stone, 1, 0.30, underwater ? [84, 136, 140] : [118, 126, 114], 1.2) :
     ice ? snow :
-    lava ? brush(stone, 0, 0.34, [118, 112, 90], 0.95) :
-    ashen ? brush(stone, 0, 0.36, [120, 112, 98], 0.95) :
+    lava ? brush(stone, 0, 0.30, [130, 122, 102], 0.95) :
+    ashen ? brush(stone, 0, 0.32, [134, 128, 118], 0.95) :
     desert ? brush(paint, 1, 0.24, [192, 176, 126], 1.0) :
     darkForest ? brush(paint, 1, 0.42, [94, 112, 84], 0.92) :
     swamp ? brush(paint, 1, 0.42, [96, 114, 78], 0.92) :
@@ -626,8 +632,8 @@ function brushes(paint, stone, style, scale) {
     brush(paint, 1, 0.48, [112, 136, 86], 0.92);
   const meadow = dungeon ? brush(stone, 1, 0.28, underwater ? [88, 140, 142] : [122, 130, 116], 1.2) :
     ice ? snow :
-    ashen ? brush(stone, 0, 0.36, [126, 118, 104], 0.95) :
-    lava ? (forest ? brush(stone, 0, 0.34, [120, 114, 92], 0.95) : brush(stone, 0, 0.42, [114, 96, 84], 0.95)) :
+    ashen ? brush(stone, 0, 0.32, [140, 134, 124], 0.95) :
+    lava ? (forest ? brush(stone, 0, 0.30, [132, 124, 104], 0.95) : brush(stone, 0, 0.34, [128, 112, 100], 0.95)) :
     desert ? brush(paint, 1, 0.24, [196, 178, 126], 0.95) :
     darkForest ? brush(paint, 1, 0.44, [100, 118, 86], 0.92) :
     swamp ? brush(paint, 1, 0.42, [102, 118, 80], 0.92) :
@@ -635,9 +641,9 @@ function brushes(paint, stone, style, scale) {
     forest ? brush(paint, 1, 0.50, [118, 142, 90], 0.92) :
     brush(paint, 1, 0.56, [144, 160, 96], 0.92);
   const fallback = dungeon ? slate :
-    ashen ? brush(stone, 0, 0.44, [124, 114, 102]) :
+    ashen ? brush(stone, 0, 0.32, [148, 144, 138]) :
     blood ? brush(stone, 0, 0.42, [120, 92, 88]) :
-    lava ? brush(stone, 0, 0.52, [108, 86, 76]) :
+    lava ? brush(stone, 0, 0.28, [144, 122, 108]) :
     desert ? sand :
     ice ? snow :
     (swamp || darkForest || jungle || forest) ? forestFloor :
@@ -753,10 +759,12 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
   const lavaDist = hasLava ? chamferDistance(width, height, 280, i => elevations[i] !== -Infinity && inks[i] !== LAVA) : null;
   const lavaEdgeDist = hasLava ? chamferDistance(width, height, 90, i => elevations[i] !== -Infinity && inks[i] === LAVA) : null;
 
-  // Organic multi-material natural ground blending, adaptive Gaussian road
-  // smoothing, and sub-pixel shoreline anti-aliasing (excluding docks/walls).
+  // Organic multi-material natural ground blending (broad outdoors, compact
+  // inside cave dungeons so dirt/rock/sand caverns transition smoothly while
+  // architectural stone halls, bridges and moats remain razor-sharp), adaptive
+  // road smoothing, and sub-pixel shoreline anti-aliasing.
   const activeNatural = [];
-  if (hasSwatch && !dungeon && minDim >= 64) {
+  if (hasSwatch && minDim >= 64) {
     for (const ink of NATURAL_INKS) {
       if (counts[ink] > 0) {
         activeNatural.push(ink);
@@ -767,6 +775,7 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
   const needBlend = activeNatural.length >= 2 || (hasRoad && activeNatural.length >= 1);
   const needShoreAA = hasSwatch && hasWater && !dungeon && minDim >= 64;
   let naturalWeights = null;
+  let naturalMask = null;
   let roadField = null;
   let roadThresh = 0.31;
   let waterCov = null;
@@ -775,7 +784,9 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
     const tmpB = new Float32Array(n);
     const work = new Float32Array(n);
     if (needBlend) {
-      const blendRadius = Math.max(6, Math.min(18, Math.round(minDim * 0.011)));
+      const blendRadius = dungeon
+        ? Math.max(4, Math.min(8, Math.round(minDim * 0.006)))
+        : Math.max(8, Math.min(26, Math.round(minDim * 0.016)));
       const validSum = new Float32Array(n);
       for (let i = 0; i < n; i++) {
         if (elevations[i] !== -Infinity && IS_NATURAL[inks[i]]) {
@@ -783,6 +794,12 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
         }
       }
       blurTwice(work, validSum, tmpA, tmpB, width, height, blendRadius);
+      naturalMask = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        if (validSum[i] > 0.05) {
+          naturalMask[i] = 1;
+        }
+      }
       naturalWeights = activeNatural.map(ink => {
         work.fill(0);
         for (let i = 0; i < n; i++) {
@@ -803,24 +820,45 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
       });
     }
     if (hasRoad) {
-      const roadRadius = estimateRoadRadius(elevations, inks, width, height);
-      roadThresh = roadRadius >= 12 ? 0.27 : 0.31;
+      const roadHalf = estimateRoadHalfWidth(elevations, inks, width, height);
+      // Euclidean morphological closing bridges corner-touching diagonal S3D
+      // staircase quads into continuous ribbons while preserving straight road
+      // widths and keeping narrow trails intact.
+      const closeR = roadHalf >= 4 ? Math.min(15, Math.round(roadHalf * 1.15)) : 0;
+      const smoothR = Math.max(3, Math.min(14, Math.round(roadHalf * 1.1)));
+      roadThresh = 0.42;
       work.fill(0);
-      for (let i = 0; i < n; i++) {
-        if (elevations[i] !== -Infinity && inks[i] === ROAD) {
-          work[i] = 1;
+      if (closeR > 0) {
+        const closeTenth = closeR * 10;
+        const dilateDist = chamferDistance(
+          width, height, closeTenth + 20,
+          i => elevations[i] !== -Infinity && inks[i] === ROAD
+        );
+        const erodeDist = chamferDistance(
+          width, height, closeTenth + 20,
+          i => dilateDist[i] > closeTenth || elevations[i] === -Infinity ||
+            (!IS_NATURAL[inks[i]] && inks[i] !== ROAD)
+        );
+        for (let i = 0; i < n; i++) {
+          if (elevations[i] !== -Infinity && (IS_NATURAL[inks[i]] || inks[i] === ROAD) &&
+              erodeDist[i] >= closeTenth) {
+            work[i] = 1;
+          }
+        }
+      } else {
+        for (let i = 0; i < n; i++) {
+          if (elevations[i] !== -Infinity && inks[i] === ROAD) {
+            work[i] = 1;
+          }
         }
       }
-      // Three-pass box blur approximates a true isotropic Gaussian, turning
-      // 45-degree corner-touching S3D road quads into smooth curving ribbons
-      // while keeping straight roads at their original width.
+      // Three-pass box blur approximates an isotropic Gaussian, giving roads
+      // fluid curves and smooth edges without pinched staircase waists.
       roadField = new Float32Array(n);
-      boxBlurPass(work, tmpA, tmpB, width, height, roadRadius);
-      boxBlurPass(tmpA, roadField, tmpB, width, height, roadRadius);
-      if (roadRadius >= 7) {
-        boxBlurPass(roadField, tmpA, tmpB, width, height, Math.max(3, Math.round(roadRadius * 0.65)));
-        roadField.set(tmpA);
-      }
+      boxBlurPass(work, tmpA, tmpB, width, height, smoothR);
+      boxBlurPass(tmpA, roadField, tmpB, width, height, smoothR);
+      boxBlurPass(roadField, tmpA, tmpB, width, height, Math.max(2, Math.round(smoothR * 0.7)));
+      roadField.set(tmpA);
     }
     if (needShoreAA) {
       work.fill(0);
@@ -829,16 +867,18 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
           work[i] = 1;
         }
       }
+      const shoreR = Math.max(3, Math.min(5, Math.round(minDim * 0.0035)));
       waterCov = new Float32Array(n);
-      blurTwice(work, waterCov, tmpA, tmpB, width, height, 3);
+      blurTwice(work, waterCov, tmpA, tmpB, width, height, shoreR);
     }
   }
 
   // Smooth outdoor natural-ground elevations for relief lighting to prevent
   // coarse faceted sand-dune and volcanic-hill chessboards while keeping raw
   // `elevations` untouched for height hints and crisp building/water steps.
+  const reliefRadiusPx = Math.max(3, Math.min(6, Math.round(minDim * 0.004)));
   const reliefElev = (!dungeon && hasSwatch && minDim >= 64) ?
-    smoothOutdoorRelief(elevations, inks, width, height, 3) : elevations;
+    smoothOutdoorRelief(elevations, inks, width, height, reliefRadiusPx) : elevations;
 
   const k1 = scale, k2 = scale / 2, k7 = scale / 7, k18 = scale / 18;
   const useMultiRelief = !dungeon && minDim >= 48;
@@ -983,14 +1023,14 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
         }
         light += 9.5 * broad + 4.5 * broad2 + 4.2 * fine + 3.2 * g;
 
-        const blendable = naturalWeights && (IS_NATURAL[ink] || ink === ROAD || ink === WATER);
+        const blendable = naturalWeights && (IS_NATURAL[ink] || (!dungeon && (ink === ROAD || ink === WATER)));
         if (blendable) {
           let wi = i;
-          const ox = col + Math.round(11 * broad + 3.5 * fine);
-          const oy = row + Math.round(11 * broad2 + 3.5 * fine2);
+          const ox = col + Math.round((dungeon ? 3.5 : 13) * broad + (dungeon ? 1.5 : 4.0) * fine);
+          const oy = row + Math.round((dungeon ? 3.5 : 13) * broad2 + (dungeon ? 1.5 : 4.0) * fine2);
           if (ox >= 0 && ox < width && oy >= 0 && oy < height) {
             const candidate = oy * width + ox;
-            if (elevations[candidate] !== -Infinity && (IS_NATURAL[inks[candidate]] || inks[candidate] === ROAD)) {
+            if (naturalMask && naturalMask[candidate]) {
               wi = candidate;
             }
           }
@@ -1024,20 +1064,20 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
         }
 
         // Smooth cartographic road rendering over natural ground & road pixels:
-        // trims coarse 90-degree S3D staircase corners into continuous curving
-        // packed-earth roads with a delicate sepia cartographic border.
+        // turns coarse S3D staircase quads into fluid packed-earth ribbons with
+        // a subtle hand-inked sepia shoulder.
         if (roadField && (IS_NATURAL[ink] || ink === ROAD)) {
-          const rf = roadField[i] + 0.025 * fine;
-          if (rf > roadThresh) {
-            const t = Math.min(1, (rf - roadThresh) / 0.17);
+          const rf = roadField[i] + 0.018 * fine;
+          if (rf > roadThresh - 0.08) {
+            const t = Math.max(0, Math.min(1, (rf - roadThresh) / 0.20));
             const mix = t * t * (3 - 2 * t);
-            sampleBrush(roadBrush, col, row, warpX * 0.5, warpY * 0.5, 1, roadRgb);
-            const verge = 1 - Math.abs(rf - (roadThresh + 0.08)) / 0.09;
-            const edgeInk = verge > 0 ? (style.ice ? -7 : -11) * verge : 0;
-            const crown = rf > 0.60 ? (style.ice ? 4 : 8) * Math.min(1, (rf - 0.60) / 0.26) : 0;
-            red += (roadRgb[0] + edgeInk + crown - red) * mix;
-            green += (roadRgb[1] + edgeInk + crown * 0.9 - green) * mix;
-            blue += (roadRgb[2] + edgeInk * 0.8 + crown * 0.7 - blue) * mix;
+            sampleBrush(roadBrush, col, row, warpX * 0.45, warpY * 0.45, 1, roadRgb);
+            const dv = (rf - (roadThresh + 0.05)) / 0.085;
+            const edgeInk = (style.ice ? -5 : -8.5) * Math.exp(-(dv * dv));
+            const crown = rf > 0.64 ? (style.ice ? 3 : 6) * Math.min(1, (rf - 0.64) / 0.24) : 0;
+            red += (roadRgb[0] + crown - red) * mix + edgeInk * (0.45 + 0.55 * mix);
+            green += (roadRgb[1] + crown * 0.9 - green) * mix + edgeInk * (0.45 + 0.55 * mix);
+            blue += (roadRgb[2] + crown * 0.7 - blue) * mix + edgeInk * 0.78 * (0.45 + 0.55 * mix);
           }
         }
 
@@ -1070,8 +1110,8 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
             light = light + (wLight - light) * wm;
             // Delicate hand-inked dark sepia-teal coastline right along cov ≈ 0.50.
             const edgeDiff = cov - 0.50;
-            const inkLine = Math.exp(-(edgeDiff * edgeDiff) / 0.022);
-            light -= 26 * inkLine;
+            const inkLine = Math.exp(-(edgeDiff * edgeDiff) / 0.028);
+            light -= 20 * inkLine;
           }
         } else if (ink === WATER) {
           light = shadeWater(i, col, row, warpX, warpY, broad, broad2, fine, g, waterRgb);
@@ -1091,7 +1131,7 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
         }
 
         // Crisp 1px hand-inked architectural outline where outdoor roofs,
-        // stone structures, or wooden docks/bridges meet ground or water.
+        // wooden docks/bridges, or raised stonework meet ground or water.
         if (!dungeon && IS_ARCH[ink]) {
           let edge = false;
           if (col > 0 && inks[i - 1] !== ink && elevations[i - 1] <= z + 1.5) edge = true;
@@ -1099,28 +1139,30 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
           else if (row > 0 && inks[i - width] !== ink && elevations[i - width] <= z + 1.5) edge = true;
           else if (row + 1 < height && inks[i + width] !== ink && elevations[i + width] <= z + 1.5) edge = true;
           if (edge) {
-            light -= 34;
+            light -= ink === STONE ? 20 : 32;
           }
         }
       }
 
-      if (dungeon && style.ice && light > 18) {
-        light = 18 + (light - 18) * 0.45;
+      if (dungeon && style.ice && light > 14) {
+        light = 14 + (light - 14) * 0.35;
       }
       if (bDist) {
         const d = bDist[i] * 0.1;
         if (dungeon) {
-          // A raised stone lip around excavated rooms and cast shadow inside
-          // (softer on tiled crystalline grottos like Pellucid so tile edges
-          // harmonize into the dark cavern surround).
+          // A subtle carved stone lip around excavated rooms and soft ambient
+          // occlusion inside. Water and lava pools sit recessed without a
+          // raised bright rim, and crystalline grottos feather softly.
           if (style.crystal && d < 28) {
             const rim = Math.max(0, Math.min(1, d / 28 + 0.22 * fine + 0.16 * broad));
             alpha = 255 * (rim * rim * (3 - 2 * rim));
             light += -22 * (1 - rim);
+          } else if (ink === WATER || ink === LAVA) {
+            light += d <= 1.8 ? -38 : -18 * Math.max(0, 1 - d / 10);
           } else {
-            light += d <= 1.2 ? -60 : d <= 2.4 ? 32 : -38 * Math.max(0, 1 - d / 13);
+            light += d <= 1.2 ? -52 : d <= 2.4 ? (style.ice ? 10 : 18) : -28 * Math.max(0, 1 - d / 11);
           }
-        } else if (d < feather && ink !== ROOF && ink !== WOOD && ink !== ROAD) {
+        } else if (d < feather && ink !== ROOF && ink !== WOOD) {
           // Smooth isotropic Euclidean edge feather onto parchment on broad
           // outer borders while keeping narrow canyons, passes and city streets
           // (Highpass, Beholder, Halas, Paineel) crisp and opaque.
@@ -1136,10 +1178,18 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
           if (col + r8 < width && row + r8 < height) reach = Math.max(reach, bDist[i + r8 * width + r8]);
           const reachPx = reach * 0.1;
           const narrow = ink === WATER ? 0 : Math.max(0, Math.min(1, 1 - (reachPx - feather * 0.25) / (feather * 0.65)));
-          const softRim = Math.min(1, d / 4.5);
+          const rimDiv = (ink === STONE || narrow > 0.5) ? 2.2 : 4.5;
+          const softRim = Math.min(1, d / rimDiv);
           const edge = Math.max(0, Math.min(1, d / feather + 0.24 * fine + 0.18 * broad - 0.06));
-          const keep = ink === STONE ? 0.88 * softRim : 0.90 * narrow * softRim;
+          const keep = ink === STONE ? 0.95 * softRim : 0.92 * narrow * softRim;
           alpha = 255 * Math.max(keep, edge * edge * (3 - 2 * edge));
+          // Soften harsh dark shadows cast by vertical EQ zone-boundary walls
+          // along broad square outer perimeters while keeping narrow canyons
+          // (Highpass, Beholder) and interior mountains fully sculpted.
+          if (light < 0 && narrow < 0.35 && !IS_ARCH[ink] && ink !== WATER && ink !== LAVA) {
+            const fade = Math.max(0, Math.min(1, d / feather));
+            light *= 0.32 + 0.68 * fade;
+          }
         }
       }
 
