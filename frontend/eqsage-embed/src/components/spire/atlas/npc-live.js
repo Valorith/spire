@@ -1,4 +1,4 @@
-import { LiveKind } from '../../../viewer/helpers/livePositions.js';
+import { liveCombat, LiveKind } from '../../../viewer/helpers/livePositions.js';
 
 const unsigned = n => Number.isSafeInteger(n) && n >= 0;
 const valid = row => unsigned(row[0]) && row[0] > 0 && row[0] <= 65535 && typeof row[6] === 'string' &&
@@ -23,7 +23,7 @@ export class NpcRoster {
     const [id, , x, y, z, , name, npc, , race] = row;
     const old = this.dots.get(id);
     // An opaque selection key keeps the Live action token out of the UI.
-    this.dots.set(id, { id, x, y, z, name, race, level: row[14], npc, key: old?.key ?? Symbol() });
+    this.dots.set(id, { id, x, y, z, name, race, level: row[14], npc, combat: liveCombat(row), key: old?.key ?? Symbol() });
   }
 
   apply({ full, changes, removed }) {
@@ -49,13 +49,13 @@ export class NpcRoster {
         continue;
       }
       seen?.add(id);
-      // Only a replacement invalidates the selection. Level changes and
-      // illusions refresh the current bubble, even without movement.
+      // Only a replacement invalidates the selection. Combat, level changes
+      // and illusions refresh the current dot even without movement.
       if (!motion && (!old || old[15] !== row[15] || old[6] !== row[6] ||
           old[7] !== row[7] || old[8] !== row[8])) {
         this.dots?.delete(id);
         roster = true;
-      } else if (!motion && (old[9] !== row[9] || old[14] !== row[14])) {
+      } else if (!motion && (old[9] !== row[9] || old[14] !== row[14] || liveCombat(old) !== liveCombat(row))) {
         roster = true;
       } else if (old[2] !== x || old[3] !== y || old[4] !== z) {
         moved = true;
@@ -67,9 +67,10 @@ export class NpcRoster {
         old[3] = y;
         old[4] = z;
       } else {
-        // readPositions parsed this private row for the atlas. Discard GM
-        // actions before retaining it, without another array per actor.
-        row.length = 16;
+        // Strip GM actions from this private row without shifting the
+        // optional combat flag or allocating another array per actor.
+        row[16] = 0;
+        row.length = liveCombat(row) ? 18 : 16;
         this.rows.set(id, row);
       }
       if (this.dots) this.put(motion ? old : row);

@@ -112,9 +112,10 @@ export function playerMarkers(frame, names, selected, landmarks = [], safe, cont
     const group = dots.hit(dot, { x, y });
     if (group) {
       group.members.push(name.player);
+      if (name.player.combat) group.combatCount++;
       return;
     }
-    const marker = { ...name, dot, x, y, members: [name.player] };
+    const marker = { ...name, dot, x, y, members: [name.player], combatCount: name.player.combat ? 1 : 0 };
     dots.add(dot, marker);
     groups.push(marker);
   }
@@ -152,6 +153,7 @@ export function playerMarkers(frame, names, selected, landmarks = [], safe, cont
       // In a packed crowd there may be no free label slot. Keep every
       // character reachable in a nearby chooser, then split on zoom.
       for (const player of marker.members) owner.members.push(player);
+      owner.combatCount += marker.combatCount;
       continue;
     }
     visible.push(marker);

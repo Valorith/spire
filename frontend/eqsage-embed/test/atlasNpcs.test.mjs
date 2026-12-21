@@ -100,6 +100,43 @@ test('NPCs default off, consume no extra requests, and materialize the current b
   assert.equal(h.streams[0].signal.aborted, false);
 });
 
+test('the NPC layer caches combat while hidden and refreshes stationary dots without losing selection', async t => {
+  const h = mount(t);
+  await h.render(zone);
+  await h.send(frame([row(1, 0), row(2)], true));
+  const players = h.value.players, hidden = h.renders.length;
+  await h.send(frame([[...row(2), 1]]), frame([[2, 31, 20, 23.5, 64]]));
+  await h.tick(500);
+  assert.equal(h.renders.length, hidden);
+  await h.toggle();
+  const npc = h.value.npcs[0];
+  assert.equal(npc.combat, true);
+  assert.equal(npc.x, 31);
+  await h.send(frame([[2, 10, 20, 23.5, 64]]));
+  await h.tick(500);
+  assert.deepEqual(h.value.npcs[0], { ...npc, x: 10 });
+  await h.send(frame([[...row(2), 0]]));
+  assert.equal(h.value.npcs[0].combat, false);
+  assert.equal(h.value.npcs[0].key, npc.key);
+  await h.send(frame([[...row(2), 1]]));
+  assert.equal(h.value.latestActor(npc).combat, true);
+  const visible = h.value.npcs;
+  await h.send(frame([[...row(2), 1]]));
+  assert.equal(h.value.npcs, visible);
+  await h.send(frame([row(2)]));
+  assert.equal(h.value.npcs[0].combat, false);
+  await h.send(frame([[...row(2), 1]]), frame([row(2, 1, 456)]));
+  assert.equal(h.value.latestActor(npc), undefined);
+  assert.equal(h.value.npcs[0].combat, false);
+  assert.equal(h.value.players, players);
+  await h.toggle();
+  await h.send(frame([[...row(2, 1, 456), 1]]), frame([row(2, 3)]));
+  await h.toggle();
+  assert.deepEqual(h.value.npcs, []);
+  assert.equal(h.streams.length, 1);
+  assert.deepEqual(h.requests, ['check', 'instances']);
+});
+
 test('a 3D handoff uses new floors immediately without following a reused ID, toggle or lease', async t => {
   const h = mount(t);
   await h.render(zone);
@@ -130,14 +167,16 @@ test('zone lease, instance, session and grant changes cannot resurrect a prior N
   assert.equal(h.value.toggleNpcs, undefined);
   assert.deepEqual(h.requests, ['atlas']);
   await h.render(zone);
-  await h.send(frame([row(2)], true));
+  await h.send(frame([[...row(2), 1]], true));
   await h.toggle();
   const old = h.value.npcs[0], toggle = h.value.toggleNpcs;
+  assert.equal(old.combat, true);
   await h.send(frame([[2, 9, 9, 9, 0]]), { status: 'renew' });
   assert.equal(h.value.npcs, null);
   await h.send(frame([row(2)], true));
   await act(async () => toggle());
   assert.notEqual(h.value.npcs[0].key, old.key);
+  assert.equal(h.value.npcs[0].combat, false);
   const renewed = h.value.npcs[0];
   await act(async () => h.value.setInstance(5));
   assert.equal(h.value.npcs, null);
@@ -152,8 +191,14 @@ test('zone lease, instance, session and grant changes cannot resurrect a prior N
   await h.send(frame([row(2)], true));
   assert.equal(h.value.npcs, null);
   await h.toggle();
+  await h.send(frame([[...row(2), 1], [...row(1, 0), 1]]));
+  const { players: [player], npcs: [npc], latestActor } = h.value;
+  assert.ok(player.combat && npc.combat);
   await h.send({ status: 'disabled' });
   assert.equal(h.value.npcs, null);
+  assert.deepEqual(h.value.players, []);
+  assert.equal(latestActor(npc), undefined);
+  assert.equal(latestActor(player), undefined);
   assert.equal(h.value.toggleNpcs, undefined);
 });
 
@@ -264,6 +309,41 @@ test('a crowded zone draws the visible red dots in a single fill without per-act
   assert.equal(arcs, actors.length);
   assert.equal(fills, 1);
   assert.equal(ctx.fillStyle, '#e42930');
+});
+
+test('only engaged NPCs share the crimson halo path, inside the selection ring and behind all dots', t => {
+  globalThis.window = { devicePixelRatio: 2 };
+  t.after(() => { delete globalThis.window; });
+  const { visible } = npcMarkers(view, [
+    { id: 1, x: 0, y: 0, combat: false },
+    { id: 2, x: 50, y: 0, combat: true },
+    { id: 3, x: 100, y: 0, combat: true },
+    { id: 4, x: 900, y: 0, combat: true },
+  ]);
+  let path;
+  const paints = [];
+  const ctx = {
+    setTransform() {}, clearRect() { paints.length = 0; }, moveTo() {},
+    beginPath() { path = []; },
+    arc(x, y, r) { path.push([x, y, r]); },
+    stroke() { paints.push({ path, color: this.strokeStyle }); },
+    fill() { paints.push({ path, color: this.fillStyle }); },
+  };
+  const canvas = { getContext: () => ctx };
+  drawNpcs(canvas, view, visible, visible[1]);
+  const ring = paints.find(p => p.color === '#ff1238');
+  const dots = paints.find(p => p.color === '#e42930');
+  assert.deepEqual(ring.path, [[400, 300, 8], [350, 300, 8]]);
+  assert.deepEqual(dots.path, [[450, 300, 4], [400, 300, 4], [350, 300, 4]]);
+  assert.ok(paints.indexOf(ring) < paints.indexOf(dots));
+  assert.ok(paints.at(-1).path[0][2] > ring.path[0][2]);
+  const idle = { ...visible[1], npc: visible[0].npc };
+  drawNpcs(canvas, view, [...visible, idle], idle);
+  assert.equal(paints.at(-1).path[0][2], 12);
+  drawNpcs(canvas, view, visible, visible[0]);
+  assert.equal(paints.at(-1).path[0][2], 8);
+  drawNpcs(canvas, view, [visible[0]], null);
+  assert.ok(!paints.some(p => p.color === ring.color));
 });
 
 test('NPCs stay reachable under crowded stacks, edge controls and the last-view pin', () => {

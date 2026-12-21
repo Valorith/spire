@@ -6,10 +6,20 @@ const localInterval = 200;
 const walkGrace = 70;
 const turnDuration = 80;
 const teleport = 80;
+// EQEmu heading 0 points along +Y. Converted bodies and fallback arrows
+// face local -X (EQ -Y). Walking already accounts for this model axis in
+// spawnHeadingForDirection, so only raw server headings need the half turn.
+const liveYaw = heading => Math.PI + spawnYaw(heading);
 // Spire::Kind in zone/live_positions.h. Both corpse kinds share one filter.
 export const LiveKind = Object.freeze({ Player: 0, NPC: 1, Pet: 2, NPCCorpse: 3, PlayerCorpse: 4 });
 export const isLiveCorpse = kind => kind === LiveKind.NPCCorpse || kind === LiveKind.PlayerCorpse;
 export const liveCategory = kind => kind === LiveKind.PlayerCorpse ? LiveKind.NPCCorpse : kind;
+
+// Only engaged actors carry the optional trailing field. A complete row
+// from an older server also clears any earlier indication of combat.
+export function liveCombat(row) {
+  return row[17] === 1 && (row[1] === LiveKind.Player || row[1] === LiveKind.NPC || row[1] === LiveKind.Pet);
+}
 
 const progress = (now, end, duration) => Math.min(1, Math.max(0, 1 - (end - now) / duration));
 
@@ -66,16 +76,23 @@ export class LivePositions {
       const x = row[i], y = row[i + 1], z = row[i + 2], heading = row[i + 3];
       if (!Number.isInteger(id) || ![x, y, z, heading].every(Number.isFinite)) continue;
       seen?.add(id);
-      const yaw = spawnYaw(heading);
+      const yaw = liveYaw(heading);
       if (!motion) {
         const kind = row[1];
+        const combat = liveCombat(row);
         const [name, npc, spawn, race, gender, texture, size, offset, level, token, actions = 0] = row.slice(6);
         if (!Number.isInteger(kind) || kind < LiveKind.Player || kind > LiveKind.PlayerCorpse || typeof name !== 'string') continue;
         if (!old || old.token !== token || old.name !== name || old.kind !== kind || old.npc !== npc || old.spawn !== spawn) {
           this.actors.set(id, { id, kind, category: liveCategory(kind), token, actions, name, npc, spawn, x, y, z, yaw, heading, end: 0, walking: false,
-            race, gender, texture, size, offset, level, moved: true });
+            race, gender, texture, size, offset, level, combat, moved: true });
           rosterChanged = true;
           continue;
+        }
+        if (old.combat !== combat) {
+          // Redraw even when both actors have stopped to fight. A combat
+          // transition alone should not rebuild the roster or the model.
+          old.combat = combat;
+          old.moved = true;
         }
         if (old.level !== level || old.actions !== actions) {
           old.level = level;
@@ -170,7 +187,7 @@ export class LivePositions {
           // Hold the path through late movement samples. Only after the
           // grace period settle to the last heading, even without a packet.
           if (a.turnEnd) a.yaw = a.fromYaw + a.turn;
-          face(a, a.walkUntil, spawnYaw(a.heading), turnDuration);
+          face(a, a.walkUntil, liveYaw(a.heading), turnDuration);
         } else this.nextStop = Math.min(this.nextStop, a.walkUntil);
       }
       if (a.turnEnd) {

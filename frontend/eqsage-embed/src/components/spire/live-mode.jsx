@@ -131,6 +131,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const paused = useSyncExternalStore(session?.subscribePause ?? noSession, () => !!session?.paused);
   const viewing = paused && selected && !following;
   const header = useRef(null);
+  const playerButton = useRef(null);
   const [hidden, setHidden] = useState(document.hidden);
   const layer = useRef(null);
   const progress = useRef(null);
@@ -195,6 +196,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
 
   useLayoutEffect(() => {
     setSelection(null);
+    setInspectingKey(null);
     setRoster({ actors: [] });
     if (instance == null) return;
     const markers = liveMarkers(window.gameController, (actors, id) => {
@@ -204,6 +206,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       setFollowing(id ?? 0);
     }, (actor, summon, id) => {
       setFollowing(id ?? 0);
+      setInspectingKey(null);
       setSelection(actor ? { actor, summon } : null);
     }, (done, total) => progress.current?.(done, total));
     layer.current = markers;
@@ -269,10 +272,13 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     return () => cancel.abort();
   }, [api, target, instance, hidden, disable, expired, keepActive, notify]);
 
-  const follow = (id, choose = false) => {
-    layer.current?.follow(id, choose);
-    setFollowing(id);
-    if (!id) session?.controller.canvas.focus({ preventScroll: true });
+  const follow = (id, choose = false, once = false) => {
+    layer.current?.follow(id, choose, once);
+    setFollowing(once ? 0 : id);
+    // Following the already selected actor doesn't emit another selection.
+    // Transfer its panel from the toolbar to the body when the camera moves.
+    setSelection(active => active?.pinned ? { ...active, pinned: false } : active);
+    if (!id || once) session?.controller.canvas.focus({ preventScroll: true });
   };
   const toggle = kind => {
     const next = visible.slice();
@@ -282,18 +288,17 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     layer.current?.filter(kind, next[kind]);
     if (roster.actors.some(a => a.id === following && a.category === kind)) follow(0);
   };
-  const onClient = (actor, summon) => {
-    if (!layer.current?.contains(actor)) return;
+  const onClient = actor => {
+    const markers = layer.current;
+    if (!markers?.contains(actor)) return;
     if (!visible[LiveKind.Player]) toggle(LiveKind.Player);
-    if (summon) {
-      if (feedback.pending || !session || session.controller.play !== session) return;
-      layer.current.follow(0);
-      layer.current.select(actor, true);
-    } else {
-      layer.current.follow(actor.id, true, true);
-    }
-    session?.controller.canvas.focus({ preventScroll: true });
-    setFollowing(0);
+    if (!session) return follow(actor.id, true, true);
+    if (session.controller.play !== session) return;
+    // Selecting a name must not move the camera. Keep the actions reachable
+    // even if the player is behind us or their model hasn't loaded yet.
+    follow(0);
+    markers.select(actor);
+    setSelection(active => active?.actor === actor ? { ...active, pinned: true } : active);
   };
   return <>
     <header ref={header} className="sage-leather sage-live">
@@ -305,6 +310,8 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       <button type="button" className="live-toggle" data-connected={!status} aria-label="Exit Live" title="Exit Live"
         onClick={exit}>Live</button>
       {session && <PlayCameraButton session={session} onSwitch={() => follow(0, true)} />}
+      {session && !hidden && !status && <LiveClients key={`players-${instance}`} clients={clients} selected={selected}
+        playerButton={playerButton} header={header} onOpen={() => layer.current?.select(null)} onClient={onClient} />}
       <ModelProgress key={instance} ref={progress} />
       {feedback.notice}
       <span className="live-zone">{title}</span>
@@ -338,12 +345,13 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
             setAttempt(n => n + 1);
           }}>Reconnect</button>}
       {!status && <>
-        {!!clients.length && !hidden && <LiveClients key={instance} clients={clients} selected={selected}
-          canSummon={!!session && manage} pending={feedback.pending} onClient={onClient} />}
+        {!session && !!clients.length && !hidden && <LiveClients key={instance} clients={clients}
+          selected={selected} onClient={onClient} />}
         <div className="live-filters">
           {liveKinds.map((kind, i) => <button key={kind} type="button" aria-pressed={visible[i]}
+            aria-label={`${kind} ${counts[i]}`}
             onClick={() => toggle(i)} style={{ '--marker': colors[i] }}>
-            {kind} {counts[i]}
+            {kind}{(!session || i !== LiveKind.Player) && ` ${counts[i]}`}
           </button>)}
         </div>
         <select aria-label="Follow entity" value={viewing ? -1 : following} onChange={e => follow(Number(e.target.value), true)}>
@@ -358,6 +366,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     {selected && layer.current && !hidden && !starting && <LiveActions key={`${instance}/${selected.id}/${selected.kind}/${selected.token}/${selection.summon}`}
       actor={selected} layer={layer.current} header={header} api={api} zone={{ ...target, instance }}
       manage={manage} revoke={revoke} summon={selection.summon} following={following === selected.id} follow={follow}
+      playerButton={selection.pinned && session ? playerButton : null}
       feedback={feedback} session={session}
       inspecting={inspecting} onInspect={open => setInspectingKey(open ? selectedKey : null)} />}
     {inspecting && selected && !hidden && !starting && (

@@ -31,6 +31,22 @@ test('nearby stacks use distance then a stable ID across grid boundaries', () =>
   }
 });
 
+test('a stack counts combatants even when its anchor is idle and splits their glows on zoom', () => {
+  const a = row(1, 'Alder', 447, 255);
+  const b = { ...row(2, 'Bryn', 449, 257), combat: true };
+  const roster = names([a, b]);
+  const [stack] = playerMarkers(frame, roster);
+  assert.equal(stack.player, a);
+  assert.equal(stack.combatCount, 1);
+  const split = playerMarkers({ ...frame, scale: 20, x: 448, y: 256 }, roster);
+  assert.deepEqual(split.map(m => m.combatCount), [0, 1]);
+  const idle = playerNames([a, { ...b, combat: false }], {}, roster);
+  const [updated] = playerMarkers(frame, idle);
+  assert.equal(updated.key, stack.key);
+  assert.equal(updated.combatCount, 0);
+  assert.equal(stack.combatCount, 1);
+});
+
 test('crowded label collisions keep the same owner across a one-pixel pan', () => {
   const points = [[518, 312], [404, 327], [568, 303], [461, 283], [424, 377], [363, 310], [548, 344], [349, 343]];
   const players = names(points.map(([x, y], i) => row(i + 1, 'Player00' + (i + 1), x, y)));
@@ -96,12 +112,15 @@ test('nearby names use different free slots without shifting dots or obscuring l
 });
 
 test('a packed map keeps every player accessible exactly once with no intersecting labels or dots', () => {
-  const players = Array.from({ length: 500 }, (_, i) => row(i, 'Player' + i, (i * 109) % 960, (i * 83) % 640));
+  const players = Array.from({ length: 500 }, (_, i) => ({
+    ...row(i, 'Player' + i, (i * 109) % 960, (i * 83) % 640), combat: i % 5 === 0,
+  }));
   const markers = playerMarkers(frame, names(players));
   const available = markers.flatMap(m => m.members.map(p => p.id)).sort((a, b) => a - b);
   assert.deepEqual(available, players.map(p => p.id));
   const boxes = [];
   for (const marker of markers) {
+    assert.equal(marker.combatCount, marker.members.filter(p => p.combat).length);
     const r = marker.label.rect;
     assert.ok(r.left >= 0 && r.right <= frame.width && r.bottom <= frame.height && r.top >= 0);
     for (const next of [marker.dot, r]) {

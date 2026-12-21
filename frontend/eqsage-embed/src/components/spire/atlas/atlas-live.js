@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
-import { liveIdleMs, LiveKind, readPositions } from '../../../viewer/helpers/livePositions.js';
+import { liveCombat, liveIdleMs, LiveKind, readPositions } from '../../../viewer/helpers/livePositions.js';
 import { NpcRoster } from './npc-live.js';
 
 const endpoint = 'eqemuserver/live-positions';
@@ -47,6 +47,7 @@ function applyPlayers(players, { full, changes, removed }) {
     const name = motion ? old.name : row[6];
     const level = motion ? old.level : row[14];
     const token = motion ? old.token : row[15];
+    const combat = motion ? old.combat : liveCombat(row);
     const i = motion ? 1 : 2;
     const x = row[i], y = row[i + 1], z = row[i + 2], heading = row[i + 3];
     if (!unsigned(id) || !id || typeof name !== 'string' || !unsigned(level) || !unsigned(token) ||
@@ -54,14 +55,14 @@ function applyPlayers(players, { full, changes, removed }) {
       throw new Error('Invalid Live player');
     }
     seen?.add(id);
-    if (!old || old.token !== token || old.name !== name || old.level !== level) {
+    if (!old || old.token !== token || old.name !== name || old.level !== level || old.combat !== combat) {
       roster = true;
     } else if (old.x !== x || old.y !== y || old.z !== z || old.heading !== heading) {
       moved = true;
     } else {
       continue;
     }
-    players.set(id, { id, name, x, y, z, heading, level, token });
+    players.set(id, { id, name, x, y, z, heading, level, token, combat });
   }
   if (seen) {
     for (const id of players.keys()) {

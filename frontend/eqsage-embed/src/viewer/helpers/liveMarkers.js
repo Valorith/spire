@@ -3,6 +3,7 @@ import '@babylonjs/core/Meshes/thinInstanceMesh.js';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js';
 import { Color3 } from '@babylonjs/core/Maths/math.color.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
+import { combatColor } from './liveCombatRim.js';
 import { liveNameplates } from './liveNameplates';
 import { liveModels, putTransform } from './liveModels';
 import { isLiveCorpse, liveGroundY, LivePositions } from './livePositions.js';
@@ -13,15 +14,21 @@ export const colors = ['#45e8ff', '#ffc653', '#d3a1ff', '#f29884'];
 
 // Feet rings identify the groups. A directional marker stands in
 // only while a client model is loading or if its archive is unavailable.
-function batch(scene, kind, ring = false, name) {
-  const mesh = new Mesh(name ?? (ring ? 'live-ring-' : 'live-') + liveKinds[kind], scene);
+function batch(scene, name, color, { ring = false, feather = false, alpha = 1 } = {}) {
+  const mesh = new Mesh(name, scene);
   if (ring) {
-    const vertices = [], indices = [];
+    const vertices = [], indices = [], tints = [];
+    const radii = [1, feather ? .64 : .956];
     for (let i = 0; i < 48; i++) {
       const angle = i * Math.PI / 24;
-      for (const r of [1, .956]) vertices.push(Math.cos(angle) * r, 0, Math.sin(angle) * r);
+      for (const r of radii) vertices.push(Math.cos(angle) * r, 0, Math.sin(angle) * r);
+      if (feather) tints.push(1, 1, 1, 1, 1, 1, 1, 0);
       const n = i * 2, next = (n + 2) % 96;
       indices.push(n, n + 1, next, next, n + 1, next + 1);
+    }
+    if (feather) {
+      mesh.setVerticesData('color', tints);
+      mesh.hasVertexAlpha = true;
     }
     mesh.setVerticesData('position', vertices);
     mesh.setIndices(indices);
@@ -35,11 +42,11 @@ function batch(scene, kind, ring = false, name) {
   const material = new StandardMaterial(mesh.name, scene);
   material.disableLighting = true;
   material.backFaceCulling = false;
-  material.emissiveColor = Color3.FromHexString(colors[kind]);
-  if (ring && !name) material.alpha = .56;
+  material.emissiveColor = Color3.FromHexString(color);
+  material.alpha = alpha;
   mesh.material = material;
   mesh.setEnabled(false);
-  return { mesh, material, members: [], count: 0, buffer: null };
+  return { mesh, material, members: [], count: 0, buffer: null, first: Infinity, end: 0 };
 }
 
 // Compact slots keep their previous transform until the occupant moves or
@@ -61,9 +68,9 @@ function upload(group) {
   const { mesh, members, count, buffer, first, end } = group;
   if (members.length !== count) members.length = count;
   if (mesh.isEnabled(false) !== !!count) mesh.setEnabled(!!count);
-  if (!count) return;
   if (group.grew) mesh.thinInstanceSetBuffer('matrix', buffer, 16, false);
   if (mesh.thinInstanceCount !== count) mesh.thinInstanceCount = count;
+  if (!count) return;
   if (!group.grew && first < end) {
     if (first === 0 && end === count) mesh.thinInstanceBufferUpdated('matrix');
     else mesh.thinInstancePartialBufferUpdate('matrix', buffer.subarray(first * 16, end * 16), first * 16);
@@ -94,7 +101,11 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
   const { ZoneController: zone, SpawnController: spawns, CameraController: camera } = controller;
   const scene = zone.scene;
   const canvas = scene.getEngine().getRenderingCanvas();
-  const groups = [false, true].flatMap(ring => liveKinds.map((_, kind) => batch(scene, kind, ring)));
+  const groups = [
+    ...liveKinds.map((kind, i) => batch(scene, `live-${kind}`, colors[i])),
+    ...liveKinds.map((kind, i) => batch(scene, `live-ring-${kind}`, colors[i], { ring: true, alpha: .56 })),
+  ];
+  let combat;
   const positions = new LivePositions();
   const models = liveModels(controller, scene, positions, onProgress);
   const plates = liveNameplates(scene);
@@ -228,26 +239,36 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
       const ready = !!a.model?.parts.length;
       const group = groups[a.category + (ready ? liveKinds.length : 0)];
       const index = group.count++;
+      if (a.combat && !combat) {
+        combat = batch(scene, 'live-combat-ring', combatColor, { ring: true, feather: true, alpha: .78 });
+        groups.push(combat);
+      }
+      const combatIndex = a.combat ? combat.count++ : -1;
       const changed = a.moved || translated || group.members[index] !== a ||
         (following === a) !== (lastFollowing === a);
-      if (!changed && selected !== a && a.markerLevel === a.level) continue;
+      const combatChanged = a.combat && (changed || combat.members[combatIndex] !== a);
+      if (!changed && !combatChanged && selected !== a && a.markerLevel === a.level) continue;
       if (a.moved) {
         a.groundY = ground(a);
         if (ready) a.model.dirty = true;
         a.moved = false;
       }
       const distance = Math.sqrt((eye.x - a.y) ** 2 + (eye.y - a.z) ** 2 + (eye.z - a.x) ** 2);
+      if (ready && (a.combat || a.combatRim)) models.updateCombatRim(a, distance);
       if (changed || a.markerLevel !== a.level) {
         plates.place(a, distance);
         a.markerLevel = a.level;
       }
       const radius = ready ? Math.max(1, a.size * (isLiveCorpse(a.kind) ? .53 : .31), distance * .005) : Math.max(.8, distance * .006);
       const ring = radius * (following === a ? 1.12 : 1);
-      if (changed) writeMarker(group, index, a, ring, ready ? a.groundY + .12 : a.z);
+      const height = ready ? a.groundY + .12 : a.z;
+      if (changed) writeMarker(group, index, a, ring, height);
+      // Keep the category and selection rings visible outside the glow.
+      // Unresolved actors get the same accent around their directional marker.
+      if (combatChanged) writeMarker(combat, combatIndex, a, ring * .92, height);
       if (selected === a) {
         if (!highlight) {
-          highlight = batch(scene, 1, true, 'live-selection');
-          highlight.material.emissiveColor = Color3.FromHexString('#fff4b0');
+          highlight = batch(scene, 'live-selection', '#fff4b0', { ring: true });
         }
         highlight.mesh.setEnabled(!place || canvas.dataset.livePick !== 'invalid');
         const landing = summoning ? camera.play?.player.feet : destination ?? preview;
@@ -285,6 +306,11 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
       positions.haveSnapshot = false;
       positions.dirty = true;
       roster = [];
+      highlight?.mesh.setEnabled(false);
+      for (const group of groups) {
+        group.count = 0;
+        upload(group);
+      }
       plates.prune(positions.actors, visible);
       models.reconcile(true);
     },

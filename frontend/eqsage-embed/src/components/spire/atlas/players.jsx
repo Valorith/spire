@@ -38,7 +38,8 @@ export function useMarkerObstacles(plane, { width, height }, active) {
 }
 
 function PlayerRow({ player, select, label }) {
-  return <button type="button" aria-label={label} onClick={() => select(player)}>
+  return <button type="button" aria-label={label} onClick={() => select(player)}
+    data-combat={player.combat || undefined} aria-description={player.combat ? 'In combat' : undefined}>
     <i className="atlas-light" /><span>{player.name}</span><b>{player.level}</b>
   </button>;
 }
@@ -59,13 +60,16 @@ export function playerPanel(frame, anchor, height = 126) {
 
 export function PlayerDots({ markers, choice, stack, toggle, select }) {
   return markers.map(marker => {
-    const { x, y, key, label, members, player, width } = marker;
+    const { x, y, key, label, members, player, width, combatCount } = marker;
     const grouped = members.length > 1;
     const count = members.length > 1000 ? '1k+' : '+' + (members.length - 1);
     const active = choice === key;
+    const combat = combatCount
+      ? (grouped ? `${combatCount} of ${members.length} players in combat` : 'In combat') : undefined;
     return <button type="button" key={key} data-atlas-popover
       className={`atlas-player${grouped ? ' atlas-player-stack' : ''}${active ? ' selected' : ''}`}
-      title={grouped ? `${player.name} ${count}` : player.name}
+      data-combat={combatCount > 0 || undefined} aria-description={combat}
+      title={player.name + (grouped ? ` ${count}` : '') + (combat ? ` · ${combat}` : '')}
       aria-label={grouped ? `Choose from ${members.length} players` : `Select ${player.name}`}
       aria-pressed={grouped ? undefined : active} aria-expanded={grouped ? stack === marker : undefined}
       style={{ left: x, top: y, '--beat': `${-(player.id % 11) * 180}ms` }}

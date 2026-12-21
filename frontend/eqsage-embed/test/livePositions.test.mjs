@@ -12,6 +12,50 @@ import { liveGroundY, LivePositions, readPositions } from '../src/viewer/helpers
 const actor = (x, heading = 0, name = 'Guard') => [7, 1, x, 30, 0, heading, name, 405, 3001];
 const sample = (changes, full = false, removed = []) => ({full, changes, removed});
 
+test('Combat toggles redraw a stationary Live actor without changing its model, permissions or identity', () => {
+  for (const kind of [0, 1, 2]) {
+    const positions = new LivePositions();
+    const row = [7, kind, 8, 21, 16, 0, 'Ren', 20, 14, 1, 0, 0, 6, 3, 12, 94, 3];
+    positions.apply(sample([row], true), 0);
+    const a = positions.actors.get(7);
+    const model = a.model = {};
+    positions.step(0);
+    a.moved = false;
+    assert.equal(a.combat, false);
+    assert.equal(positions.apply(sample([[...row, 1]]), 200), false);
+    assert.equal(positions.step(200), true);
+    assert.equal(a.moved, true);
+    assert.equal(a.combat, true);
+    assert.equal(a.walking, false);
+    assert.equal(a.model, model);
+    assert.equal(a.actions, 3);
+    positions.apply(sample([[7, 9, 21, 16, 0]]), 400);
+    positions.step(620);
+    assert.equal(a.combat, true);
+    a.moved = false;
+    const stopped = row.slice();
+    stopped[2] = 9;
+    assert.equal(positions.apply(sample([stopped]), 800), false);
+    assert.equal(positions.actors.get(7), a);
+    assert.equal(a.moved, true);
+    assert.equal(a.combat, false);
+    positions.apply(sample([[...stopped, 1]], true), 1000);
+    assert.equal(a.combat, true);
+    stopped[15]++;
+    assert.equal(positions.apply(sample([stopped]), 1200), true);
+    assert.equal(positions.actors.get(7).combat, false);
+  }
+});
+
+test('Corpses and malformed flags never show a combat indicator', () => {
+  const positions = new LivePositions();
+  for (const [kind, flag] of [[3, 1], [4, 1], [0, true], [1, '1'], [1, 0], [0, 2]]) {
+    const row = [7, kind, 8, 21, 16, 0, 'Ren', 20, 14, 1, 0, 0, 6, 3, 12, 94, 0, flag];
+    positions.apply(sample([row], true), 0);
+    assert.equal(positions.actors.get(7).combat, false);
+  }
+});
+
 test('Live imports the authored pose, idles and fallback clips on classic rigs', () => {
   const clips = (...names) => names.map(name => ({ name }));
   const source = clips('pos', 'c01', 'd02', 'O01', 'p01', 'p04', 'idle_a');
@@ -155,8 +199,27 @@ test('turning in place interpolates across north without walking', () => {
   const guard = positions.actors.get(7);
   positions.apply(sample([actor(0, 1)]), 0);
   positions.step(100);
-  assert.ok(Math.abs(Math.cos(guard.yaw) - 1) < .001);
+  assert.ok(Math.abs(Math.cos(guard.yaw) + 1) < .001);
   assert.equal(guard.walking, false);
+});
+
+test('Live faces the same EQ compass direction before, during and after a walk', () => {
+  for (const [heading, dx, dy] of [[0, 0, 1], [128, 1, 0], [256, 0, -1], [384, -1, 0]]) {
+    const positions = new LivePositions();
+    positions.apply(sample([actor(0, heading)], true), 0);
+    const guard = positions.actors.get(7);
+    const facing = () => {
+      assert.ok(Math.abs(Math.sin(guard.yaw) - dx) < 1e-5);
+      assert.ok(Math.abs(-Math.cos(guard.yaw) - dy) < 1e-5);
+    };
+    facing();
+    positions.apply(sample([[7, dx, 30 + dy, 0, heading]]), 0);
+    positions.step(160);
+    facing();
+    positions.step(400);
+    facing();
+    assert.equal(guard.walking, false);
+  }
 });
 
 test('Live faces the path through turns, bridges late samples and stops without another packet', () => {
@@ -184,7 +247,7 @@ test('Live faces the path through turns, bridges late samples and stops without 
     assert.equal(positions.step(now + 50), true);
     assert.equal(a.walking, false);
     positions.step(now + 120);
-    assert.ok(Math.abs(Math.cos(a.yaw + 123 * Math.PI / 256) - 1) < 1e-5);
+    assert.ok(Math.abs(Math.cos(a.yaw + 123 * Math.PI / 256) + 1) < 1e-5);
     assert.equal(positions.step(now + 130), false);
     positions.apply(sample([[7, a.x, a.y, 7, 123]]), now + 140);
     assert.equal(a.walking, false);
@@ -231,7 +294,7 @@ test('a batched turn and vertical correction leave the walk intact until arrival
   assert.equal(guard.walking, false);
   assert.ok(Math.abs(Math.sin(guard.yaw) - 1) < 1e-5);
   positions.step(400);
-  assert.ok(Math.abs(Math.cos(guard.yaw) + 1) < 1e-5);
+  assert.ok(Math.abs(Math.cos(guard.yaw) - 1) < 1e-5);
   assert.equal(positions.step(401), false);
 });
 
@@ -284,9 +347,9 @@ test('Live holds path facing between samples and settles to the last movement he
   assert.equal(guard.walking, false);
   assert.ok(Math.abs(guard.yaw - path) < 1e-5);
   positions.step(550);
-  assert.ok(Math.abs(Math.cos(guard.yaw) - Math.SQRT1_2) < 1e-5);
+  assert.ok(Math.abs(Math.cos(guard.yaw) + Math.SQRT1_2) < 1e-5);
   positions.step(590);
-  assert.ok(Math.abs(Math.cos(guard.yaw) - 1) < 1e-5);
+  assert.ok(Math.abs(Math.cos(guard.yaw) + 1) < 1e-5);
   assert.equal(positions.step(591), false);
   positions.apply(sample([row(15, 3)]), 620);
   positions.step(620);
@@ -318,7 +381,7 @@ test('live movement interpolates and snaps teleports and reused ids', () => {
   positions.apply(sample([actor(990)]), 300);
   assert.equal(guard.x, 990);
   assert.equal(guard.walking, false);
-  assert.equal(Math.abs(guard.yaw), 0);
+  assert.equal(Math.abs(guard.yaw), Math.PI);
   assert.equal(positions.apply(sample([actor(995, 0, 'Replacement')]), 350), true);
   assert.notEqual(positions.actors.get(7), guard);
   assert.equal(positions.actors.get(7).walking, false);

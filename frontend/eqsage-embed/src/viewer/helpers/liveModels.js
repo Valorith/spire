@@ -4,9 +4,11 @@ import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import '@babylonjs/core/Meshes/thinInstanceMesh.js';
 import { getSpawnScale } from 'sage-core/util/character-geometry.js';
 import { BabylonSpawn } from '../models/BabylonSpawn';
+import { combatRim, combatRimMaterial } from './liveCombatRim.js';
 import { bakeLiveWalk, stepLiveWalk, updateLiveWalk } from './liveWalk.js';
 import { isDeathClip } from './animationValidation.js';
 import { isLiveCorpse } from './livePositions.js';
+import { LABEL_DISTANCE } from './spawnNameplateLayout.js';
 
 // Upload one set of vertices, either the rig's bind data for GPU skinning
 // or the editor's dressed pose for corpses and bodies without a walk.
@@ -133,6 +135,9 @@ function release(group) {
   group.walk?.manager.dispose(true);
   group.walk = null;
   group.buffer = null;
+  // Rims are children of the parts and are disposed with them.
+  group.rims = null;
+  group.activeRims = false;
   for (const mesh of group.parts) mesh.dispose();
   group.parts.length = 0;
 }
@@ -163,6 +168,7 @@ export function liveModels(controller, scene, positions, onProgress) {
   let scheduled = false;
   let disposed = false;
   let selected;
+  let rimMaterial;
   let completed = 0, total = 0;
 
   function reportProgress(done, count) {
@@ -345,6 +351,7 @@ export function liveModels(controller, scene, positions, onProgress) {
       pending.delete(group);
       walkers.delete(group.walk);
       if (suspended && group.parts.length) {
+        if (group.activeRims) setRimCount(group, 0);
         for (const mesh of group.parts) mesh.setEnabled(false);
         group.dirty = false;
         continue;
@@ -356,17 +363,48 @@ export function liveModels(controller, scene, positions, onProgress) {
     pump();
   }
 
+  function updateCombatRim(actor, distance) {
+    const group = actor.model;
+    const show = actor.combat && distance <= LABEL_DISTANCE;
+    if (show && !group.activeRims) {
+      group.activeRims = true;
+      rimMaterial ??= combatRimMaterial(scene);
+      group.rims ??= group.parts.map(part => combatRim(part, rimMaterial)).filter(Boolean);
+    }
+    if (actor.combatRim !== show) {
+      actor.combatRim = show;
+      group.dirty = true;
+    }
+  }
+
+  function setRimCount(group, count) {
+    // Park the meshes without scanning this appearance on later idle frames.
+    group.activeRims = count > 0;
+    for (const rim of group.rims) {
+      rim.forcedInstanceCount = count;
+      rim.setEnabled(group.activeRims);
+    }
+  }
+
   function draw(visible) {
     for (const group of groups.values()) {
       if (!group.parts.length || !group.dirty) continue;
       group.dirty = false;
       const grow = !group.buffer || group.buffer.length < group.members.length * 16;
       if (grow) group.buffer = new Float32Array(Math.max(group.members.length * 16, (group.buffer?.length ?? 0) * 2));
-      let count = 0;
+      // Pack engaged bodies first. The rim draws just this prefix, while
+      // animation and picking both follow the body's actual drawIndex.
+      let count = 0, engaged = 0;
+      if (group.activeRims) {
+        for (const a of group.members) {
+          if (visible[a.category] && a.combatRim) count++;
+        }
+        setRimCount(group, count);
+      }
       for (const a of group.members) {
         if (!visible[a.category]) continue;
-        a.drawIndex = count;
-        putTransform(group.buffer, count++, a, a.scale, a.groundY);
+        a.drawIndex = a.combatRim ? engaged++ : count++;
+        putTransform(group.buffer, a.drawIndex, a, a.scale, a.groundY);
       }
       if (group.walk) {
         updateLiveWalk(group, visible);
@@ -384,7 +422,7 @@ export function liveModels(controller, scene, positions, onProgress) {
   }
 
   return {
-    reconcile, draw,
+    reconcile, updateCombatRim, draw,
     animate(now) {
       for (const walk of walkers) stepLiveWalk(walk, now);
     },
@@ -401,6 +439,7 @@ export function liveModels(controller, scene, positions, onProgress) {
       disposed = true;
       selected = null;
       for (const group of groups.values()) release(group);
+      rimMaterial?.dispose();
       groups.clear();
       pending.clear();
       walkers.clear();

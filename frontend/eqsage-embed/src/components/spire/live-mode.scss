@@ -118,6 +118,26 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   select:last-child { flex: 1 1 145px; min-width: 145px; text-overflow: ellipsis; }
   .live-filters { display: flex; gap: inherit; }
   .live-filters button { font-variant-numeric: tabular-nums; }
+  .live-player-menu > .live-clients-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 34px;
+    padding: 4px 8px;
+    color: #c3ecf3;
+    font-variant-numeric: tabular-nums;
+    svg { font-size: 19px; }
+    &[aria-expanded=true], &:hover, &:focus-visible {
+      color: #b6ffff;
+      border-color: #4e979c;
+      background: #103239;
+    }
+    @media (max-width: 540px) {
+      gap: 3px;
+      padding-inline: 5px;
+    }
+  }
   @media (min-width: 1100px) {
     .live-filters { margin-inline: 8px; padding-inline: 13px; border-inline: 1px solid $edge; }
   }
@@ -197,10 +217,6 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
     padding: 3px 0 0;
     margin: 0;
     border-top: 1px solid $edge;
-    &:has(.live-summon) li:not(.no-clients) {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 62px;
-    }
   }
   li {
     display: flex;
@@ -229,12 +245,12 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
       svg { color: $focus; }
     }
   }
-  .live-summon {
-    color: $gold;
-    font-size: 13px;
-    padding: 8px 6px;
-    justify-content: center;
-    &:hover:enabled, &:focus-visible { background: #b6924933; color: $focus; }
+  &.player-popup {
+    padding: 6px;
+    ul:first-child { padding-top: 0; border: 0; }
+    .live-client { min-height: 36px; }
+    .live-client svg { width: 18px; height: 18px; }
+    .no-clients { justify-content: center; color: #d0dce6; }
   }
 }
 
@@ -315,6 +331,33 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
       &:focus { outline: 1px solid $gold; }
     }
   }
+  &:has(.live-give-item) { width: min(320px, calc(100vw - 20px)); }
+  .live-give-item {
+    display: grid;
+    gap: 10px;
+    padding: 14px 7px 7px;
+    font-size: 15px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    strong { color: $focus; }
+    .MuiAutocomplete-root { min-width: 0; }
+    .MuiAutocomplete-endAdornment button { padding: 2px; color: #b7c8d6; }
+    > label {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr);
+      align-items: center;
+      input, select {
+        min-width: 0;
+        font: inherit;
+        background: $field;
+        color: $text;
+        padding: 6px 8px;
+        border: 1px solid $edge;
+        border-radius: 4px;
+        &:focus { outline: 1px solid $gold; }
+      }
+    }
+  }
   .live-coords {
     display: flex;
     flex-wrap: wrap;
@@ -327,10 +370,12 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
     display: flex;
     gap: 6px;
     button { padding: 6px 9px; border: 1px solid $edge; }
-    button[type=submit] { flex: 1; }
+    button.primary, button.destructive {
+      flex: 1;
+      &:hover:enabled { filter: brightness(1.15); }
+    }
     .primary, .primary:hover:enabled { color: #30150a; text-shadow: none; background: $brass; }
     .destructive, .destructive:hover:enabled { color: #fff; border-color: #d37363; background: #822e24; }
-    button[type=submit]:hover:enabled { filter: brightness(1.15); }
   }
   [role=alert] { font-size: 14px; color: #ffc0b4; padding: 6px 8px; }
   &.summoning {
@@ -426,9 +471,30 @@ canvas[data-live-pick=invalid] { cursor: not-allowed !important; }
   .sage-live.sage-leather {
     .live-zone { display: none; }
     > button, button.active-mode { padding-inline: 4px; }
-    select:first-of-type { margin-left: auto; max-width: calc(100vw - 218px); }
+    // The player menu fills the first row. Keep the zone and the complete
+    // instance name together on the next row at phone widths.
+    .live-player-menu ~ .live-zone { display: block; min-width: 78px; text-align: left; }
+    select[aria-label="Zone instance"] { margin-left: auto; }
     .live-filters { font-size: 13px; gap: 3px; }
     [aria-pressed]::before { margin-right: 3px; }
+  }
+}
+
+.sage-live.sage-leather .sage-live-clients.player-popup,
+.sage-live-target.sage-leather.player-popup {
+  --players-width: min(252px, calc(100vw - 20px));
+  position: fixed;
+  top: var(--players-top);
+  left: clamp(10px, var(--players-right) - var(--players-width), 100vw - var(--players-width) - 10px);
+  width: var(--players-width);
+  max-height: calc(100dvh - var(--players-top) - 10px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  &:has(.live-give-item) { --players-width: min(320px, calc(100vw - 20px)); }
+  .live-options { max-height: none; }
+  @media (max-width: 540px) {
+    --players-width: min(370px, calc(100vw - 20px));
   }
 }
 

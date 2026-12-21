@@ -1489,12 +1489,24 @@ test.describe('Sage preview UI', () => {
     const unlink = atlas.getByRole('button', { name: 'Unlink EQ Directory' })
     const review = atlas.getByRole('button', { name: 'Open Model Review' })
     await menu.click()
-    for (const width of [320, 390, 768, 1024, 1280]) {
+    for (const width of [320, 390, 520, 521, 768, 1024, 1280]) {
       await page.setViewportSize({ width, height: 720 })
       for (const action of [atlas, menu, zoneSearch(page), about, unlink, review,
         atlas.getByRole('link', { name: 'Spire home' }), atlas.locator('.spire-editor-name b')]) {
         await expect(action).toBeInViewport({ ratio: 1 })
       }
+      const branding = await menu.locator('.spire-editor-name').evaluate(async name => {
+        await document.fonts.ready
+        const wordmark = name.querySelector('b')!
+        const spire = wordmark.getBoundingClientRect()
+        const game = name.querySelector('span')!.getBoundingClientRect()
+        return {
+          font: getComputedStyle(wordmark).fontFamily,
+          separated: spire.right < game.left || spire.bottom < game.top,
+        }
+      })
+      expect(branding.font).toMatch(/menuetto/i)
+      expect(branding.separated).toBe(true)
     }
     await page.setViewportSize({ width: 320, height: 568 })
     await about.click()
@@ -6804,6 +6816,46 @@ test.describe('Sage preview UI', () => {
     expect(await page.evaluate(() => (window as any).playStreams)).toEqual([null])
   })
 
+  test('zone map combat glow tracks stacked players and NPCs without movement or a second feed', async ({ page }) => {
+    const player = [7, 0, -760, -370, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 103, 119]
+    const npc = [8, 1, 780, 460, 6, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]
+    const map = await openPlayerMap(page, [player, npc])
+    const update = (changes: (string | number)[][], removed: number[] = []) =>
+      page.evaluate(frame => (window as any).liveFrame(frame), {changes, removed})
+    await page.getByRole('button', {name: 'Show NPCs'}).click()
+    const dot = map.getByRole('button', {name: 'Select Mirae'})
+    const key = map.locator('.atlas-npc-key')
+    const halo = () => key.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      const canvas = document.querySelector('canvas.atlas-npcs') as HTMLCanvasElement
+      const box = canvas.getBoundingClientRect()
+      // Sample outside the plain red disc, on the eight-pixel engagement ring.
+      const [red, green, , alpha] = canvas.getContext('2d')!.getImageData(
+        Math.floor((r.x + r.width / 2 + 8 - box.x) * canvas.width / box.width),
+        Math.floor((r.y + r.height / 2 - box.y) * canvas.height / box.height), 1, 1).data
+      return alpha > 180 && red > green + 100
+    })
+    await expect(dot).toBeVisible()
+    expect(await halo()).toBe(false)
+    await update([[...player, 1], [...npc, 1]])
+    await expect(dot).toHaveAttribute('aria-description', 'In combat')
+    await expect(dot.locator('.atlas-light')).toHaveCSS('box-shadow', /255, 18, 56/)
+    await expect(key).toHaveAttribute('aria-description', 'In combat')
+    await expect.poll(halo).toBe(true)
+    await update([[7, -762, -370, 3, 64], [8, 782, 460, 6, 64],
+      [9, 0, -762, -370, 3, 64, 'Quell', 0, 0, 1, 0, 0, 6, 3, 25, 104, 119]])
+    const stack = map.locator('.atlas-player-stack')
+    await expect(stack).toHaveAttribute('aria-description', '1 of 2 players in combat')
+    await stack.click()
+    const here = page.getByRole('region', {name: 'Players here'})
+    await expect(here.locator('button[data-combat]')).toHaveText(/Mirae/)
+    await update([player, npc])
+    await expect(here.locator('button[data-combat]')).toHaveCount(0)
+    await expect(stack).not.toHaveAttribute('data-combat', 'true')
+    await expect.poll(halo).toBe(false)
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0'])
+  })
+
   test('zone map mannequin follows the pointer and Escape cancels the drag without leaving the zone', async ({ page }) => {
     const map = await openPlayerMap(page, [])
     const figure = gameEditor(page).getByRole('button', { name: 'Drop into 3D' })
@@ -7284,19 +7336,19 @@ test.describe('Sage preview UI', () => {
       await button('Live').click()
       await button('Start zone').click()
       await page.getByRole('dialog').getByRole('button', {name: 'Start zone'}).click()
-      await expect(button('Summon Mirae')).toBeVisible()
+      await choosePlayPlayer(page, 'Mirae')
+      await expect(button('Summon')).toBeVisible()
       if (lost === 'zone activity') {
         await page.evaluate(() => (window as any).liveFrame({changes: [], removed: [], play_active: false}))
         await expect(page.getByRole('alert')).toContainText('could not stay active')
       } else {
         await page.evaluate(() => { (window as any).liveActions = false })
-        await button('Go to Mirae').click()
         await button('Heal').click()
         await expect(page.getByRole('alert')).toContainText('permission')
-        await expect(button('Summon Mirae')).toHaveCount(0)
+        await expect(button('Summon')).toHaveCount(0)
       }
       await expect.poll(() => page.evaluate(() => (window as any).playStreams)).toEqual(['1', null])
-      await expect(button('Go to Mirae')).toBeVisible()
+      await expect(button('Go To')).toBeVisible()
       await expect(button('Exit Play')).toBeVisible()
       expect(starts).toBe(1)
       expect(errors).toEqual([])
@@ -7325,11 +7377,12 @@ test.describe('Sage preview UI', () => {
     }
     await button('Play').click()
     await button('Live').click()
-    await expect(button('Summon Mirae')).toBeVisible()
+    await choosePlayPlayer(page, 'Mirae')
+    await expect(button('Summon')).toBeVisible()
     await attempt()
     await expect(page.getByRole('alert')).toContainText('Start unconfirmed')
     await expect(button('Start base zone')).toHaveCount(0)
-    await expect(button('Summon Mirae')).toBeVisible()
+    await expect(button('Summon')).toBeVisible()
     await button('Reconnect').click()
     await expect(page.getByRole('combobox', {name: 'Zone instance'})).toHaveValue('31')
     await expect(button('Start base zone')).toBeVisible()
@@ -7337,9 +7390,10 @@ test.describe('Sage preview UI', () => {
     expect(starts).toBe(1)
     await attempt()
     await expect(page.getByRole('alert')).toContainText('no longer available')
-    await expect(button('Summon Mirae')).toHaveCount(0)
+    await choosePlayPlayer(page, 'Mirae')
+    await expect(button('Summon')).toHaveCount(0)
     await expect(button('Start base zone')).toHaveCount(0)
-    await expect(button('Go to Mirae')).toBeVisible()
+    await expect(button('Go To')).toBeVisible()
     await expect(button('Reconnect')).toBeVisible()
     expect(starts).toBe(2)
     expect(await page.evaluate(() => (window as any).playStreams)).toEqual([null, null])
@@ -7418,7 +7472,8 @@ test.describe('Sage preview UI', () => {
     await expect(button('Exit Play')).toBeVisible()
     expect(await spawns()).toEqual(hidden)
     await button('Reconnect').click()
-    await expect(button('Go to Mirae')).toBeVisible()
+    await button('Zone players').click()
+    await expect(page.getByRole('region', { name: 'Zone players' }).getByRole('button', { name: 'Mirae' })).toBeVisible()
     expect(await spawns()).toEqual(hidden)
     await page.evaluate(() => (window as any).liveFrame({status: 'offline'}))
     await page.route('**/eqemuserver/live-positions?*', route =>
@@ -7608,6 +7663,47 @@ test.describe('Sage preview UI', () => {
     expect(errors).toEqual([])
   })
 
+  test('Live combat switches rims on shared models without carrying them across an ID reuse', async ({ page }) => {
+    const player = [7, 0, 0, -81, 3.75, 0, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 101, 119]
+    const npc = [8, 1, 8, -81, 3.75, 0, 'Scout', 123, 4, 1, 1, 0, 6, 3.75, 15, 102, 15]
+    await mockLiveFeed(page, [player, npc])
+    const errors = await openBefallen(page)
+    await page.getByRole('button', {name: 'Live', exact: true}).click()
+    // The initial survey camera can be above the nameplate distance.
+    await page.evaluate(() => (window as any).gameController.ZoneController.scene.activeCamera.position.set(-96, 6, 9))
+    const state = () => page.evaluate(() => {
+      const scene = (window as any).gameController.ZoneController.scene
+      const body = scene.getMeshByName('live-body-huf-0')
+      const rim = scene.getMeshByName('live-combat-rim-live-body-huf-0')
+      const ring = scene.getMeshByName('live-combat-ring')
+      return {
+        actors: body?.thinInstanceCount || 0,
+        rings: ring?.isEnabled() ? ring.thinInstanceCount : 0,
+        rims: rim?.isEnabled() ? rim.forcedInstanceCount : 0,
+        first: body?._thinInstanceDataStorage.matrixData?.[14],
+        error: rim?.material.getEffect()?.getCompilationError() || '',
+      }
+    })
+    const send = (...changes: (number | string)[][]) =>
+      page.evaluate(changes => (window as any).liveFrame({changes, removed: []}), changes)
+    await expect.poll(state).toMatchObject({actors: 2, rings: 0, rims: 0})
+    await send([...npc, 1])
+    await expect.poll(state).toMatchObject({actors: 2, rings: 1, rims: 1, first: 8, error: ''})
+    await send([...player, 1], npc)
+    await expect.poll(state).toMatchObject({actors: 2, rings: 1, rims: 1, first: 0})
+    await send([7, 2, -81, 3.75, 0], [...npc, 1])
+    await expect.poll(state).toMatchObject({actors: 2, rings: 2, rims: 2, first: 2})
+    await page.getByRole('button', {name: 'Players 1'}).click()
+    await expect.poll(state).toMatchObject({actors: 1, rings: 1, rims: 1, first: 8})
+    await send([...npc.slice(0, 15), 245, 15], player)
+    await page.getByRole('button', {name: 'Players 1'}).click()
+    await expect.poll(state).toMatchObject({actors: 2, rings: 0, rims: 0, error: ''})
+    await page.getByRole('button', {name: 'Exit Live'}).click()
+    await expect.poll(() => page.evaluate(() => (window as any).gameController.ZoneController.scene.meshes
+      .filter((m: any) => m.name.startsWith('live-combat-')).length)).toBe(0)
+    expect(errors).toEqual([])
+  })
+
   test('Live walks players and NPCs along their paths without animating stationary copies', async ({ page }) => {
     await mockLiveFeed(page, [
       [7, 0, 0, 0, 3.75, 0, 'Wylin', 0, 0, 1, 1, 0, 6, 3.75],
@@ -7682,6 +7778,158 @@ test.describe('Sage preview UI', () => {
     }, id)
   }
 
+  async function choosePlayPlayer(page: Page, name: string, action?: string) {
+    const toggle = page.getByRole('button', { name: 'Zone players', exact: true })
+    await toggle.click()
+    const list = page.getByRole('region', { name: 'Zone players' })
+    await list.getByRole('button', { name, exact: true }).click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    const target = page.getByRole('complementary', { name: 'Live target' })
+    await expect(target).toContainText(name)
+    if (action) await target.getByRole('button', { name: action, exact: true }).click()
+    return target
+  }
+
+  test('Live zone players route Give Item through fresh empty slots and revalidate the target', async ({ page }) => {
+    const player = [7, 0, 0, -81, 3.75, 256, 'Mirae', 0, 0, 1, 1, 0, 6, 3.75, 25, 102, 1143]
+    const guard = [8, 1, 12, -81, 3.75, 256, 'Guard', 101, 0, 1, 0, 0, 6, 3, 25, 103, 15]
+    await mockLiveFeed(page, [player, guard], true)
+    const inspections: Record<string, string>[] = []
+    const commands: unknown[] = []
+    const identity = {id: 7, kind: 0, token: 102, name: 'Mirae'}
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/eqemuserver/live-inspect?*', route => {
+      inspections.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+      return route.fulfill({json: {
+        ...identity, status: 'ok', editable: true,
+        character: {general_slots: 10, possessions_mask: '17179869183'},
+        slots: [{slot_id: 23, item_id: 100}, ...(inspections.length > 1 ? [{slot_id: 24, item_id: 12}] : [])],
+      }})
+    })
+    await page.route('**/items?*', route => route.fulfill({json: [{id: 1005, name: 'Silver Dagger'}]}))
+    await page.route('**/eqemuserver/live-inventory?*', async route => {
+      commands.push(route.request().postDataJSON())
+      if (commands.length === 1) await pending
+      return route.fulfill({json: {status: commands.length === 1 ? 'stale' : 'ok'}})
+    })
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    await expect(button('Zone players')).toHaveCount(0)
+    await button('Live').click()
+    const toggle = button('Zone players')
+    await expect(toggle).toHaveText('1')
+    await toggle.press('Enter')
+    const roster = page.getByRole('region', {name: 'Zone players'})
+    await expect(roster.getByRole('button')).toHaveCount(1)
+    await toggle.press('ArrowDown')
+    await expect(roster.getByRole('button', {name: 'Mirae'})).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(button('Go To')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(toggle).toBeFocused()
+    await toggle.press('Enter')
+    await page.keyboard.press('Escape')
+    await expect(toggle).toBeFocused()
+    await expect(button('Exit Play')).toBeVisible()
+    const target = await choosePlayPlayer(page, 'Mirae')
+    for (const name of ['Go To', 'Summon', 'Give Item', 'Kick', 'Ban account']) {
+      await expect(target.getByRole('button', {name, exact: true})).toBeEnabled()
+    }
+    await button('Give Item').click()
+    const form = target.getByRole('form', {name: 'Give Item'})
+    const destination = form.getByLabel('Destination')
+    const id = form.getByLabel('Item ID')
+    await expect(destination).toHaveValue('24')
+    await expect(destination.locator('option[value="23"]')).toHaveCount(0)
+    expect(inspections).toEqual([{zone: '36', version: '0', instance: '0', id: '7', token: '102', kind: '0', name: 'Mirae'}])
+    await expect(button('Give Item')).toBeDisabled()
+    const search = form.getByRole('combobox', {name: 'Search items'})
+    await search.fill('dagger')
+    await expect(page.getByRole('option', {name: /Silver Dagger/})).toBeVisible()
+    await search.press('ArrowDown')
+    await search.press('Enter')
+    await expect(id).toHaveValue('1005')
+    await expect(form).toContainText('Give Silver Dagger (#1005) to Mirae in General 2?')
+    await id.press('Enter')
+    expect(commands).toEqual([])
+    await button('Give Item').press('Enter')
+    await expect(button('Sending…')).toBeDisabled()
+    await form.evaluate(el => (el as HTMLFormElement).requestSubmit())
+    await expect.poll(() => commands.length).toBe(1)
+    release()
+    await expect(page.getByText(/Player or slot changed/)).toBeVisible()
+    const base = {...identity, op: 'set_item', expected_item_id: 0, item_id: 1005}
+    expect(commands).toEqual([{...base, slot_id: 24}])
+    await button('Give Item').click()
+    await expect(destination).toHaveValue('25')
+    await id.fill('1005')
+    await button('Give Item').click()
+    await expect(page.getByText(/Gave item #1005 to Mirae/)).toBeVisible()
+    expect(commands).toEqual([{...base, slot_id: 24}, {...base, slot_id: 25}])
+
+    // Mask changes and runtime ID reuse can occur with the panel already open.
+    await button('Give Item').click()
+    await id.fill('1006')
+    const change = (row: (number | string)[]) =>
+      page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}), row)
+    await change([...player.slice(0, 16), 119])
+    await expect(form).toHaveCount(0)
+    await expect(button('Give Item')).toHaveCount(0)
+    await expect(button('Go To')).toBeEnabled()
+    await change(player)
+    await button('Equipment & bags').click()
+    await button('Edit Coin').click()
+    await expect(page.locator('.eq-coin-edit-box')).toBeVisible()
+    await change([...player.slice(0, 16), 119])
+    await expect(page.locator('.eq-coin-edit-box')).toHaveCount(0)
+    await expect(button('Edit Coin')).toHaveCount(0)
+    await change(player)
+    await expect(button('Edit Coin')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(button('Edit Coin')).toHaveCount(0)
+    await button('Give Item').click()
+    await id.fill('1006')
+    await change([...player.slice(0, 15), 1190, 1143])
+    await expect(target).toHaveCount(0)
+    await page.evaluate(() => (window as any).liveFrame({changes: [], removed: [7]}))
+    await toggle.click()
+    await expect(roster).toContainText('No players in this zone')
+    expect(commands).toHaveLength(2)
+    expect(errors).toEqual([])
+  })
+
+  test('Live zone players keep focus when departures remove the search box or selected row', async ({ page }) => {
+    const players = ['Arin', 'Bran', 'Celia', 'Dan', 'Elia', 'Fran', 'Gert', 'Han', 'Irin'].map((name, n) =>
+      [10 + n, 0, 10 * n, -81, 3.75, 256, name, 0, 0, 1, 1, 0, 6, 3.75, 25, 100 + n, 119])
+    await mockLiveFeed(page, players)
+    const errors = await openBefallen(page)
+    const button = (name: string) => page.getByRole('button', {name, exact: true})
+    await button('Play').click()
+    await expect(button('Exit Play')).toBeVisible()
+    await button('Live').click()
+    const toggle = button('Zone players')
+    const remove = (...removed: number[]) => page.evaluate(removed =>
+      (window as any).liveFrame({changes: [], removed}), removed)
+    await toggle.click()
+    await page.getByLabel('Find player').fill('Han')
+    await remove(18)
+    await expect(page.getByLabel('Find player')).toHaveCount(0)
+    await expect(button('Arin')).toBeFocused()
+    await button('Arin').press('ArrowDown')
+    await expect(button('Bran')).toBeFocused()
+    await remove(11)
+    await expect(button('Celia')).toBeFocused()
+    await remove(10, 12, 13, 14, 15, 16, 17)
+    await expect(toggle).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(button('Exit Play')).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
   test('Live clients navigate without a command and summon only to the current Play model', async ({ page }) => {
     const players = ['Mirae', 'Wylin', 'Delsa', 'Fenrie', 'Guard', 'Berrin', 'Tal', 'Iryn', 'Quell'].map((name, i) =>
       [20 + i, 0, i * 20, -81, 3.75, 256, name, 0, 0, 1, 1, 0, 6, 3.75, 25, 400 + i, i === 4 ? 0 : 119])
@@ -7718,9 +7966,11 @@ test.describe('Sage preview UI', () => {
     await toolbar('Play').click()
     await expect(toolbar('Exit Play')).toBeVisible()
     await expect(target).toHaveCount(0)
-    await expect(button('Summon Guard')).toHaveCount(0)
+    await expect(toolbar('Zone players')).toHaveAttribute('aria-expanded', 'false')
+    await choosePlayPlayer(page, 'Guard')
+    await expect(toolbar('Summon')).toHaveCount(0)
     const start = await feet()
-    await button('Go to Wylin').click()
+    await choosePlayPlayer(page, 'Wylin', 'Go To')
     await expect(target).toContainText('Wylin')
     const view = page.getByLabel('Follow entity')
     await expect(view).toHaveValue('-1')
@@ -7732,9 +7982,9 @@ test.describe('Sage preview UI', () => {
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe('CANVAS')
     expect(await page.evaluate(() => (window as any).gameController.CameraController.play.paused)).toBe(false)
     await page.evaluate(() => (window as any).liveFrame({changes: [[21, 20, -81, 3.75, 256]], removed: []}))
-    await button('Go to Wylin').click()
+    await choosePlayPlayer(page, 'Wylin', 'Go To')
     expect(await feet()).toEqual(start)
-    await button('Summon Wylin').click()
+    await toolbar('Summon').click()
     await expect(target).toContainText('Wylin')
     await expect(target).toContainText('Summon to your character?')
     expect(await page.evaluate(() => (window as any).gameController.CameraController.play.paused)).toBe(false)
@@ -7744,7 +7994,7 @@ test.describe('Sage preview UI', () => {
     expect(sent).toHaveLength(0)
     await toolbar('Switch camera').click()
     expect(await page.evaluate(() => (window as any).gameController.CameraController.play.distance)).toBe(0)
-    await button('Summon Wylin').click()
+    await choosePlayPlayer(page, 'Wylin', 'Summon')
     await page.keyboard.down('w')
     await expect.poll(feet).not.toEqual(start)
     await page.keyboard.up('w')
@@ -7752,19 +8002,21 @@ test.describe('Sage preview UI', () => {
     await target.getByRole('button', {name: 'Summon', exact: true}).click()
     await expect.poll(() => sent.length).toBe(1)
     expect(sent[0]).toEqual({id: 21, token: 401, name: 'Wylin', kind: 0, action: 'summon', play_feet: destination})
-    await expect(button('Summon Mirae')).toBeDisabled()
-    await expect(button('Go to Mirae')).toBeEnabled()
+    await choosePlayPlayer(page, 'Mirae')
+    await expect(toolbar('Summon')).toBeDisabled()
+    await expect(toolbar('Go To')).toBeEnabled()
     complete!()
-    await expect(button('Summon Mirae')).toBeEnabled()
-    await expect(target).toHaveCount(0)
-    await button('Summon Wylin').click()
+    await expect(toolbar('Summon')).toBeEnabled()
+    await expect(target).toContainText('Mirae')
+    await choosePlayPlayer(page, 'Wylin', 'Summon')
     await page.evaluate(() => (window as any).liveFrame({changes: [], removed: [21]}))
-    await expect(button('Go to Wylin')).toHaveCount(0)
     await expect(target).toHaveCount(0)
-    await button('Summon Mirae').click()
+    await expect(toolbar('Zone players')).toHaveText('8')
+    await choosePlayPlayer(page, 'Mirae', 'Summon')
     await toolbar('Exit Play').click()
     await expect(target).toHaveCount(0)
-    await expect(button('Summon Mirae')).toHaveCount(0)
+    await expect(toolbar('Zone players')).toHaveCount(0)
+    await expect(toolbar('Summon')).toHaveCount(0)
     expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0'])
     await list.getByRole('button', {name: /Clients/}).click()
     await expect(button('Go to Mirae')).toHaveCount(0)
@@ -7798,20 +8050,21 @@ test.describe('Sage preview UI', () => {
     const samePlay = () => page.evaluate(p => (window as any).gameController.CameraController.play === p, session)
     expect(await page.evaluate(() => (window as any).connections)).toEqual([])
     await button('Live').click()
-    await button('Summon Mirae').click()
+    await choosePlayPlayer(page, 'Mirae', 'Summon')
     await page.keyboard.press('Escape')
     await expect(panel).toHaveCount(0)
     expect(await samePlay()).toBe(true)
-    await button('Summon Mirae').click()
+    await choosePlayPlayer(page, 'Mirae', 'Summon')
     await page.getByLabel('Zone instance').selectOption('31')
     await expect(panel).toHaveCount(0)
-    await button('Summon Mirae').click()
+    await choosePlayPlayer(page, 'Mirae', 'Summon')
     await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}), [...player.slice(0, -1), 0])
     await expect(panel).toHaveCount(0)
-    await expect(button('Summon Mirae')).toHaveCount(0)
+    await choosePlayPlayer(page, 'Mirae')
+    await expect(button('Summon')).toHaveCount(0)
     expect(sent).toHaveLength(0)
     await page.evaluate(row => (window as any).liveFrame({changes: [row], removed: []}), player)
-    await button('Summon Mirae').click()
+    await button('Summon').click()
     const dest = await page.evaluate(p => ({x: p.player.feet.z, y: p.player.feet.x, z: p.player.feet.y}), session)
     await button('Summon').click()
     await expect.poll(() => sent).toEqual([['31', {id: 7, token: 102, kind: 0, name: 'Mirae', action: 'summon', play_feet: dest}]])
@@ -7820,7 +8073,7 @@ test.describe('Sage preview UI', () => {
     expect(await samePlay()).toBe(true)
     expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
     await button('Live').click()
-    await button('Summon Mirae').click()
+    await choosePlayPlayer(page, 'Mirae', 'Summon')
     await page.evaluate(() => (window as any).liveFrame({status: 'disabled'}))
     await expect(panel).toHaveCount(0)
     await expect(button('Live')).toHaveCount(0)
@@ -7838,13 +8091,15 @@ test.describe('Sage preview UI', () => {
     await button('Play').click()
     await expect(button('Exit Play')).toBeInViewport()
     await expect(page.getByLabel('Zone instance')).toBeInViewport()
-    const list = page.getByRole('region', {name: 'Client list'})
-    const clients = list.getByRole('button', {name: /Clients 1/})
+    const clients = button('Zone players')
     await expect(clients).toHaveAttribute('aria-expanded', 'false')
     await clients.click()
-    await expect(button('Summon Mirae')).toHaveCount(0)
-    await button('Go to Mirae').click()
+    await button('Mirae').click()
     await expect(clients).toHaveAttribute('aria-expanded', 'false')
+    await expect(button('Summon')).toHaveCount(0)
+    await expect(button('Give Item')).toHaveCount(0)
+    await expect(button('Go To')).toBeInViewport()
+    await button('Go To').click()
     await expect(button('Follow')).toBeInViewport()
     await expect(button('Teleport')).toHaveCount(0)
     await button('Close target').click()
@@ -8076,7 +8331,7 @@ test.describe('Sage preview UI', () => {
     const button = (name: string) => page.getByRole('button', {name, exact: true})
     const target = page.getByRole('complementary', {name: 'Live target'})
     const heal = button('Heal')
-    const summon = button('Summon Mirae')
+    const summon = target.getByRole('button', { name: 'Summon', exact: true })
     const renew = (actions: boolean | null) => page.evaluate(actions => {
       const w = window as any
       w.liveActions = actions
@@ -8086,8 +8341,8 @@ test.describe('Sage preview UI', () => {
       [...player.slice(0, 14), 26, 102, 119])
     await button('Live').click()
     await button('Play').click()
+    await choosePlayPlayer(page, 'Mirae')
     await expect(summon).toBeVisible()
-    await button('Go to Mirae').click()
     await heal.click()
     await expect(page.getByRole('alert')).toContainText('protected')
     await expect(summon).toBeEnabled()
@@ -8095,7 +8350,7 @@ test.describe('Sage preview UI', () => {
     await expect(page.getByRole('alert')).toContainText('permission')
     await expect(heal).toHaveCount(0)
     await expect(summon).toHaveCount(0)
-    await expect(target.getByRole('button')).toHaveCount(3)
+    await expect(target.getByRole('button')).toHaveCount(4)
     await expect(target.getByRole('button', {name: 'Close target', exact: true})).toBeEnabled()
     await expect(target.getByRole('button', {name: 'Equipment & bags', exact: true})).toBeEnabled()
     await target.getByRole('button', {name: 'Follow', exact: true}).click()
@@ -8108,14 +8363,14 @@ test.describe('Sage preview UI', () => {
     await renew(null)
     await expect(target).toContainText('Lv. 25')
     await expect(heal).toHaveCount(0)
-    await button('Go to Mirae').click()
+    await choosePlayPlayer(page, 'Mirae', 'Go To')
     await expect(button('Follow')).toBeVisible()
     await renew(true)
     await summon.click()
     await target.getByRole('button', {name: 'Summon', exact: true}).click()
     await expect(page.getByRole('alert')).toContainText('Summon · Mirae — Live GM actions are disabled.')
     await expect(summon).toHaveCount(0)
-    await button('Go to Mirae').click()
+    await choosePlayPlayer(page, 'Mirae', 'Go To')
     await expect(button('Follow')).toBeVisible()
     await expect(heal).toHaveCount(0)
     await renew(true)

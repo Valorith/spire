@@ -34,6 +34,7 @@ import {
   itemFitsBag,
   itemFitsEquipmentSlot,
   itemSizeName,
+  LIVE_ACTION_EDIT_INVENTORY,
   mapLiveInventoryError,
   PAPERDOLL_GRID,
 } from './live-inventory-helpers';
@@ -329,7 +330,15 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   );
 
   const actorName = cleanNameplateName(actor.name) || actor.name;
-  const editable = Boolean(manage && data?.editable && !data?.busy && !data?.staff);
+  const editable = Boolean(manage && (actor.actions & LIVE_ACTION_EDIT_INVENTORY) &&
+    data?.editable && !data?.busy && !data?.staff);
+
+  useEffect(() => {
+    if (editable) return;
+    setEditingCoin(false);
+    setCoinDraft(formatCoin(data?.coin));
+    setMovingFrom(null);
+  }, [editable, data?.coin]);
 
   const { slotMap, bagMaps } = useMemo(() => indexPlayerInventory(data), [data]);
   const generalSlots = useMemo(() => generalSlotsForCharacter(data?.character), [data?.character]);
@@ -430,7 +439,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
       setAugments([0, 0, 0, 0, 0, 0]);
       setShowAugs(false);
     }
-  }, [selectedSlot?.slotId, selectedItem?.item_id, selectedItem?.charges, selectedItem?.attuned, selectedItem?.color, selectedAugKey]);
+  }, [editable, selectedSlot?.slotId, selectedItem?.item_id, selectedItem?.charges, selectedItem?.attuned, selectedItem?.color, selectedAugKey]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -449,7 +458,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
   }, [editingCoin, movingFrom, onClose, openBags.length, saving, selectedSlot]);
 
   const sendEdit = async (body, successText) => {
-    if (saving) return false;
+    if (saving || !editable || !(actor.actions & LIVE_ACTION_EDIT_INVENTORY) || document.hidden) return false;
     if (api.isCurrent?.() === false) {
       setError(mapLiveInventoryError('denied'));
       return false;
@@ -1153,7 +1162,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, revoke, onClose,
                 </div>
 
                 {/* 4 Classic EverQuest Stacked Coin Buttons (PP / GP / SP / CP) */}
-                {!editingCoin ? (
+                {!editingCoin || !editable ? (
                   <div className="eq-coin-stack" aria-label="Character coin">
                     {COIN_FIELDS.map(c => (
                       <button

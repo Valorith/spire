@@ -2,7 +2,9 @@ import React from 'react';
 import './editor-brand.scss';
 
 export function EditorName() {
-  return <span className="spire-editor-name"><b>Spire</b> Game Editor</span>;
+  return <span className="spire-editor-name">
+    <b>Spire</b>{' '}<i aria-hidden="true" /><span>Game Editor</span>
+  </span>;
 }
 
 export function SpireHome({ goHome, children }) {

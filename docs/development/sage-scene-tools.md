@@ -12,7 +12,11 @@ The gold tab marks the current mode. Choose **Play** to enter the zone or **Edit
 
 Moving players, NPCs and pets turn toward their path and use their model’s walk cycle. If a model has no usable walk, the editor tries its run or swim cycle, then keeps its standing pose. Turns in place, vertical lifts and corpse moves do not trigger walking. Large jumps snap to the reported position. A repop or illusion uses the new model’s animations.
 
-Choose the base zone or a running instance. Click a model, marker or nameplate to open its panel. **Follow** tracks the selected entity. **Free camera** stops tracking. The **Clients** list shows visible players in this instance. Click a name to move the camera to the player once. Collapse the list from its header or search by name when more than eight players are present.
+Choose the base zone or a running instance. Click a model, marker or nameplate to open its panel. **Follow** tracks the selected entity. **Free camera** stops tracking.
+
+With **Play** and **Live** active, the people icon shows the number of visible players in this instance. Open **Zone players** and choose a name for available actions. **Go To** moves the camera once and leaves your Play character in place. Outside Play, choose a name in **Clients** to move the camera directly. Both lists offer search above eight players.
+
+Fighters have a red glow inside their ground ring and a red edge on nearby models. Combat follows the zone's reports, including while a character stands still. Older servers without combat data still show positions.
 
 You can start **Play** while watching **Live**, or open **Live** from Play. In Play, going to a player or following a target temporarily moves the camera while your model stays put. Close the panel to return to your character. **Play ×** returns to free camera in the same instance. Clicking **Live** again stops watching and keeps you in Play.
 
@@ -95,13 +99,14 @@ Spire checks the saved rules and operator access again before dispatch. It recor
 
 | Target | Available controls |
 | --- | --- |
-| Player | **Equipment & bags**, **Teleport**, **Heal**, **Kick**, **Kill**, **Ban account** and, in Play, **Summon** from Clients. **Equipment & bags** opens an EverQuest-style paperdoll with stats, coin, and openable equipped bag windows for live viewing and (for regular non-staff players when GM actions are enabled) live editing and drag-and-drop moves. The permanent ban requires a reason and covers every character on the account. Staff and GM clients are view-only. |
+| Player | **Equipment & bags**, **Give Item**, **Teleport**, **Heal**, **Kick**, **Kill**, **Ban account** and, in Play, **Summon**. **Equipment & bags** shows stats, coin, equipped items and bag contents, with drag-and-drop moves for authorized operators. The permanent ban requires a reason and covers every character on the account. Staff and GM clients are view-only. |
 | NPC | **Actual loot**, **Teleport**, **Heal**, **Depop** or **Kill**. **Actual loot** shows and edits the real items and coin currently carried by that spawned NPC (not its database loot table), including equip state and augments. Depop starts the normal respawn timer. Kill uses the zone’s death and quest rules and may leave a corpse. |
 | Pet | **Actual loot** (read-only), **Teleport** or **Heal**. |
 | NPC corpse | **Actual loot**, **Move corpse** or **Remove corpse**. Removal destroys its remaining loot. |
 | Player corpse | **Move corpse**, **Return to owner** or **Restore XP**. A saved corpse keeps its new location. Recovery requires the owner to be online, visible and alive in this instance. This includes staff. A player corpse cannot be deleted here. |
 
-- To **Summon** a player, enter **Play** and walk to the destination. Choose **Summon** beside the player’s name in **Clients**, check the name, then confirm. The player arrives at your Play character’s feet at the moment you confirm, even in first person. Leaving Play cancels an unconfirmed summon. No in-game GM character is required.
+- To **Summon** a player, enter **Play** and walk to the destination. Open **Zone players**, choose a player and select **Summon**. Check the name, then confirm. The player arrives at your Play character’s feet at the moment you confirm, even in first person. Leaving Play cancels an unconfirmed summon. No in-game GM character is required.
+- **Give Item** checks the live inventory. Search by item name or enter the item ID, choose an empty general slot or cursor, then confirm with **Give Item**. The zone checks the player and the slot again. If the slot changed, reopen **Give Item** to refresh the list. This command cannot replace an occupied item.
 - **Teleport** and **Move corpse** preview the floor under the pointer. Click a valid surface to place the ring, select another point to adjust it, check the EQ coordinates and confirm. All moves stay in this instance.
 - **Heal** takes effect immediately. Other actions require confirmation. Looting locks corpse actions. XP restoration also checks for a pending resurrection and prevents a second claim.
 - If a target is replaced, the pending action closes. A dispatched action can still complete after you leave Live. Spire records an attempt before dispatch and waits for the zone’s reply even if you close the panel. If the audit update fails, check the Spire service log for the event ID and result. Spire never retries a command automatically.

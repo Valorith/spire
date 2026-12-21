@@ -25,6 +25,7 @@ export function NpcDots({ frame, markers, selected, select, placing }) {
     <canvas className="atlas-npcs" ref={canvas} aria-hidden="true" />
     {target && !placing && <button type="button" className="atlas-npc-key"
       style={{ left: target.x, top: target.y }}
+      data-combat={target.npc.combat || undefined} aria-description={target.npc.combat ? 'In combat' : undefined}
       aria-label={`Select NPC ${npcName(target.npc)}`} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"
       onKeyDown={event => {
         const next = { ArrowUp: index - 1, ArrowLeft: index - 1, ArrowDown: index + 1, ArrowRight: index + 1,
@@ -55,6 +56,7 @@ export function NpcInfo({ frame, markers, selected, select, controls, close, ope
     return () => observer.disconnect();
   }, []);
   return <section ref={bubble} className="atlas-npc-info" data-side={side} style={style}
+    data-combat={npc.combat || undefined} aria-description={npc.combat ? 'In combat' : undefined}
     aria-label={name} data-atlas-popover onKeyDown={event => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -67,7 +69,7 @@ export function NpcInfo({ frame, markers, selected, select, controls, close, ope
         <select aria-label="NPCs here" value={npc.id}
           onChange={e => select(here.find(m => m.npc.id === Number(e.target.value)))}>
           {here.map(({ npc: n }) => <option key={n.id} value={n.id}>
-            {npcName(n)} · Lv. {n.level} · Z {n.z.toFixed(1)} · #{n.id}
+            {npcName(n)}{n.combat && ' · In combat'} · Lv. {n.level} · Z {n.z.toFixed(1)} · #{n.id}
           </option>)}
         </select>
       </label> : <strong>{name}</strong>}

@@ -1,6 +1,8 @@
 import { clamp, onScreen, project } from './projection.js';
 
 const radius = 4;
+const combatRadius = 8;
+const combatGlow = [[14, '#ff002420'], [10, '#ff002444'], [6, '#ff002480'], [3, '#ff1238']];
 const hitRadius = 11;
 const cellSize = 32;
 const cell = n => Math.floor(n / cellSize);
@@ -119,7 +121,9 @@ export function drawNpcs(canvas, frame, visible, selected) {
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.beginPath();
-  for (const { x, y, origin } of visible) {
+  let fighting = false;
+  for (const { x, y, origin, npc } of visible) {
+    fighting ||= npc.combat;
     if (!origin) continue;
     ctx.moveTo(origin.x, origin.y);
     ctx.lineTo(x, y);
@@ -127,6 +131,26 @@ export function drawNpcs(canvas, frame, visible, selected) {
   ctx.strokeStyle = '#711c19';
   ctx.lineWidth = 1.5;
   ctx.stroke();
+  let selectionRadius = combatRadius;
+  if (fighting) {
+    // Fade out from a distinct red ring behind the outlined dots. Batch
+    // the entire layer so a large fight needs no per-actor blur or timer.
+    ctx.beginPath();
+    for (const { x, y, npc } of visible) {
+      if (!npc.combat) continue;
+      // Picking an idle member of a stack must not paint over a fighter.
+      if (selected && (x - selected.x) ** 2 + (y - selected.y) ** 2 < radius ** 2) {
+        selectionRadius = combatRadius + 4;
+      }
+      ctx.moveTo(x + combatRadius, y);
+      ctx.arc(x, y, combatRadius, 0, 2 * Math.PI);
+    }
+    for (const [weight, color] of combatGlow) {
+      ctx.lineWidth = weight;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
+  }
   ctx.beginPath();
   for (const { x, y } of visible) {
     ctx.moveTo(x + radius, y);
@@ -142,7 +166,7 @@ export function drawNpcs(canvas, frame, visible, selected) {
   ctx.fill();
   if (selected) {
     ctx.beginPath();
-    ctx.arc(selected.x, selected.y, 8, 0, 2 * Math.PI);
+    ctx.arc(selected.x, selected.y, selectionRadius, 0, 2 * Math.PI);
     ctx.strokeStyle = '#50110e';
     ctx.lineWidth = 4;
     ctx.stroke();

@@ -201,6 +201,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
       close();
     }} />}
     {!stack && selection && onScreen(f, anchor, 8) && <section className="atlas-chrome atlas-person" aria-label={selection.name}
+      aria-description={selection.combat ? 'In combat' : undefined}
       style={playerPanel(f, markers.find(m => m.key === choice) ?? anchor)}>
       <strong>{selection.name} · {selection.level}</strong>
       <button type="button" onClick={() => setChoice(null)} aria-label="Close player"><Close fontSize="small" /></button>

@@ -264,8 +264,40 @@ test('zone discovery and streaming use the pinned session, version and preferred
   assert.deepEqual(h.streams[0].headers, { Authorization: 'Bearer viewer' });
   await h.send(frame([row(7), row(8, 1), row(9, 2), row(10, 3), row(11, 4)], true));
   assert.equal(h.value.status, 'connected');
-  assert.deepEqual(h.value.players, [{ id: 7, name: 'Bryn', x: 1, y: 2, z: 3, heading: 64, level: 25, token: 42 }]);
+  assert.deepEqual(h.value.players, [
+    { id: 7, name: 'Bryn', x: 1, y: 2, z: 3, heading: 64, level: 25, token: 42, combat: false },
+  ]);
   assert.deepEqual(h.value.counts, []);
+});
+
+test('player combat updates immediately at rest and follows movement but never a reused ID', async t => {
+  const h = mount(t);
+  await h.render(zone);
+  await h.send(frame([row(7)], true));
+  const idle = h.value.players[0];
+  await h.send(frame([[...row(7), 1]]));
+  const fighting = h.value.players[0];
+  assert.equal(idle.combat, false);
+  assert.equal(fighting.combat, true);
+  assert.equal(h.value.latestActor(idle), fighting);
+  await h.send(frame([[...row(7), 1]], true), frame([[7, 20, 2, 3, 64]]));
+  assert.equal(h.value.players[0], fighting);
+  await h.tick(500);
+  assert.deepEqual(h.value.players[0], { ...fighting, x: 20 });
+
+  const stopped = row(7);
+  stopped[2] = 20;
+  await h.send(frame([[...stopped, 0]]));
+  assert.equal(h.value.players[0].combat, false);
+  await h.send(frame([[...stopped, 1]]));
+  assert.equal(h.value.players[0].combat, true);
+  await h.send(frame([stopped], true));
+  assert.equal(h.value.players[0].combat, false);
+  await h.send(frame([[...stopped, 1]]), frame([row(7, 0, 99, 'Cora')]));
+  assert.equal(h.value.latestActor(fighting), undefined);
+  assert.equal(h.value.players[0].combat, false);
+  assert.equal(h.streams.length, 1);
+  assert.equal(h.requests.length, 2);
 });
 
 test('only changed player positions render, coalesced without mutating the visible snapshot', async t => {

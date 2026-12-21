@@ -85,7 +85,7 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
   .atlas-index {
     left: var(--gap);
     top: var(--gap);
-    width: min(450px, calc(100vw - var(--gap) * 2));
+    width: min(506px, calc(100vw - var(--gap) * 2));
     z-index: 6;
   }
   .atlas-bar, .atlas-location, .atlas-presence {
@@ -456,6 +456,7 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
     &:focus-visible {
       border-radius: 50%;
       box-shadow: inset 0 0 0 5px #441213;
+      &[data-combat] { width: 32px; height: 32px; }
     }
   }
   .atlas-npc-info {
@@ -579,6 +580,15 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
     }
     &.selected .atlas-player-name { border-color: $gold; color: $gold; }
   }
+  .atlas-player[data-combat], .atlas-options button[data-combat] {
+    .atlas-light {
+      box-shadow: 0 0 0 1.5px #630719, 0 0 0 4px #ff1238, 0 0 8px 6px #ff0024c9;
+    }
+    .atlas-player-name[data-badge]::before {
+      color: #fff1e9;
+      text-shadow: 0 0 3px #ff0024, 0 0 6px #ff0024;
+    }
+  }
   .atlas-player-name {
     position: absolute;
     transform: translate(-50%, -50%);
@@ -635,6 +645,7 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
       animation: atlas-pulse 2.6s ease-out var(--beat, 0ms) infinite;
     }
     .atlas-player-stack::before { inset: -3px; }
+    .atlas-player[data-combat]::before { content: none; }
     .atlas-pin.populated i { position: relative; }
   }
   .atlas-options.atlas-here {
@@ -661,8 +672,7 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
 
 @media (max-width: 710px) {
   .game-atlas {
-    --bar: 46px;
-    .atlas-brand .spire-editor-name { font-size: 16px; }
+    --bar: 50px;
     .atlas-players { top: auto; right: auto; left: var(--gap); bottom: var(--gap); }
     .atlas-presence { margin: 0; }
     .atlas-players .atlas-options { position: absolute; bottom: calc(100% + 4px); }
