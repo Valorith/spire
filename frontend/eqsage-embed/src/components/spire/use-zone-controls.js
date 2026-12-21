@@ -12,7 +12,12 @@ export function useSceneDiscovery(controls, target, live, disable) {
   const { api, eligible, epoch, onDiscovery, supplied, release } = controls;
   const enabled = !!target && (eligible || live);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      // A viewer stops discovery on exit. Re-entry must wait for the new
+      // instance list before opening a stream to a potentially replaced zone.
+      onDiscovery(null);
+      return;
+    }
     let request;
     const discover = async () => {
       request?.abort();
@@ -97,6 +102,10 @@ export function useZoneControls(Spire, zone, version, enabled, feedback, plan) {
   }, [api, target, close, setZonePending]);
 
   const onDiscovery = useCallback(data => {
+    if (!data) {
+      setState(prev => prev.info || prev.supplied ? {} : prev);
+      return;
+    }
     if (data?.status === 'disabled' || data?.status === 'expired' ||
         (data?.status === 'ok' && (data.actions !== true || !Array.isArray(data.instances) || !data.instances.includes(0)))) {
       release();

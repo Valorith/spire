@@ -46,6 +46,8 @@ for (const { scenario, operator, worldCounts = false, editGrants = [], title } o
     let streams = 0
     let allowActions = true
     let denied = 0
+    let pauseDiscovery = false
+    let resumeDiscovery: (() => void) | undefined
     let renew!: () => void
     const server = https.createServer({ key: cert.private, cert: cert.cert }, (req, res) => {
       const url = new URL(req.url!, `https://${hostname}`)
@@ -91,7 +93,14 @@ for (const { scenario, operator, worldCounts = false, editGrants = [], title } o
         }
         if (url.searchParams.get('zone') !== '36' || url.searchParams.get('version') !== '0') violations.push('wrong zone')
         if (url.searchParams.get('action') === 'check') return json({ status: 'enabled' })
-        if (url.searchParams.get('action') === 'instances') return json({ status: 'ok', instances: [0], actions: true })
+        if (url.searchParams.get('action') === 'instances') {
+          const respond = () => json({ status: 'ok', instances: [0], actions: true })
+          if (pauseDiscovery) {
+            resumeDiscovery = respond
+            return
+          }
+          return respond()
+        }
         if (denied) return res.writeHead(denied).end()
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'X-Spire-Live-Actions': String(allowActions) })
         streams++
@@ -305,7 +314,9 @@ for (const { scenario, operator, worldCounts = false, editGrants = [], title } o
           if (button instanceof HTMLButtonElement) button.click()
           localStorage.setItem(key, session)
         }, token)
-        await expect(page.locator('.sage-live-target [role="alert"]')).toContainText('permission')
+        await expect(page.locator('.sage-live-notice[role="alert"]')).toContainText('permission')
+        await expect(page.locator('.live-confirm')).toHaveCount(0)
+        expect(commands).toEqual([])
         const other = await page.context().newPage()
         await other.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<title>Sign in</title>' }))
         await other.goto(origin + '/login')
@@ -340,7 +351,13 @@ for (const { scenario, operator, worldCounts = false, editGrants = [], title } o
         expect(commands).toEqual([])
         await button('Exit Live').click()
         await expectLiveCleanup()
+        pauseDiscovery = true
         await button('Live').click()
+        await expect.poll(() => Boolean(resumeDiscovery)).toBe(true)
+        expect(sceneRequests()).toEqual(['check', 'instances', 'stream', 'instances'])
+        expect(streams).toBe(0)
+        pauseDiscovery = false
+        resumeDiscovery!()
         await expect(button('Go to Mirae')).toBeVisible()
       }
       // Losing the session and losing access are terminal for this feed.

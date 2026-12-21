@@ -61,12 +61,13 @@ async function mockEqSageEmbed(page: Page) {
       status: 200,
       contentType: 'application/javascript',
       body: `
-        export async function mountSpireZoneEditor(container, { spireBridge }) {
+        export async function mountSpireZoneEditor(container, { spireBridge, onStageChange }) {
           window.__sageBridge = spireBridge;
           const root = document.createElement('div');
           root.id = 'eqsage-native-root';
           root.textContent = 'EQSage Embedded';
           container.appendChild(root);
+          onStageChange({ uiVisible: true });
         }
 
         export function unmountSpireZoneEditor(container) {
@@ -142,6 +143,7 @@ test.describe('Game Editor native embed', () => {
       'SpireQueryBuilder',
       'Zones',
       'dismissItemPreview',
+      'goHome',
       'liveApi',
       'mayManageLiveEntities',
       'mayReadZoneData',
@@ -165,7 +167,8 @@ test.describe('Game Editor native embed', () => {
     // Dialog dismissal can remove the trigger without a pointerleave.
     await page.getByRole('button', { name: 'Inspect' }).evaluate(button => button.remove());
     await expect(tip).toBeHidden();
-    await page.goto(`${previewBaseUrl}/`);
+    await page.evaluate(() => (window as any).__sageBridge.goHome());
+    await expect(page).toHaveURL(`${previewBaseUrl}/`);
     await expect(tip).toHaveCount(0);
     await expect(page.locator('.navbar')).toHaveCount(1);
     const link = page.getByRole('link', { name: 'Game Editor', exact: true });
@@ -174,5 +177,6 @@ test.describe('Game Editor native embed', () => {
     await expect(page).toHaveURL(/\/game-editor$/);
     await expect(page.locator('#eqsage-native-root')).toHaveText('EQSage Embedded');
     await expect(page.locator('body')).toHaveClass(/sage-fullscreen-route/);
+    await expect(page.getByRole('progressbar', { name: 'Opening Game Editor' })).toHaveCount(0);
   });
 });
