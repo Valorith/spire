@@ -107,7 +107,7 @@ function collectRuns({ u16, u32, offsets, fragment, material, uvSize }) {
     triangles += faces;
     runs += groups;
     check(shift <= 15 && end <= p + u32(p - 8) && triangles <= 1_000_000 && runs <= 65536);
-    const mesh = { p, uv, uvCount, normal, normals, scale: 2 ** -shift };
+    const mesh = { p, vertices, uv, uvCount, normal, normals, scale: 2 ** -shift };
     let start = polygons;
     for (let j = 0; j < groups; j++) {
       const n = u16(table + j * 4), slot = u16(table + j * 4 + 2);
@@ -167,6 +167,10 @@ function geometry(world) {
     );
   }
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, written = 0;
+  // Cache resolved destination indices per source mesh within each chunk so
+  // shared vertices across neighboring triangles skip key formatting & hashing.
+  const meshMaps = new Map();
+  const stamp = { value: 1 };
   for (const { name, spans } of batches.values()) {
     const seen = new Map(), points = [];
     let first = written, order = spans[0].start;
@@ -177,6 +181,7 @@ function geometry(world) {
       first = end;
       seen.clear();
       points.length = 0;
+      stamp.value++;
     }
     for (const { mesh, start, stop } of spans) {
       // Sage starts a new primitive at the next run after 20,000 position
@@ -185,26 +190,41 @@ function geometry(world) {
         finish(written);
         order = start;
       }
+      let cache = meshMaps.get(mesh);
+      if (!cache) {
+        cache = { stamp: 0, dst: new Int32Array(mesh.vertices) };
+        meshMaps.set(mesh, cache);
+      }
+      const map = cache.dst;
+      if (cache.stamp !== stamp.value) {
+        map.fill(-1);
+        cache.stamp = stamp.value;
+      }
       const { p, scale } = mesh;
       const cy = f32(p + 24), cx = f32(p + 28), cz = f32(p + 32);
       for (let face = start; face < stop; face += 8) {
         for (let k = 2; k <= 6; k += 2) {
-          const index = u16(face + k), v = p + 96 + index * 6;
-          const y = Math.fround(cy + view.getInt16(v, true) * scale);
-          const x = Math.fround(cx + view.getInt16(v + 2, true) * scale);
-          const z = Math.fround(cz + view.getInt16(v + 4, true) * scale);
-          const key = vertexKey(mesh, index, x, y, z);
-          let dst = seen.get(key);
-          if (dst === undefined) {
-            dst = seen.size;
-            check(dst <= 65535 && Math.abs(x) < 65536 && Math.abs(y) < 65536 && Math.abs(z) < 65536);
-            seen.set(key, dst);
-            // Preserve triangle winding and Sage's (EQ Y, elevation, EQ X).
-            points.push(y, z, x);
-            minX = Math.min(minX, x);
-            maxX = Math.max(maxX, x);
-            minY = Math.min(minY, y);
-            maxY = Math.max(maxY, y);
+          const index = u16(face + k);
+          let dst = map[index];
+          if (dst < 0) {
+            const v = p + 96 + index * 6;
+            const y = Math.fround(cy + view.getInt16(v, true) * scale);
+            const x = Math.fround(cx + view.getInt16(v + 2, true) * scale);
+            const z = Math.fround(cz + view.getInt16(v + 4, true) * scale);
+            const key = vertexKey(mesh, index, x, y, z);
+            dst = seen.get(key);
+            if (dst === undefined) {
+              dst = seen.size;
+              check(dst <= 65535 && Math.abs(x) < 65536 && Math.abs(y) < 65536 && Math.abs(z) < 65536);
+              seen.set(key, dst);
+              // Preserve triangle winding and Sage's (EQ Y, elevation, EQ X).
+              points.push(y, z, x);
+              minX = Math.min(minX, x);
+              maxX = Math.max(maxX, x);
+              minY = Math.min(minY, y);
+              maxY = Math.max(maxY, y);
+            }
+            map[index] = dst;
           }
           indices[written++] = dst;
         }

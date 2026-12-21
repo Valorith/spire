@@ -72,11 +72,66 @@ function drawSurfaces(geometry, width, height, elevations, inks, ceiling) {
       }
       const az = v[a + 1], bz = (v[b + 1] - az) / area, cz = (v[c + 1] - az) / area;
       const edge = area * 1e-8;
+      const span = right - left;
+      const dsum = cy - by;
+      const lax = left - ax;
       for (let row = top; row <= bottom; row++) {
-        let u = (left - ax) * cy - (row - ay) * cx;
-        let w = (row - ay) * bx - (left - ax) * by;
-        let pixel = row * width + left;
-        for (let col = left; col <= right; col++, pixel++, u += cy, w -= by) {
+        const dy = row - ay;
+        const rowU = lax * cy - dy * cx;
+        const rowW = dy * bx - lax * by;
+        let startCol = left, endCol = right;
+        if (span > 8) {
+          let tMin = 0, tMax = span;
+          const u0 = rowU + edge;
+          if (cy > 0) {
+            if (u0 < 0) {
+              tMin = Math.max(tMin, Math.floor(-u0 / cy));
+            }
+          } else if (cy < 0) {
+            if (u0 < 0) {
+              continue;
+            }
+            tMax = Math.min(tMax, Math.ceil(-u0 / cy));
+          } else if (u0 < 0) {
+            continue;
+          }
+          const w0 = rowW + edge;
+          if (by < 0) {
+            if (w0 < 0) {
+              tMin = Math.max(tMin, Math.floor(w0 / by));
+            }
+          } else if (by > 0) {
+            if (w0 < 0) {
+              continue;
+            }
+            tMax = Math.min(tMax, Math.ceil(w0 / by));
+          } else if (w0 < 0) {
+            continue;
+          }
+          const s0 = area + edge - rowU - rowW;
+          if (dsum < 0) {
+            if (s0 < 0) {
+              tMin = Math.max(tMin, Math.floor(s0 / dsum));
+            }
+          } else if (dsum > 0) {
+            if (s0 < 0) {
+              continue;
+            }
+            tMax = Math.min(tMax, Math.ceil(s0 / dsum));
+          } else if (s0 < 0) {
+            continue;
+          }
+          if (tMin > tMax) {
+            continue;
+          }
+          startCol = left + tMin;
+          endCol = left + tMax;
+        }
+        const offset = startCol - left;
+        let u = rowU + offset * cy;
+        let w = rowW - offset * by;
+        let pixel = row * width + startCol;
+        for (let col = startCol; col <= endCol; col++, pixel++, u += cy, w -= by) {
           if (u < -edge || w < -edge || u + w > area + edge) {
             continue;
           }
@@ -92,34 +147,11 @@ function drawSurfaces(geometry, width, height, elevations, inks, ceiling) {
   return surface;
 }
 
-function slope(value, z, scale) {
-  return value === -Infinity ? 0 : Math.min(1, Math.max(-1, (value - z) * scale));
-}
-
-// Northwest illumination and soft shadow in hollows. Sample across both
-// fine and broad relief so the shading survives minimap downsampling.
-function relief(field, i, w, h, col, row, radius, scale) {
-  const z = field[i], k = scale / radius;
-  const west = col >= radius ? slope(field[i - radius], z, k) : 0;
-  const east = col + radius < w ? slope(field[i + radius], z, k) : 0;
-  const north = row >= radius ? slope(field[i - w * radius], z, k) : 0;
-  const south = row + radius < h ? slope(field[i + w * radius], z, k) : 0;
-  return 12 * (east + south - west - north) - 7 * Math.max(0, east + south + west + north);
-}
-
 // A repeatable pigment wash over flat ground. Blend adjacent samples so
 // large meadows and stretches of open water have no visible tile seams.
 function grain(x, y) {
   const seed = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca77);
   return Math.imul(seed ^ (seed >>> 16), 0x7feb352d) / 0x80000000;
-}
-
-function wash(x, y) {
-  const left = Math.floor(x), top = Math.floor(y);
-  const u = x - left, v = y - top;
-  const a = (1 - u) * grain(left, top) + u * grain(left + 1, top);
-  const b = (1 - u) * grain(left, top + 1) + u * grain(left + 1, top + 1);
-  return a + (b - a) * v;
 }
 
 function nearLand(inks, i, w, h, col, row, r) {
@@ -183,13 +215,72 @@ function brushes(paint, stone, style, scale) {
   ];
 }
 
+function reliefRadius(elevations, i, z, col, row, width, height, radius, k) {
+  const stride = width * radius;
+  let west = 0, east = 0, north = 0, south = 0, v;
+  if (col >= radius && (v = elevations[i - radius]) !== -Infinity) {
+    v = (v - z) * k;
+    west = v > 1 ? 1 : v < -1 ? -1 : v;
+  }
+  if (col + radius < width && (v = elevations[i + radius]) !== -Infinity) {
+    v = (v - z) * k;
+    east = v > 1 ? 1 : v < -1 ? -1 : v;
+  }
+  if (row >= radius && (v = elevations[i - stride]) !== -Infinity) {
+    v = (v - z) * k;
+    north = v > 1 ? 1 : v < -1 ? -1 : v;
+  }
+  if (row + radius < height && (v = elevations[i + stride]) !== -Infinity) {
+    v = (v - z) * k;
+    south = v > 1 ? 1 : v < -1 ? -1 : v;
+  }
+  const sum = east + south + west + north;
+  return 12 * (east + south - west - north) - (sum > 0 ? 7 * sum : 0);
+}
+
+function fillNoiseRow(target, count, row, period) {
+  const y = row / period, top = Math.floor(y), v = y - top;
+  for (let l = 0; l < count; l++) {
+    const g0 = grain(l, top);
+    target[l] = g0 + (grain(l, top + 1) - g0) * v;
+  }
+}
+
 function shade(width, height, elevations, inks, scale, paint, style, stone) {
   const pixels = new Uint8ClampedArray(width * height * 4);
   const palette = brushes(paint, stone, style, scale);
-  const depth = paint || stone ? boundaryDepth(elevations, width, height) : null;
+  const hasSwatch = !!(paint || stone);
+  const depth = hasSwatch ? boundaryDepth(elevations, width, height) : null;
   const feather = Math.round(Math.min(88, Math.max(4, Math.min(width, height) * 0.052)));
+  const dungeon = style.dungeon;
+  const k1 = scale, k7 = scale / 7, fStride = feather * width;
+
+  // Precompute separable bilinear noise lookups per column and per row so
+  // each pixel performs two linear interpolations instead of 8 grain hashes.
+  const colL73 = new Uint16Array(width), colU73 = new Float64Array(width);
+  const colL21 = new Uint16Array(width), colU21 = new Float64Array(width);
+  for (let col = 0; col < width; col++) {
+    const x73 = col / 73, l73 = Math.floor(x73);
+    colL73[col] = l73;
+    colU73[col] = x73 - l73;
+    const x21 = col / 21, l21 = Math.floor(x21);
+    colL21[col] = l21;
+    colU21[col] = x21 - l21;
+  }
+  const broadCols = Math.floor(width / 73) + 2;
+  const fineCols = Math.floor(width / 21) + 2;
+  const broadRow = new Float64Array(broadCols);
+  const waterRow = new Float64Array(broadCols);
+  const fineRow = new Float64Array(fineCols);
+
   let painted = false;
   for (let row = 0, i = 0; row < height; row++) {
+    fillNoiseRow(broadRow, broadCols, row, 67);
+    fillNoiseRow(waterRow, broadCols, row, 27);
+    fillNoiseRow(fineRow, fineCols, row, 17);
+    const rowGrain = Math.imul(row, 0x85ebca77);
+    const hasNorthF = row >= feather, hasSouthF = row + feather < height;
+
     for (let col = 0; col < width; col++, i++) {
       const z = elevations[i];
       if (z === -Infinity) {
@@ -198,7 +289,7 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
       painted = true;
       const ink = inks[i];
       const brush = palette[ink];
-      const color = paint || stone ? brush.color : pigments[ink][1];
+      const color = hasSwatch ? brush.color : pigments[ink][1];
       let light;
       if (ink === WATER) {
         // A pale, narrow shoreline separates piers and islands from water.
@@ -206,27 +297,35 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
           nearLand(inks, i, width, height, col, row, 5) ? 33 :
             nearLand(inks, i, width, height, col, row, 12) ? 13 : 0;
       } else {
-        light = 0.62 * relief(elevations, i, width, height, col, row, 1, scale) +
-          0.82 * relief(elevations, i, width, height, col, row, 7, scale);
+        light = 0.62 * reliefRadius(elevations, i, z, col, row, width, height, 1, k1) +
+          0.82 * reliefRadius(elevations, i, z, col, row, width, height, 7, k7);
       }
-      const broad = wash(col / 73, row / (ink === WATER ? 27 : 67));
-      const fine = wash(col / 21, row / 17);
-      light += 11 * broad + 5 * fine + 4 * grain(col, row);
+      const l73 = colL73[col], u73 = colU73[col];
+      const bRow = ink === WATER ? waterRow : broadRow;
+      const b0 = bRow[l73];
+      const broad = b0 + (bRow[l73 + 1] - b0) * u73;
+      const l21 = colL21[col], u21 = colU21[col];
+      const f0 = fineRow[l21];
+      const fine = f0 + (fineRow[l21 + 1] - f0) * u21;
+      const seed = Math.imul(col, 0x9e3779b1) ^ rowGrain;
+      const g = Math.imul(seed ^ (seed >>> 16), 0x7feb352d) / 0x80000000;
+      light += 11 * broad + 5 * fine + 4 * g;
       let red = color[0], green = color[1], blue = color[2], alpha = 255;
-      if (brush.data) {
-        const { side, data, dx, dy, stride, opacity, frequency } = brush;
+      const bData = brush.data;
+      if (bData) {
+        const { side, dx, dy, stride, opacity, frequency } = brush;
         // Perturb the mirror axes, leaving the scale of stone tiles intact.
-        const bend = ink === 10 || style.dungeon ? 0 : 8 * broad + 1.8 * fine;
+        const bend = ink === 10 || dungeon ? 0 : 8 * broad + 1.8 * fine;
         const x = dx + swatchCoord(col * frequency + bend, side);
         const y = dy + swatchCoord(row * frequency - bend * 0.72, side);
         const pos = (x + y * stride) * 4;
-        red += (data[pos] - red) * opacity;
-        green += (data[pos + 1] - green) * opacity;
-        blue += (data[pos + 2] - blue) * opacity;
+        red += (bData[pos] - red) * opacity;
+        green += (bData[pos + 1] - green) * opacity;
+        blue += (bData[pos + 2] - blue) * opacity;
       }
       if (depth) {
         const d = depth[i];
-        if (style.dungeon) {
+        if (dungeon) {
           // A raised stone lip around excavated rooms and cast shadow inside.
           light += d === 1 ? -63 : d === 2 ? 34 : -40 * Math.max(0, 1 - d / 13);
         } else if (d < feather && ink !== 7 && ink !== 8 && ink !== 3) {
@@ -236,18 +335,19 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
           // broad open areas can fade all the way to the backing paper.
           const reach = Math.max(col >= feather ? depth[i - feather] : 0,
             col + feather < width ? depth[i + feather] : 0,
-            row >= feather ? depth[i - feather * width] : 0,
-            row + feather < height ? depth[i + feather * width] : 0);
+            hasNorthF ? depth[i - fStride] : 0,
+            hasSouthF ? depth[i + fStride] : 0);
           const narrow = ink === WATER ? 0 : Math.max(0, 1 - reach * 1.6 / feather);
           const edge = Math.max(0, Math.min(1, d / feather + 0.32 * fine + 0.19 * broad - 0.06));
           const keep = ink === 10 ? 0.76 : 0.72 * narrow;
           alpha = 255 * Math.max(keep, edge * edge * (3 - 2 * edge));
         }
       }
-      pixels[i * 4] = red + light * 1.1;
-      pixels[i * 4 + 1] = green + light;
-      pixels[i * 4 + 2] = blue + light * 0.78;
-      pixels[i * 4 + 3] = alpha;
+      const p = i * 4;
+      pixels[p] = red + light * 1.1;
+      pixels[p + 1] = green + light;
+      pixels[p + 2] = blue + light * 0.78;
+      pixels[p + 3] = alpha;
     }
   }
   return painted ? pixels : null;
