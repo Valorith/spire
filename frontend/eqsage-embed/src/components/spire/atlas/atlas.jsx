@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Close from '@mui/icons-material/Close';
+import WarningAmber from '@mui/icons-material/WarningAmber';
 import { IndexBar } from './index-bar';
 import { WorldMap } from './world-map';
 import { ZoneMap } from './zone-map';
@@ -22,13 +24,70 @@ function World({ Spire, liveEnabled, zones, memory, filter, choose, close, setPa
   </>;
 }
 
+function ClientBanner({ status, onGrant, onDirectory, onDismiss }) {
+  if (!status || status.state === 'ready') {
+    return null;
+  }
+  const isPermission = status.state === 'permission';
+  const isUnavailable = status.state === 'unavailable';
+  const title = isPermission
+    ? 'EQ client permission needed'
+    : isUnavailable
+      ? 'EQ client linking unavailable'
+      : 'EQ client not linked';
+  const detail = isPermission
+    ? `Browser access to ${status.name || 'your EverQuest folder'} expired. Grant permission to enable 3D editing, Play mode, and local zone/map files.`
+    : isUnavailable
+      ? 'Use a supported browser over HTTPS or localhost to link your EverQuest folder for 3D editing and Play mode.'
+      : 'Link your local EverQuest folder to enable 3D editing, Play mode, and custom local zone/map files.';
+
+  return <section className={`atlas-chrome atlas-client-banner is-${status.state}`}
+    role="status" aria-label={title}>
+    <WarningAmber className="atlas-client-banner-icon" aria-hidden="true" />
+    <div className="atlas-client-banner-copy">
+      <strong>{title}</strong>
+      <span>{detail}</span>
+    </div>
+    <div className="atlas-client-banner-actions">
+      {isPermission && <button type="button" className="atlas-action" disabled={!!status.granting} onClick={() => void onGrant?.()}>
+        {status.granting ? 'Granting…' : 'Grant Access'}
+      </button>}
+      {isPermission && <button type="button" disabled={!!status.granting} onClick={onDirectory}>
+        Choose Folder
+      </button>}
+      {!isPermission && !isUnavailable && <button type="button" className="atlas-action" onClick={onDirectory}>
+        Select EQ Folder
+      </button>}
+      {isUnavailable && <button type="button" onClick={onDirectory}>
+        Learn More
+      </button>}
+      <button type="button" className="atlas-client-banner-close" aria-label="Dismiss EQ client notice" onClick={onDismiss}>
+        <Close fontSize="small" />
+      </button>
+    </div>
+  </section>;
+}
+
 export function Atlas(props) {
-  const { atlas, zones } = props;
+  const { atlas, zones, root, clientStatus, grantClientAccess, directory } = props;
   const feedback = useLiveFeedback();
   const [plan, setPlan] = useState(() => atlas.current.plan);
   const [panel, setPanel] = useState('');
   const [filter, setExpansions] = useState(() => atlas.current.filter ?? []);
   const [world] = useState(() => atlas.current.world ??= {});
+  const status = clientStatus ?? { state: root ? 'ready' : 'unlinked', name: root?.name || '' };
+  const [dismissedState, setDismissedState] = useState(() => atlas.current.clientBannerDismissed ?? null);
+  useEffect(() => {
+    if (status.state === 'ready' && dismissedState !== null) {
+      atlas.current.clientBannerDismissed = null;
+      setDismissedState(null);
+    }
+  }, [atlas, status.state, dismissedState]);
+  const dismissBanner = () => {
+    atlas.current.clientBannerDismissed = status.state;
+    setDismissedState(status.state);
+  };
+  const showBanner = status.state !== 'ready' && dismissedState !== status.state;
   const close = () => setPanel('');
   const choose = useCallback((zone, instance) => {
     const next = zone ? { zone, instance } : null;
@@ -79,6 +138,7 @@ export function Atlas(props) {
   return <main className={`game-atlas${plan ? ' in-zone' : ''}`} aria-label="Game Editor">
     {plan ? <ZoneMap {...props} {...ui} key={zoneKey(plan.zone)} plan={plan} back={back} filter={filter} feedback={feedback} /> :
       <World {...props} {...ui} zones={zones} memory={world} filter={filter} />}
-    <IndexBar {...props} {...ui} filter={filter} setFilter={setFilter} busy={feedback.pending} />
+    <IndexBar {...props} {...ui} clientStatus={status} grantClientAccess={grantClientAccess} filter={filter} setFilter={setFilter} busy={feedback.pending} />
+    {showBanner && <ClientBanner status={status} onGrant={grantClientAccess} onDirectory={directory} onDismiss={dismissBanner} />}
   </main>;
 }

@@ -80,12 +80,12 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
 
 // Fixed instruments above a single pan surface.
 .game-atlas {
-  .atlas-index, .atlas-location, .atlas-players, .atlas-tools, .atlas-rose, .atlas-scale,
+  .atlas-index, .atlas-location, .atlas-client-banner, .atlas-players, .atlas-tools, .atlas-rose, .atlas-scale,
   .atlas-reading, .atlas-missing { position: absolute; }
   .atlas-index {
     left: var(--gap);
     top: var(--gap);
-    width: min(506px, calc(100vw - var(--gap) * 2));
+    width: min(636px, calc(100vw - var(--gap) * 2));
     z-index: 6;
   }
   .atlas-bar, .atlas-location, .atlas-presence {
@@ -124,6 +124,142 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
       &::placeholder { opacity: 1; color: #efe5d2b8; }
       &:focus { outline: none; background: #0002; }
     }
+  }
+  .atlas-client-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex: none;
+    display: inline-block;
+  }
+  .atlas-client-pill {
+    flex: none;
+    margin-left: 4px;
+    padding: 0 10px !important;
+    min-height: 36px !important;
+    font: bold 13px/1 Arial, sans-serif !important;
+    letter-spacing: .01em !important;
+    white-space: nowrap;
+    border-radius: 4px !important;
+    border: 1px solid transparent !important;
+    &.is-ready {
+      color: #b7f7d8;
+      background: #12382b !important;
+      border-color: #2f8f66 !important;
+      .atlas-client-dot {
+        background: #32d583;
+        box-shadow: 0 0 6px #32d583cc;
+      }
+      &:hover { background: #194d3b !important; color: #dcfce7 !important; }
+    }
+    &.is-permission {
+      color: #2b1904;
+      background: linear-gradient(#ffd479, #e5a134) !important;
+      border-color: #ffe3a3 !important;
+      box-shadow: 0 0 10px #f5a62355;
+      .atlas-client-dot {
+        background: #7a3e00;
+        box-shadow: 0 0 0 2px #fff2c2;
+      }
+      &:hover { background: #ffe094 !important; color: #241200 !important; }
+    }
+    &.is-unlinked {
+      color: #fff3e6;
+      background: linear-gradient(#9b3a22, #702616) !important;
+      border-color: #e88966 !important;
+      box-shadow: 0 0 10px #d9532f55;
+      .atlas-client-dot {
+        background: #ffb37b;
+        box-shadow: 0 0 6px #ff9248;
+      }
+      &:hover { background: #b44428 !important; color: #fff !important; }
+    }
+    &.is-unavailable {
+      color: #ffd9d6;
+      background: #5c1f24 !important;
+      border-color: #c96268 !important;
+      .atlas-client-dot { background: #f97066; }
+      &:hover { background: #73272d !important; color: #fff !important; }
+    }
+  }
+  .atlas-menu-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid #c2ae7c40;
+    font: bold 13px/1.25 Arial, sans-serif;
+    &.is-ready { color: #9bf2c6; .atlas-client-dot { background: #32d583; } }
+    &.is-permission { color: #ffd479; .atlas-client-dot { background: #ffb84d; } }
+    &.is-unlinked { color: #ffb396; .atlas-client-dot { background: #ff7b54; } }
+    &.is-unavailable { color: #fda29b; .atlas-client-dot { background: #f97066; } }
+  }
+  .atlas-client-banner {
+    top: calc(var(--gap) + var(--bar) + 9px);
+    left: var(--gap);
+    width: min(636px, calc(100vw - var(--gap) * 2));
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px 9px 12px !important;
+    animation: atlas-reveal .16s ease-out;
+    &.is-permission {
+      border-color: #eab349 !important;
+      box-shadow: inset 4px 0 0 #f5b335, inset 0 0 0 2px #090e10, $depth !important;
+      .atlas-client-banner-icon { color: #ffd26a; }
+    }
+    &.is-unlinked {
+      border-color: #df7752 !important;
+      box-shadow: inset 4px 0 0 #e35d38, inset 0 0 0 2px #090e10, $depth !important;
+      .atlas-client-banner-icon { color: #ff9c78; }
+    }
+    &.is-unavailable {
+      border-color: #c96268 !important;
+      box-shadow: inset 4px 0 0 #e55353, inset 0 0 0 2px #090e10, $depth !important;
+      .atlas-client-banner-icon { color: #fca5a5; }
+    }
+    .atlas-client-banner-icon {
+      flex: none;
+      font-size: 22px;
+    }
+    .atlas-client-banner-copy {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      strong {
+        color: $gold;
+        font-size: 14px;
+        line-height: 1.2;
+      }
+      span {
+        color: #efe4cc;
+        font: 13px/1.3 Arial, sans-serif;
+      }
+    }
+    .atlas-client-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+      button {
+        min-height: 34px !important;
+        padding: 0 10px !important;
+        font-size: 13px !important;
+        white-space: nowrap;
+      }
+      .atlas-client-banner-close {
+        min-width: 30px;
+        padding: 0 !important;
+        color: #d6cbb3;
+      }
+    }
+  }
+  &.in-zone .atlas-client-banner {
+    top: calc(var(--gap) + var(--bar) * 2 + 18px);
   }
   .atlas-options {
     margin-top: 6px;
@@ -721,8 +857,17 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
   }
 }
 @media (min-width: 900px) and (max-width: 1250px) {
-  .game-atlas .atlas-players:has(.atlas-npc-search) ~ .atlas-location {
-    max-width: calc(100% - var(--gap) * 2 - 352px);
+  .game-atlas {
+    .atlas-index, .atlas-client-banner {
+      width: min(560px, calc(100vw - var(--gap) * 2 - 356px));
+    }
+    .atlas-client-pill {
+      padding: 0 8px !important;
+      font-size: 12px !important;
+    }
+    .atlas-players:has(.atlas-npc-search) ~ .atlas-location {
+      max-width: calc(100% - var(--gap) * 2 - 352px);
+    }
   }
 }
 @media (max-width: 899px) {
@@ -753,6 +898,17 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
     .atlas-brand > svg:last-child { width: 15px; }
     .atlas-search { margin-left: 0; padding-left: 6px; }
     .atlas-bar button { padding-inline: 6px; }
+    .atlas-client-pill {
+      padding: 0 8px !important;
+      font-size: 12px !important;
+    }
+    .atlas-client-banner {
+      flex-wrap: wrap;
+      .atlas-client-banner-actions {
+        width: 100%;
+        justify-content: flex-end;
+      }
+    }
     @media (max-width: 480px) {
       .atlas-location {
         .atlas-action { gap: 4px; padding-inline: 8px; }
@@ -781,6 +937,7 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
         input { opacity: 0; cursor: pointer; }
       }
       .atlas-location .atlas-action svg { display: none; }
+      .atlas-client-pill .atlas-client-label { display: none; }
       .atlas-npc-search {
         padding-left: 5px;
         button { flex-basis: 29px; }

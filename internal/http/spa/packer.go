@@ -69,12 +69,13 @@ func WrapCachedHandler(h http.Handler) echo.HandlerFunc {
 }
 
 func isEditorEntry(name string) bool {
-	base := path.Base(name)
-	return base == "eqsage-embed.js" || base == "eqsage-embed.css"
+	cleaned := strings.TrimPrefix(path.Clean("/"+name), "/")
+	base := path.Base(cleaned)
+	return base == "eqsage-embed.js" || base == "eqsage-embed.css" || cleaned == "eqsage-embed/static/atlas/zones/manifest.json"
 }
 
 func setAssetCacheHeaders(c echo.Context, name string) {
-	if !contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, name) {
+	if !isEditorEntry(name) && !contains([]string{".js", ".css", ".png", ".webp", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, name) {
 		return
 	}
 	header := c.Response().Header()

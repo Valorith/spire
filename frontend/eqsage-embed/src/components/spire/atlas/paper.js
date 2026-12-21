@@ -1,6 +1,15 @@
 import { assetUrl } from '../../../embed-config.js';
 
 const backgrounds = new Map();
+const resolvedBackgrounds = new Map();
+
+function paperKey(dungeon, ice = false, underwater = false) {
+  return dungeon ? (underwater ? 'underwater-dungeon' : ice ? 'ice-dungeon' : 'dungeon') : 'outdoor';
+}
+
+export function cachedPaper(dungeon, ice = false, underwater = false) {
+  return resolvedBackgrounds.get(paperKey(dungeon, ice, underwater)) ?? null;
+}
 
 function load(file) {
   const image = new Image();
@@ -70,10 +79,16 @@ export function preparePaper(parchment, stone, ice = false, underwater = false) 
 }
 
 export function loadPaper(dungeon, ice = false, underwater = false) {
-  const key = dungeon ? (underwater ? 'underwater-dungeon' : ice ? 'ice-dungeon' : 'dungeon') : 'outdoor';
+  const key = paperKey(dungeon, ice, underwater);
   if (!backgrounds.has(key)) {
     const ready = Promise.all([load('parchment'), dungeon ? load('stone') : null])
-      .then(([paper, stone]) => preparePaper(paper, stone, ice, underwater))
+      .then(([paper, stone]) => {
+        const prepared = preparePaper(paper, stone, ice, underwater);
+        if (prepared) {
+          resolvedBackgrounds.set(key, prepared);
+        }
+        return prepared;
+      })
       .catch(() => {
         backgrounds.delete(key);
         return null;

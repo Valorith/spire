@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { assetUrl } from '../../../embed-config';
+import { prewarmBundledManifest } from './bundled-terrain.js';
 import { worldPins, regions, plate, zoneId, zoneName } from './world.js';
 import { project, onScreen, labelSpace, nearestPin, pinPosition, worldBounds } from './projection.js';
 import { useMapNavigation } from './use-map-navigation.js';
@@ -11,6 +12,10 @@ const seaUrl = assetUrl('static/atlas/terrain.webp');
 export function WorldMap({ zones, choose, active, memory, filter, close }) {
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => prewarmBundledManifest(), 150);
+    return () => clearTimeout(timer);
+  }, []);
   const pins = useMemo(() => worldPins(zones, active, filter), [zones, filter, active]);
   const nav = useMapNavigation({
     world: true, bounds: worldBounds, memory, onTap: close,

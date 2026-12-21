@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as keyval from 'idb-keyval';
 import { useConfirm } from 'material-ui-confirm';
 import { PermissionStatusTypes } from 'sage-core/hooks/permissions';
@@ -30,14 +30,47 @@ async function loadCatalog(Spire, signal) {
 export const ZoneChooserDialog = () => {
   const {
     atlas, Spire, zones, setZones, setSelectedZone, setZoneDialogOpen, setModelExporter,
-    recentList, setRecentList, rootFileSystemHandle, permissionStatus, setRequestDirectory,
+    recentList, setRecentList, rootFileSystemHandle, permissionStatus, requestPermissions, setRequestDirectory,
   } = useMainContext();
   const [loading, setLoading] = useState(!zones.length);
   const [unavailable, setUnavailable] = useState(false);
   const [about, setAbout] = useState(false);
+  const [granting, setGranting] = useState(false);
+  const grantingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const confirm = useConfirm();
   const preview = !atlas.current.previewed && window.__spireSagePreviewZone;
   const root = permissionStatus === PermissionStatusTypes.Ready ? rootFileSystemHandle : null;
+  const clientStatus = {
+    state   : root ? 'ready'
+      : permissionStatus === PermissionStatusTypes.NeedRefresh ? 'permission'
+      : permissionStatus === PermissionStatusTypes.ApiUnavailable ? 'unavailable'
+      : 'unlinked',
+    name    : rootFileSystemHandle?.name || '',
+    granting,
+  };
+  const grantClientAccess = useCallback(async () => {
+    if (grantingRef.current) {
+      return;
+    }
+    if (permissionStatus === PermissionStatusTypes.NeedRefresh && rootFileSystemHandle) {
+      grantingRef.current = true;
+      setGranting(true);
+      try {
+        const granted = await requestPermissions(rootFileSystemHandle);
+        if (granted || !mountedRef.current) return;
+      } catch {
+        if (!mountedRef.current) return;
+      } finally {
+        grantingRef.current = false;
+        if (mountedRef.current) setGranting(false);
+      }
+    }
+    if (mountedRef.current) {
+      setRequestDirectory(true);
+    }
+  }, [permissionStatus, rootFileSystemHandle, requestPermissions, setRequestDirectory]);
 
   useEffect(() => {
     if (zones.length) return;
@@ -104,6 +137,7 @@ export const ZoneChooserDialog = () => {
 
   return <>
     <Atlas atlas={atlas} Spire={Spire} zones={zones} root={root}
+      clientStatus={clientStatus} grantClientAccess={grantClientAccess}
       loading={loading && !zones.length} unavailable={unavailable} liveEnabled={!preview}
       recent={recentList} removeRecent={key => setRecentList(list => list.filter(item => zoneKey(item) !== key))}
       openZone={openZone} modelReview={openModelReview} about={() => setAbout(true)}

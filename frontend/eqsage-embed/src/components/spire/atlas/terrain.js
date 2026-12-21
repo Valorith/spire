@@ -114,9 +114,18 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
       worker?.terminate();
       resolve(result);
     }
+    const warnFailure = reason => {
+      if (typeof window !== 'undefined' && typeof console !== 'undefined') {
+        console.warn(`[AtlasTerrain] ${name}: ${reason}`);
+      }
+    };
     const stop = () => finish(null);
+    const timeout = () => {
+      warnFailure('terrain rasterization timed out');
+      stop();
+    };
     const deadline = performance.now() + 8000;
-    let timer = setTimeout(stop, 8000);
+    let timer = setTimeout(timeout, 8000);
     signal?.addEventListener('abort', stop, { once: true });
     const active = () => !finished;
     readZone(rootFileSystemHandle, name, active, loaded).then(source => {
@@ -160,7 +169,7 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
             }
             if (finished) return;
             clearTimeout(timer);
-            timer = setTimeout(stop, remaining);
+            timer = setTimeout(timeout, remaining);
             worker.postMessage({ paths }, paths ? [paths.coords.buffer, paths.indices.buffer] : []);
             return;
           }
@@ -170,11 +179,15 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
           image.height = terrain.height;
           image.getContext('2d').putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
           finish({ ...terrain, image });
-        } catch {
+        } catch (error) {
+          warnFailure(error?.message || 'failed to upload terrain image');
           stop();
         }
       };
-      worker.onmessageerror = worker.onerror = stop;
+      worker.onmessageerror = worker.onerror = event => {
+        warnFailure(event?.message || 'terrain worker error');
+        stop();
+      };
       const texture = file => new URL(assetUrl(`static/atlas/${file}.webp`), document.baseURI).href;
       worker.postMessage({
         ...source,

@@ -15,8 +15,34 @@ const optionLabel = z => `${z.long_name || z.short_name} - ${z.short_name}${Numb
 const matchesId = (z, query) => z.zoneidnumber != null && String(z.zoneidnumber) === query;
 const matchesKey = (z, query) => z.short_name.toLowerCase() === query || matchesId(z, query);
 
-export function IndexBar({ Spire, zones, loading, unavailable, recent, removeRecent, root, directory, modelReview,
-  about, panel, setPanel, choose, openZone, filter, setFilter, busy }) {
+export function IndexBar({ Spire, zones, loading, unavailable, recent, removeRecent, root, directory,
+  clientStatus, grantClientAccess, modelReview, about, panel, setPanel, choose, openZone, filter, setFilter, busy }) {
+  const status = clientStatus ?? { state: root ? 'ready' : 'unlinked', name: root?.name || '' };
+  const pillMeta = status.state === 'ready'
+    ? {
+      label: 'EQ Linked',
+      aria : status.name ? `EQ client linked: ${status.name}` : 'EQ client linked',
+      title: status.name ? `EverQuest directory linked (${status.name}). Click to manage.` : 'EverQuest directory linked. Click to manage.',
+    }
+    : status.state === 'permission'
+      ? {
+        label: 'Grant Access',
+        aria : status.name ? `Grant EQ client permission for ${status.name}` : 'Grant EQ client folder permission',
+        title: status.name
+          ? `Browser permission needed for ${status.name}. Click to grant access.`
+          : 'Browser permission needed for your EverQuest folder. Click to grant access.',
+      }
+      : status.state === 'unavailable'
+        ? {
+          label: 'EQ Unavailable',
+          aria : 'EQ client linking unavailable',
+          title: 'File System Access API is unavailable in this browser or over plain HTTP.',
+        }
+        : {
+          label: 'Link EQ',
+          aria : 'EQ client not linked — select EverQuest directory',
+          title: 'EverQuest directory not linked. Click to link your EQ folder.',
+        };
   const search = useRef(null);
   const confirm = useConfirm();
   const [text, setText] = useState('');
@@ -165,8 +191,39 @@ export function IndexBar({ Spire, zones, loading, unavailable, recent, removeRec
         onClick={() => toggle('filter')} className={filter.length ? 'active' : ''}>
         <Tune />{filter.length > 0 && <span>{filter.length}</span>}
       </button>
+      <button type="button"
+        className={`atlas-client-pill is-${status.state}`}
+        aria-label={pillMeta.aria}
+        title={pillMeta.title}
+        disabled={!!status.granting}
+        onClick={() => {
+          if (status.state === 'ready') {
+            toggle('menu');
+          } else if (status.state === 'permission' && grantClientAccess) {
+            finish();
+            void grantClientAccess();
+          } else {
+            finish();
+            directory();
+          }
+        }}>
+        <span className="atlas-client-dot" aria-hidden="true" />
+        <span className="atlas-client-label">{pillMeta.label}</span>
+      </button>
     </div>
     {panel === 'menu' && <div className="atlas-chrome atlas-options">
+      <div className={`atlas-menu-status is-${status.state}`}>
+        <span className="atlas-client-dot" aria-hidden="true" />
+        <span>
+          {status.state === 'ready'
+            ? `EQ Client Linked${status.name ? ` · ${status.name}` : ''}`
+            : status.state === 'permission'
+              ? `Permission Needed${status.name ? ` · ${status.name}` : ''}`
+              : status.state === 'unavailable'
+                ? 'EQ Linking Unavailable'
+                : 'EQ Client Not Linked'}
+        </span>
+      </div>
       <button type="button" onClick={() => {
         finish(); modelReview();
       }}>Open Model Review</button>

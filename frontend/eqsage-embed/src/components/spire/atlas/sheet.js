@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadSurvey } from './survey-source.js';
+import { loadBundledTerrain } from './bundled-terrain.js';
 import { nearestElevation } from './survey.js';
 import { extractSurveyPaths } from './road-field.js';
-import { loadPaper } from './paper.js';
+import { cachedPaper, loadPaper } from './paper.js';
 import { mapStyle } from './map-style.js';
 import { zoneKey } from './world.js';
 import { contains, paperMargin } from './projection.js';
@@ -187,12 +188,18 @@ export function useSheet(atlas, zone, root, scene = false) {
   zoneRef.current = zone;
   const [last, setLast] = useState(null);
   const { dungeon, ice, underwater } = mapStyle(zone);
-  const [paper, setPaper] = useState(null);
+  const [paper, setPaper] = useState(() => (!key || scene) ? null : cachedPaper(dungeon, ice, underwater));
   useEffect(() => {
-    setPaper(null);
     if (!key || scene) {
+      setPaper(null);
       return;
     }
+    const existing = cachedPaper(dungeon, ice, underwater);
+    if (existing) {
+      setPaper(existing);
+      return;
+    }
+    setPaper(null);
     let current = true;
     loadPaper(dungeon, ice, underwater).then(image => {
       if (current) {
@@ -227,7 +234,7 @@ export function useSheet(atlas, zone, root, scene = false) {
       setLast(entry);
     };
     const load = async () => {
-      if (data && (!root || data.terrain || (scene ? prior.scene : prior.attempted))) {
+      if (data && (!root || (data.terrain && !data.terrain.bundled) || (scene ? prior.scene : prior.attempted))) {
         if (scene) {
           atlas.current.geometry = null;
         }
@@ -238,10 +245,15 @@ export function useSheet(atlas, zone, root, scene = false) {
       if (scene && bytes) {
         atlas.current.geometry = null;
       }
-      // Start the archive read and worker while the survey is still loading.
-      // The worker asks for road lines only after decoding its actual bounds.
+      // Start survey, local terrain decoding, and the bundled WebP plate in
+      // parallel. When a bundled plate is ready first, display it immediately
+      // and upgrade in-place once the full-resolution local mesh finishes.
       const pendingSurvey = data?.survey ?? loadSurvey(target, root, signal).catch(() => null);
-      const relief = root ? import('./terrain.js').then(async mod => {
+      const pendingBundled = data?.terrain?.bundled
+        ? Promise.resolve(data.terrain)
+        : loadBundledTerrain(target, signal).catch(() => null);
+      let localDone = false;
+      const localRelief = root ? import('./terrain.js').then(async mod => {
         const result = await mod.loadTerrain(target, root, signal, bytes, async bounds => {
           const survey = await pendingSurvey;
           return signal.aborted ? null : registeredPaths(target, survey, bounds);
@@ -250,7 +262,9 @@ export function useSheet(atlas, zone, root, scene = false) {
           return null;
         }
         return { ...result, elevation: (x, y) => mod.terrainElevation(result, x, y) };
-      }).catch(() => null) : null;
+      }).catch(() => null).finally(() => {
+        localDone = true;
+      }) : null;
       const survey = await pendingSurvey;
       if (signal.aborted) {
         return;
@@ -259,12 +273,28 @@ export function useSheet(atlas, zone, root, scene = false) {
       if (signal.aborted) {
         return;
       }
-      // Validate the registration before accepting clicks or setting a view.
-      const terrain = await relief;
+      const bundled = await pendingBundled;
       if (signal.aborted) {
         return;
       }
-      publish(makeSheet(target, survey, terrain, labels));
+      if (!localRelief) {
+        publish(makeSheet(target, survey, bundled, labels));
+        atlas.current.sheet.attempted = true;
+        atlas.current.sheet.scene = scene;
+        return;
+      }
+      let publishedBundled = false;
+      if (bundled && !localDone) {
+        publish(makeSheet(target, survey, bundled, labels));
+        publishedBundled = true;
+      }
+      const local = await localRelief;
+      if (signal.aborted) {
+        return;
+      }
+      if (local || !publishedBundled) {
+        publish(makeSheet(target, survey, local ?? bundled, labels));
+      }
       atlas.current.sheet.attempted = true;
       atlas.current.sheet.scene = scene;
     };

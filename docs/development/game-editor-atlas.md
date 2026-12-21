@@ -56,7 +56,7 @@ See [Live setup and hosted connections](sage-scene-tools.md) for the game rules,
 
 ## How a map is drawn
 
-The world illustration, parchment and terrain swatches use original artwork in `frontend/eqsage-embed/public/static/atlas`. Zone boundaries, floors, water and landmarks come from the linked client and Spire’s existing catalog. No external map service or third-party map images are required at runtime.
+The world illustration, parchment, terrain swatches, and pre-rendered zone terrain plates live in `frontend/eqsage-embed/public/static/atlas`. When no EverQuest directory is linked (or a local zone archive is missing), the 2D map loads its bundled watercolor terrain plate automatically while keeping the top bar and banner clear about the EQ client link and permission state. When a local EverQuest directory is linked with permission, the renderer decodes the client's own zone geometry for full-resolution terrain, local map labels, custom zones, and elevation hints. No external map service or third-party map images are required at runtime.
 
 The renderer loads only the selected zone. It reads an existing converted GLB when possible, otherwise it parses EQG or S3D. Some maps require floor or deck models stored outside the main mesh. Those maps read their native EQG first. A short-lived worker rasterizes the top surfaces, shades relief and transfers pixels and elevation samples. The atlas never generates a 3D cache while browsing.
 

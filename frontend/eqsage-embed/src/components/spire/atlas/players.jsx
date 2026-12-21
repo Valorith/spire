@@ -19,7 +19,8 @@ export function useMarkerObstacles(plane, { width, height }, active) {
     if (!host) {
       return;
     }
-    const controls = [...host.querySelectorAll('.atlas-bar,.atlas-location,.atlas-tools,.atlas-presence,.atlas-missing')];
+    const selector = '.atlas-bar,.atlas-location,.atlas-tools,.atlas-presence,.atlas-missing,.atlas-client-banner';
+    let controls = [...host.querySelectorAll(selector)];
     const measure = () => {
       if (!plane.current) {
         return;
@@ -30,9 +31,19 @@ export function useMarkerObstacles(plane, { width, height }, active) {
       })));
     };
     const observer = new ResizeObserver(measure);
-    controls.forEach(node => observer.observe(node));
-    measure();
-    return () => observer.disconnect();
+    const watch = () => {
+      observer.disconnect();
+      controls = [...host.querySelectorAll(selector)];
+      controls.forEach(node => observer.observe(node));
+      measure();
+    };
+    const mutations = typeof MutationObserver === 'function' ? new MutationObserver(watch) : null;
+    mutations?.observe(host, { childList: true });
+    watch();
+    return () => {
+      mutations?.disconnect();
+      observer.disconnect();
+    };
   }, [active, plane, width, height]);
   return obstacles;
 }

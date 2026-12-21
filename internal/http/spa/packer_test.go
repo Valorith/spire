@@ -20,8 +20,10 @@ func TestGameEditorAssetCaching(t *testing.T) {
 				"index.html":                     "<html>Spire</html>",
 				"eqsage-embed/eqsage-embed.js":   "export * from './assets/map-123.js'",
 				"eqsage-embed/eqsage-embed.css":  ".map { display: block }",
-				"eqsage-embed/assets/map-123.js": "export const map = true",
-				"js/chunk-vendors.123.js":        "void 0",
+				"eqsage-embed/assets/map-123.js":                   "export const map = true",
+				"eqsage-embed/static/atlas/zones/manifest.json":    `{"version":1,"zones":{}}`,
+				"eqsage-embed/static/atlas/zones/test.webp":        "RIFFWEBP",
+				"js/chunk-vendors.123.js":                          "void 0",
 			}
 			if source == "packr" {
 				t.Cleanup(func() { packr.UnpackBytes(root) })
@@ -50,6 +52,8 @@ func TestGameEditorAssetCaching(t *testing.T) {
 				{"eqsage-embed/eqsage-embed.js", "no-cache", 200},
 				{"eqsage-embed/eqsage-embed.css", "no-cache", 200},
 				{"eqsage-embed/assets/map-123.js", "public, max-age=7776000", 200},
+				{"eqsage-embed/static/atlas/zones/manifest.json", "no-cache", 200},
+				{"eqsage-embed/static/atlas/zones/test.webp", "public, max-age=7776000", 200},
 				{"js/chunk-vendors.123.js", "public, max-age=7776000", 200},
 				{"eqsage-embed/assets/map-retired.js", "no-store", 404},
 				{"eqsage-embed/assets/map-retired.css", "no-store", 404},
