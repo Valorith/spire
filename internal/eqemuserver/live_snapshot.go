@@ -142,8 +142,9 @@ func (s *liveSnapshot) apply(frame liveFrame) bool {
 	return s.fits(frame.Seq)
 }
 
-// The zone emits flat arrays with five or seventeen fields. The only
-// string is the name at index six, which can contain escaped delimiters.
+// The zone emits five-field movement rows or seventeen fields of actor
+// data with an optional combat flag. Only the name can contain escaped
+// delimiters. Preserve the flag in the suffix across movement updates.
 func splitLiveRow(data []byte) (id uint16, start, end, n int) {
 	if len(data) < 2 || data[0] != '[' {
 		return 0, 0, 0, 0
@@ -163,8 +164,9 @@ func splitLiveRow(data []byte) (id uint16, start, end, n int) {
 		motionHeading = 4
 		fullName      = 6
 		fullActions   = 16
+		fullCombat    = 17
 	)
-	field, name := 1, false
+	field, name, combatStart := 1, false, 0
 	for i := comma + 1; i < len(data); i++ {
 		switch data[i] {
 		case ',':
@@ -173,6 +175,8 @@ func splitLiveRow(data []byte) (id uint16, start, end, n int) {
 				start = i + 1
 			} else if field == fullName {
 				end = i
+			} else if field == fullCombat {
+				combatStart = i + 1
 			}
 		case '"':
 			if field != fullName {
@@ -190,6 +194,12 @@ func splitLiveRow(data []byte) (id uint16, start, end, n int) {
 			}
 			if field == fullActions && name {
 				return uint16(key), start, end, i + 1
+			}
+			if field == fullCombat && name {
+				flag := bytes.TrimSpace(data[combatStart:i])
+				if len(flag) == 1 && (flag[0] == '0' || flag[0] == '1') {
+					return uint16(key), start, end, i + 1
+				}
 			}
 			return 0, 0, 0, 0
 		case '[', '{', 'n', 'f', 't':

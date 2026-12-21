@@ -15,12 +15,16 @@ import (
 func TestLiveSnapshotReplacement(t *testing.T) {
 	actor := `[8,1,0,0,0,0,"an \"orc\" ] , [ \\",55,66,54,2,1,6,3.75,9,10,3]`
 	corpse := `[8,3,6,0,10,32,"orc",55,0,54,2,1,6,3.75,9,11,257]`
+	fighting := strings.TrimSuffix(actor, "]") + ",1]"
 	var state liveSnapshot
 	for i, step := range []struct {
 		full                bool
 		rows, removed, want string
 	}{
 		{true, "[" + actor + "]", "[]", "[" + actor + "]"},
+		{false, "[" + fighting + "]", "[]", "[" + fighting + "]"},
+		{false, "[[8,5,6,7,8]]", "[]", "[" + strings.Replace(fighting, "0,0,0,0", "5,6,7,8", 1) + "]"},
+		{false, "[" + actor + "]", "[]", "[" + actor + "]"},
 		{false, "[[8,-3333.5,400,17.5,256]]", "[]", "[" + strings.Replace(actor, "0,0,0,0", "-3333.5,400,17.5,256", 1) + "]"},
 		{false, "[[8,2,3,4,5]]", "[]", "[" + strings.Replace(actor, "0,0,0,0", "2,3,4,5", 1) + "]"},
 		{false, "[" + corpse + "]", "[8]", "[" + corpse + "]"},
@@ -143,6 +147,10 @@ func TestLiveSnapshotRejectsBrokenDeltas(t *testing.T) {
 		"[[8,1,null,0,4]]",
 		"[[8,1,2,3,4,5]]",
 		"[[8,1,2,3,4,5,[7],0,0,1,2,0,6,3,1,2,3]]",
+		`[[8,1,0,0,0,0,"Rat",55,66,36,2,1,6,3.75,9,10,3,2]]`,
+		`[[8,1,0,0,0,0,"Rat",55,66,36,2,1,6,3.75,9,10,3,true]]`,
+		`[[8,1,0,0,0,0,"Rat",55,66,36,2,1,6,3.75,9,10,3,1,0]]`,
+		`[[8,1,0,0,0,0,"Rat",55,66,36,2,1,6,3.75,9,10,3,10]]`,
 		"[[8,0." + strings.Repeat("0", 128) + ",2,3,4]]",
 	} {
 		var state liveSnapshot
@@ -256,7 +264,7 @@ func TestLivePlayAcknowledgements(t *testing.T) {
 }
 
 func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
-	const actor = `[8,1,0,0,0,0,"Rat",55,66,36,2,1,6,3.75,9,10,3]`
+	const actor = `[8,1,0,0,0,0,"Rat",55,66,36,2,1,6,3.75,9,10,3,1]`
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
 		defer conn.Close()
 		var login any
@@ -265,9 +273,17 @@ func TestLiveSnapshotJoinKeepsCursor(t *testing.T) {
 		}
 		websocket.Message.Send(conn, `{"method":"login","data":{"status":"Ok"}}`)
 		for i, rows := range []string{"[" + actor + "]", "[[8,7,6,5,4]]", "[]", "[]"} {
-			var request struct{ Params struct{ Since int } }
+			var request struct {
+				Params struct {
+					Since  int
+					Combat bool
+				}
+			}
 			if websocket.JSON.Receive(conn, &request) != nil {
 				return
+			}
+			if !request.Params.Combat {
+				t.Error("shared stream did not request combat updates")
 			}
 			if request.Params.Since != i {
 				t.Errorf("request %d used cursor %d", i+1, request.Params.Since)

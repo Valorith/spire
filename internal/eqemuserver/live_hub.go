@@ -304,7 +304,10 @@ func streamLiveZone(ctx context.Context, source liveSource, demand func() liveDe
 		liveZone
 		Since uint32 `json:"since"`
 		Play  bool   `json:"play,omitempty"`
-	}{liveZone: source.liveZone}
+		// Ask for combat only on this shared connection. Older zone
+		// servers ignore the field and continue to return normal rows.
+		Combat bool `json:"combat"`
+	}{liveZone: source.liveZone, Combat: true}
 	var lastSent time.Time
 	var snapshot liveSnapshot
 	interval := 200 * time.Millisecond
