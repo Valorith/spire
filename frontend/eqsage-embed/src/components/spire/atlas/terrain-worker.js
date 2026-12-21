@@ -47,12 +47,16 @@ worker.onmessage = async ({ data }) => {
     const [paint, stone, geometry] = await Promise.all([
       swatches(data.pigments), swatches(data.stone), cached ? null : sourceGeometry(data),
     ]);
-    const raster = cached ? rasterizeTerrain(data.bytes, paint, data.name, stone, data.style) :
-      geometry && rasterizeGeometry(geometry, paint, data.name, stone, data.style);
+    const raster = cached ? rasterizeTerrain(data.bytes, paint, data.name, stone, data.style, data.surveyPaths) :
+      geometry && rasterizeGeometry(geometry, paint, data.name, stone, data.style, data.surveyPaths);
     if (!raster) {
       return worker.postMessage(null);
     }
-    worker.postMessage(raster, [raster.pixels.buffer, raster.elevations.buffer]);
+    const transfer = [raster.pixels.buffer, raster.elevations.buffer];
+    if (raster.paintedPaths) {
+      transfer.push(raster.paintedPaths.buffer);
+    }
+    worker.postMessage(raster, transfer);
   } catch {
     worker.postMessage(null);
   }

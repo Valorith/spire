@@ -300,6 +300,42 @@ test('planLabels nudges edge labels inside parchment bounds while keeping dotX e
     const westMark = outMarks.find(m => m.title === 'to Great Divide');
     assert.ok(topMark && topMark.below === true, 'top-edge outdoor label should flip below its dot');
     assert.ok(westMark && westMark.x > westMark.dotX, 'west-edge outdoor label should nudge inside the deckle border');
+
+    // When terrain.paintedPaths marks road survey segments as painted on the
+    // raster, drawPlan skips only those path lines while still stroking walls.
+    const strokedPaths = [];
+    const origStroke = ctx.stroke;
+    globalThis.Path2D = class {
+      constructor() {
+        this.moves = 0;
+      }
+      moveTo() {
+        this.moves++;
+      }
+      lineTo() {}
+    };
+    ctx.stroke = path => {
+      if (path) {
+        strokedPaths.push(path.moves);
+      }
+    };
+    const roadSheet = makeSheet(
+      { short_name: 'northkarana', long_name: 'North Karana', castoutdoor: 1 },
+      {
+        bounds: outBounds,
+        lines : [
+          { x1: -200, y1: 0, z1: 0, x2: 200, y2: 0, z2: 0, ink: 'path' },
+          { x1: -200, y1: 200, z1: 0, x2: 200, y2: 200, z2: 0, ink: 'wall' },
+        ],
+        labels: [],
+      },
+      { bounds: outBounds, width: 64, height: 64, image: { width: 64, height: 64 }, paintedPaths: Uint32Array.from([0]) },
+      [],
+      { width: 64, height: 64 },
+    );
+    drawPlan(canvas, outFrame, roadSheet, false);
+    assert.deepEqual(strokedPaths, [1], 'only the unpainted wall segment should be stroked');
+    ctx.stroke = origStroke;
   } finally {
     delete globalThis.Path2D;
     delete globalThis.window;

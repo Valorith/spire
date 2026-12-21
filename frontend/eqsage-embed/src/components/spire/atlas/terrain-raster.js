@@ -1,5 +1,6 @@
 import { readTerrainGeometry } from './terrain-glb.js';
 import { mapStyle } from './map-style.js';
+import { buildSurveyRoadField } from './road-field.js';
 
 // Semantic surface inks, independent of the game's raw bitmaps. Keep even the
 // darkest swatches light enough to read survey ink and labels at a distance.
@@ -588,9 +589,14 @@ function brushes(paint, stone, style, scale) {
   const roof = brush(paint, 3, 0.18, blood ? [132, 74, 68] : [176, 100, 64]);
   // Inside dungeons, cobbles/paths render as weathered flagstones rather than
   // outdoor sandy dirt roads (fixes bright desert sand corridors in Highkeep/Runnyeye).
+  const roadColor = ice ? [202, 210, 216] :
+    (lava || ashen) ? [162, 148, 132] :
+    darkForest ? [184, 160, 124] :
+    swamp ? [178, 158, 120] :
+    [210, 185, 140];
   const road = dungeon
     ? brush(stone, 1, 0.38, underwater ? [102, 148, 158] : [152, 149, 142], Math.min(3.0, Math.max(0.85, 6 / scale)))
-    : brush(stone, 2, ice ? 0.16 : 0.22, ice ? [196, 204, 210] : (lava || ashen) ? [154, 142, 128] : [206, 184, 146], 1.25);
+    : brush(stone, 2, ice ? 0.16 : 0.24, roadColor, 1.15);
   // Keep flat snowfields luminous and calm (low swatch opacity) so relief,
   // roads and forts read cleanly; inside ice dungeons use cool glacier-slate
   // so corridors and survey ink never blow out to pure white.
@@ -722,7 +728,7 @@ function sampleBrush(brush, col, row, warpX, warpY, opacityScale, out) {
   out[2] = blue;
 }
 
-function shade(width, height, elevations, inks, scale, paint, style, stone) {
+function shade(width, height, elevations, inks, scale, paint, style, stone, bounds = null, surveyPaths = null) {
   const n = width * height;
   const pixels = new Uint8ClampedArray(n * 4);
   const palette = brushes(paint, stone, style, scale);
@@ -776,17 +782,46 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
   const needShoreAA = hasSwatch && hasWater && !dungeon && minDim >= 64;
   let naturalWeights = null;
   let naturalMask = null;
+  let dominantNaturalInk = FALLBACK;
   let roadField = null;
+  let vergeField = null;
+  let paintedPaths = null;
+  let isSurveyRoad = false;
   let roadThresh = 0.31;
   let waterCov = null;
+  if (activeNatural.length) {
+    let bestCount = -1;
+    for (const ink of activeNatural) {
+      if (counts[ink] > bestCount) {
+        bestCount = counts[ink];
+        dominantNaturalInk = ink;
+      }
+    }
+  }
   if (needBlend || hasRoad || needShoreAA) {
     const tmpA = new Float32Array(n);
     const tmpB = new Float32Array(n);
     const work = new Float32Array(n);
+    const roadHalf = hasRoad ? estimateRoadHalfWidth(elevations, inks, width, height) : 0;
+    if (hasRoad && bounds && surveyPaths) {
+      const surveyRoad = buildSurveyRoadField({
+        surveyPaths, bounds, width, height, elevations, inks,
+        roadInk: ROAD, roadHalf, chamferDistance, boxBlurPass,
+      });
+      if (surveyRoad) {
+        roadField = surveyRoad.roadField;
+        vergeField = surveyRoad.vergeField;
+        paintedPaths = surveyRoad.paintedPaths;
+        isSurveyRoad = true;
+      }
+    }
     if (needBlend) {
-      const blendRadius = dungeon
+      const baseBlendR = dungeon
         ? Math.max(4, Math.min(8, Math.round(minDim * 0.006)))
         : Math.max(8, Math.min(26, Math.round(minDim * 0.016)));
+      const blendRadius = isSurveyRoad
+        ? Math.max(baseBlendR, Math.min(34, Math.round(roadHalf * 1.9)))
+        : baseBlendR;
       const validSum = new Float32Array(n);
       for (let i = 0; i < n; i++) {
         if (elevations[i] !== -Infinity && IS_NATURAL[inks[i]]) {
@@ -819,13 +854,12 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
         return { ink, weights: packed };
       });
     }
-    if (hasRoad) {
-      const roadHalf = estimateRoadHalfWidth(elevations, inks, width, height);
+    if (hasRoad && !isSurveyRoad) {
       // Euclidean morphological closing bridges corner-touching diagonal S3D
       // staircase quads into continuous ribbons while preserving straight road
       // widths and keeping narrow trails intact.
-      const closeR = roadHalf >= 4 ? Math.min(15, Math.round(roadHalf * 1.15)) : 0;
-      const smoothR = Math.max(3, Math.min(14, Math.round(roadHalf * 1.1)));
+      const closeR = roadHalf >= 4 ? Math.min(13, Math.round(roadHalf * 1.0)) : 0;
+      const smoothR = Math.max(3, Math.min(16, Math.round(roadHalf * 1.2)));
       roadThresh = 0.42;
       work.fill(0);
       if (closeR > 0) {
@@ -861,6 +895,8 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
       boxBlurPass(tmpA, roadField, tmpB, width, height, smoothR);
       boxBlurPass(roadField, tmpA, tmpB, width, height, Math.max(2, Math.round(smoothR * 0.7)));
       roadField.set(tmpA);
+      vergeField = new Float32Array(n);
+      boxBlurPass(roadField, vergeField, tmpB, width, height, 4);
     }
     if (needShoreAA) {
       work.fill(0);
@@ -1055,31 +1091,47 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
             green = gAcc * invW;
             blue = bAcc * invW;
           } else {
-            const fallbackInk = ink === WATER ? FALLBACK : ink;
+            const fallbackInk = (ink === WATER || (isSurveyRoad && ink === ROAD)) ? dominantNaturalInk : ink;
             sampleBrush(palette[fallbackInk], col, row, warpX, warpY, 1, sampleRgb);
             red = sampleRgb[0]; green = sampleRgb[1]; blue = sampleRgb[2];
           }
         } else {
-          const drawInk = ink === WATER ? FALLBACK : ink;
+          const drawInk = (ink === WATER || (isSurveyRoad && ink === ROAD)) ? dominantNaturalInk : ink;
           sampleBrush(palette[drawInk], col, row, warpX, warpY, 1, sampleRgb);
           red = sampleRgb[0]; green = sampleRgb[1]; blue = sampleRgb[2];
         }
 
-        // Smooth cartographic road rendering over natural ground & road pixels:
-        // turns coarse S3D staircase quads into fluid packed-earth ribbons with
-        // a subtle hand-inked sepia shoulder.
+        // Painterly watercolor cartographic road rendering over natural ground:
+        // blends a soft trampled-earth verge into organic packed-ochre earth
+        // with subtle wagon-crown highlight and terrain relief bleeding through.
         if (roadField && (IS_NATURAL[ink] || ink === ROAD)) {
-          const rf = roadField[i] + 0.018 * fine;
-          if (rf > roadThresh - 0.08) {
-            const t = Math.max(0, Math.min(1, (rf - roadThresh) / 0.20));
-            const mix = t * t * (3 - 2 * t);
-            sampleBrush(roadBrush, col, row, warpX * 0.45, warpY * 0.45, 1, roadRgb);
-            const dv = (rf - (roadThresh + 0.05)) / 0.085;
-            const edgeInk = (style.ice ? -5 : -8.5) * Math.exp(-(dv * dv));
-            const crown = rf > 0.64 ? (style.ice ? 3 : 6) * Math.min(1, (rf - 0.64) / 0.24) : 0;
-            red += (roadRgb[0] + crown - red) * mix + edgeInk * (0.45 + 0.55 * mix);
-            green += (roadRgb[1] + crown * 0.9 - green) * mix + edgeInk * (0.45 + 0.55 * mix);
-            blue += (roadRgb[2] + crown * 0.7 - blue) * mix + edgeInk * 0.78 * (0.45 + 0.55 * mix);
+          const f = roadField[i];
+          const vg = vergeField ? vergeField[i] : 0;
+          if (vg > 0.02 || f > 0.02) {
+            if (vergeField && vg > 0.02 && f < 0.92) {
+              const vergeAmt = Math.max(0, Math.min(1, (vg + 0.07 * fine) * 1.1)) * (1 - f) * (style.ice ? 0.24 : 0.38);
+              const vr = style.ice ? 194 : style.darkForest ? 156 : 176;
+              const vgr = style.ice ? 202 : style.darkForest ? 140 : 158;
+              const vb = style.ice ? 208 : style.darkForest ? 106 : 116;
+              red += (vr - red) * vergeAmt;
+              green += (vgr - green) * vergeAmt;
+              blue += (vb - blue) * vergeAmt;
+            }
+            const rf = isSurveyRoad ? (f + 0.10 * fine + 0.05 * broad) : (f + 0.06 * fine + 0.03 * broad);
+            const lo = isSurveyRoad ? 0.18 : roadThresh;
+            const span = isSurveyRoad ? 0.44 : 0.26;
+            if (rf > lo - 0.08) {
+              const t = Math.max(0, Math.min(1, (rf - lo) / span));
+              const mix = t * t * (3 - 2 * t) * (isSurveyRoad ? 0.92 : 0.88);
+              sampleBrush(roadBrush, col, row, warpX * 0.35, warpY * 0.35, 1, roadRgb);
+              const edgeCenter = isSurveyRoad ? 0.32 : (roadThresh + 0.08);
+              const dv = (rf - edgeCenter) / 0.14;
+              const vergeShade = (style.ice ? -7 : -13) * Math.exp(-(dv * dv)) * (0.7 + 0.3 * broad);
+              const crown = f > 0.62 ? (style.ice ? 5 : 9) * Math.min(1, (f - 0.62) / 0.34) : 0;
+              red += (roadRgb[0] + crown - red) * mix + vergeShade * 0.82;
+              green += (roadRgb[1] + crown * 0.92 - green) * mix + vergeShade * 0.88;
+              blue += (roadRgb[2] + crown * 0.78 - blue) * mix + vergeShade * 0.95;
+            }
           }
         }
 
@@ -1202,33 +1254,33 @@ function shade(width, height, elevations, inks, scale, paint, style, stone) {
       pixels[p + 3] = alpha;
     }
   }
-  return pixels;
+  return { pixels, paintedPaths };
 }
 
-export function rasterizeTerrain(bytes, paint = null, name = '', stone = null, style = mapStyle({ short_name: name })) {
-  return rasterizeGeometry(readTerrainGeometry(bytes), paint, name, stone, style);
+export function rasterizeTerrain(bytes, paint = null, name = '', stone = null, style = mapStyle({ short_name: name }), surveyPaths = null) {
+  return rasterizeGeometry(readTerrainGeometry(bytes), paint, name, stone, style, surveyPaths);
 }
 
-export function rasterizeGeometry(geometry, paint = null, name = '', stone = null, style = mapStyle({ short_name: name })) {
+export function rasterizeGeometry(geometry, paint = null, name = '', stone = null, style = mapStyle({ short_name: name }), surveyPaths = null) {
   const ceiling = cutaways.get(name);
   const skipWater = name === 'powater';
   if (!geometry.base) {
-    return render(geometry, paint, stone, style, ceiling, skipWater);
+    return render(geometry, paint, stone, style, ceiling, skipWater, surveyPaths);
   }
   // Optional models share the raster budget. Preserve the original terrain
   // if the additional triangles would make a map too expensive to draw.
   try {
-    const combined = render(geometry, paint, stone, style, ceiling, skipWater);
+    const combined = render(geometry, paint, stone, style, ceiling, skipWater, surveyPaths);
     if (combined) {
       return combined;
     }
   } catch {
     // Incomplete or unsupported object geometry.
   }
-  return render(geometry.base, paint, stone, style, ceiling, skipWater);
+  return render(geometry.base, paint, stone, style, ceiling, skipWater, surveyPaths);
 }
 
-function render(geometry, paint, stone, style, ceiling, skipWater = false) {
+function render(geometry, paint, stone, style, ceiling, skipWater = false, surveyPaths = null) {
   let { bounds } = geometry;
   const deck = geometry.deckBounds;
   if (deck) {
@@ -1249,11 +1301,18 @@ function render(geometry, paint, stone, style, ceiling, skipWater = false) {
   if (solidMask) {
     clipLeakingDungeonLiquids(width, height, surface, elevations, inks, solidMask);
   }
-  const pixels = shade(width, height, surface, inks, scale * 1.7, paint, style, stone);
+  const shaded = shade(width, height, surface, inks, scale * 1.7, paint, style, stone, bounds, surveyPaths);
   // An alternate client may use the same name for a different elevation
   // range. Retry only an empty cut, never an over-budget render.
-  if (!pixels && ceiling !== undefined) {
-    return render(geometry, paint, stone, style, undefined, skipWater);
+  if (!shaded && ceiling !== undefined) {
+    return render(geometry, paint, stone, style, undefined, skipWater, surveyPaths);
   }
-  return pixels ? { width, height, bounds, elevations, pixels, deck: !!deck } : null;
+  if (!shaded) {
+    return null;
+  }
+  const result = { width, height, bounds, elevations, pixels: shaded.pixels, deck: !!deck };
+  if (shaded.paintedPaths?.length) {
+    result.paintedPaths = shaded.paintedPaths;
+  }
+  return result;
 }

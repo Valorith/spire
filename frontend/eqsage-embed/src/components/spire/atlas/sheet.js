@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadSurvey } from './survey-source.js';
 import { nearestElevation } from './survey.js';
+import { extractSurveyPaths } from './road-field.js';
 import { loadPaper } from './paper.js';
 import { mapStyle } from './map-style.js';
 import { zoneKey } from './world.js';
@@ -231,8 +232,13 @@ export function useSheet(atlas, zone, root, scene = false) {
       if (scene && bytes) {
         atlas.current.geometry = null;
       }
+      const survey = data?.survey ?? await loadSurvey(target, root, signal).catch(() => null);
+      if (signal.aborted) {
+        return;
+      }
+      const surveyPaths = extractSurveyPaths(survey);
       const relief = root ? import('./terrain.js').then(async mod => {
-        const result = await mod.loadTerrain(target, root, signal, bytes);
+        const result = await mod.loadTerrain(target, root, signal, bytes, surveyPaths);
         if (!result) {
           return null;
         }
@@ -241,16 +247,11 @@ export function useSheet(atlas, zone, root, scene = false) {
         }
         return { ...result, elevation: (x, y) => mod.terrainElevation(result, x, y) };
       }).catch(() => null) : null;
-      const survey = data?.survey ?? await loadSurvey(target, root, signal).catch(() => null);
-      if (signal.aborted) {
-        return;
-      }
       const labels = data?.labels ?? (survey?.labels?.length ? [] : await builtInLabels(target).catch(() => []));
       if (signal.aborted) {
         return;
       }
       // Validate the registration before accepting clicks or setting a view.
-      // Terrain and the survey are already loading concurrently.
       const terrain = await relief;
       if (signal.aborted) {
         return;

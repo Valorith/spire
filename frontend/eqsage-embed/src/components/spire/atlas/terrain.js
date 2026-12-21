@@ -96,7 +96,7 @@ export async function readZone(root, name, active, loaded) {
 }
 
 // A missing file, unsupported worker or stale request leaves the survey intact.
-export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = null) {
+export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = null, surveyPaths = null) {
   const name = assetName(zone);
   if (!name || !rootFileSystemHandle || signal?.aborted || typeof Worker !== 'function') {
     return null;
@@ -152,7 +152,14 @@ export async function loadTerrain(zone, rootFileSystemHandle, signal, loaded = n
       };
       worker.onmessageerror = worker.onerror = stop;
       const texture = file => new URL(assetUrl(`static/atlas/${file}.webp`), document.baseURI).href;
-      worker.postMessage({ ...source, name, style: mapStyle(zone), pigments: texture('terrain'), stone: texture('stone') }, [source.bytes]);
+      worker.postMessage({
+        ...source,
+        name,
+        style   : mapStyle(zone),
+        pigments: texture('terrain'),
+        stone   : texture('stone'),
+        ...(surveyPaths ? { surveyPaths } : {}),
+      }, [source.bytes]);
     }).catch(stop);
   });
 }

@@ -4,6 +4,7 @@ import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import { loadTerrain, terrainElevation } from '../src/components/spire/atlas/terrain.js';
 import { classifyMaterial, rasterizeGeometry, rasterizeTerrain } from '../src/components/spire/atlas/terrain-raster.js';
+import { extractSurveyPaths } from '../src/components/spire/atlas/road-field.js';
 import { mapStyle } from '../src/components/spire/atlas/map-style.js';
 import { readTerrainGeometry } from '../src/components/spire/atlas/terrain-glb.js';
 import { isBoundaryMesh, isPassThroughMesh, isWaterMaterial } from '../src/viewer/helpers/zoneSurfaces.js';
@@ -615,4 +616,55 @@ test('ice dungeons avoid pure-white blowout, dungeon water avoids raised stone r
     assert.equal(classifyMaterial(mat), classifyMaterial('rock'), mat);
   }
   assert.equal(classifyMaterial('citywl01'), classifyMaterial('stone'));
+});
+
+test('survey-guided road extraction carves grassy crossroads islands, smooths trails, and skips off-road clutter', () => {
+  const size = 128;
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 150; data[i + 1] = 175; data[i + 2] = 110; data[i + 3] = 255;
+  }
+  const swatch = { data, width: size, height: size };
+  const box = (name, z, x0, x1, y0, y1) => ({
+    name, points : [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+    indices: [0, 1, 2, 0, 2, 3],
+  });
+  // Coarse S3D road block covering a crossroads over grass (200x200 -> 600x600px),
+  // with surveyed road edges forming a ~15px loop around a grassy inner island
+  // plus one distant off-road path segment.
+  const geom = readTerrainGeometry(glb([
+    box('PGRASS2', 0, 0, 200, 0, 200),
+    box('PPATH-T', 1, 60, 140, 75, 125),
+  ]));
+  const loop = (pts, ink = 'path') => pts.map((p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    return { x1: p[0], y1: p[1], x2: q[0], y2: q[1], ink };
+  });
+  const survey = {
+    lines: [
+      ...loop([[64, 79], [136, 79], [136, 121], [64, 121]]),
+      ...loop([[70, 85], [130, 85], [130, 115], [70, 115]]),
+      { x1: 5, y1: 5, x2: 20, y2: 5, ink: 'path' }, // far off-road path
+      { x1: 10, y1: 10, x2: 10, y2: 30, ink: 'wall' },
+    ],
+  };
+  const surveyPaths = extractSurveyPaths(survey);
+  assert.ok(surveyPaths && surveyPaths.indices.length === 9);
+
+  const map = rasterizeGeometry(geom, swatch, 'northkarana', swatch, mapStyle({ short_name: 'northkarana' }), surveyPaths);
+  assert.ok(map && map.paintedPaths && map.paintedPaths.length === 8, 'only on-road path segments should be painted');
+  assert.ok(!map.paintedPaths.includes(8), 'distant off-road path segment must remain excluded');
+
+  // Inside the carved crossroads island (x=100, y=100) the meadow stays green;
+  // along the road corridor (x=100, y=82) the warm packed-earth road dominates.
+  const pxAt = (x, y) => {
+    const col = Math.floor((map.bounds.maxX - x) / (map.bounds.maxX - map.bounds.minX) * map.width);
+    const row = Math.floor((map.bounds.maxY - y) / (map.bounds.maxY - map.bounds.minY) * map.height);
+    const p = (row * map.width + col) * 4;
+    return [map.pixels[p], map.pixels[p + 1], map.pixels[p + 2]];
+  };
+  const island = pxAt(100, 100);
+  const road = pxAt(100, 82);
+  assert.ok(island[1] > island[0], `carved grassy island should remain green, got ${island}`);
+  assert.ok(road[0] > road[1] + 10, `survey road corridor should be warm ochre earth, got ${road}`);
 });

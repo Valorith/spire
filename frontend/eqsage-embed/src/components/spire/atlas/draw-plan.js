@@ -99,14 +99,20 @@ function labelInfo(labels) {
   return info;
 }
 
-function drawing(survey) {
-  if (drawings.has(survey)) {
-    return drawings.get(survey);
+function drawing(survey, paintedPaths = null) {
+  const cached = drawings.get(survey);
+  if (cached && cached.paintedPaths === paintedPaths) {
+    return cached.paths;
   }
+  const skip = paintedPaths?.length ? new Set(paintedPaths) : null;
   const { minX, maxX, minY, maxY } = survey.bounds;
   const cells = new Map();
   const step = Math.max(64, Math.max(maxX - minX, maxY - minY) / 16);
-  for (const { x1, y1, x2, y2, ink = 'wall' } of survey.lines) {
+  for (let i = 0; i < survey.lines.length; i++) {
+    if (skip && skip.has(i)) {
+      continue;
+    }
+    const { x1, y1, x2, y2, ink = 'wall' } = survey.lines[i];
     const key = `${Math.floor((x1 - minX) / step)}:${Math.floor((y1 - minY) / step)}:${ink}`;
     let cell = cells.get(key);
     if (!cell) {
@@ -124,14 +130,15 @@ function drawing(survey) {
     cell.path.lineTo(x2, y2);
   }
   const paths = [...cells.values()];
-  drawings.set(survey, paths);
+  drawings.set(survey, { paintedPaths, paths });
   return paths;
 }
 
 function drawInk(ctx, f, survey, mini, terrain, dark) {
   const nw = unproject(f, { x: -4, y: -4 });
   const se = unproject(f, { x: f.width + 4, y: f.height + 4 });
-  const visible = drawing(survey).filter(c => c.left <= nw.x && c.top >= se.y && c.right >= se.x && c.bottom <= nw.y);
+  const visible = drawing(survey, terrain?.paintedPaths ?? null)
+    .filter(c => c.left <= nw.x && c.top >= se.y && c.right >= se.x && c.bottom <= nw.y);
   ctx.save();
   ctx.translate(f.width / 2, f.height / 2);
   ctx.scale(-f.scale, -f.scale);
