@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PermissionStatusTypes, usePermissions } from 'sage-core/hooks/permissions';
 import { useSettingsContext } from '../../context/settings';
-import { getEmbedConfig } from '../../embed-config';
+import { getEmbedConfig, modelReviewRequested } from '../../embed-config';
 import { debugSageLog, markStage } from '../../debug-stage';
 import { releaseCharacterWorker } from '../zone/characterConversion.js';
 import { createZoneActivity, ZoneActivityContext } from '../spire/zone-activity.js';
@@ -9,17 +9,6 @@ import { createZoneActivity, ZoneActivityContext } from '../spire/zone-activity.
 const MainContext = React.createContext({});
 let gameControllerImportPromise = null;
 let babylonRuntimePromise = null;
-const modelReviewRequested = () => {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  const params = new URLSearchParams(window.location.search);
-  const validationMode = `${params.get('sageValidation') ?? ''}`.toLowerCase();
-  return params.has('sageModelReview') ||
-    params.has('sageValidateModels') ||
-    params.has('sageValidationModels') ||
-    ['model', 'models', 'model-review'].includes(validationMode);
-};
 
 /**
  * @typedef Spire

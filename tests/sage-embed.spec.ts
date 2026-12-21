@@ -104,6 +104,80 @@ test.describe('Game Editor native embed', () => {
     await closePreviewServer?.();
   });
 
+  for (const stage of ['entry', 'mount']) {
+    test(`recovers a retired ${stage} chunk without reloading the page`, async ({ page }) => {
+      await mockBaseApis(page);
+      await mockEqSageEmbed(page);
+      const revisions: string[] = [];
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.pathname === '/eqsage-embed/eqsage-embed.js') revisions.push(url.searchParams.get('v')!);
+      });
+      // Override just the first entry. Exercise a real failed ES module import
+      // both before React starts and during the lazy editor initialization.
+      await page.route('**/eqsage-embed/assets/retired.js', route =>
+        route.fulfill({ status: 404, body: '' }));
+      await page.route('**/eqsage-embed/eqsage-embed.js?*', route => route.fulfill({
+        contentType: 'application/javascript',
+        body: stage === 'entry'
+          ? 'export * from "./assets/retired.js";'
+          : `export async function mountSpireZoneEditor() { await import("./assets/retired.js") }
+             export function unmountSpireZoneEditor() {}`,
+      }), { times: 1 });
+      const url = previewBaseUrl + '/game-editor';
+      await page.goto(url);
+      await expect(page.locator('#eqsage-native-root')).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(page).toHaveURL(url);
+      expect(revisions).toHaveLength(2);
+      expect(revisions[1]).not.toBe(revisions[0]);
+      const style = page.locator('#eqsage-embed-style');
+      await expect(style).toHaveCount(1);
+      expect(new URL((await style.getAttribute('href'))!, url).searchParams.get('v')).toBe(revisions[1]);
+
+      await page.evaluate(() => (window as any).__sageBridge.goHome());
+      await expect(style).toHaveCount(0);
+      await page.getByRole('link', { name: 'Game Editor', exact: true }).click();
+      await expect(page.locator('#eqsage-native-root')).toBeVisible();
+      expect(new URL((await style.getAttribute('href'))!, url).searchParams.get('v')).toBe(revisions[1]);
+      expect(revisions).toHaveLength(2);
+    });
+  }
+
+  test('waits for the stylesheet and recovers a failed CSS request before mounting', async ({ page }) => {
+    await mockBaseApis(page);
+    await mockEqSageEmbed(page);
+    const styles: string[] = [];
+    await page.route('**/eqsage-embed/eqsage-embed.css?*', async route => {
+      styles.push(route.request().url());
+      if (styles.length === 1) return route.fulfill({ status: 404, body: '' });
+      return route.fallback();
+    });
+    await page.goto(previewBaseUrl + '/game-editor');
+    await expect(page.locator('#eqsage-native-root')).toBeVisible();
+    expect(styles).toHaveLength(2);
+    expect(styles[1]).not.toBe(styles[0]);
+    await expect(page.locator('#eqsage-embed-style')).toHaveCount(1);
+    expect(await page.locator('#eqsage-embed-style').evaluate((link: HTMLLinkElement) => link.href)).toBe(styles[1]);
+  });
+
+  test('does not repeat an application error during mount', async ({ page }) => {
+    await mockBaseApis(page);
+    await mockEqSageEmbed(page);
+    let entries = 0;
+    await page.route('**/eqsage-embed/eqsage-embed.js?*', route => {
+      entries++;
+      return route.fulfill({
+        contentType: 'application/javascript',
+        body: `export function mountSpireZoneEditor() { throw new TypeError("Unexpected data") }
+               export function unmountSpireZoneEditor() {}`,
+      });
+    });
+    await page.goto(previewBaseUrl + '/game-editor');
+    await expect(page.getByRole('alert').getByText('Retry')).toBeVisible();
+    expect(entries).toBe(1);
+  });
+
   test('lazy-loads the embed bundle and mounts without an iframe', async ({ page }) => {
     await mockBaseApis(page);
     await mockEqSageEmbed(page);

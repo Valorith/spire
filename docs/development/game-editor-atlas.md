@@ -62,6 +62,14 @@ The renderer checks local `maps/*.txt` and numbered layers, then optionally look
 
 A single drawing can combine multiple storeys. A mannequin placement uses a mapped line or terrain height as a hint. A player selection uses the live character’s elevation. The 3D scene checks the floor and headroom at the requested horizontal coordinates. If there is no clear landing, it opens the overview with a warning. If Play cannot stand on that floor, you stay in Edit. For stacked rooms, verify the final floor in 3D.
 
+## Updating the editor
+
+Build from `frontend` with `npm run build` so the Spire shell records the revision of the editor entry and stylesheet. When publishing to a separate host, upload the hashed assets before switching the entry files. Keep the previous assets available for tabs that are already open.
+
+Spire revalidates `eqsage-embed.js` and `eqsage-embed.css` and caches the hashed chunks for 90 days. Use the same policy on a reverse proxy or CDN, include the query string in cache keys, and return 404 for missing modules. Sending the Spire HTML page for a missing script prevents the browser from loading it.
+
+If a deployment retires an asset during startup, the editor tries a fresh entry and stylesheet once. **Retry** reloads the same page with a new asset revision. This recovery runs before the editor is interactive and never replays GM actions.
+
 ## Check another installation
 
 Run these commands in `frontend/eqsage-embed` with Node 22 and the project dependencies installed.

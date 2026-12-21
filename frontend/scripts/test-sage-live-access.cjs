@@ -312,6 +312,49 @@ test('hosted sessions need a named connection and only local administrators may 
   assert.deepEqual(await live({ user, grants: { ...member, read: null } }), none);
 });
 
+test('editor revisions match the CSS, allow a custom host, and retry with a single bridge', async () => {
+  const entries = [], links = [];
+  let validations = 0;
+  const window = {
+    location: new URL('http://localhost/game-editor?sageEqDir=C:/EQ&sageCacheBust=a%26b%23c'),
+    __SPIRE_EQSAGE_EMBED_URL__: 'https://static.example/tools/game/',
+  };
+  const api = loader({
+    window, URL, URLSearchParams, process: { env: {} }, __SPIRE_EDITOR_REVISION__: 'build123',
+    require(name) {
+      if (name.startsWith('https://')) entries.push(name);
+      return { AppEnv: { isAppLocal: () => true } };
+    },
+    document: {
+      getElementById: () => links[0],
+      createElement: () => ({ getAttribute(key) { return this[key]; }, remove() { links.pop(); } }),
+      head: { appendChild(link) { links.push(link); link.onload(); } },
+    },
+    localStorage: { setItem() {} },
+    fetch: async () => { validations++; return { ok: true, json: async () => ({ root: 'C:/EQ' }) }; },
+  });
+  const load = api.createEqSageLoader(() => true);
+  await load();
+  assert.equal(entries[0], 'https://static.example/tools/game/eqsage-embed.js?v=embed-a%26b%23c-build123');
+  assert.equal(links[0].href, entries[0].replace('.js?', '.css?'));
+  const retry = await load(true);
+  assert.equal(entries.length, 2);
+  assert.notEqual(entries[1], entries[0]);
+  assert.equal(links.length, 1);
+  assert.equal(links[0].href, entries[1].replace('.js?', '.css?'));
+  assert.equal(validations, 1);
+  retry.markReady();
+  api.releaseEqSageEmbed();
+  assert.equal(links.length, 0);
+  await api.createEqSageLoader(() => true)();
+  assert.equal(entries[2], entries[1]);
+  api.releaseEqSageEmbed();
+  window.location.searchParams.set('sageCacheBust', 'new');
+  await api.createEqSageLoader(() => true)();
+  assert.match(entries[3], /embed-new-build123$/);
+  api.releaseEqSageEmbed();
+});
+
 test('only local Sage sends a path to the file bridge', async () => {
   for (const [host, backend, local, localInstallation = true] of [
     ['spire.example', '', false], ['192.168.1.7', '', false],
@@ -323,11 +366,12 @@ test('only local Sage sends a path to the file bridge', async () => {
     const api = loader({
       window, URL, URLSearchParams, require: () => ({ AppEnv: { isAppLocal: () => localInstallation } }),
       process: { env: { VUE_APP_BACKEND_BASE_URL: backend } },
-      document: { scripts: [], getElementById() {}, createElement: () => ({}), head: { appendChild() {} } },
+      document: { createElement: () => ({ remove() {} }), head: { appendChild(link) { link.onload(); } } },
       localStorage: { setItem() {} },
       fetch: async url => { requests.push(url); return { ok: true, json: async () => ({ root: 'C:/EQ' }) }; },
     });
-    await api.loadEqSageEmbed(() => true);
+    const load = api.createEqSageLoader(() => true);
+    await load();
     assert.deepEqual(requests, local ? [`https://${host}/api/v1/app/sage-fs/validate`] : []);
     assert.equal(!!window.electronFS, local);
     api.releaseEqSageEmbed();
@@ -364,7 +408,7 @@ test('Sage recovers the environment before capturing a session, Live grants or l
       require: name => deps[name] || (name.includes('/eqsage-embed.js') ? {
         mountSpireZoneEditor: (_, options) => { bridge = options.spireBridge; },
       } : {}),
-      document: { scripts: [], getElementById() {}, createElement: () => ({}), head: { appendChild() {} } },
+      document: { createElement: () => ({ remove() {} }), head: { appendChild(link) { link.onload(); } } },
       localStorage: { setItem() {} },
       fetch: async url => { requests.push(url); return { ok: true, json: async () => ({ root: 'C:/EQ' }) }; },
     };

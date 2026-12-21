@@ -5,7 +5,7 @@
     <div v-if="!startupUiVisible" class="sage-loading-overlay">
       <div v-if="loadError" class="sage-loading-window" role="alert">
         {{ loadError }}
-        <a class="sage-retry" :href="$route.fullPath">Retry</a>
+        <a class="sage-retry" :href="retryHref">Retry</a>
         <router-link class="sage-retry" to="/">Spire home</router-link>
       </div>
       <div v-else class="sage-loading-window">
@@ -29,7 +29,7 @@ import { Zones } from "../../app/zones";
 import { Spawn } from "../../app/spawn";
 import { Npcs } from "../../app/npcs";
 import { Grid } from "../../app/grid";
-import { isLoopbackSageHost, loadEqSageEmbed, releaseEqSageEmbed } from "./eqsage-loader";
+import { createEqSageLoader, isEditorAssetLoadError, isLoopbackSageHost, releaseEqSageEmbed } from "./eqsage-loader";
 import SageItemTooltip from "./SageItemTooltip.vue";
 
 export default {
@@ -37,6 +37,7 @@ export default {
   data() {
     return {
       loadError: "",
+      retryHref: "",
       mountAttempt: 0,
       tornDown: false,
       unmount: null,
@@ -155,33 +156,44 @@ export default {
         return
       }
       const liveSession = createLiveSession()
-      const [embed, liveAccess] = await Promise.all([
-        loadEqSageEmbed(isCurrent),
-        getSageLiveAccess(isLoopbackSageHost()),
-      ])
-      if (!isCurrent() || !embed) {
-        return
-      }
-      const { mountSpireZoneEditor, unmountSpireZoneEditor } = embed
-
       const container = this.$refs["sage-root"]
       if (!(container instanceof HTMLElement)) {
         return
       }
 
-      this.unmount = () => unmountSpireZoneEditor(container)
-      await mountSpireZoneEditor(container, {
-        spireBridge: this.getSpireBridge(liveAccess, liveSession),
-        onStageChange: this.handleSageStage,
-      })
-      if (!isCurrent()) {
-        unmountSpireZoneEditor(container)
+      const load = createEqSageLoader(isCurrent)
+      const access = getSageLiveAccess(isLoopbackSageHost())
+      const mount = async (fresh) => {
+        const [loaded, liveAccess] = await Promise.all([load(fresh), access])
+        if (!isCurrent() || !loaded) return
+        const { embed, markReady } = loaded
+        this.unmount = () => embed.unmountSpireZoneEditor(container)
+        await embed.mountSpireZoneEditor(container, {
+          spireBridge: this.getSpireBridge(liveAccess, liveSession),
+          onStageChange: this.handleSageStage,
+        })
+        if (isCurrent()) markReady()
+        else embed.unmountSpireZoneEditor(container)
+      }
+      try {
+        await mount(false)
+      } catch (error) {
+        // A deploy can retire either the entry's imports or a chunk requested
+        // during mount. Recover once before the editor has become interactive.
+        if (!isCurrent()) return
+        if (this.startupUiVisible || !isEditorAssetLoadError(error)) throw error
+        this.unmount?.()
+        this.unmount = null
+        await mount(true)
       }
     } catch (error) {
       if (!isCurrent()) {
         return
       }
       console.error("Failed to mount EQ Sage embed", error)
+      const retry = new URL(window.location.href)
+      retry.searchParams.set("sageCacheBust", Date.now().toString(36))
+      this.retryHref = retry.href
       this.loadError = "Unable to load Game Editor."
       this.startupUiVisible = false
       Navbar.expand()

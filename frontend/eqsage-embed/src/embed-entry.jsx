@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 
 import './index.css';
 
-import { setEmbedConfig } from './embed-config';
+import { modelReviewRequested, setEmbedConfig } from './embed-config';
 import { debugSageLog, markStage } from './debug-stage';
 
 const roots = new WeakMap();
@@ -45,6 +45,9 @@ const renderApp = async (container, spireBridge, options = {}) => {
     import('./components/main/context'),
     import('./context/settings'),
     import('./context/alerts'),
+    // Load the landing screen in parallel. A missing chunk must reject mount
+    // before React signals a visible UI so Spire can retry the new build.
+    !modelReviewRequested() && import('./components/dialogs/zone-chooser-dialog'),
   ]);
   markStage('render:imports:done');
   debugSageLog('[SageEmbed]', 'render:imports:done');

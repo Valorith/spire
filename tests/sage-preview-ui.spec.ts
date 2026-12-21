@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, type Route, test } from '@playwright/test'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -737,17 +737,22 @@ test.describe('Sage preview UI', () => {
     await expect(gameEditor(page).getByRole('region', { name: 'South Qeynos map' })).toBeVisible()
   })
 
-  test('Game Editor startup shows one quiet wait, then a visible retry on bundle failure', async ({ page }) => {
+  test('Game Editor recovers once, then offers a fresh manual retry without losing the link', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     let release!: () => void
     const hold = new Promise<void>(resolve => { release = resolve })
+    const revisions: string[] = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/eqsage-embed/eqsage-embed.js') revisions.push(url.searchParams.get('v')!)
+    })
     await page.route('**/eqsage-embed/eqsage-embed.js?*', async route => {
       await hold
       await route.abort()
-    }, { times: 1 })
+    }, { times: 2 })
     const bar = page.getByRole('progressbar', { name: 'Opening Game Editor' })
     try {
-      await page.goto(previewBaseUrl + '/sage', { waitUntil: 'domcontentloaded' })
+      await page.goto(previewBaseUrl + '/sage?sageCacheBust=old&example=one%20two#saved', { waitUntil: 'domcontentloaded' })
       await expect(bar).toBeInViewport()
       expect(await bar.getAttribute('aria-valuenow')).toBeNull()
       expect(await bar.evaluate(el => getComputedStyle(el, '::before').animationName)).toBe('none')
@@ -757,10 +762,35 @@ test.describe('Sage preview UI', () => {
     const retry = page.getByRole('alert').getByRole('link', { name: 'Retry' })
     await expect(retry).toBeInViewport()
     await expect(bar).toHaveCount(0)
+    expect(revisions).toHaveLength(2)
+    const freshLink = new URL((await retry.getAttribute('href'))!, previewBaseUrl)
+    expect(freshLink.searchParams.get('sageCacheBust')).not.toBe('old')
+    expect(freshLink.searchParams.get('example')).toBe('one two')
+    expect(freshLink.hash).toBe('#saved')
     await retry.click()
     await expect(gameEditor(page)).toBeVisible()
     await expect(retry).toHaveCount(0)
+    expect(revisions).toHaveLength(3)
+    expect(new Set(revisions).size).toBe(3)
   })
+
+  for (const [asset, pattern] of [
+    ['map module', '**/eqsage-embed/assets/zone-chooser-dialog-*.js'],
+    ['stylesheet', '**/eqsage-embed/eqsage-embed.css?*'],
+  ] as const) {
+    test(`Game Editor recovers from a missing ${asset} without leaving a blank screen`, async ({ page }) => {
+      const fail = (route: Route) => route.fulfill({ status: 404, body: '' })
+      await page.route(pattern, fail)
+      await page.goto(previewBaseUrl + '/game-editor')
+      const retry = page.getByRole('alert').getByRole('link', { name: 'Retry' })
+      await expect(retry).toBeInViewport()
+      await expect(gameEditor(page)).toHaveCount(0)
+      await page.unroute(pattern, fail)
+      await retry.click()
+      await expect(gameEditor(page).getByRole('region', { name: 'Norrath' })).toBeVisible()
+      await expect(page.locator('#eqsage-embed-style')).toHaveCount(1)
+    })
+  }
 
   test('keeps the visible and accessible progress below 100 until the last spawn', async ({ page }) => {
     await page.goto(`${previewBaseUrl}/sage`)

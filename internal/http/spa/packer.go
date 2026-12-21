@@ -1,16 +1,21 @@
 package spa
 
 import (
-	"github.com/EQEmuTools/spire/internal/http/routes"
-	"github.com/EQEmuTools/spire/internal/logger"
-	"github.com/gobuffalo/packr"
-	"github.com/labstack/echo/v4"
+	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/EQEmuTools/spire/internal/http/routes"
+	"github.com/EQEmuTools/spire/internal/logger"
+	"github.com/gobuffalo/packr"
+	"github.com/labstack/echo/v4"
 )
 
 // Packaged SPA is a single page application that is compiled into the resulting
@@ -52,13 +57,40 @@ func NewPackedSpaService(logger *logger.AppLogger, config PackedSpaServeConfig) 
 
 func WrapCachedHandler(h http.Handler) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		if contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, c.Request().RequestURI) {
-			c.Response().Header().Set("Vary", "Accept-Encoding")
-			c.Response().Header().Set("Cache-Control", "public, max-age=7776000")
-		}
+		setAssetCacheHeaders(c, c.Request().URL.Path)
 		h.ServeHTTP(c.Response(), c.Request())
 		return nil
 	}
+}
+
+func isEditorEntry(name string) bool {
+	base := path.Base(name)
+	return base == "eqsage-embed.js" || base == "eqsage-embed.css"
+}
+
+func setAssetCacheHeaders(c echo.Context, name string) {
+	if !contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, name) {
+		return
+	}
+	header := c.Response().Header()
+	header.Set("Vary", "Accept-Encoding")
+	if isEditorEntry(name) {
+		// These fixed names can change independently of the Vue build.
+		// The entry imports content-hashed chunks, which stay cacheable.
+		header.Set("Cache-Control", "no-cache")
+	} else {
+		header.Set("Cache-Control", "public, max-age=7776000")
+	}
+}
+
+func (s Packer) fallback(c echo.Context, name string) error {
+	// An old entry can refer to a chunk removed in a newer deployment.
+	// Never return the HTML shell as a successful module or stylesheet.
+	if strings.HasPrefix(name, "eqsage-embed/") && (strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css")) {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return c.NoContent(http.StatusNotFound)
+	}
+	return s.serveIndex(c)
 }
 
 // Find takes a slice and looks for an element in it. If found it will
@@ -111,18 +143,23 @@ func (s Packer) serve(c echo.Context) error {
 	cleanPath := strings.TrimPrefix(strings.Replace(requestPath, s.config.BasePath, "", -1), "/")
 	localPath := filepath.Join(s.config.LocalBasePath, cleanPath)
 	if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
-		if contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, cleanPath) {
-			c.Response().Header().Set("Vary", "Accept-Encoding")
-			c.Response().Header().Set("Cache-Control", "public, max-age=7776000")
-		}
+		setAssetCacheHeaders(c, cleanPath)
 		return c.File(localPath)
 	}
 
-	if _, boxErr := s.box.Find(cleanPath); boxErr == nil {
+	if data, boxErr := s.box.Find(cleanPath); boxErr == nil {
+		if isEditorEntry(cleanPath) {
+			// Packed files have no stable modification time. Reuse the bytes
+			// already read above, including for conditional requests.
+			setAssetCacheHeaders(c, cleanPath)
+			c.Response().Header().Set("ETag", fmt.Sprintf(`W/"%x"`, sha256.Sum256(data)))
+			http.ServeContent(c.Response(), c.Request(), cleanPath, time.Time{}, bytes.NewReader(data))
+			return nil
+		}
 		return s.handler(c)
 	}
 
-	return s.serveIndex(c)
+	return s.fallback(c, cleanPath)
 }
 
 // MiddlewareHandler returns a middleware handler for the PackedSpaService
@@ -155,10 +192,9 @@ func (s Packer) MiddlewareHandler() echo.MiddlewareFunc {
 
 			// If we find a valid non-index file in the box, continue the request as normal
 			// and let the static asset handler pick up the request later
-			fileRequest := strings.Replace(c.Request().RequestURI, s.config.BasePath, "", -1)
-			// Clean path for filesystem lookups (strip query string)
+			// Ignore the asset revision query in both Packr and filesystem lookups.
 			cleanPath := strings.TrimPrefix(strings.Replace(c.Request().URL.Path, s.config.BasePath, "", -1), "/")
-			_, err = s.box.Find(fileRequest)
+			_, err = s.box.Find(cleanPath)
 			if err == nil {
 				return next(c)
 			}
@@ -167,15 +203,11 @@ func (s Packer) MiddlewareHandler() echo.MiddlewareFunc {
 			// This handles newly built frontend assets that aren't embedded in the binary
 			localPath := filepath.Join(s.config.LocalBasePath, cleanPath)
 			if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
-				// Set cache headers for static assets
-				if contains([]string{".js", ".css", ".png", ".woff", ".ttf", ".jpg", ".gif", ".svg", ".ico"}, cleanPath) {
-					c.Response().Header().Set("Vary", "Accept-Encoding")
-					c.Response().Header().Set("Cache-Control", "public, max-age=7776000")
-				}
+				setAssetCacheHeaders(c, cleanPath)
 				return c.File(localPath)
 			}
 
-			return s.serveIndex(c)
+			return s.fallback(c, cleanPath)
 		}
 	}
 }
