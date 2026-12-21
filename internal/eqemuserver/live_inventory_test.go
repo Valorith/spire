@@ -74,11 +74,38 @@ func TestLiveInventoryRequestValidation(t *testing.T) {
 		{"player move item", liveInventoryRequest{ID: 3, Kind: livePlayer, Token: 11, Name: "Wylin", Op: "move_item", FromSlot: i16(251), ToSlot: i16(13), ExpectedFromItemID: u32(5001), ExpectedToItemID: u32(0)}, true},
 		{"player move same slot", liveInventoryRequest{ID: 3, Kind: livePlayer, Token: 11, Name: "Wylin", Op: "move_item", FromSlot: i16(13), ToSlot: i16(13), ExpectedFromItemID: u32(5001), ExpectedToItemID: u32(0)}, false},
 		{"player coin", liveInventoryRequest{ID: 3, Kind: livePlayer, Token: 11, Name: "Wylin", Op: "set_coin", Platinum: u32(50), Gold: u32(10), Silver: u32(0), Copper: u32(0)}, true},
-		{"too many augments", liveInventoryRequest{ID: 3, Kind: livePlayer, Token: 11, Name: "Wylin", Op: "set_item", SlotID: i16(13), ExpectedItemID: u32(0), ItemID: 5001, Augments: []uint32{1, 2, 3, 4, 5, 6, 7}}, false},
+		{"too many augments", liveInventoryRequest{ID: 3, Kind: livePlayer, Token: 11, Name: "Wylin", Op: "set_item", SlotID: i16(13), ExpectedItemID: u32(0), ItemID: 5001, Augments: &[]uint32{1, 2, 3, 4, 5, 6, 7}}, false},
+		{"explicit empty augments", liveInventoryRequest{ID: 3, Kind: livePlayer, Token: 11, Name: "Wylin", Op: "update_item", SlotID: i16(13), ExpectedItemID: u32(5001), Charges: ip(1), Augments: &[]uint32{}}, true},
 	} {
 		if got := tc.req.valid(); got != tc.want {
 			t.Errorf("%s: valid()=%v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestLiveInventoryAugmentsPreservesExplicitEmptyArray(t *testing.T) {
+	var withEmpty liveInventoryRequest
+	if err := json.Unmarshal([]byte(`{"id":3,"kind":0,"token":11,"name":"Wylin","op":"update_item","slot_id":13,"expected_item_id":5001,"charges":1,"augments":[]}`), &withEmpty); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(withEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"augments":[]`) {
+		t.Fatalf("expected explicit empty augments array to be preserved, got %s", encoded)
+	}
+
+	var omitted liveInventoryRequest
+	if err := json.Unmarshal([]byte(`{"id":3,"kind":0,"token":11,"name":"Wylin","op":"update_item","slot_id":13,"expected_item_id":5001,"charges":1}`), &omitted); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(omitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"augments"`) {
+		t.Fatalf("expected omitted augments to stay omitted, got %s", encoded)
 	}
 }
 

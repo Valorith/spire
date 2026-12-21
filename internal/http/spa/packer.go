@@ -87,10 +87,42 @@ func (s Packer) fallback(c echo.Context, name string) error {
 	// An old entry can refer to a chunk removed in a newer deployment.
 	// Never return the HTML shell as a successful module or stylesheet.
 	if strings.HasPrefix(name, "eqsage-embed/") && (strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css")) {
+		c.Response().Header().Del(echo.HeaderContentEncoding)
 		c.Response().Header().Set("Cache-Control", "no-store")
 		return c.NoContent(http.StatusNotFound)
 	}
 	return s.serveIndex(c)
+}
+
+func (s Packer) normalizePath(raw string) (string, bool) {
+	trimmed := raw
+	if s.config.BasePath != "" && s.config.BasePath != "/" {
+		trimmed = strings.TrimPrefix(trimmed, s.config.BasePath)
+	}
+	cleaned := path.Clean("/" + trimmed)
+	if cleaned == "/" {
+		return "", true
+	}
+	return strings.TrimPrefix(cleaned, "/"), false
+}
+
+func (s Packer) resolveLocalPath(cleanPath string) (string, bool) {
+	if cleanPath == "" || strings.ContainsRune(cleanPath, '\\') {
+		return "", false
+	}
+	baseAbs, err := filepath.Abs(s.config.LocalBasePath)
+	if err != nil {
+		return "", false
+	}
+	localAbs, err := filepath.Abs(filepath.Join(baseAbs, filepath.FromSlash(cleanPath)))
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(baseAbs, localAbs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return localAbs, true
 }
 
 // Find takes a slice and looks for an element in it. If found it will
@@ -123,8 +155,7 @@ func (s Packer) serveIndex(c echo.Context) error {
 }
 
 func (s Packer) serve(c echo.Context) error {
-	requestPath := c.Request().URL.Path
-	p := requestPath
+	p := c.Request().URL.Path
 	var err error
 	if strings.HasSuffix(c.Path(), "*") {
 		p = c.Param("*")
@@ -135,16 +166,16 @@ func (s Packer) serve(c echo.Context) error {
 		return err
 	}
 
-	name := filepath.Join(s.config.BasePath, path.Clean("/"+p))
-	if name == "/" || name == "\\" {
+	cleanPath, isRoot := s.normalizePath(p)
+	if isRoot {
 		return s.serveIndex(c)
 	}
 
-	cleanPath := strings.TrimPrefix(strings.Replace(requestPath, s.config.BasePath, "", -1), "/")
-	localPath := filepath.Join(s.config.LocalBasePath, cleanPath)
-	if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
-		setAssetCacheHeaders(c, cleanPath)
-		return c.File(localPath)
+	if localPath, ok := s.resolveLocalPath(cleanPath); ok {
+		if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
+			setAssetCacheHeaders(c, cleanPath)
+			return c.File(localPath)
+		}
 	}
 
 	if data, boxErr := s.box.Find(cleanPath); boxErr == nil {
@@ -185,15 +216,14 @@ func (s Packer) MiddlewareHandler() echo.MiddlewareFunc {
 				return
 			}
 
-			name := filepath.Join(s.config.BasePath, path.Clean("/"+p))
-			if name == "/" || name == "\\" {
+			cleanPath, isRoot := s.normalizePath(p)
+			if isRoot {
 				return s.serveIndex(c)
 			}
 
 			// If we find a valid non-index file in the box, continue the request as normal
 			// and let the static asset handler pick up the request later
 			// Ignore the asset revision query in both Packr and filesystem lookups.
-			cleanPath := strings.TrimPrefix(strings.Replace(c.Request().URL.Path, s.config.BasePath, "", -1), "/")
 			_, err = s.box.Find(cleanPath)
 			if err == nil {
 				return next(c)
@@ -201,10 +231,11 @@ func (s Packer) MiddlewareHandler() echo.MiddlewareFunc {
 
 			// Packr box didn't have the file — check local filesystem as fallback
 			// This handles newly built frontend assets that aren't embedded in the binary
-			localPath := filepath.Join(s.config.LocalBasePath, cleanPath)
-			if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
-				setAssetCacheHeaders(c, cleanPath)
-				return c.File(localPath)
+			if localPath, ok := s.resolveLocalPath(cleanPath); ok {
+				if info, statErr := os.Stat(localPath); statErr == nil && !info.IsDir() {
+					setAssetCacheHeaders(c, cleanPath)
+					return c.File(localPath)
+				}
 			}
 
 			return s.fallback(c, cleanPath)

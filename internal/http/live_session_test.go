@@ -61,6 +61,8 @@ func TestLiveExpiredSession(t *testing.T) {
 		want         int
 	}{
 		{http.MethodGet, "/api/v1/eqemuserver/live-positions", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/eqemuserver/live-inspect", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/eqemuserver/live-inventory", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/eqemuserver/live-action", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/eqemuserver/live-zone-start", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/eqemuserver/live-zone-control", http.StatusUnauthorized},

@@ -43,7 +43,7 @@ type liveInventoryRequest struct {
 	Equip              *bool    `json:"equip,omitempty"`
 	Attuned            *bool    `json:"attuned,omitempty"`
 	Color              *uint32  `json:"color,omitempty"`
-	Augments           []uint32 `json:"augments,omitempty"`
+	Augments           *[]uint32 `json:"augments,omitempty"`
 	SlotID             *int16   `json:"slot_id,omitempty"`
 	FromSlot           *int16   `json:"from_slot,omitempty"`
 	ToSlot             *int16   `json:"to_slot,omitempty"`
@@ -80,7 +80,7 @@ func (req liveInventoryRequest) valid() bool {
 		strings.TrimSpace(req.Name) == "" || strings.IndexFunc(req.Name, unicode.IsControl) != -1 {
 		return false
 	}
-	if len(req.Augments) > 6 {
+	if req.Augments != nil && len(*req.Augments) > 6 {
 		return false
 	}
 	finiteCharges := req.Charges != nil && *req.Charges >= 0 && *req.Charges <= maxLiveItemCharges

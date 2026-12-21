@@ -264,9 +264,12 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
   const [coinDraft, setCoinDraft] = useState({ platinum: 0, gold: 0, silver: 0, copper: 0 });
   const [confirmRemoveBag, setConfirmRemoveBag] = useState(false);
 
+  const topRef = useRef(top);
+  topRef.current = top;
+
   // Independent floating window positions & focus stack (true in-game EQ windows)
   const getViewport = () => ({
-    top,
+    top: topRef.current,
     width: typeof window !== 'undefined' ? window.innerWidth : 1440,
     height: typeof window !== 'undefined' ? window.innerHeight : 900,
   });
@@ -365,7 +368,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
   }, [generalSlots, slotMap]);
 
   // Both endpoints return the updated inventory. Only one request can own the snapshot.
-  const requestInventory = useCallback(async function request(edit = null, afterStale = false) {
+  const requestInventory = useCallback(async function request(edit = null, afterStale = false, onOk = null) {
     if (activeRequest.current) return;
     const current = { revoke: revokeRef.current };
     activeRequest.current = current;
@@ -397,6 +400,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
     if (status === 'ok') {
       setData(result);
       setCoinDraft(formatCoin(result.coin));
+      onOk?.(result);
       if (afterStale) setError(mapLiveInventoryError('stale'));
     } else {
       const denied = status === 'disabled' || status === 'denied' || rejection?.status === 401 || rejection?.status === 403;
@@ -493,13 +497,13 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
     return () => window.removeEventListener('keydown', onKey, true);
   }, [editingCoin, movingFrom, onClose, openBags.length, saving, selectedSlot]);
 
-  const sendEdit = async (body, successText) => {
+  const sendEdit = async (body, successText, onOk = null) => {
     if (pending || !editable || !(actor.actions & LIVE_ACTION_EDIT_INVENTORY) || document.hidden) return false;
     if (api.isCurrent?.() === false) {
       setError(mapLiveInventoryError('denied'));
       return false;
     }
-    const status = await requestInventory(body);
+    const status = await requestInventory(body, false, onOk);
     if (status === 'ok') {
       feedback?.notify?.({ text: `${successText} · ${actorName}`, error: false });
       return true;
@@ -539,41 +543,48 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
       return;
     }
     const dstItem = slotMap.get(targetSlotId) ?? null;
+    const srcIsBag = isBagItem(source.item);
+    const dstIsBag = isBagItem(dstItem);
     const ok = await sendEdit({
       op: 'move_item',
       from_slot: source.slotId,
       to_slot: targetSlotId,
       expected_from_item_id: source.item.item_id,
       expected_to_item_id: dstItem ? dstItem.item_id : 0,
-    }, dstItem ? `Swapped ${source.item.name} and ${dstItem.name}` : `Moved ${source.item.name}`);
-    setMovingFrom(null);
-    if (ok) {
-      // Keep open floating bag windows attached to bags if they move/swap between general slots.
-      if (isBagItem(source.item) || isBagItem(dstItem)) {
-        const srcWasOpen = openBags.includes(source.slotId);
-        const dstWasOpen = openBags.includes(targetSlotId);
-        if (srcWasOpen || dstWasOpen) {
-          setOpenBags(prev => prev.map(id => {
-            if (id === source.slotId && isBagItem(source.item)) return targetSlotId;
-            if (id === targetSlotId && isBagItem(dstItem)) return source.slotId;
+    }, dstItem ? `Swapped ${source.item.name} and ${dstItem.name}` : `Moved ${source.item.name}`, () => {
+      // Queue bag-window reattachment in the same React batch as setData(result),
+      // before the layout effect prunes openBags against the new slotMap.
+      if (srcIsBag || dstIsBag) {
+        setOpenBags(prev => {
+          const srcWasOpen = prev.includes(source.slotId);
+          const dstWasOpen = prev.includes(targetSlotId);
+          if (!srcWasOpen && !dstWasOpen) return prev;
+          return prev.map(id => {
+            if (id === source.slotId && srcIsBag) return targetSlotId;
+            if (id === targetSlotId && dstIsBag) return source.slotId;
             return id;
-          }));
-          setBagPositions(prev => {
-            const next = { ...prev };
-            const srcPos = prev[source.slotId];
-            const dstPos = prev[targetSlotId];
-            if (srcWasOpen && srcPos && isBagItem(source.item)) next[targetSlotId] = srcPos;
-            if (dstWasOpen && dstPos && isBagItem(dstItem)) next[source.slotId] = dstPos;
-            return next;
           });
-        }
+        });
+        setBagPositions(prev => {
+          const srcPos = prev[source.slotId];
+          const dstPos = prev[targetSlotId];
+          if (!srcPos && !dstPos) return prev;
+          const next = { ...prev };
+          delete next[source.slotId];
+          delete next[targetSlotId];
+          if (srcPos && srcIsBag) next[targetSlotId] = srcPos;
+          if (dstPos && dstIsBag) next[source.slotId] = dstPos;
+          return next;
+        });
       }
       setSelectedSlot({
         slotId: targetSlotId,
         parentBag: targetParentBag,
         bagIndex: targetParentBag ? (targetSlotId - targetParentBag.bag_slot_base) : null,
       });
-    }
+    });
+    setMovingFrom(null);
+    void ok;
   };
 
   const toggleBagWindow = useCallback((slotId) => {

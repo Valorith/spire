@@ -9,6 +9,7 @@ import (
 
 	"github.com/gobuffalo/packr"
 	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
 )
 
 func TestGameEditorAssetCaching(t *testing.T) {
@@ -98,5 +99,47 @@ func TestGameEditorAssetCaching(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestSpaPathContainmentAndGzipFallback(t *testing.T) {
+	parent := t.TempDir()
+	secret := filepath.Join(parent, "secret.txt")
+	if err := os.WriteFile(secret, []byte("top-secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(parent, "dist")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte("<html>Spire</html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := echo.New()
+	app.Use(middleware.GzipWithConfig(middleware.GzipConfig{Level: 1}))
+	s := NewPackedSpaService(nil, PackedSpaServeConfig{LocalBasePath: root, SpaIndex: "index.html"})
+	app.GET("/*", s.Handler())
+
+	// Encoded traversal must never escape LocalBasePath.
+	for _, target := range []string{"/..%2fsecret.txt", "/%2e%2e/secret.txt", "/..%5csecret.txt"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		if rec.Body.String() == "top-secret" {
+			t.Fatalf("path traversal succeeded for %s", target)
+		}
+	}
+
+	// Non-canonical missing editor assets must return 404 without gzip Content-Encoding.
+	req := httptest.NewRequest(http.MethodGet, "//eqsage-embed/assets/missing.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for //eqsage-embed/assets/missing.js, got %d (%q)", rec.Code, rec.Body.String())
+	}
+	if enc := rec.Header().Get(echo.HeaderContentEncoding); enc != "" {
+		t.Fatalf("expected empty Content-Encoding on 404 fallback, got %q", enc)
 	}
 }

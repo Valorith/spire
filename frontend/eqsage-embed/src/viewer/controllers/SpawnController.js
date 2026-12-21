@@ -1163,11 +1163,15 @@ class SpawnController extends GameControllerChild {
       if (folder === 'models') repairCachedHipScale(container.animationGroups);
       return container;
     };
-    const reloadFull = () => this.loadAssetContainerFromEQ(folder, file, scene, skin, false);
+    let reloadedFull = false;
+    const reloadFull = () => {
+      reloadedFull = true;
+      return this.loadAssetContainerFromEQ(folder, file, scene, skin, false);
+    };
     const container = livePose
       ? await loadLivePoseContainer(load, () => scene !== this.currentScene || scene?.isDisposed, fullSnapshot, reloadFull)
       : await load();
-    if (container && folder === 'models') await this.applyModelMaterials(container, scene);
+    if (container && folder === 'models' && !reloadedFull) await this.applyModelMaterials(container, scene);
     return container;
   }
 
