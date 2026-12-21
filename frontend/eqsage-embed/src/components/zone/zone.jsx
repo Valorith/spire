@@ -152,7 +152,11 @@ export const BabylonZone = () => {
           const pose = landingPose(zone, arrival);
           if (pose) {
             gameController.CameraController.goToSafePoint(pose.eye);
-            if (arrival.play) playArrival.current = { generation: zone.loadGeneration, feet: pose.feet };
+            if (arrival.play) {
+              playArrival.current = {
+                generation: zone.loadGeneration, feet: pose.feet, liveInstance: arrival.liveInstance,
+              };
+            }
           } else {
             gameController.openAlert?.('No clear floor at that point. Showing the zone overview.', 'warning');
           }

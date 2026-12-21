@@ -6,7 +6,7 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import { combatColor } from './liveCombatRim.js';
 import { liveNameplates } from './liveNameplates';
 import { liveModels, putTransform } from './liveModels';
-import { isLiveCorpse, liveGroundY, LivePositions } from './livePositions.js';
+import { isLiveCorpse, liveGroundY, LiveKind, LivePositions } from './livePositions.js';
 import { pickLiveActor } from './liveSelection';
 
 export const liveKinds = ['Players', 'NPCs', 'Pets', 'Corpses'];
@@ -97,7 +97,7 @@ export function hideEditSpawns({ ZoneController: { scene }, SpawnController: spa
   };
 }
 
-export function liveMarkers(controller, onRoster, onSelect, onProgress) {
+export function liveMarkers(controller, onRoster, onSelect, onProgress, fromActor = false) {
   const { ZoneController: zone, SpawnController: spawns, CameraController: camera } = controller;
   const scene = zone.scene;
   const canvas = scene.getEngine().getRenderingCanvas();
@@ -128,6 +128,20 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
   let preview = null;
   let highlight;
   const ground = actor => liveGroundY(actor, actor.spawn ? spawns.spawns[actor.spawn]?.rootNode : null);
+  // View in 3D places our feet at the actor's actual coordinates. Only
+  // consider occupants of that landing in the first fresh snapshot.
+  let arrival = fromActor ? camera.play?.avatar : null;
+  let occupants = null;
+  const overlaps = actor => {
+    const feet = camera.play?.player.feet;
+    return feet && actor.kind <= LiveKind.NPC && (feet.x - actor.y) ** 2 + (feet.z - actor.x) ** 2 < 2.25 &&
+      Math.abs(feet.y - ground(actor)) < 2;
+  };
+  const releaseArrival = () => {
+    arrival?.setCovered(false);
+    arrival = null;
+    occupants = null;
+  };
 
   function select(actor, summon = false) {
     if (actor && positions.actors.get(actor.id) !== actor) return;
@@ -225,6 +239,16 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
       if (viewChanged) plates.layout(scene.activeCamera, true);
       return models.animate(now);
     }
+    if (occupants) {
+      let covered = false;
+      for (let i = occupants.length - 1; i >= 0; i--) {
+        const a = occupants[i];
+        if (positions.actors.get(a.id) !== a || !overlaps(a)) occupants.splice(i, 1);
+        else if (visible[a.category] && a.model?.parts.length) covered = true;
+      }
+      if (!occupants.length || camera.play?.avatar !== arrival) releaseArrival();
+      else arrival.setCovered(covered);
+    }
     previous.copyFrom(eye);
     if (prune) {
       plates.prune(positions.actors, visible);
@@ -301,6 +325,10 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
       // A hidden tab drops every target and stops receiving frames. Keep
       // only the compiled appearances until the next definitive snapshot.
       select(null);
+      // Recheck an overlapping landing from fresh data on return. Never
+      // keep the hidden tab's actor identities or leave the avatar hidden.
+      arrival?.setCovered(false);
+      occupants = null;
       following = lastFollowing = null;
       positions.actors.clear();
       positions.haveSnapshot = false;
@@ -326,6 +354,7 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
           roster = [...positions.actors.values()].sort((a, b) => a.kind - b.kind || a.name.localeCompare(b.name));
           prune = true;
         }
+        if (arrival && first) occupants = roster.filter(overlaps);
         onRoster(roster, following?.id);
       }
     },
@@ -379,6 +408,7 @@ export function liveMarkers(controller, onRoster, onSelect, onProgress) {
       positions.dirty = true;
     },
     dispose() {
+      releaseArrival();
       resumePlay?.();
       if (camera.liveClick === click) camera.liveClick = null;
       if (place) placement(null);

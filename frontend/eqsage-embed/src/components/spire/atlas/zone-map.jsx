@@ -56,7 +56,7 @@ function Plan({ sheet, plan, live, close, panel, setPanel, back, open, root, dir
   const selection = live.players.find(p => playerKey(p) === choice);
   const viewActor = actor => {
     const current = live.latestActor?.(actor);
-    if (current) open(current, 'play');
+    if (current) open(current, 'play', live.instance);
   };
   const pins = live.players;
   const baseLimits = useMemo(() => panLimits(sheet.bounds, [...pins, sheet.safe, plan.position]),
@@ -287,8 +287,8 @@ export function ZoneMap({ atlas, Spire, root, plan, liveEnabled, openZone, back,
       plan.instance = live.instance;
     }
   }, [live.instance, live.instances, plan]);
-  const open = (point, mode) => {
-    if (!feedback.pending) openZone(zone, point, mode);
+  const open = (point, mode, liveInstance) => {
+    if (!feedback.pending) openZone(zone, point, mode, liveInstance);
   };
   return <>
     <ZoneDialog controls={controls} title={zoneName(zone)} instance={controlInstance} />

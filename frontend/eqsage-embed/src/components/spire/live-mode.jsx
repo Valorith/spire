@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { colors, hideEditSpawns, liveKinds, liveMarkers } from '../../viewer/helpers/liveMarkers';
+import { colors, liveKinds, liveMarkers } from '../../viewer/helpers/liveMarkers';
 import { isLiveCorpse, liveIdleMs, LiveKind, readPositions } from '../../viewer/helpers/livePositions';
 import { LiveActions, liveActorName } from './live-actions';
 import { LiveClients } from './live-clients';
@@ -20,19 +20,19 @@ const noSession = () => () => {};
 // neither discovery calls nor background retries.
 export function useLiveZone(Spire, zone, generation) {
   const activity = React.useContext(ZoneActivityContext);
-  const [available, setAvailable] = useState(null);
+  const [checked, setChecked] = useState(null);
   const target = useMemo(() => generation != null && zone?.zoneidnumber && Spire?.mayViewLivePositions?.()
     ? { zone: zone.zoneidnumber, version: zone.version ?? 0, instance: 0 } : null,
   [Spire, zone, generation]);
+  const disable = React.useCallback(() => setChecked({ target, enabled: false }), [target]);
   useEffect(() => {
-    setAvailable(null);
     if (!target) return;
     let current = true;
     const api = Spire.liveApi ?? Spire.SpireApi;
     const checkSession = () => {
       if (api.isCurrent?.() === false) {
         current = false;
-        setAvailable(null);
+        disable();
       }
     };
     checkSession();
@@ -41,18 +41,21 @@ export function useLiveZone(Spire, zone, generation) {
     window.addEventListener('pageshow', checkSession);
     api.v1().get(endpoint, { params: { ...target, action: 'check' }, timeout: liveIdleMs }).then(({data}) => {
       if (!current) return;
-      if (data.status === 'enabled') setAvailable(target);
-      else if (data.status === 'disabled') activity.release();
+      setChecked({ target, enabled: data.status === 'enabled' });
+      if (data.status === 'disabled') activity.release();
     }).catch(error => {
-      if (current && [401, 403].includes(error.response?.status)) activity.release();
+      if (!current) return;
+      disable();
+      if ([401, 403].includes(error.response?.status)) activity.release();
     });
     return () => {
       current = false;
       window.removeEventListener('storage', checkSession);
       window.removeEventListener('pageshow', checkSession);
     };
-  }, [Spire, target, activity]);
-  return [available === target ? target : null, setAvailable];
+  }, [Spire, target, activity, disable]);
+  const checking = !!target && checked?.target !== target;
+  return [!checking && checked?.enabled ? target : null, disable, checking];
 }
 
 
@@ -75,15 +78,25 @@ const ModelProgress = React.forwardRef(function ModelProgress(_, ref) {
 const reconnectDelays = [800, 2500, 5000, 10000];
 const renewingGrant = Symbol('renewing');
 
-export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play, plan, backToMap, goHome, controls }) {
+export function LiveMode({ api, target, title, exit, disable, signIn, canManage, feedback, session, play, plan, backToMap, goHome, controls, actorInstance }) {
   const starting = !!play.dialog;
   const { info, epoch, preferBase, refresh, onFrame, release, mutation, boot } = controls;
-  const [choice, select] = useState({ id: plan?.instance, epoch });
+  const [choice, select] = useState(() => ({
+    id: actorInstance ?? plan?.instance, epoch, exact: actorInstance != null,
+  }));
   const [connection, setStatus] = useState('Connecting…');
   const expired = connection === 'Session expired' || info?.status === 'expired';
   const instances = !expired && info?.status === 'ok' && Array.isArray(info.instances) ? info.instances : [];
-  const preferred = preferBase && epoch !== choice.epoch ? 0 : choice.id;
-  const instance = instances.includes(preferred) ? preferred : instances[0] ?? null;
+  // An actor's coordinates are meaningful only in its original instance.
+  // Keep that constraint through rediscovery until the operator switches.
+  const preferred = !choice.exact && preferBase && epoch !== choice.epoch ? 0 : choice.id;
+  const instance = instances.includes(preferred) ? preferred : choice.exact ? null : instances[0] ?? null;
+  useLayoutEffect(() => {
+    if (choice.exact && !expired && info?.status === 'ok' && instance == null) {
+      feedback.notify({ error: true, text: 'The selected zone instance is no longer running.' });
+      exit();
+    }
+  }, [choice.exact, expired, info, instance, exit, feedback.notify]);
   const status = expired ? 'Session expired' : !info ? 'Connecting…' : info.status !== 'ok' ? 'World unavailable' :
     instance == null ? controls.starting ? 'Starting…' : 'Zone offline' : connection;
   const recovery = useRef({ connected: false, attempt: 0 });
@@ -91,7 +104,7 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
   const keepActive = instance === 0 && controls.held && canManage;
   useEffect(() => {
     if (plan && instance != null) plan.instance = instance;
-    if (instance != null && (instance !== choice.id || epoch !== choice.epoch)) select({ id: instance, epoch });
+    if (instance != null && (instance !== choice.id || epoch !== choice.epoch)) select({ ...choice, id: instance, epoch });
   }, [instance, plan, epoch, choice]);
   const [roster, setRoster] = useState({ actors: [] });
   const [visible, setVisible] = useState(() => liveKinds.map(() => true));
@@ -163,8 +176,6 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
     };
   }, [exit, session, starting, controls.dialog]);
 
-  useLayoutEffect(() => hideEditSpawns(window.gameController), [target]);
-
   // Keep the current instance and socket. A camera or confirmation from
   // the previous mode must never take control of a new Play session.
   useLayoutEffect(() => {
@@ -186,14 +197,14 @@ export function LiveMode({ api, target, title, exit, disable, signIn, canManage,
       setFollowing(id ?? 0);
       setInspectingKey(null);
       setSelection(actor ? { actor, summon } : null);
-    }, (done, total) => progress.current?.(done, total));
+    }, (done, total) => progress.current?.(done, total), choice.exact);
     layer.current = markers;
     filters.current.forEach((enabled, i) => markers.filter(i, enabled));
     return () => {
       markers.dispose();
       layer.current = null;
     };
-  }, [target, instance]);
+  }, [target, instance, choice.exact]);
 
   useLayoutEffect(() => {
     const markers = layer.current;

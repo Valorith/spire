@@ -29,13 +29,15 @@ On the test installation, 460 of the 481 names had both terrain and survey lines
 
 See [Live setup and hosted connections](sage-scene-tools.md) for the game rules, grants and deployment settings. The map and 3D camera work without Live.
 
-- Zone player dots require **Game Editor Live Positions** read permission and the zone’s `Zone:EnableSpireLivePositions` rule. Select an instance and a player, then choose **View in 3D** to start Play at that player’s last reported location. This places your local editor avatar and leaves the live character in place.
+- Zone player dots require **Game Editor Live Positions** read permission and the zone’s `Zone:EnableSpireLivePositions` rule. Select an instance and a player to see their details.
+- For a selected player or NPC, **View in 3D** starts Play at the last reported position and enables Live for that same instance. It moves only your editor avatar. If the models overlap on arrival, the editor hides your avatar until they separate. It never follows the actor, targets a GM action or starts a zone. Dropping the gold figure starts Play with Live off.
+- The editor hides possible spawns while it checks Live access. If Live is disabled or the instance has closed, you stay in local Play with a notice. The editor never substitutes a different instance. Leaving Play or opening an editor during the check cancels automatic entry.
 - A red halo marks a player or NPC in combat. A group glows when any member is fighting. Open the group to identify individual combatants. The map uses the same combat data as Live in 3D, with no extra subscription.
 - When players overlap, the map shows one name and the number of other players at that spot. Select the group to choose an individual by name and level, including players on different floors. Use the arrow keys and **Enter** to choose, or **Esc** to close. Zoom in to separate nearby positions.
 - The browser places names and animates the teal rings using the existing player stream. The rings stay still with reduced motion enabled. The map reuses name measurements and terrain artwork as players move.
 - **NPCs** starts off. On a connected zone map, turn it on to see red dots for the NPCs in the selected instance. Select a dot for the name, level, race and coordinates. Where dots overlap, use the name menu to choose by level, elevation or entity ID. With the keyboard, tab to the NPC layer, use the arrow keys and press **Enter**. **Esc** closes the panel.
 - With **NPCs** on, type part of a name, an EQ spawn name, an entity ID or an NPC type ID in **Filter NPCs**. Only matching dots remain. The count includes matches beyond the current view. **Enter** and **Shift+Enter** center the next and previous matches and open their details. Use **Esc** in the field to clear it. Switching instances or turning the layer off clears the filter.
-- A short line links a displaced dot to its actual position when a player or map control covers it. **View in 3D** uses the latest position and elevation received for the selected actor. It opens Play without moving the NPC or player.
+- A short line links a displaced dot to its actual position when a player or map control covers it. **View in 3D** uses the actor’s latest coordinates and elevation, even when dots overlap on separate floors.
 - The **NPCs** layer shares the zone feed. It starts off and retains your choice through reconnection and a round trip to 3D in the same zone. If the feed drops, the map clears stale dots and selections and retries up to four times.
 - During a scheduled renewal, the map keeps the previous NPC image for up to 500 ms while the view stays still. It clears player locations, selections and hit targets immediately. Only a fresh snapshot restores interaction.
 - [Zone controls](sage-scene-tools.md#zone-controls) work on the zone map and in 3D. Use **Refresh zone** beside **Start zone** to check whether another operator has started the base. Viewers without zone controls can use **Reconnect Live**. Refreshing never starts a zone.
@@ -49,6 +51,8 @@ See [Live setup and hosted connections](sage-scene-tools.md) for the game rules,
 | Players together in Greater Faydark (simulated feed) | Finding an orc in a running Oasis of Marr |
 | --- | --- |
 | ![A group of four with one player in combat](images/sage/game-editor-faydark-players.png) | ![First of 32 matching NPCs, with View in 3D](images/sage/game-editor-oasis-search.png) |
+| **Select a putrid skeleton in Befallen** | **View the same NPC in Play with Live on** |
+| ![Befallen map showing a level 6 putrid skeleton and its coordinates](images/sage/game-editor-befallen-npc.png) | ![The level 6 putrid skeleton at the selected location with Play and Live active](images/sage/game-editor-befallen-live.png) |
 
 ## How a map is drawn
 
@@ -60,9 +64,9 @@ The renderer loads only the selected zone. It reads an existing converted GLB wh
 | --- | --- |
 | ![South Qeynos docks, streets and exits](images/sage/game-editor-qeynos.png) | ![Dungeon passages and landmarks in Befallen](images/sage/game-editor-befallen.png) |
 
-A raster is capped at 2,048 pixels on either side and 3,145,728 pixels overall. Each rendering pass has a 36 million sample budget. Terrain work times out after eight seconds. A switch of zones cancels the previous read and terminates its worker. The zone map and minimap share one in-memory sheet. The minimap checks position at most ten times a second, and heading changes rotate the arrow independently.
+A raster is capped at 2,048 pixels on either side and 3,145,728 pixels overall. Each rendering pass has a 36 million sample budget. Terrain work has an eight-second budget. The renderer reads the survey in parallel and pauses the terrain timer if it needs to wait for roads. A late or missing survey leaves the terrain’s own roads intact. Switching zones cancels the previous read and terminates its worker. The zone map and minimap share one in-memory sheet. The minimap checks position at most ten times a second, and heading changes rotate the arrow independently.
 
-The renderer checks local `maps/*.txt` and numbered layers, then optionally looks for a matching survey under the same origin’s `/eq-asset-preview-master/assets/eq-maps/`. It keeps at most eight layers per name, 65,536 line segments and 4,096 labels. Unrelated revisions can disagree. A rejected survey contributes no labels or elevation hints. The renderer checks the sign of heights against local geometry separately for each layer.
+The renderer checks local `maps/*.txt` and numbered layers, then optionally looks for a matching survey under the same origin’s `/eq-asset-preview-master/assets/eq-maps/`. It keeps at most eight layers per name, 65,536 line segments and 4,096 labels. It checks the survey against the decoded terrain bounds before using its paths to smooth roads. A rejected survey contributes no roads, labels or elevation hints. The renderer checks the sign of heights against local geometry separately for each layer.
 
 A single drawing can combine multiple storeys. A mannequin placement uses a mapped line or terrain height as a hint. A player selection uses the live character’s elevation. The 3D scene checks the floor and headroom at the requested horizontal coordinates. If there is no clear landing, it opens the overview with a warning. If Play cannot stand on that floor, you stay in Edit. For stacked rooms, verify the final floor in 3D.
 

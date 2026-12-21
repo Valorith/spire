@@ -9,7 +9,7 @@ export function makePlayAvatar(scene) {
     name: 'Player', race: 1, gender: 0, size: 6, texture: 0, helmtexture: 0,
     x: 0, y: 0, z: 0, heading: 0,
   }, 'hum', null);
-  let active, clips;
+  let active, clips, covered = false;
   const animate = (name, speed = 1) => {
     const next = clips?.get(name) ?? clips?.get('p01');
     if (!next) return;
@@ -42,6 +42,7 @@ export function makePlayAvatar(scene) {
     }
     model.normalizeToSpawnGround(0, { snapToZone: false });
     body.parent = root;
+    body.setEnabled(!covered);
     animate('p01');
     return true;
   };
@@ -59,6 +60,13 @@ export function makePlayAvatar(scene) {
   return {
     root, loaded,
     get ready() { return ready; },
+    // The camera owns the root (first person and wall clearance). Live
+    // can hide just the body without changing zoom, movement or collision.
+    setCovered(value) {
+      if (value === covered) return;
+      covered = value;
+      if (ready && !root.isDisposed()) model.rootNode.setEnabled(!covered);
+    },
     update(player, yaw) {
       root.position.copyFrom(player.feet);
       // The classic human faces local -X. Babylon cameras face +Z.

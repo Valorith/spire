@@ -38,15 +38,20 @@ export function usePlayStart(onChange, generation) {
   const pending = useRef(null);
   const [waiting, setWaiting] = useState(false);
   useLayoutEffect(() => () => pending.current?.(), [generation]);
-  const start = (drop, preview) => {
+  const start = (drop, preview, onStarted) => {
     const { CameraController: camera, ZoneController: zone } = window.gameController;
     if (pending.current || !zone.zoneLoaded || zone.loadGeneration !== generation) {
       return false;
     }
     const edits = zone.doorNode && doorEdits(zone.doorNode);
     const regions = zone.ensureRegions();
+    const launch = () => {
+      const session = startPlay(onChange, drop, preview);
+      if (session) onStarted?.(session);
+      return !!session;
+    };
     if (!regions && !edits?.saving) {
-      return !!startPlay(onChange, drop, preview);
+      return launch();
     }
 
     camera.releaseInput();
@@ -65,8 +70,7 @@ export function usePlayStart(onChange, generation) {
       if (pending.current !== cancel) {
         return;
       }
-      if (zone !== window.gameController?.ZoneController || zone.loadGeneration !== generation ||
-          !startPlay(onChange, drop, preview)) {
+      if (zone !== window.gameController?.ZoneController || zone.loadGeneration !== generation || !launch()) {
         cancel();
         return;
       }

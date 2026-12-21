@@ -16,6 +16,7 @@ import { ItemIcon } from '../common/icons/item';
 import { useOverlayContext } from './provider';
 import { PlayLauncher, PlayToolbar, SageRibbon, usePlayStart } from './play-controls';
 import { LiveMode, useLiveZone } from './live-mode';
+import { hideEditSpawns } from '../../viewer/helpers/liveMarkers';
 import { useLiveFeedback } from './live-feedback';
 import { useZoneControls, useSceneDiscovery } from './use-zone-controls.js';
 import { ZoneButton, ZoneDialog } from './zone-controls';
@@ -178,24 +179,33 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   }, [inZone]);
   // A new scene can render before its asynchronous record callback has started.
   const loadingRecords = !recordLoad || recordLoad.generation !== window.gameController?.ZoneController?.loadGeneration;
-  const play = usePlayStart(setSession, inZone && !loadingRecords && !recordLoad.loadingDoors ? recordLoad.generation : null);
+  const generation = inZone && !loadingRecords ? recordLoad.generation : null;
+  const play = usePlayStart(setSession, recordLoad?.loadingDoors ? null : generation);
+  const [actorEntry, setActorEntry] = useState(null);
   // Use the same door, water and collision checks as a manual player drop.
   // Consume the request before starting so Exit, Cancel and Reload stay in Edit.
   useLayoutEffect(() => {
     if (!play.start || !playArrival?.current) return;
-    const { generation, feet } = playArrival.current;
+    const arrival = playArrival.current;
     playArrival.current = null;
-    if (recordLoad.generation === generation) play.start(feet);
-  }, [play.start, playArrival, recordLoad]);
-  const [liveZone, setLiveZone] = useLiveZone(Spire, selectedZone, inZone && !loadingRecords ? recordLoad.generation : null);
+    if (arrival.generation !== generation) return;
+    if (arrival.liveInstance == null) {
+      play.start(arrival.feet);
+      return;
+    }
+    const entry = { generation, instance: arrival.liveInstance };
+    setActorEntry(entry);
+    play.start(arrival.feet, null, active => setActorEntry({ ...entry, session: active }));
+  }, [play.start, playArrival, generation]);
+  const [liveZone, revokeLive, checking] = useLiveZone(Spire, selectedZone, generation);
   const [watching, setWatching] = useState(null);
   const feedback = useLiveFeedback();
-  const live = !!liveZone && watching === liveZone;
+  const live = !!liveZone && watching?.target === liveZone;
   const exitLive = useCallback(() => setWatching(null), []);
   const disableLive = useCallback(() => {
     setWatching(null);
-    setLiveZone(null);
-  }, [setLiveZone]);
+    revokeLive();
+  }, [revokeLive]);
   const controls = useZoneControls(Spire, selectedZone?.zoneidnumber, selectedZone?.version, !!liveZone, feedback, atlas.current.plan);
   useSceneDiscovery(controls, liveZone, live, disableLive);
   const loadFailures = loadingRecords ? [] : recordLoad.failures;
@@ -245,6 +255,26 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   const panelOpen = useZonePanel(inZone, session, dialogState, rightDrawerOpen);
 
   const modal = !panelOpen && Object.values(dialogState).some(Boolean);
+  const launch = !!play.start && !locked && !panelOpen && !placement && !modal;
+  const currentEntry = !!actorEntry && actorEntry.generation === generation;
+  const startingActor = currentEntry && !!play.dialog && !actorEntry.session;
+  const enteringLive = currentEntry && launch && !navigation && !!session && actorEntry.session === session;
+  // Never show a possible spawn at a live actor's location while waiting
+  // for access. Keep the same visibility guard through the first snapshot.
+  const hideSpawns = live || startingActor || enteringLive;
+  useLayoutEffect(() => {
+    if (hideSpawns) return hideEditSpawns(gameController);
+  }, [gameController, generation, hideSpawns]);
+  // Play and the access check finish independently. Drop the request if
+  // the user leaves Play or starts editing before the response arrives.
+  useLayoutEffect(() => {
+    if (!actorEntry || startingActor || (enteringLive && checking)) return;
+    if (enteringLive) {
+      if (liveZone) setWatching({ target: liveZone, instance: actorEntry.instance });
+      else feedback.notify({ error: true, text: 'Live is unavailable. Showing the zone in Play.' });
+    }
+    setActorEntry(null);
+  }, [actorEntry, startingActor, enteringLive, checking, liveZone, feedback.notify]);
   useLayoutEffect(() => {
     if (session && (navigation || modal || (locked && !inlineEdit))) return session.pause();
   }, [session, navigation, modal, locked, inlineEdit]);
@@ -343,20 +373,24 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
     onZone: backToMap,
   };
   if (live) return <LiveMode api={Spire.liveApi ?? Spire.SpireApi} target={liveZone} title={ribbon.zone}
-    controls={controls}
+    controls={controls} actorInstance={watching.instance}
     plan={atlas.current.plan} backToMap={backToMap} goHome={goHome}
     canManage={Spire.mayManageLiveEntities?.() === true} session={session} play={play}
     exit={exitLive} disable={disableLive} signIn={Spire.signIn} feedback={feedback} />;
   const editing = inZone && !placement && !panelOpen;
-  const launch = play.start && !locked && !panelOpen && !placement && !Object.values(dialogState).some(Boolean);
   const enterLive = launch && liveZone ? async () => {
     if (await leaveEditor() && !play.isStarting() && (window.gameController?.CameraController?.play ?? null) === session) {
-      setWatching(liveZone);
+      setWatching({ target: liveZone });
       session?.controller.canvas.focus({ preventScroll: true });
     }
   } : null;
   return (
     <>
+      {enteringLive && checking && <Delayed>
+        <div className="sage-leather sage-live-notice sage-inline-wait" role="status">
+          <span className="sage-wait" aria-hidden="true" />Checking Live
+        </div>
+      </Delayed>}
       {feedback.notice}
       <ZoneDialog controls={controls} title={ribbon.zone} instance={sceneInstance} session={session} />
       {editing && !session && <SageRibbon {...ribbon}>

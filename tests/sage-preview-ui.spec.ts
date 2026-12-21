@@ -7367,20 +7367,24 @@ test.describe('Sage preview UI', () => {
     await expect(page.locator('#renderCanvas')).toHaveCount(0)
   })
 
-  test('zone map opens the selected floor of a stack and returns to the same players', async ({ page }) => {
+  async function openBefallenMap(page: Page, actors: (number | string)[][]) {
     test.setTimeout(150000)
     test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
       'requires the local Befallen zone')
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    // Two walkable floors share this column. Play reports feet and Edit reports eyes.
-    await mockLiveFeed(page, [
-      [7, 0, -161, -522, -39, 64, 'Linnet', 0, 0, 1, 0, 0, 6, 3, 22, 101, 119],
-      [8, 0, -161, -522, -67, 64, 'Orion', 0, 0, 1, 0, 0, 6, 3, 26, 102, 119],
-    ])
+    await mockLiveFeed(page, actors)
     await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(clientFixture))
     await zoneSearch(page).fill('befallen')
     await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
-    const editor = gameEditor(page)
+    return gameEditor(page)
+  }
+
+  test('zone map opens the selected floor of a stack and returns to the same players', async ({ page }) => {
+    // Two walkable floors share this column. Play reports feet and Edit reports eyes.
+    const editor = await openBefallenMap(page, [
+      [7, 0, -161, -522, -39, 64, 'Linnet', 0, 0, 1, 0, 0, 6, 3, 22, 101, 119],
+      [8, 0, -161, -522, -67, 64, 'Orion', 0, 0, 1, 0, 0, 6, 3, 26, 102, 119],
+    ])
     const stack = editor.getByRole('button', { name: 'Choose from 2 players' })
     for (const [name, feet, eye] of [['Linnet', '-42.0', -37.2], ['Orion', '-70.0', -65.2]] as const) {
       await stack.click()
@@ -7391,8 +7395,16 @@ test.describe('Sage preview UI', () => {
       const mini = page.getByRole('complementary', { name: 'Zone minimap' })
       const exit = page.getByRole('button', { name: 'Exit Play' })
       await expect(exit).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Players 2', exact: true })).toBeVisible()
       await expect(mini.locator('output')).toContainText(`-522.0, -161.0, ${feet}`)
       if (name === 'Linnet') {
+        await expect.poll(() => playBodyVisible(page), { timeout: 30000 }).toBe(false)
+        await page.getByRole('button', { name: 'Exit Live' }).click()
+        await expect.poll(() => playBodyVisible(page)).toBe(true)
+        await page.getByRole('button', { name: 'Switch camera' }).click()
+        await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
+        await expect(exit).toBeVisible()
+        expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-0', 'stop-0'])
         await exit.click()
         await expect(mini.locator('output')).toContainText(`-522.0, -161.0, ${eye}`)
         await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
@@ -7403,17 +7415,177 @@ test.describe('Sage preview UI', () => {
     }
   })
 
+  async function selectBefallenNpc(page: Page) {
+    const editor = await openBefallenMap(page, [
+      [8, 1, -161, -522, -67, 64, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119],
+    ])
+    await expect.poll(() => page.evaluate(() => (window as any).connections)).toEqual(['start-0'])
+    await editor.getByLabel('Zone instance').selectOption('31')
+    await editor.getByRole('button', { name: 'Show NPCs' }).click()
+    await editor.getByRole('button', { name: 'Select NPC Guard' }).press('Enter')
+    return editor.getByRole('button', { name: 'View in 3D' })
+  }
+
+  async function holdSceneLiveCheck(page: Page) {
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/eqemuserver/live-positions?*', async route => {
+      if (new URL(route.request().url()).searchParams.get('action') === 'check') await hold
+      return route.fallback()
+    })
+    return release
+  }
+
+  const editSpawnsVisible = (page: Page) => page.evaluate(() =>
+    (window as any).gameController.SpawnController.zoneSpawnsNode?.isEnabled())
+
+  const playBodyVisible = (page: Page) => page.evaluate(() => {
+    const avatar = (window as any).gameController.CameraController.play?.avatar
+    return avatar?.ready ? avatar.root.getChildren()[0].isEnabled(false) : null
+  })
+
+  test('zone map opens a selected NPC in Play with Live on its exact instance', async ({ page }) => {
+    const view = await selectBefallenNpc(page)
+    const release = await holdSceneLiveCheck(page)
+    await view.click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect.poll(() => editSpawnsVisible(page)).toBe(false)
+    await expect(page.getByText('Checking Live', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
+    release()
+    await expect(page.getByRole('button', { name: 'Exit Live' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'NPCs 1', exact: true })).toBeVisible()
+    await expect(page.getByLabel('Zone instance')).toHaveValue('31')
+    await expect(page.locator('.atlas-mini output')).toContainText('-522.0, -161.0, -70.0')
+    expect(await page.evaluate(() => (window as any).connections))
+      .toEqual(['start-0', 'stop-0', 'start-31', 'stop-31', 'start-31'])
+    expect(await editSpawnsVisible(page)).toBe(false)
+    await expect(page.getByRole('combobox', { name: 'Follow entity' })).toHaveValue('0')
+    await expect(page.getByRole('complementary', { name: 'Live target' })).toHaveCount(0)
+    // The two bodies occupy the same point. Keep the operator's feet in
+    // place and bring their avatar back as soon as the live actor moves.
+    await expect.poll(() => playBodyVisible(page), { timeout: 30000 }).toBe(false)
+    const hide = (hidden: boolean) => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+    await hide(true)
+    await expect.poll(() => playBodyVisible(page)).toBe(true)
+    await hide(false)
+    await expect.poll(() => playBodyVisible(page)).toBe(false)
+    expect(await page.evaluate(() => (window as any).connections.slice(-2))).toEqual(['stop-31', 'start-31'])
+    await page.evaluate(() => (window as any).liveFrame({ changes: [[8, -155, -522, -67, 64]], removed: [] }))
+    await expect.poll(() => playBodyVisible(page)).toBe(true)
+    await expect(page.locator('.atlas-mini output')).toContainText('-522.0, -161.0, -70.0')
+    await page.evaluate(() => (window as any).liveFrame({ status: 'expired' }))
+    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
+    await expect(page.getByText('Session expired', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+  })
+
+  test('zone map hides possible spawns while starting Play and restores them on cancellation', async ({ page }) => {
+    const view = await selectBefallenNpc(page)
+    await page.evaluate(() => {
+      // The map loads the 3D controller lazily. Hold the first region read
+      // before the automatic Play request can run, even on a warm cache.
+      const holdRegions = ({ ZoneController: zone }: any) => {
+        const ensure = zone.ensureRegions.bind(zone)
+        const blocked = new Promise<void>(resolve => { zone.release = resolve })
+        zone.ensureRegions = () => Promise.all([ensure(), blocked])
+      }
+      if ((window as any).gameController) return holdRegions((window as any).gameController)
+      Object.defineProperty(window, 'gameController', {
+        configurable: true,
+        set(controller) {
+          Object.defineProperty(window, 'gameController', { configurable: true, writable: true, value: controller })
+          holdRegions(controller)
+        },
+      })
+    })
+    await view.click()
+    const starting = page.getByRole('dialog', { name: 'Starting Play' })
+    await expect(starting).toBeVisible({ timeout: 30000 })
+    await expect.poll(() => editSpawnsVisible(page)).toBe(false)
+    await starting.getByRole('button', { name: 'Cancel' }).click()
+    await page.evaluate(() => (window as any).gameController.ZoneController.release())
+    await expect.poll(() => editSpawnsVisible(page)).toBe(true)
+    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
+  })
+
+  test('zone map cannot replace an open Play settings dialog with a late Live response', async ({ page }) => {
+    const view = await selectBefallenNpc(page)
+    const release = await holdSceneLiveCheck(page)
+    await view.click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await chooseGameEditorMenuItem(page, 'Settings')
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await expect(settings).toBeVisible()
+    const checked = page.waitForResponse(response => new URL(response.url()).searchParams.get('action') === 'check')
+    release()
+    await checked
+    await settings.getByRole('button', { name: 'Done' }).click({ timeout: 5000 })
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
+    await expect.poll(() => editSpawnsVisible(page)).toBe(true)
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
+  })
+
+  test('zone map forgets a pending Live entry when the operator exits Play', async ({ page }) => {
+    const view = await selectBefallenNpc(page)
+    const release = await holdSceneLiveCheck(page)
+    await view.click()
+    await waitForRealZoneReadiness(page)
+    await page.getByRole('button', { name: 'Exit Play' }).click()
+    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+    await expect.poll(() => editSpawnsVisible(page)).toBe(true)
+    release()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Play', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
+  })
+
+  test('zone map keeps Play local when Live is disabled during the handoff', async ({ page }) => {
+    const view = await selectBefallenNpc(page)
+    const actions: string[] = []
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      actions.push(new URL(route.request().url()).searchParams.get('action') ?? '')
+      return route.fulfill({ json: { status: 'disabled' } })
+    })
+    await view.click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect(page.getByText('Live is unavailable. Showing the zone in Play.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toHaveCount(0)
+    await expect.poll(() => editSpawnsVisible(page)).toBe(true)
+    expect(actions).toEqual(['check'])
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
+  })
+
+  test('zone map avoids the base stream in 3D when the selected NPC instance disappears', async ({ page }) => {
+    const view = await selectBefallenNpc(page)
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      if (new URL(route.request().url()).searchParams.get('action') !== 'instances') return route.fallback()
+      return route.fulfill({ json: { status: 'ok', instances: [0], actions: true, can_control: true } })
+    })
+    await view.click()
+    await waitForRealZoneReadiness(page)
+    await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect(page.locator('.atlas-mini output')).toContainText('-522.0, -161.0, -70.0')
+    await expect(page.getByText('The selected zone instance is no longer running.', { exact: true })).toBeVisible()
+    // These controls appear only after 3D has processed the new instance list.
+    await expect(page.getByRole('button', { name: /^(Refresh zone|Zone controls)$/ })).toBeVisible()
+    expect(await page.evaluate(() => (window as any).connections)).toEqual(['start-0', 'stop-0', 'start-31', 'stop-31'])
+  })
+
   async function centerOnBefallenEntry(page: Page) {
-    test.setTimeout(150000)
-    test.skip(!fs.existsSync(path.join(clientFixture, 'eqsage', 'zones', 'befallen.glb')),
-      'requires the local Befallen zone')
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await mockLiveFeed(page, [[7, 0, 35, -82, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119]])
-    await page.goto(previewBaseUrl + '/game-editor?sageEqDir=' + encodeURIComponent(clientFixture))
-    await zoneSearch(page).fill('befallen')
-    await page.getByRole('option', { name: 'Befallen - befallen', exact: true }).press('Enter')
-    await gameEditor(page).getByRole('button', { name: 'Players online · 1' }).press('Enter')
-    await gameEditor(page).getByRole('button', { name: /^Mirae/ }).press('Enter')
+    const editor = await openBefallenMap(page, [[7, 0, 35, -82, 3, 64, 'Mirae', 0, 0, 1, 0, 0, 6, 3, 25, 101, 119]])
+    await editor.getByRole('button', { name: 'Players online · 1' }).press('Enter')
+    await editor.getByRole('button', { name: /^Mirae/ }).press('Enter')
   }
 
   test('the Unrest map safe point lands on textured terrain in a numbered WLD slot', async ({ page }) => {
@@ -7468,12 +7640,14 @@ test.describe('Sage preview UI', () => {
     }
     await waitForRealZoneReadiness(page)
     await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
     await expect(page.locator('.atlas-mini output')).toContainText('-82.0, 35.0,')
     await page.getByRole('button', { name: 'Back to map' }).click()
     await expect(plane).toBeVisible()
     await open3DButton(page).click()
     await waitForRealZoneReadiness(page)
     await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Exit Play' })).toHaveCount(0)
   })
 
@@ -7484,6 +7658,7 @@ test.describe('Sage preview UI', () => {
     await waitForRealZoneReadiness(page)
     const mini = page.getByRole('complementary', { name: 'Zone minimap' })
     await expect(page.getByRole('button', { name: 'Exit Play' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible()
     await expect(mini.locator('output')).toContainText('-82.0, 35.0,')
     const feet = () => page.evaluate(() => (window as any).gameController.CameraController.play.player.feet.asArray())
     await page.locator('#renderCanvas').focus()
