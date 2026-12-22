@@ -315,7 +315,9 @@ export function SceneLibrary({ initialFilter, session, onClose, onEdit, onNpcDro
     }
   };
 
-  useEffect(() => {
+  // Replace the handler before paint. Escape pressed as a save ends must not
+  // reach the previous one, which still ignores keys as busy.
+  useLayoutEffect(() => {
     const key = e => {
       if (e.defaultPrevented || e.isComposing || hasScenePopup()) return;
       const text = isEditingText(e);

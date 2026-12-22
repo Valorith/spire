@@ -52,7 +52,23 @@
     color: $focus; display: flex; align-items: center; font-size: 18px; white-space: nowrap;
     .sage-compact-menu { display: none; }
   }
-  .sage-record-wait { margin-left: auto; color: $focus; font-size: 15px; }
+  // Hang below the zone name. In the row this pushed the tools under it.
+  .sage-record-wait {
+    position: absolute;
+    top: 64px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 5px 14px;
+    color: $focus;
+    background: #0b0b10d9;
+    border: 1px solid $edge;
+    border-radius: 6px;
+    font-size: 15px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  &:has(~ .spire-editor-header) .sage-record-wait { top: 146px; }
+  .sage-record-count { min-width: 5.2em; font-variant-numeric: tabular-nums; }
   .sage-zone {
     position: absolute;
     left: 50%;

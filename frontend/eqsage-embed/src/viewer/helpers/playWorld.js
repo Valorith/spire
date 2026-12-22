@@ -65,6 +65,9 @@ export class PlayWorld {
     this.doors = new PlayDoors(meshes.filter(mesh => zone.doorNode && mesh.parent === zone.doorNode));
     this.meshes = meshes.filter(mesh => !this.doors.leaves.has(mesh));
     this.moving = [...this.doors.leaves.keys()];
+    // Falling past the lowest surface means there is nothing left to land on.
+    this.bottom = this.meshes.reduce((low, mesh) =>
+      Math.min(low, mesh.getBoundingInfo?.().boundingBox.minimumWorld.y ?? low), Infinity);
     // A separate collision face must swing with its door and hit the same
     // interaction target. Static triangles would block the open doorway.
     for (const hull of zone.boundaryMeshes) {

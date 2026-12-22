@@ -25,6 +25,7 @@ export const Zone = {
 export const UiState = {
   visibleSpawns: store => store.ui.visibleSpawns,
   loading      : store => store.ui.loading,
+  spawnProgress: store => store.ui.spawnProgress,
   loadingText  : store => store.ui.loadingText,
   loadingTitle : store => store.ui.loadingTitle,
 };

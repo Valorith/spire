@@ -213,6 +213,14 @@ async function seedEqDirectory(page: Page, recent = [{
   }, recent)
 }
 
+// Without a saved folder the shell looks for a default client installation,
+// so results would depend on what is installed on this machine.
+async function startUnlinked(page: Page) {
+  await page.addInitScript(() => {
+    if (localStorage.getItem('eqdir') === null) localStorage.setItem('eqdir', '')
+  })
+}
+
 async function expectElementTopmost(locator: Locator) {
   await expect(locator).toBeVisible()
   await expect(
@@ -1320,6 +1328,7 @@ test.describe('Sage preview UI', () => {
 
   for (const method of ['button', 'keyboard']) {
     test('opens an unpinned zone version directly without a map by ' + method, async ({ page }) => {
+      await startUnlinked(page)
       const zone = { id: 901, short_name: 'customruj', long_name: 'Rujarkian Hills', zoneidnumber: 61001,
         expansion: 6, version: 50, file_name: 'rujd' }
       const reads: string[] = []
@@ -1358,6 +1367,7 @@ test.describe('Sage preview UI', () => {
   }
 
   test('falls back to the bundled zone picker for an unusable server catalog', async ({ page }) => {
+    await startUnlinked(page)
     await page.route(url => url.pathname === '/api/v1/zones', route => route.fulfill({ json: [null, { short_name: ' ' }] }))
     await page.goto(previewBaseUrl + '/game-editor')
     await zoneSearch(page).fill('befallen')
@@ -1371,6 +1381,7 @@ test.describe('Sage preview UI', () => {
   })
 
   test('does not substitute a partial zone for a filtered name or another version for a zone ID', async ({ page }) => {
+    await startUnlinked(page)
     await page.goto(previewBaseUrl + '/game-editor')
     const atlas = gameEditor(page)
     const search = zoneSearch(page)
@@ -1395,6 +1406,7 @@ test.describe('Sage preview UI', () => {
   })
 
   test('requires an explicit local file choice when both zone catalogs fail', async ({ page }) => {
+    await startUnlinked(page)
     await page.route(url => url.pathname === '/api/v1/zones', route => route.fulfill({ json: [] }))
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
@@ -6068,11 +6080,11 @@ test.describe('Sage preview UI', () => {
       await route.abort('failed')
     })
     const drawer = page.getByRole('complementary', { name: 'Add to scene' })
-    const stage = async (search = false) => {
+    const stage = async (search = false, x = 560) => {
       await btn('Add to scene').click()
       if (search) await drawer.getByRole('searchbox').fill(String(npc.id))
       await drawer.locator('[data-model="' + npc.id + '"]').click()
-      await page.mouse.click(560, 515)
+      await page.mouse.click(x, 515)
     }
     const place = page.getByRole('group', { name: 'Placement tools' }).getByRole('button', { name: 'Save', exact: true })
     const warning = page.getByText(/Save unconfirmed.*Reload the zone/)
@@ -6109,7 +6121,9 @@ test.describe('Sage preview UI', () => {
     await openGameEditorMenu(page)
     await expect(btn('Spawns')).toBeEnabled({ timeout: 30000 })
     await btn('Game Editor menu').click()
-    await stage()
+    // The lost insert was saved, so its NPC now stands at the first point.
+    // A model dropped there would join that NPC's group instead.
+    await stage(false, 760)
     await expect(place).toBeEnabled({ timeout: 15000 })
     expect(inserts).toBe(1)
     expect(preview.state.spawns).toHaveLength(count + 1)
@@ -6786,7 +6800,10 @@ test.describe('Sage preview UI', () => {
     survey = 'L -3000, -1500, 0, 3000, 1500, 0, 0, 0, 0') {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
+    await startUnlinked(page)
     await mockLiveFeed(page, players)
+    // These tests supply their own line work, which cannot match Befallen's terrain.
+    await page.route('**/static/atlas/zones/manifest.json', route => route.fulfill({ status: 404 }))
     await page.route('**/assets/eq-maps/*.txt', route => route.fulfill({
       contentType: 'text/plain', body: route.request().url().endsWith('/befallen.txt') ? survey : '',
     }))
@@ -8419,6 +8436,24 @@ test.describe('Sage preview UI', () => {
       return !r.width || (r.width >= 24 && r.height >= 24 && r.right <= innerWidth && r.bottom <= el.getBoundingClientRect().bottom)
     }))).toBe(true)
     expect(starts).toBe(2)
+    expect(errors).toEqual([])
+  })
+
+  test('Live finds its zone again by itself after World restarts', async ({ page }) => {
+    await mockLiveFeed(page, [[8, 1, 0, -81, 3.75, 0, 'Guard', 101, 0, 1, 0, 0, 6, 3, 15, 101, 119]], true)
+    let reads = 0
+    await page.route('**/eqemuserver/live-positions?*', route => {
+      const query = new URL(route.request().url()).searchParams
+      if (query.get('action') !== 'instances') return route.fallback()
+      // World is down, then answers before its zones have registered.
+      if (++reads === 1) return route.fulfill({ status: 502, json: {} })
+      return route.fulfill({ json: { status: 'ok', actions: true, instances: reads < 4 ? [] : [0] } })
+    })
+    const errors = await openBefallen(page)
+    await page.getByRole('button', { name: 'Live', exact: true }).click()
+    await expect(page.getByText('World unavailable', { exact: true })).toBeVisible()
+    await expect(page.getByText('Zone offline', { exact: true })).toBeVisible({ timeout: 10000 })
+    await expect(page.getByLabel('Follow entity')).toBeVisible({ timeout: 20000 })
     expect(errors).toEqual([])
   })
 
@@ -14040,7 +14075,8 @@ test.describe('Sage preview UI', () => {
     await btn('Save').click()
     await expect(list).toHaveValue(/Front Gate/)
     await close()
-    await expect.poll(scene).toEqual(before)
+    // The saved object now stands in the scene with a material of its own.
+    await expect.poll(scene).toEqual({ ...before, materials: before.materials + 1 })
     await open()
     await btn('Objects').click()
     await list.click()
@@ -14669,7 +14705,8 @@ test.describe('Sage preview UI', () => {
       return {
         count: Object.keys(spawns.spawns).length,
         animations: scene.animationGroups.length,
-        playing: Object.values(spawns.spawns).filter((actor: any) =>
+        // A body only a few pixels tall rests until the camera comes closer.
+        playing: Object.values(spawns.spawns).filter((actor: any) => actor.idlePaused ||
           actor.animationGroups.some((group: any) => group.isPlaying)).length,
         swaps: keys.length,
         duplicates: keys.length - new Set(keys).size,

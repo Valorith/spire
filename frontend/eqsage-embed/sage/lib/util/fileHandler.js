@@ -374,7 +374,7 @@ export const getEQRootDir = () => getActiveRootHandle();
 
 // A conversion can finish after Back and another visit to Sage. Its inputs
 // belong to the client that started it, even if a different root is now open.
-export const createAssetWriter = (root = getActiveRootHandle(), { isCurrent, requireWrites } = {}) => {
+export const createAssetWriter = (root = getActiveRootHandle(), { isCurrent, requireWrites, onFailure } = {}) => {
   const assertCurrent = () => {
     if (getActiveRootHandle() !== root || (isCurrent && !isCurrent())) {
       throw new DOMException('The EverQuest directory changed', 'AbortError');
@@ -385,10 +385,11 @@ export const createAssetWriter = (root = getActiveRootHandle(), { isCurrent, req
     write(...args) {
       assertCurrent();
       const pending = writeEQFile(...args);
-      if (!requireWrites) return pending;
+      if (!requireWrites && !onFailure) return pending;
       return pending.then(written => {
-        if (!written) throw new Error('Cannot cache ' + args[1]);
-        return true;
+        if (!written && requireWrites) throw new Error('Cannot cache ' + args[1]);
+        if (!written) onFailure(args[1]);
+        return !!written;
       });
     },
     appendObjectMetadata(...args) {
@@ -595,7 +596,9 @@ export const getEQFileExists = async (directory, name) => {
   return await dir
     .getFileHandle(name)
     .then((f) => f?.getFile())
-    .then((f) => !!f.name)
+    // A download or conversion cut off part way can leave an empty file. The
+    // desktop bridge does not report sizes.
+    .then((f) => !!f.name && f.size !== 0)
     .catch(() => false);
 };
 

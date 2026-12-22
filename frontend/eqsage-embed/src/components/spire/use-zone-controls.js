@@ -5,12 +5,23 @@ import { liveIdleMs } from '../../viewer/helpers/livePositions.js';
 export const listZones = (api, target, signal, timeout = liveIdleMs) =>
   api.v1().get('eqemuserver/live-positions', { params: { ...target, action: 'instances' }, signal, timeout });
 
+const discoveryDelays = [3000, 6000, 12000, 30000];
+const zoneReturnMs = 5000;
+const zoneReturnChecks = 24;
+
 // The atlas already discovers instances for its dots. In 3D, managers need
 // the same lightweight result before Live is opened. Share it with Live so
 // this never opens a second location stream or polls an offline zone.
 export function useSceneDiscovery(controls, target, live, disable) {
   const { api, eligible, epoch, onDiscovery, supplied, release } = controls;
   const enabled = !!target && (eligible || live);
+  // Opening Live reuses the list already found for Edit. It asks again only
+  // when the last request could not reach World.
+  const attempt = useRef({});
+  useEffect(() => {
+    attempt.current.live = live;
+    if (live) attempt.current.retry?.();
+  }, [live]);
   useEffect(() => {
     if (!enabled) {
       // A viewer stops discovery on exit. Re-entry must wait for the new
@@ -19,7 +30,23 @@ export function useSceneDiscovery(controls, target, live, disable) {
       return;
     }
     let request;
+    let retry;
+    let failures = 0;
+    let returning = 0;
+    const again = () => {
+      clearTimeout(retry);
+      // World may only be restarting. Keep an open Live view looking for it.
+      // Edit and Play wait for the next explicit refresh.
+      if (!attempt.current.live) return;
+      if (failures) {
+        retry = setTimeout(discover, discoveryDelays[Math.min(failures, discoveryDelays.length) - 1]);
+      } else if (returning) {
+        retry = setTimeout(discover, zoneReturnMs);
+      }
+    };
+    attempt.current.retry = again;
     const discover = async () => {
+      clearTimeout(retry);
       request?.abort();
       if (document.hidden) return;
       if (api.isCurrent?.() === false) { release(); return disable(); }
@@ -29,18 +56,28 @@ export function useSceneDiscovery(controls, target, live, disable) {
         const { data } = await listZones(api, target, signal);
         if (signal.aborted) return;
         if (data?.status === 'disabled') { release(); return disable(); }
+        // World answers before its zones have registered again. Look a little
+        // longer for them, but never poll a zone that was simply offline.
+        const waiting = data?.status === 'ok' && !data.instances?.length;
+        returning = !waiting ? 0 : failures ? zoneReturnChecks : Math.max(0, returning - 1);
+        failures = 0;
         onDiscovery(data);
+        again();
       } catch (error) {
         if (signal.aborted) return;
         const status = error.response?.status;
         if (status === 403) { release(); return disable(); }
         onDiscovery({ status: status === 401 ? 'expired' : 'offline' });
+        failures = status === 401 ? 0 : failures + 1;
+        again();
       }
     };
     if (!supplied) discover();
     document.addEventListener('visibilitychange', discover);
     return () => {
       document.removeEventListener('visibilitychange', discover);
+      attempt.current.retry = null;
+      clearTimeout(retry);
       request?.abort();
     };
   }, [api, target, enabled, disable, epoch, onDiscovery, supplied, release]);

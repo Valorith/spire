@@ -28,6 +28,8 @@ export class Spawn {
     }
 
     builder.includes(includes)
+    // The API stops at 1000 rows by default. The largest zones hold more.
+    builder.limit(100000)
 
     // @ts-ignore
     const r = await spawn2Api.listSpawn2s(builder.get())

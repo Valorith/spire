@@ -4,7 +4,7 @@ import { GameControllerChild } from './GameControllerChild';
 import { eqtoBabylonVector } from '../util/vector';
 import { focusNameplate, nameplateZoom } from '../helpers/spawnNameplate';
 import { spawnRingScale } from '../helpers/spawnPlacement';
-import { hasScenePopup } from '../common/shortcuts';
+import { hasScenePopup, isEditingText } from '../common/shortcuts';
 import {
   CAMERA_SPEED_BOOST_MULTIPLIER,
   clampFlySpeed,
@@ -628,6 +628,7 @@ class CameraController extends GameControllerChild {
       this.canvas.removeEventListener('contextmenu', this.contextMenuHandler);
       this.canvas.removeEventListener('pointerdown', this.pointerDownHandler, true);
     }
+    document.removeEventListener('contextmenu', this.panelMenuHandler);
     document.removeEventListener('pointermove', this.pointerMoveHandler);
     window.removeEventListener('blur', this.releaseInput);
     document.removeEventListener('pointercancel', this.releaseInput);
@@ -643,6 +644,7 @@ class CameraController extends GameControllerChild {
     this.keyPressHandler = this.keyPressHandler.bind(this);
     this.scrollHandler = this.scrollHandler.bind(this);
     this.contextMenuHandler = this.contextMenuHandler.bind(this);
+    this.panelMenuHandler = this.panelMenuHandler.bind(this);
     this.pointerDownHandler = this.pointerDownHandler.bind(this);
     this.pointerMoveHandler = this.pointerMoveHandler.bind(this);
     this.pointerUpHandler = this.pointerUpHandler.bind(this);
@@ -653,6 +655,12 @@ class CameraController extends GameControllerChild {
 
   contextMenuHandler(event) {
     event.preventDefault();
+  }
+
+  // A look that starts on the scene can end over a panel, which would open
+  // the browser menu there.
+  panelMenuHandler(event) {
+    if (performance.now() - (this.lookEnded ?? -Infinity) < 250) event.preventDefault();
   }
 
   pointerDownHandler(event) {
@@ -711,6 +719,7 @@ class CameraController extends GameControllerChild {
   endDrag() {
     const drag = this.drag;
     this.drag = null;
+    if (drag?.button === 2 && drag.moved) this.lookEnded = performance.now();
     this.isLocked = false;
     if (this.canvas && document.pointerLockElement === this.canvas) document.exitPointerLock();
     if (drag && this.canvas?.hasPointerCapture?.(drag.pointerId)) {
@@ -846,7 +855,7 @@ class CameraController extends GameControllerChild {
     this.keyboardMoveObserver =
       this.currentScene.onBeforeRenderObservable.add(() => {
         if (!this.freeCamera) {
-          this.play.update(this.engine.getDeltaTime() / 1000);
+          this.play.update((this.gc.frameTime ?? this.engine.getDeltaTime()) / 1000);
           return;
         }
         if (this.pendingWheel) {
@@ -876,14 +885,16 @@ class CameraController extends GameControllerChild {
 
   shouldHandleCameraKey(event) {
     if (!this.camera || event?.defaultPrevented || event?.ctrlKey || event?.metaKey ||
-        event?.altKey || event?.isComposing || this.isTextInputTarget(event?.target)) {
+        event?.altKey || event?.isComposing || isEditingText(event)) {
       return false;
     }
-    const target = event?.target;
-    const interactiveTarget = target?.closest?.(
-      'button, a, [role="button"], [role="menuitem"], input, textarea, select, [contenteditable="true"]'
+    // A used button, slider or checkbox keeps focus. It needs only the keys
+    // that press it or change its value. Letters still move the camera.
+    const interactiveTarget = event.target?.closest?.(
+      'button, a, input, [role="button"], [role="menuitem"], [role="tab"], [role="option"]'
     );
-    if (interactiveTarget && interactiveTarget !== this.canvas) {
+    if (interactiveTarget && interactiveTarget !== this.canvas &&
+        /^(?: |Enter|Arrow|Home|End|Page)/.test(event.key)) {
       return false;
     }
     if (
@@ -966,7 +977,7 @@ class CameraController extends GameControllerChild {
 
     const frameScale =
       deltaScale ??
-      Math.max(0.25, Math.min((this.engine?.getDeltaTime?.() ?? 16) / 16, 4));
+      Math.max(0.25, Math.min((this.gc?.frameTime ?? this.engine?.getDeltaTime?.() ?? 16) / 16, 4));
     const moveSpeed = clampFlySpeed(this.camera.speed);
     this.camera.position.addInPlace(
       move.normalize().scaleInPlace(moveSpeed * frameScale)
@@ -1209,6 +1220,8 @@ class CameraController extends GameControllerChild {
   };
 
   keyUpHandler = (e) => {
+    // macOS reports no release for a key let go while Command is held.
+    if (e.key === 'Meta') this.releaseInput();
     if (e.key === ' ') {
       this.movementKeys.delete('surface');
     }
@@ -1332,6 +1345,7 @@ class CameraController extends GameControllerChild {
     this.canvas.addEventListener('contextmenu', this.contextMenuHandler);
     // Start the gesture before Babylon offers it to waypoint and spawn tools.
     this.canvas.addEventListener('pointerdown', this.pointerDownHandler, true);
+    document.addEventListener('contextmenu', this.panelMenuHandler);
     document.addEventListener('pointermove', this.pointerMoveHandler);
     window.addEventListener('blur', this.releaseInput);
     document.addEventListener('pointercancel', this.releaseInput);

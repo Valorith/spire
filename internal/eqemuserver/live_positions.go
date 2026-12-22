@@ -2,6 +2,7 @@ package eqemuserver
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -43,19 +44,22 @@ func parseLiveZone(c echo.Context) (liveZone, error) {
 // Resolve the zone's persisted override before contacting World. An absent
 // rule (including servers predating the feature) is always off. The zone's
 // in-memory rule is authoritative and may still refuse after a rule change.
-func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (observe, manage bool) {
+func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (observe, manage bool, err error) {
 	if content == nil || rules == nil {
-		return false, false
+		return false, false, nil
 	}
 	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var set uint
 	if err := content.WithContext(qctx).Table("zone").Select("ruleset").
 		Where("zoneidnumber = ? AND version = ?", zone.Zone, zone.Version).Row().Scan(&set); err != nil {
-		return false, false
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		return false, false, err
 	}
 	var values []struct{ RuleName, RuleValue string }
-	err := rules.WithContext(qctx).Table("rule_values AS v").
+	err = rules.WithContext(qctx).Table("rule_values AS v").
 		Select("v.rule_name, v.rule_value").Joins("JOIN rule_sets AS s ON s.ruleset_id = v.ruleset_id").
 		Where(`v.rule_name IN ? AND (s.name = 'default' OR s.ruleset_id = COALESCE(
 			(SELECT ruleset_id FROM rule_sets WHERE ruleset_id = ?),
@@ -63,7 +67,7 @@ func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (obs
 		))`, []string{liveRule, liveActionRule}, set).
 		Order("CASE WHEN s.name = 'default' THEN 0 ELSE 1 END").Find(&values).Error
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	// Read each default first, then override only the rules set by this zone.
 	for _, v := range values {
@@ -76,7 +80,7 @@ func liveRules(ctx context.Context, content, rules *gorm.DB, zone liveZone) (obs
 	}
 	// Live commands act through World, outside the database middleware.
 	// A named connection can still address the protected game server.
-	return observe, observe && manage && !env.IsHostedReadOnlyModeEnabled()
+	return observe, observe && manage && !env.IsHostedReadOnlyModeEnabled(), nil
 }
 
 func liveRuleOn(value string) bool {
@@ -92,6 +96,17 @@ func liveRuleOn(value string) bool {
 	}
 	n, err := strconv.ParseInt(value, 10, 32)
 	return err == nil && n != 0
+}
+
+// A lookup that failed has denied nothing. Answering "disabled" would make
+// the editor turn Live off for good after one slow or dropped query.
+const liveAccessFailed = "spire-live-access-failed"
+
+func liveDenied(c echo.Context) error {
+	if failed, _ := c.Get(liveAccessFailed).(bool); failed {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Live access could not be checked")
+	}
+	return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
 }
 
 type liveConnection struct {
@@ -137,6 +152,9 @@ func (a *Controller) authorizeLive(c echo.Context, atlas bool) *liveConnection {
 	}
 	if user.ID != 0 {
 		grants := liveGrants(c.Request().Context(), a.db.GetSpireDb(), user.ID, conn, hosted)
+		if grants.failed {
+			c.Set(liveAccessFailed, true)
+		}
 		if !grants.read || (atlas && !grants.atlas) || (write && !grants.write) {
 			return nil
 		}
@@ -156,7 +174,10 @@ func (a *Controller) liveAccess(c echo.Context, zone liveZone) (liveRoute, *gorm
 	if conn == nil {
 		return liveRoute{}, nil, false
 	}
-	observe, manage := liveRules(c.Request().Context(), conn.content, conn.game, zone)
+	observe, manage, err := liveRules(c.Request().Context(), conn.content, conn.game, zone)
+	if err != nil {
+		c.Set(liveAccessFailed, true)
+	}
 	if !observe {
 		return liveRoute{}, nil, false
 	}
@@ -302,7 +323,7 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 	}
 	route, game, manage := a.liveAccess(c, zone)
 	if route.world == "" || (command != nil && !manage) {
-		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
+		return liveDenied(c)
 	}
 	if action == "check" {
 		return c.JSON(http.StatusOK, echo.Map{"status": "enabled"})
@@ -399,6 +420,16 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 	// Recheck only the explicit Play holder. A successful check needs no
 	// reconnect, extra World request or full zone snapshot.
 	var playCheck <-chan time.Time
+	// The lookup can take seconds on a busy database. Frames keep flowing
+	// meanwhile, and only one lookup uses the request at a time.
+	type recheck struct{ allowed, failed bool }
+	checked := make(chan recheck, 1)
+	checking := false
+	defer func() {
+		if checking {
+			<-checked
+		}
+	}()
 	if play {
 		playCheck = time.After(livePlayRecheck)
 	}
@@ -407,10 +438,24 @@ func (a *Controller) serveLive(c echo.Context, command *liveActionRequest) error
 		case <-ctx.Done():
 			return nil
 		case <-lease.C:
+			a.live.keepForRenewal(source, frames)
 			return renewLive(res, leave, release)
 		case <-playCheck:
-			current, _, allowed := a.liveAccess(c, zone)
-			if !allowed || current != route || !a.live.extendPlay(source, frames) {
+			playCheck, checking = nil, true
+			go func() {
+				c.Set(liveAccessFailed, false)
+				current, _, allowed := a.liveAccess(c, zone)
+				failed, _ := c.Get(liveAccessFailed).(bool)
+				checked <- recheck{allowed && current == route, failed}
+			}()
+		case result := <-checked:
+			checking = false
+			if result.failed {
+				// The grant lapses on its own unless a later lookup confirms it.
+				playCheck = time.After(time.Second)
+				continue
+			}
+			if !result.allowed || !a.live.extendPlay(source, frames) {
 				return renewLive(res, leave, release)
 			}
 			playCheck = time.After(livePlayRecheck)

@@ -9,6 +9,7 @@ import { useAtlasLive } from './atlas-live.js';
 import { activeZones, zoneKey } from './world.js';
 import { ZoneActivityContext } from '../zone-activity.js';
 import { useLiveFeedback } from '../live-feedback';
+import { prewarmTextures } from './bundled-terrain.js';
 import './atlas.scss';
 
 function World({ Spire, liveEnabled, zones, memory, filter, choose, close, setPanel, panel }) {
@@ -75,6 +76,7 @@ export function Atlas(props) {
   const [panel, setPanel] = useState('');
   const [filter, setExpansions] = useState(() => atlas.current.filter ?? []);
   const [world] = useState(() => atlas.current.world ??= {});
+  useEffect(() => { prewarmTextures(!!root); }, [root]);
   const status = clientStatus ?? { state: root ? 'ready' : 'unlinked', name: root?.name || '' };
   const [dismissedState, setDismissedState] = useState(() => atlas.current.clientBannerDismissed ?? null);
   useEffect(() => {
@@ -90,7 +92,9 @@ export function Atlas(props) {
   const showBanner = status.state !== 'ready' && dismissedState !== status.state;
   const close = () => setPanel('');
   const choose = useCallback((zone, instance) => {
-    const next = zone ? { zone, instance } : null;
+    const open = atlas.current.plan;
+    // Picking the zone already on screen keeps its view and Live feed.
+    const next = !zone ? null : open && instance == null && zoneKey(open.zone) === zoneKey(zone) ? open : { zone, instance };
     atlas.current.plan = next;
     setPlan(next);
     close();

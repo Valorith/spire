@@ -22,6 +22,17 @@ export function belowSpawnDetail(bounds, scale, depth, focalPixels) {
   return bounds.localHeight * pixels < 2 && bounds.localSpan * pixels < 4;
 }
 
+// A body this small shows no idle motion, but every one of its bones would
+// still be evaluated each frame. The gap stops it flickering between states.
+const IDLE_PIXELS = 12;
+export function idleTooSmall(bounds, scale, depth, focalPixels, paused) {
+  if (!bounds?.pass || !bounds.localHeight || !focalPixels || depth <= 0) {
+    return false;
+  }
+  const height = bounds.localHeight * Math.abs(scale) * focalPixels / depth;
+  return height < IDLE_PIXELS * (paused ? 1.25 : 1);
+}
+
 // Fit a ground ring without pulling the camera away from a small NPC.
 // Each screen edge is a plane in world space. The distance from the ring
 // center to that plane limits how far the local tube vertices can extend.

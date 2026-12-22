@@ -212,6 +212,7 @@ export class PlayMovement {
       }
       this.grounded = false;
     }
-    if (p.y < this.start.y - 2000) this.reset();
+    const { bottom } = this.world;
+    if (p.y < (Number.isFinite(bottom) ? bottom - 100 : this.start.y - 2000)) this.reset();
   }
 }

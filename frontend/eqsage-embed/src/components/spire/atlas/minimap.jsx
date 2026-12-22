@@ -10,7 +10,27 @@ import { coordinates } from './players';
 import { minimapFrame } from './projection.js';
 import './minimap.scss';
 
-export function Minimap({ back, blocked, header, playing, navigation }) {
+// The dial is an aid. A map it cannot draw must never take down the scene
+// and any unsaved edits with it.
+class MinimapBoundary extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error) {
+    console.error('Minimap unavailable', error);
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+export const Minimap = props => <MinimapBoundary><MinimapDial {...props} /></MinimapBoundary>;
+
+function MinimapDial({ back, blocked, header, playing, navigation }) {
   const { selectedZone, atlas, rootFileSystemHandle, gameController } = useMainContext();
   const sheet = useSheet(atlas, selectedZone, rootFileSystemHandle, true);
   const root = useRef(null), canvas = useRef(null), arrow = useRef(null), readout = useRef(null);

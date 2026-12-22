@@ -233,8 +233,14 @@ export function useSheet(atlas, zone, root, scene = false) {
       atlas.current.sheet = entry;
       setLast(entry);
     };
+    const finish = () => {
+      Object.assign(atlas.current.sheet, { attempted: true, scene, retryAt: performance.now() + 30000 });
+    };
     const load = async () => {
-      if (data && (!root || (data.terrain && !data.terrain.bundled) || (scene ? prior.scene : prior.attempted))) {
+      // A failed download or a timed-out decode looks the same as a zone
+      // with no map. Allow another attempt on a later visit.
+      const best = data?.terrain && (!root || !data.terrain.bundled);
+      if (data && (best || ((scene ? prior.scene : prior.attempted) && performance.now() < prior.retryAt))) {
         if (scene) {
           atlas.current.geometry = null;
         }
@@ -265,6 +271,15 @@ export function useSheet(atlas, zone, root, scene = false) {
       }).catch(() => null).finally(() => {
         localDone = true;
       }) : null;
+      // Line work can be slow on a remote client or proxy. Show the plate on
+      // its own then, but avoid reframing the map when both arrive together.
+      if (!data && !scene) {
+        void Promise.all([pendingBundled, new Promise(resolve => setTimeout(resolve, 600))]).then(([plate]) => {
+          if (plate && !signal.aborted && !atlas.current.sheet) {
+            publish(makeSheet(target, null, plate, []));
+          }
+        });
+      }
       const survey = await pendingSurvey;
       if (signal.aborted) {
         return;
@@ -279,8 +294,7 @@ export function useSheet(atlas, zone, root, scene = false) {
       }
       if (!localRelief) {
         publish(makeSheet(target, survey, bundled, labels));
-        atlas.current.sheet.attempted = true;
-        atlas.current.sheet.scene = scene;
+        finish();
         return;
       }
       let publishedBundled = false;
@@ -295,8 +309,7 @@ export function useSheet(atlas, zone, root, scene = false) {
       if (local || !publishedBundled) {
         publish(makeSheet(target, survey, local ?? bundled, labels));
       }
-      atlas.current.sheet.attempted = true;
-      atlas.current.sheet.scene = scene;
+      finish();
     };
     void load();
     return () => abort.abort();

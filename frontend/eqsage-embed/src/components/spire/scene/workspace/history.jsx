@@ -26,9 +26,8 @@ export function EditHistory({ locations, close, direction }) {
     lock.current = true;
     setPending(true);
     setError('');
-    const entry = (redo ? future : past).at(-1);
     try {
-      await writer.replay(redo);
+      const entry = await writer.replay(redo);
       if (direction) {
         if (entry) openAlert((redo ? 'Redid ' : 'Undid ') + entry.label);
         close();

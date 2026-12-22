@@ -153,7 +153,7 @@ func (a *Controller) handleLiveInspect(c echo.Context) error {
 
 	route, game, manage := a.liveAccess(c, zone)
 	if route.world == "" {
-		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
+		return liveDenied(c)
 	}
 	source, active := a.live.source(route, zone)
 	if !active {
@@ -225,7 +225,7 @@ func (a *Controller) handleLiveInventory(c echo.Context) error {
 
 	route, game, manage := a.liveAccess(c, zone)
 	if route.world == "" || !manage {
-		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
+		return liveDenied(c)
 	}
 	source, active := a.live.source(route, zone)
 	if !active {

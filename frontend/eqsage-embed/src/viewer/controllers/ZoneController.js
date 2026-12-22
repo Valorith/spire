@@ -206,6 +206,7 @@ class ZoneController extends GameControllerChild {
     }
     this.pointerObserver = null;
     this.scene = null;
+    this.floorCache = null;
     this.glowLayer = null;
     this.objectContainer = null;
     this.regionNode = null;
@@ -367,7 +368,9 @@ class ZoneController extends GameControllerChild {
    * @param {PointerInfo} pointerInfo
    */
   onClick = (pointerInfo) => {
-    if (this.CameraController.play || this.pickingRaycast || !pointerInfo.pickInfo || pointerInfo.event?.button > 0) {
+    // Babylon picks when pickInfo is read, so check it last.
+    if (pointerInfo.type !== PointerEventTypes.POINTERDOWN || pointerInfo.event?.button > 0 ||
+        this.CameraController.play || this.pickingRaycast || !pointerInfo.pickInfo) {
       return;
     }
     switch (pointerInfo.type) {
@@ -715,6 +718,16 @@ class ZoneController extends GameControllerChild {
       mesh.computeWorldMatrix();
       return true;
     });
+  }
+
+  // A crowd settling onto the ground asks for the same floor hundreds of
+  // times in a row. Collect the surfaces once for that burst.
+  floorMeshes() {
+    const now = performance.now();
+    if (this.floorCache?.scene !== this.scene || now - this.floorCache.at > 500) {
+      this.floorCache = { scene: this.scene, at: now, meshes: this.getSurfaceMeshes() };
+    }
+    return this.floorCache.meshes.filter((mesh) => !mesh.isDisposed());
   }
 
   surfaceCandidates(ray, meshes = this.getSurfaceMeshes()) {

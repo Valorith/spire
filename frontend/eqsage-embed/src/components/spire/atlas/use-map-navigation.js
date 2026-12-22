@@ -31,6 +31,9 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
   const scheduled = useRef(0);
   const began = useRef(performance.now());
   const moveRef = useRef(null);
+  // Leaving a zone is a separate gesture from reaching its full view. Wheel
+  // momentum and the first pixels of a pinch must not close the map.
+  const settled = useRef({ wheel: 0, pinch: 1 });
   useLayoutEffect(() => {
     current.current = frame;
   });
@@ -45,6 +48,10 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
+    // Map keys work straight away unless the user is already in a control.
+    if (!document.activeElement || document.activeElement === document.body) {
+      element.focus({ preventScroll: true });
+    }
     return () => {
       observer.disconnect();
       cancelAnimationFrame(scheduled.current);
@@ -88,9 +95,12 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
     if (wheel && !world && performance.now() - began.current < 420) {
       return;
     }
+    const now = performance.now();
+    const paused = now - settled.current.wheel > 220;
+    if (wheel) settled.current.wheel = now;
     if (factor < 1 && f.zoom === 1) {
       if (!world) {
-        onZoomOut();
+        if (!wheel || paused) onZoomOut();
       } else {
         travel(null);
       }
@@ -165,6 +175,7 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
         moved.current = false;
       } else {
         moved.current = true;
+        settled.current.pinch = 1;
         for (const id of pointers.keys()) {
           if (captured.get(id) !== plane.current) {
             capturePointer(plane.current, id);
@@ -209,8 +220,9 @@ export function useMapNavigation({ world, bounds, limits, memory, onZoomIn, onZo
         if (world && factor > 1 && f.zoom >= 2.35 && onZoomIn(f, anchor)) {
           return;
         }
-        if (!world && factor < 1 && f.zoom === 1 && performance.now() - began.current > 420) {
-          return onZoomOut();
+        if (!world && f.zoom === 1) {
+          const pinch = settled.current.pinch = Math.min(1, settled.current.pinch * factor);
+          if (pinch < 0.8 && performance.now() - began.current > 420) return onZoomOut();
         }
         move(zoomTo(f, factor, anchor, midpoint(point, other)));
       } else {

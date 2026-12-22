@@ -199,7 +199,8 @@ $depth: 0 3px 14px #0d0d0c77, 0 1px 2px #0009;
     top: calc(var(--gap) + var(--bar) + 9px);
     left: var(--gap);
     width: min(636px, calc(100vw - var(--gap) * 2));
-    z-index: 5;
+    // Stay under a selected player's panel, which can open anywhere.
+    z-index: 2;
     display: flex;
     align-items: center;
     gap: 10px;

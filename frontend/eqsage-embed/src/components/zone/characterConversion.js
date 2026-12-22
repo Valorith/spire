@@ -14,7 +14,11 @@ const donorAffinity = {
 // Bounded pool of character archive workers per client directory.
 // Releasing a client terminates every worker and cancels all queued jobs.
 let pool;
-const unsupported = new WeakSet();
+// A crashed worker can be a one-off, such as a moment without free memory.
+// Try again after a while instead of converting on the page for good.
+const unsupported = new WeakMap();
+const retryWorkersAfter = 60000;
+const workersPaused = root => performance.now() - (unsupported.get(root) ?? -Infinity) < retryWorkersAfter;
 const startupTimeout = 10000;
 const conversionTimeout = 90000;
 const idleTimeout = 15000;
@@ -465,7 +469,7 @@ async function writeWindow(items, publish, concurrency) {
 // Return null when the regular archive path should take over. A completed
 // conversion with no matching character is a real miss, represented by false.
 export async function convertCharacter(root, file, options, writer, getEQFile, beginWrites) {
-  if (typeof Worker === 'undefined' || unsupported.has(root)) return null;
+  if (typeof Worker === 'undefined' || workersPaused(root)) return null;
   const files = [file];
   const supplementalTextures = options.supplementalTextures.map(({ file: extra, pattern }) => {
     files.push(extra);
@@ -484,6 +488,7 @@ export async function convertCharacter(root, file, options, writer, getEQFile, b
   let result, owner, entry;
   try {
     if (pool && pool.root !== root) releaseCharacterWorker(pool.root);
+    else if (pool && !pool.limit && !pool.workers.length) releaseCharacterWorker(root);
     if (!pool) pool = createPool(root, limit);
     owner = pool;
     entry = tryAcquireImmediate(owner, donor) ?? await waitForWorker(owner, donor, file.size ?? 0, writer);
@@ -514,7 +519,7 @@ export async function convertCharacter(root, file, options, writer, getEQFile, b
     // drain the queue and completed conversions must finish publishing.
     owner.limit = owner.workers.length;
     if (!owner.limit) {
-      unsupported.add(root);
+      unsupported.set(root, performance.now());
       for (const waiter of owner.waiters.splice(0)) waiter.resolve(null);
       for (const waiter of owner.writeWaiters.splice(0)) waiter.resolve();
       console.warn('Using foreground character conversion', error);

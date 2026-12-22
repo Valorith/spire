@@ -331,7 +331,9 @@ const syncViewportCanvas = (canvas, engine) => {
   if (engine && bounds.width && bounds.height) {
     // Setting canvas.width first makes Babylon skip its resize, leaving
     // WebGPU's depth and multisample textures at the previous size.
-    const ratio = window.devicePixelRatio || 1;
+    // Past a 4K frame, more pixels cost speed and add nothing visible.
+    const budget = Math.sqrt(3840 * 2160 / (bounds.width * bounds.height));
+    const ratio = Math.min(window.devicePixelRatio || 1, Math.max(1, budget));
     const scale = 1 / ratio;
     if (engine.getHardwareScalingLevel() !== scale) {
       engine.setHardwareScalingLevel(scale);
@@ -952,6 +954,10 @@ export class GameController {
   /** @type {Scene} */
   #scene = null;
   #nextSpawnFrame = null;
+  #lastFrame = 0;
+  #lastTick = 0;
+  #frameCost = 0;
+  frameTime = 16;
   /** @type {HTMLCanvasElement} */
   canvas = null;
 
@@ -1137,6 +1143,10 @@ export class GameController {
     this.engine.disableManifestCheck = true;
     this.engine.enableOfflineSupport = true;
     this.loading = false;
+    // Sleep, a driver update or too many 3D tabs can take the GPU away.
+    this.engine.onContextLostObservable?.add(() => {
+      this.openAlert?.('The graphics device was reset. Restoring the scene.', 'warning');
+    });
     this.resize();
     // Babylon schedules WebGL frames with the display and submits WebGPU
     // commands at the end of each engine frame.
@@ -1172,22 +1182,31 @@ export class GameController {
 
   renderLoop() {
     if (this.currentScene && this.currentScene?.activeCamera && !this.loading) {
-      // Start the gap on the next animation tick. A slow GPU can spend the
-      // entire interval drawing after render() returns, starving texture work.
+      // Actors arrive while the user is already working in the zone. Leave
+      // them at least as much time as the last frame took, measured from the
+      // next animation tick. A slow GPU draws after render() returns.
+      const now = performance.now();
+      const gap = now - this.#lastTick;
+      this.#lastTick = now;
       if (this.SpawnController.spawnUpdates.size) {
-        const now = performance.now();
-        this.#nextSpawnFrame ??= now + 100;
+        // A late tick reveals a busy GPU even when the draw calls were quick.
+        this.#nextSpawnFrame ??= now + Math.min(100, Math.max(this.#frameCost, gap < 24 ? 0 : gap));
         if (now < this.#nextSpawnFrame) {
           return;
         }
       }
-      // As soon as the replacement is ready, draw it without waiting.
       this.#nextSpawnFrame = null;
+      // The engine only measures the last tick. Skipped ticks still count
+      // as time for anything that moves.
+      this.frameTime = this.#lastFrame ? now - this.#lastFrame : 16;
+      this.#lastFrame = now;
       try {
         this.currentScene.render();
       } catch (e) {
         console.warn(e);
       }
+      const cost = performance.now() - now;
+      this.#frameCost = cost < 6 ? 0 : cost;
     }
   }
 
@@ -1217,7 +1236,8 @@ export class GameController {
   async keyDown(e) {
     switch (`${e?.key}`?.toLowerCase?.()) {
       case 'i': {
-        if (!this.currentScene) {
+        // A stray key press must not open Babylon's debug panels in Spire.
+        if (!this.currentScene || window.__spireSagePreview) {
           break;
         }
         if (!canUseSceneShortcut(e) || this.ZoneController?.pickingRaycast) {

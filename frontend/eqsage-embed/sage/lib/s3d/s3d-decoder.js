@@ -130,7 +130,7 @@ const getSharedAnimations = async (source, boneCount) => {
 
 const shouldSkipPreviewImages = (fileName, zoneName) =>
   isSpirePreview() &&
-  fileName !== `${zoneName}.s3d` &&
+  fileName.toLowerCase() !== `${zoneName}.s3d`.toLowerCase() &&
   !isCharacterArchive(fileName) &&
   !isZoneObjectArchive(fileName);
 
@@ -1222,7 +1222,9 @@ export class S3DDecoder {
           const n = meshNormals[vIdx];
           const px = v[0] + cx, py = v[2] + cz, pz = v[1] + cy;
           const nx = -n[0], ny = n[2], nz = n[1];
-          const key = `${px},${py},${pz}|${nx},${ny},${nz}`;
+          // Flat faces reuse a corner with different texture coordinates.
+          const uv = meshUvs[vIdx];
+          const key = `${px},${py},${pz}|${nx},${ny},${nz}|${uv[0]},${uv[1]}`;
           let dedupIndex = dedupMap.get(key);
           if (dedupIndex === undefined) {
             dedupIndex = vertexMapping.length;
@@ -1232,7 +1234,6 @@ export class S3DDecoder {
             vertexMapping.push({ idx: vIdx, pos, norm });
             outVecs.push(px, py, pz);
             outNormals.push(nx, ny, nz);
-            const uv = meshUvs[vIdx];
             outUv.push(uv[0], uv[1]);
           }
           outIndices.push(dedupIndex);
@@ -1249,7 +1250,7 @@ export class S3DDecoder {
       const primIndices = document
         .createAccessor()
         .setType(Accessor.Type.SCALAR)
-        .setArray(new Uint16Array(indices))
+        .setArray(vecs.length / 3 > 65535 ? new Uint32Array(indices) : new Uint16Array(indices))
         .setBuffer(buffer);
       const primPositions = document
         .createAccessor()
@@ -1948,7 +1949,7 @@ export class S3DDecoder {
       if (this.#fileHandle.name === 'global_chr') {
         return /^global4?_chr\.s3d$/i.test(file.name) ? 0 : 1;
       }
-      return file.name === `${this.#fileHandle.name}.s3d` ? 1 : 0;
+      return file.name.toLowerCase() === `${this.#fileHandle.name}.s3d`.toLowerCase() ? 1 : 0;
     };
     this.#fileHandle.fileHandles.sort((a, b) => priority(a) - priority(b));
     for (const file of this.#fileHandle.fileHandles) {

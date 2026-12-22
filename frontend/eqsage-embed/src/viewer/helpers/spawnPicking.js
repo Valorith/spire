@@ -6,6 +6,9 @@ const MAX_RADIUS = 80;
 // path handles and unloaded actors that still participate in Babylon picks.
 function candidates(scene, ray, pixelSize) {
   const active = scene.getActiveMeshes();
+  // Disposing any mesh, such as the last selection ring, empties this list
+  // until the next frame. Draw that frame now instead of losing the click.
+  if (!active.length) scene.render?.();
   const meshes = [];
   let reach = 8;
   const nearby = new Map();

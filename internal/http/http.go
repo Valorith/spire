@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"unicode"
 
 	"github.com/EQEmuTools/spire/docs"
@@ -173,6 +174,12 @@ func errorHandler(err error, c echo.Context) {
 			_ = c.JSON(http.StatusUnauthorized, echo.Map{"error": "Session expired"})
 			return
 		}
+	}
+	// Clients can only back off from a rate limit that they can recognize.
+	var limited *echo.HTTPError
+	if errors.As(err, &limited) && limited.Code == http.StatusTooManyRequests {
+		_ = c.JSON(http.StatusTooManyRequests, echo.Map{"error": strings.TrimSpace(fmt.Sprint(limited.Message))})
+		return
 	}
 	_ = c.JSON(http.StatusUnprocessableEntity, echo.Map{"error": first(err.Error())})
 }

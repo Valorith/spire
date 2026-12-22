@@ -99,6 +99,8 @@ type liveGrant struct {
 
 type livePermissions struct {
 	read, write, atlas bool
+	// The grants could not be read. This is not a denial.
+	failed bool
 }
 
 // Membership and ACL caches can outlive a Live lease. Recheck the signed-in
@@ -116,7 +118,7 @@ func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserS
 			WHERE user_id = spire_users.id AND active = 1 AND deleted_at IS NULL
 		)`).Count(&count).Error
 		admin := err == nil && count == 1
-		return livePermissions{read: admin, write: admin, atlas: admin}
+		return livePermissions{read: admin, write: admin, atlas: admin, failed: err != nil}
 	}
 
 	// Concurrent switches can briefly leave multiple active memberships.
@@ -152,7 +154,7 @@ func liveGrants(ctx context.Context, db *gorm.DB, userID uint, conn models.UserS
 			ON p.user_id = m.user_id AND p.server_database_connection_id = c.id AND p.resource_name IN ?`,
 			[]string{"ALL", liveReadGrant, liveWriteGrant, liveZoneListGrant}).Find(&grants).Error
 	if err != nil {
-		return livePermissions{}
+		return livePermissions{failed: true}
 	}
 	return effectiveLiveGrants(userID, grants)
 }

@@ -90,10 +90,17 @@ function useMarkers(kind, rows, visible) {
   }, [kind, rows, visible, scene]);
 }
 
-export function useSceneLocations(view, inspect = false, testTraps = false) {
+// Owned by the zone, not by Edit or Play, so switching between them does not
+// remove and rebuild every placed object.
+export function useSceneLayers() {
   const { dialogState } = useOverlayContext();
   const objects = useLayer('object', !!dialogState.locations);
   const items = useLayer('groundSpawn', !!dialogState.items);
+  return { objects, items };
+}
+
+export function useSceneLocations({ objects, items }, view, inspect = false, testTraps = false) {
+  const { dialogState } = useOverlayContext();
   const show = kind => (view.layers[kind] || [...(view.isolated || [])].some(key => key.startsWith(kind + '/'))) &&
     !dialogState.locations;
   const traps = useRecords('trap', (inspect || testTraps || show('trap')) && !dialogState.locations);

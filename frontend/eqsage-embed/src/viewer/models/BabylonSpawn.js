@@ -1,5 +1,6 @@
 import BABYLON from '@bjs';
 import { Unzlib, unzlibSync } from 'fflate';
+import { configureNewMaterial } from '../util/new-material';
 import { influencingBoneNames, isPrimaryHeadBone, remapHeadSkin } from '../helpers/headSkinning';
 import { spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { createPoseBoundsSampler } from '../helpers/poseBounds';
@@ -939,18 +940,11 @@ export class BabylonSpawn {
   }
 
   applyTextureVFlip(texture) {
-    if (!texture) {
-      return;
-    }
-
     texture.vScale = -Math.abs(texture.vScale || 1);
     texture.vOffset = 1;
   }
 
   clearTextureVFlip(texture) {
-    if (!texture) {
-      return;
-    }
     texture.vScale = Math.abs(texture.vScale || 1);
     texture.vOffset = 0;
   }
@@ -971,12 +965,17 @@ export class BabylonSpawn {
       const needsRuntimeTextureVFlip =
         geometryUvFlipped !== desiredEffectiveVFlip;
       const texture = this.getMaterialTexture(material);
+      if (!texture) continue;
+      const { vScale, vOffset } = texture;
       if (needsRuntimeTextureVFlip) {
         this.applyTextureVFlip(texture);
       } else {
         this.clearTextureVFlip(texture);
       }
-      material.markAsDirty?.(BABYLON.Material?.TextureDirtyFlag ?? 1);
+      // A crowd shares these materials. Most are already oriented.
+      if (texture.vScale !== vScale || texture.vOffset !== vOffset) {
+        material.markAsDirty?.(BABYLON.Material?.TextureDirtyFlag ?? 1);
+      }
     }
   }
 
@@ -1044,17 +1043,16 @@ export class BabylonSpawn {
     if (!textureData?.byteLength || scene.isDisposed) {
       return null;
     }
-    // Like Babylon's glTF loader, avoid scanning every submesh in the zone
-    // for every setter on a new, unbound material. Never span an await.
-    const blocked = scene.blockMaterialDirtyMechanism;
-    let newMat;
-    try {
-      scene._forceBlockMaterialDirtyMechanism?.(true);
-      const MaterialClass = typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
-      newMat = material.clone?.(newFullName) ?? new MaterialClass(newFullName, scene);
-    } finally {
-      scene._forceBlockMaterialDirtyMechanism?.(blocked);
-    }
+    return configureNewMaterial(scene, () => this.cloneAppearanceMaterial({
+      scene, material, sourceTexture, newFullName, headSourceName, pendingMaterialKey, textureData,
+    }));
+  }
+
+  cloneAppearanceMaterial({
+    scene, material, sourceTexture, newFullName, headSourceName, pendingMaterialKey, textureData,
+  }) {
+    const MaterialClass = typeof PBRMaterial === 'function' ? PBRMaterial : StandardMaterial;
+    const newMat = material.clone?.(newFullName) ?? new MaterialClass(newFullName, scene);
     newMat.name = newFullName.slice(texturePrefixFor(material).length);
     if ('metallic' in newMat) {
       newMat.metallic = 0;
@@ -2469,7 +2467,7 @@ export class BabylonSpawn {
       new Vector3(0, -1, 0),
       ZONE_GROUND_RAY_LENGTH
     );
-    const pickResults = zone.surfaceIntersections(ray);
+    const pickResults = zone.surfaceIntersections(ray, zone.floorMeshes());
 
     const requestedY = Number(targetY);
     const groundY = pickResults
@@ -2817,13 +2815,15 @@ export class BabylonSpawn {
       if (!tintedMaterials.has(source)) tintedMaterials.set(source, new Map());
       const cache = tintedMaterials.get(source);
       if (!cache.has(tint)) {
-        const material = source.clone(source.name);
-        const texture = material.albedoTexture;
-        material.albedoTexture = source.albedoTexture;
-        if (texture && texture !== source.albedoTexture && !material.hasTexture(texture)) texture.dispose();
-        material.albedoColor = Color3.FromHexString(tint).toLinearSpace();
-        material.metadata = source.metadata;
-        cache.set(tint, material);
+        cache.set(tint, configureNewMaterial(source.getScene(), () => {
+          const material = source.clone(source.name);
+          const texture = material.albedoTexture;
+          material.albedoTexture = source.albedoTexture;
+          if (texture && texture !== source.albedoTexture && !material.hasTexture(texture)) texture.dispose();
+          material.albedoColor = Color3.FromHexString(tint).toLinearSpace();
+          material.metadata = source.metadata;
+          return material;
+        }));
       }
       mesh.material = cache.get(tint);
     }
@@ -3114,10 +3114,12 @@ export class BabylonSpawn {
     return !radius || planes.every(plane => plane.dotCoordinate(this.rootNode.position) >= -radius * 1.25);
   }
 
-  setBodyCulled(culled) {
-    if (culled === !!this.bodyCulled) return;
+  setBodyCulled(culled, still = false) {
     this.bodyCulled = culled;
-    if (culled) {
+    const paused = culled || still;
+    if (paused === !!this.idlePaused) return;
+    this.idlePaused = paused;
+    if (paused) {
       this.suspendedIdle = this.animationGroups.find(group => group.isPlaying);
       if (this.suspendedIdle) {
         this.suspendedIdle.pause();
@@ -3139,6 +3141,11 @@ export class BabylonSpawn {
       return;
     }
     this.previewAnimationDeferred = false;
+    // The clip below may replace one that was paused for a distant view.
+    if (this.idlePaused) {
+      this.setBodyCulled(false);
+      window.gameController?.SpawnController?.markRenderLayoutDirty?.();
+    }
     const anim = this.getPreferredVisualAnimationGroup();
     this.recordVisualAnimationSelection(anim);
     if (anim && this.isDynamicVisualAnimationGroup(anim)) {

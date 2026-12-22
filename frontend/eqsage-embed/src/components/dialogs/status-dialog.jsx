@@ -27,6 +27,14 @@ export const StatusDialog = ({
   const [selectingDirectory, setSelectingDirectory] = useState(false);
   const [selectionError, setSelectionError] = useState('');
 
+  const grant = async () => {
+    setSelectionError('');
+    const granted = await requestPermissions(fsHandle);
+    if (granted === false) {
+      setSelectionError('Access was not granted. Try again, or choose another folder.');
+    }
+  };
+
   const selectDirectory = async () => {
     if (selectingDirectory) {
       return;
@@ -145,11 +153,25 @@ export const StatusDialog = ({
               </Typography>
               <Button
                 variant="outlined"
-                sx={{ margin: '25px' }}
-                onClick={requestPermissions}
+                sx={{ margin: '25px 25px 8px' }}
+                onClick={grant}
+                disabled={selectingDirectory}
               >
                 Request Permissions
               </Button>
+              <Button
+                sx={{ margin: '0 25px 16px' }}
+                onClick={selectDirectory}
+                disabled={selectingDirectory}
+              >
+                {selectingDirectory ? 'Selecting Directory…' : 'Choose another folder'}
+              </Button>
+              {selectionError && (
+                <Typography role="alert" color="error.main"
+                  sx={{ fontSize: 15, marginBottom: 2, textAlign: 'center' }}>
+                  {selectionError}
+                </Typography>
+              )}
               <Typography
                 sx={{ fontSize: 17, marginBottom: 2 }}
                 color="text.secondary"

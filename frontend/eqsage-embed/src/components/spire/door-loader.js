@@ -250,6 +250,10 @@ export const loadDoorsForZone = async ({
   });
 
   const ownedMeshes = [];
+  // A reload keeps the current doors in place until their replacements are
+  // ready, so adding one does not blink every other door out of the scene.
+  const replaced = clearExisting && doorNode ? [...doorNode.getChildren()] : [];
+  const clearReplaced = () => replaced.splice(0).forEach((node) => node.dispose());
   const loadPromise = (async () => {
     const doors = await fetchDoorsForZone(Spire, selectedZone);
     if (!isCurrentLoad()) {
@@ -268,9 +272,7 @@ export const loadDoorsForZone = async ({
       };
     }
 
-    if (clearExisting) {
-      doorNode.getChildren().forEach((node) => node.dispose());
-    }
+    if (!forceReload) clearReplaced();
 
     const catalogWasCached = doorModelCatalogPromise !== null;
     let modelSet =
@@ -377,6 +379,7 @@ export const loadDoorsForZone = async ({
       });
     }
 
+    clearReplaced();
     return {
       cancelled   : false,
       doors,

@@ -247,6 +247,14 @@ test('an aerial approach shows the dungeon inside the dial without moving the ca
   assert.ok(ground.scale > aerial.scale);
 });
 
+test('the minimap frames a bundled plate that has no elevation samples', () => {
+  const bounds = { minX: -500, maxX: 500, minY: -500, maxY: 500 };
+  const sheet = { bounds, safe: { x: 0, y: 0, z: 12 }, terrain: { bounds, bundled: true, image: {} } };
+  const frame = minimapFrame({ x: 10, y: 20, z: 17 }, sheet, 160);
+  assert.equal(frame.scale, minimapFrame({ x: 10, y: 20, z: 17 }, { ...sheet, terrain: null }, 160).scale);
+  assert.ok(Object.values(frame).every(Number.isFinite));
+});
+
 test('the minimap reads EQ coordinates from the editor camera or the Play character’s feet', () => {
   const camera = { position: { x: 21, y: 3, z: 12 } };
   const play = { player: { feet: { x: 5, y: 6, z: 7 } } };

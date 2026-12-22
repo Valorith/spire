@@ -20,7 +20,8 @@ export const safePoint = zone => ({
   x: zone.safe_x ?? 0, y: zone.safe_y ?? 0, z: zone.safe_z ?? 0, heading: zone.safe_heading ?? 0,
 });
 
-async function geometry(target, cancelled) {
+async function geometry(target, signal) {
+  const cancelled = () => signal.aborted;
   const file = target.file_name?.trim().replace(/\.(s3d|eqg|glb)$/i, '');
   const asset = (file && /^[a-z0-9_-]+$/i.test(file) ? file : target.short_name).toLowerCase();
   if (!/^[a-z0-9_-]+$/i.test(asset)) throw new Error('Invalid zone asset');
@@ -32,7 +33,7 @@ async function geometry(target, cancelled) {
   const { processZone } = await import('../../../zone/processZone');
   if (cancelled()) return;
   const data = await processZone(asset, { ...gc.settings, forceReload: false }, gc.rootFileSystemHandle,
-    false, gc, null, null, { deferGlobalCharacters: true });
+    false, gc, null, signal, { deferGlobalCharacters: true });
   return data?.geometry || gc.loadEQGltfFile('zones', asset + '.glb');
 }
 
@@ -159,8 +160,9 @@ export function LandingMap({ target, initial, onSelect, close }) {
   useEffect(() => {
     if (!canvas) return;
     let dead = false;
+    const abort = new AbortController();
     const mount = async () => {
-      const buffer = await geometry(target, () => dead);
+      const buffer = await geometry(target, abort.signal);
       if (dead) return;
       if (!buffer) throw new Error();
       view.current = mapView(canvas, buffer, point, p => setPoint(v => ({ ...v, x: p.z, y: p.x, z: p.y })));
@@ -170,6 +172,7 @@ export function LandingMap({ target, initial, onSelect, close }) {
     mount().catch(() => { if (!dead) setError('Map unavailable in this client'); });
     return () => {
       dead = true;
+      abort.abort();
       view.current?.dispose();
       view.current = null;
     };

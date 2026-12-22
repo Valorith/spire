@@ -31,6 +31,7 @@ export const ZoneChooserDialog = () => {
   const {
     atlas, Spire, zones, setZones, setSelectedZone, setZoneDialogOpen, setModelExporter,
     recentList, setRecentList, rootFileSystemHandle, permissionStatus, requestPermissions, setRequestDirectory,
+    onFolderSelected, verifyPermission,
   } = useMainContext();
   const [loading, setLoading] = useState(!zones.length);
   const [unavailable, setUnavailable] = useState(false);
@@ -71,6 +72,17 @@ export const ZoneChooserDialog = () => {
       setRequestDirectory(true);
     }
   }, [permissionStatus, rootFileSystemHandle, requestPermissions, setRequestDirectory]);
+
+  useEffect(() => {
+    // A folder can be moved or its access withdrawn while a zone is open.
+    // Say so on the map before the next zone fails to load.
+    const verify = () => {
+      if (!document.hidden) void verifyPermission?.();
+    };
+    verify();
+    document.addEventListener('visibilitychange', verify);
+    return () => document.removeEventListener('visibilitychange', verify);
+  }, [verifyPermission]);
 
   useEffect(() => {
     if (zones.length) return;
@@ -141,7 +153,8 @@ export const ZoneChooserDialog = () => {
       loading={loading && !zones.length} unavailable={unavailable} liveEnabled={!preview}
       recent={recentList} removeRecent={key => setRecentList(list => list.filter(item => zoneKey(item) !== key))}
       openZone={openZone} modelReview={openModelReview} about={() => setAbout(true)}
-      directory={root ? unlink : () => setRequestDirectory(true)} />
+      directory={root ? unlink : permissionStatus === PermissionStatusTypes.NeedRefresh
+        ? () => void onFolderSelected() : () => setRequestDirectory(true)} />
     {about && <AboutDialog open setOpen={setAbout} />}
   </>;
 };

@@ -224,8 +224,13 @@ export async function processGlobal(
   standalone = false,
   controller = null,
   reportStage = null,
-  { objectsOnly = false } = {}
+  { objectsOnly = false, signal = null, onWriteFailure } = {}
 ) {
+  let unsaved = false;
+  const assetWriter = createAssetWriter(rootFileSystemHandle, {
+    isCurrent: () => !signal?.aborted,
+    onFailure: (name) => { unsaved = true; onWriteFailure?.(name); },
+  });
   const [{ EQFileHandle }, GlobalStore] = await Promise.all([
     getProcessingDeps(),
     getGlobalStore(),
@@ -285,7 +290,7 @@ export async function processGlobal(
       handles,
       rootFileSystemHandle,
       settings,
-      { classicFaceModels }
+      { classicFaceModels, assetWriter }
     );
     emitStage(reportStage, 'Initializing global dependency archive');
     logZoneStep('global', 'Initializing dependency archive');
@@ -303,9 +308,10 @@ export async function processGlobal(
     );
     emitStage(reportStage, 'Saving global dependency cache');
     logZoneStep('global', 'Writing dependency cache marker');
-    await withStageContext(
+    // An incomplete cache must be converted again on the next visit.
+    if (!unsaved) await withStageContext(
       'Saving global dependency cache',
-      () => createAssetWriter(rootFileSystemHandle).write(
+      () => assetWriter.write(
         'data',
         objectsOnly ? 'global-objects.json' : 'global.json',
         JSON.stringify(objectsOnly ? { version: GLOBAL_VERSION } : {
@@ -766,6 +772,13 @@ export async function processZone(
   });
   GlobalStore.actions.setLoadingTitle(`Loading ${zoneName}`);
   GlobalStore.actions.setLoading(true);
+  // Leaving the zone stops the converters at their next write. A file that
+  // could not be saved must be converted again on the next visit.
+  let unsaved = 0;
+  const onWriteFailure = () => { unsaved++; };
+  const assetWriter = createAssetWriter(rootFileSystemHandle, {
+    isCurrent: () => !signal?.aborted, onFailure: onWriteFailure,
+  });
   let watchdog = null;
   let match = false;
   try {
@@ -809,7 +822,7 @@ export async function processZone(
         false,
         activeGameController,
         reportStage,
-        { objectsOnly: interactiveZone }
+        { objectsOnly: interactiveZone, signal, onWriteFailure }
       );
       throwIfZoneLoadAborted(signal);
     }
@@ -913,7 +926,7 @@ export async function processZone(
       handles,
       rootFileSystemHandle,
       processingSettings,
-      { requireZone: interactiveZone }
+      { requireZone: interactiveZone, assetWriter }
     );
     emitStage(reportStage, `Initializing ${zoneName} asset archive`);
     logZoneStep(zoneName, 'Initializing zone archive');
@@ -931,9 +944,15 @@ export async function processZone(
       reportStage
     );
     throwIfZoneLoadAborted(signal);
-    if (isPreviewBridge()) {
+    if (unsaved) {
+      console.warn(`Could not save ${unsaved} converted files for ${zoneName}`);
+      activeGameController?.openAlert?.(
+        `Could not save ${unsaved} converted ${unsaved === 1 ? 'file' : 'files'} to the EverQuest folder. Check its free space and permissions.`,
+        'warning'
+      );
+    } else if (isPreviewBridge()) {
       const metadata = (await getEQFile('zones', `${zoneName}.json`, 'json')) || {};
-      await createAssetWriter(rootFileSystemHandle).write(
+      await assetWriter.write(
         'zones',
         `${zoneName}.json`,
         JSON.stringify({

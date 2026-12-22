@@ -40,6 +40,33 @@ type liveFeed struct {
 	viewers  map[chan []byte]*liveViewer
 	commands chan liveCommand
 	done     <-chan struct{}
+	// A viewer renewing its lease comes straight back. Dropping the zone
+	// connection in between would freeze every actor until it is rebuilt.
+	keepUntil time.Time
+}
+
+const liveRenewalGrace = 3 * time.Second
+
+func (h *liveHub) retireIdleLocked(source liveSource, f *liveFeed) {
+	if len(f.viewers) == 0 && !time.Now().Before(f.keepUntil) {
+		h.retireLocked(source, f)
+	}
+}
+
+// Call before a renewing viewer leaves.
+func (h *liveHub) keepForRenewal(source liveSource, ch chan []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f := h.feeds[source]
+	if f == nil || f.viewers[ch] == nil {
+		return
+	}
+	f.keepUntil = time.Now().Add(liveRenewalGrace)
+	time.AfterFunc(liveRenewalGrace, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.retireIdleLocked(source, f)
+	})
 }
 
 type liveViewer struct {
@@ -183,9 +210,7 @@ func (h *liveHub) joinViewer(source liveSource, play bool, boot string, run live
 					h.dropViewerLocked(f, ch)
 				}
 			}
-			if len(f.viewers) == 0 {
-				h.retireLocked(source, f)
-			}
+			h.retireIdleLocked(source, f)
 		}
 		go func() {
 			defer publish(nil, nil) // Covers failures before the WebSocket upgrade.
@@ -208,9 +233,7 @@ func (h *liveHub) joinViewer(source liveSource, play bool, boot string, run live
 		}
 		delete(f.viewers, ch)
 		h.viewers--
-		if len(f.viewers) == 0 {
-			h.retireLocked(source, f)
-		}
+		h.retireIdleLocked(source, f)
 	}, false
 }
 

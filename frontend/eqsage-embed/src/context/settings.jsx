@@ -51,6 +51,9 @@ const normalizeStoredOptions = (options) => {
     }
   }
   normalized.glow = normalized.glow ?? false;
+  // A rebuild is a repair for the open zone, not a standing preference. Left
+  // on, it would convert every zone again on every visit.
+  delete normalized.forceReload;
   // Version 3 persisted false even when nobody touched the scenery toggle.
   // Drop that default once. Future explicit opt-outs survive reloads.
   if (version === 3) delete normalized.loadStaticObjects;

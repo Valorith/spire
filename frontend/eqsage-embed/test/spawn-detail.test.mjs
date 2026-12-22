@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { belowSpawnDetail, spawnRingScale } from '../src/viewer/helpers/spawnPlacement.js';
+import { belowSpawnDetail, idleTooSmall, spawnRingScale } from '../src/viewer/helpers/spawnPlacement.js';
 
 test('zone detail responds to body scale, zoom, distance and long horizontal silhouettes', () => {
   const bounds = { pass: true, localHeight: 6, localSpan: 4 };
@@ -23,4 +23,13 @@ test('selection rings fit sloped floors and asymmetric panels without growing on
   assert.equal(spawnRingScale(vertices, { ...center, y: -3 }, matrix, edges), 0.4);
   assert.equal(spawnRingScale(vertices, center, matrix, { ...edges, right: 0.25 }), 0.5);
   assert.equal(spawnRingScale(vertices, center, matrix, { ...edges, left: -0.125 }), 0.25);
+});
+
+test('idle motion stops only while a body is a few pixels tall', () => {
+  const bounds = { pass: true, localHeight: 6 };
+  assert.ok(idleTooSmall(bounds, 1, 600, 1000));
+  assert.ok(!idleTooSmall(bounds, 1, 450, 1000));
+  assert.ok(idleTooSmall(bounds, 1, 450, 1000, true));
+  assert.ok(!idleTooSmall(bounds, 1, 390, 1000, true));
+  assert.ok(!idleTooSmall({ ...bounds, pass: false }, 1, 600, 1000));
 });

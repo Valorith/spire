@@ -17,9 +17,11 @@ export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns })
   const generation = gameController.ZoneController.loadGeneration;
   const journal = useMemo(createJournal, [Spire, selectedZone, generation]);
   useLayoutEffect(() => Spire && observeEdits(Spire, journal), [Spire, journal]);
-  const markUnconfirmedPlacement = kind => setUnconfirmedPlacements(prev => ({ ...prev, [scope + kind]: generation }));
-  const placementWarning = kind => Object.hasOwn(unconfirmedPlacements, scope + kind)
-    ? 'Save unconfirmed. Reload the zone before retrying.' : '';
+  const markUnconfirmedPlacement = useCallback(kind =>
+    setUnconfirmedPlacements(prev => ({ ...prev, [scope + kind]: generation })),
+  [scope, generation, setUnconfirmedPlacements]);
+  const placementWarning = useCallback(kind => Object.hasOwn(unconfirmedPlacements, scope + kind)
+    ? 'Save unconfirmed. Reload the zone before retrying.' : '', [scope, unconfirmedPlacements]);
   const reconcilePlacements = useCallback((kind, loadedGeneration) => {
     const key = scope + kind;
     setUnconfirmedPlacements(prev => {
@@ -107,6 +109,9 @@ export function useZoneEdits({ Spire, gameController, selectedZone, setSpawns })
     };
   }, [writer]);
 
-  return { changeSpawn, flushSpawn: writer.flush, revision, trackEdit, flushEdits, journal,
-    placementWarning, markUnconfirmedPlacement, reconcilePlacements };
+  return useMemo(() => ({
+    changeSpawn, flushSpawn: writer.flush, hasPendingMoves: writer.hasChanges, revision, trackEdit, flushEdits,
+    journal, placementWarning, markUnconfirmedPlacement, reconcilePlacements,
+  }), [changeSpawn, writer, revision, trackEdit, flushEdits, journal,
+    placementWarning, markUnconfirmedPlacement, reconcilePlacements]);
 }

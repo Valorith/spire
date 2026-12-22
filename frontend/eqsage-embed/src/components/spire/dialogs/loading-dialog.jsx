@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { Dialog } from '@mui/material';
+import { useMainContext } from '../../main/context';
 import { UiState, useSelector } from '../../../state';
 import { SageProgress } from '../sage-loading';
 
@@ -22,6 +23,7 @@ export const LoadingDialog = () => {
   const loading = useSelector(UiState.loading);
   const loadingText = useSelector(UiState.loadingText);
   const loadingTitle = useSelector(UiState.loadingTitle);
+  const { cancelLoad } = useMainContext();
 
   useEffect(() => {
     if (window.gameController) {
@@ -42,6 +44,9 @@ export const LoadingDialog = () => {
       }}>
       <SageProgress label={label} text={text}
         value={percent} readout={percent == null ? null : `${percent}%`} />
+      {cancelLoad && (
+        <button type="button" className="sage-loading-cancel" onClick={cancelLoad}>Back to map</button>
+      )}
     </Dialog>
   );
 };

@@ -19,7 +19,7 @@ import { ringBand, ringMaterial } from '../helpers/sceneRings';
 import { sizeWorldNameplate, separateNameplates, zoomNameplate } from '../helpers/spawnNameplate';
 import { influencingBoneNames } from '../helpers/headSkinning';
 import { usesEffectGuide } from '../helpers/appearanceValidation';
-import { belowSpawnDetail, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
+import { belowSpawnDetail, idleTooSmall, spawnPreviewEntry, spawnYaw } from '../helpers/spawnPlacement';
 import { BabylonSpawn } from '../models/BabylonSpawn';
 import { GlobalStore } from '../../state';
 import { getEQFile, getEQFileExists, takeHandoffLiveModel } from 'sage-core/util/fileHandler';
@@ -346,6 +346,7 @@ class SpawnController extends GameControllerChild {
   dispose() {
     this.spawnLoadToken++;
     this.spawnUpdates.clear();
+    this.actions.setSpawnProgress(null);
     this.clearAssetContainer();
     this.clearSpawnSelection();
     this.restoreSpawnCulling?.();
@@ -358,6 +359,8 @@ class SpawnController extends GameControllerChild {
     }
     this.pointerObserver = null;
     this.disposeSpawnVisuals();
+    this._spawnList = [];
+    this._spawnListDirty = true;
     this.baseSphere?.dispose();
     this.sphereMat?.dispose();
     this.zoneSpawnsNode?.dispose();
@@ -860,9 +863,13 @@ class SpawnController extends GameControllerChild {
           if (label) {
             sizeWorldNameplate(label, view, focal, width, labels);
           }
-          spawn.setBodyCulled(spawn !== selected && !spawn.isDraft && spawn.animationBoundsSafety?.pass === true &&
+          const bounds = spawn.animationBoundsSafety;
+          const background = spawn !== selected && !spawn.isDraft && bounds?.pass === true;
+          spawn.setBodyCulled(background &&
             (!camera.isInFrustum(spawn) ||
-              (allow && belowSpawnDetail(spawn.animationBoundsSafety, root.scaling.y, depth, focalPixels))));
+              (allow && belowSpawnDetail(bounds, root.scaling.y, depth, focalPixels))),
+          background && (!root.isEnabled(false) || (camera.mode === 0 &&
+            idleTooSmall(bounds, root.scaling.y, depth, focalPixels, spawn.idlePaused))));
         }
         this.spaceNameplateStacks();
         separateNameplates(labels, view, focal, width, height);
@@ -1064,12 +1071,14 @@ class SpawnController extends GameControllerChild {
     }
   }
 
-  sceneMouseDown({ event, pickInfo, type }) {
+  sceneMouseDown(pointer) {
+    const { event, type } = pointer;
     const zone = this.ZoneController;
     if (type !== PointerEventTypes.POINTERDOWN || zone.pickingRaycast || this.CameraController.play || this.CameraController.liveClick ||
         event?.button > 0 || hasScenePopup()) return;
 
-    const mesh = pickInfo?.pickedMesh;
+    // Babylon picks when this is read. Skip it for every other pointer event.
+    const mesh = pointer.pickInfo?.pickedMesh;
     const spawn = mesh?.metadata?.spawn;
     if (spawn?.gridIdx !== undefined) {
       this.beginWaypointDrag(event, spawn.gridIdx);
@@ -3841,11 +3850,12 @@ class SpawnController extends GameControllerChild {
       return;
     }
     const { spawnList, unresolvedModelSpawns, skippedNoNpcType, count } = grouped;
-    this.actions.setLoading(true);
+    // The terrain is ready, so the editor stays usable while actors arrive.
+    // Placing or revealing a few of them needs no progress at all.
     let loadedCount = 0;
+    const reportProgress = !skipDispose || count > 20;
     const showProgress = () => {
-      this.actions.setLoadingTitle('Loading Spawns');
-      this.actions.setLoadingText(`Loaded ${loadedCount} of ${count} spawns`);
+      if (reportProgress) this.actions.setSpawnProgress({ loaded: loadedCount, total: count });
     };
     showProgress();
 
@@ -3853,16 +3863,7 @@ class SpawnController extends GameControllerChild {
     // the bulk import marker here would undo the zone's deferred loading.
     const preview = Boolean(window.__spireSagePreview);
     if (!preview && (await getEQFile('data', 'global.json', 'json'))?.version !== GLOBAL_VERSION) {
-      await processGlobal(
-        this.gc.settings,
-        this.gc.rootFileSystemHandle,
-        false,
-        this.gc,
-        (stage, detail = '') => {
-          this.actions.setLoadingTitle('Loading Global Dependencies');
-          this.actions.setLoadingText(detail ? `${stage}: ${detail}` : stage);
-        }
-      );
+      await processGlobal(this.gc.settings, this.gc.rootFileSystemHandle, true, this.gc);
     }
 
     if (loadToken !== this.spawnLoadToken) return;
@@ -3893,33 +3894,23 @@ class SpawnController extends GameControllerChild {
         await yieldToBrowser();
       }
       if (typeof window !== 'undefined' && window.__spireSagePreview) {
-        const loadedSpawns = Object.values(this.spawns);
-        const scene = this.currentScene;
-        const animationsWereEnabled = scene?.animationsEnabled !== false;
-        if (scene) {
-          scene.animationsEnabled = false;
-        }
-        try {
-          for (let index = 0; index < loadedSpawns.length; index++) {
-            if (loadToken !== this.spawnLoadToken) {
-              return;
-            }
-            if (loadedSpawns[index].previewAnimationDeferred) {
-              const loadedSpawn = loadedSpawns[index];
-              loadedSpawn.startInitialAnimation({ schedulePostInitialize: false });
-            }
-            if (loadedSpawns[index].previewNameplateDeferred) {
-              loadedSpawns[index].createNameplate({
-                validationRepresentative: true,
-              });
-            }
-            if (index % 50 === 49) {
-              await yieldToBrowser();
-            }
+        // Posing one rig can take several milliseconds, so yield by time. An
+        // actor can be edited or removed between slices.
+        let sliceStart = performance.now();
+        for (const spawn of Object.values(this.spawns)) {
+          if (loadToken !== this.spawnLoadToken) {
+            return;
           }
-        } finally {
-          if (scene) {
-            scene.animationsEnabled = animationsWereEnabled;
+          if (spawn.disposed) continue;
+          if (spawn.previewAnimationDeferred) {
+            spawn.startInitialAnimation({ schedulePostInitialize: false });
+          }
+          if (spawn.previewNameplateDeferred) {
+            spawn.createNameplate({ validationRepresentative: true });
+          }
+          if (performance.now() - sliceStart > 8) {
+            await yieldToBrowser();
+            sliceStart = performance.now();
           }
         }
         if (loadToken === this.spawnLoadToken && this.gc.settings.showSpawns) {
@@ -3970,8 +3961,8 @@ class SpawnController extends GameControllerChild {
         this.setSpawnLOD(this.gc.settings.spawnLOD);
         this.layoutSpawnNameplates();
       }
-      if (loadToken === this.spawnLoadToken) {
-        GlobalStore.actions.setLoading(false);
+      if (reportProgress && loadToken === this.spawnLoadToken) {
+        this.actions.setSpawnProgress(null);
       }
     }
   }

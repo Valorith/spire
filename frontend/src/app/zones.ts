@@ -24,7 +24,7 @@ export class Zones {
       this.zones = result.data
 
       for (let zone of this.zones) {
-        if (!this.zonesById[zone.short_name]) {
+        if (!this.zonesByShortName[zone.short_name]) {
           this.zonesByShortName[zone.short_name] = zone
         }
       }

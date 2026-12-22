@@ -38,6 +38,8 @@ export const defaultState = {
     loading      : false,
     loadingText  : '',
     loadingTitle : '',
+    // Background work that leaves the scene usable: { loaded, total }.
+    spawnProgress: null,
   },
 };
 

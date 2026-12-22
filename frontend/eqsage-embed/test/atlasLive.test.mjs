@@ -213,6 +213,29 @@ test('returning from a plan keeps the overview deadline without retaining counts
   assert.deepEqual(h.value.counts, [count]);
 });
 
+test('a failed poll keeps established totals, and only repeated failures take the overview offline', async t => {
+  let failing = false;
+  const h = mount(t, action => {
+    if (failing) throw Object.assign(new Error('Request failed'), { response: { status: 502 } });
+    return success[action];
+  });
+  await h.render(null);
+  assert.deepEqual(h.value.counts, [count]);
+  failing = true;
+  await h.tick(15000);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.value.status, 'connected');
+  assert.deepEqual(h.value.counts, [count]);
+  failing = false;
+  await h.tick(15000);
+  assert.equal(h.requests.length, 3);
+  failing = true;
+  for (let i = 0; i < 5; i++) await h.tick(15000);
+  assert.equal(h.requests.length, 8);
+  assertEmpty(h.value, 'offline');
+  assert.equal(typeof h.value.retry, 'function');
+});
+
 test('reconnecting after a 503 is explicit, rate limited and never offered for a disabled rule', async t => {
   const h = mount(t, (action, attempt) => {
     if (attempt === 1) {

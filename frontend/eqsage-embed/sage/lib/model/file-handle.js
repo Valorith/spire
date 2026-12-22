@@ -157,7 +157,8 @@ export class EQFileHandle {
       forceWrite:
         isSpirePreview() &&
         !this.#options?.classicVariantsOnly &&
-        (!!this.#options?.targetCharacter || !previewCharacterCacheReady || !previewZoneObjectCacheReady ||
+        (!!this.#options?.targetCharacter || !!this.#settings?.forceReload ||
+          !previewCharacterCacheReady || !previewZoneObjectCacheReady ||
           (type === FILE_TYPE.EQG && existingMetadata?.version !== ZONE_VERSION)),
     };
     if (type === FILE_TYPE.EQG) {

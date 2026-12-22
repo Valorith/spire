@@ -19,7 +19,7 @@ import { NpcAdjustments } from './npc-adjustments';
 import { ZoneFinder } from './zone-finder';
 import { SceneLibrary } from './library/scene-library';
 import { useCopyGhost } from './copy-ghost';
-import { useSceneLocations } from './library/scene-locations';
+import { useSceneLayers, useSceneLocations } from './library/scene-locations';
 import { collectTargets, listenForSelection } from './workspace/selection';
 import { LayoutEditor } from './workspace/layout-editor';
 import { DoorBehavior } from './workspace/door-behavior';
@@ -38,9 +38,14 @@ const activeNpc = row => spawnPreviewEntry(row?.spawnentries, gameController.Spa
 const drawerFor = kind => kind === 'groundSpawn' ? 'items' : kind === 'door' ? 'doors' : 'locations';
 const emptyEntries = [];
 
-export function SceneTools({ session, onPlay, inspecting, canCopy }) {
+export function SceneTools(props) {
+  const layers = useSceneLayers();
+  return <ModeTools key={props.session ? 'play' : 'edit'} layers={layers} {...props} />;
+}
+
+function ModeTools({ layers, session, onPlay, inspecting, canCopy }) {
   const { openAlert } = useAlertContext();
-  const { spawns, doors, journal } = useZoneContext();
+  const { spawns, doors, journal, hasPendingMoves } = useZoneContext();
   const { toggleDialog, dialogState, closeDialogs } = useOverlayContext();
   const [target, setTarget] = useState(null);
   const [adjusting, setAdjusting] = useState(false);
@@ -51,7 +56,7 @@ export function SceneTools({ session, onPlay, inspecting, canCopy }) {
   const recent = useRef([]);
   const view = useView();
   const [settings, setSettings] = useState(null);
-  const locations = useSceneLocations(view, ['templates', 'checks'].includes(tool?.kind) || !!tool?.template,
+  const locations = useSceneLocations(layers, view, ['templates', 'checks'].includes(tool?.kind) || !!tool?.template,
     !!session && (tool?.kind === 'simulation' || settings?.traps));
   const simulation = useSimulation(session, view, locations, settings);
   const { canvas, ZoneController: zone, SpawnController: actors } = gameController;
@@ -230,7 +235,8 @@ export function SceneTools({ session, onPlay, inspecting, canCopy }) {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !isEditingText(event) && !hasScenePopup() &&
           !Object.values(dialogState).some(Boolean) && ['z', 'y'].includes(event.key.toLowerCase())) {
         const redo = event.shiftKey || event.key.toLowerCase() === 'y';
-        if (!journal.snapshot()[redo ? 'future' : 'past'].length) return;
+        // A move made a moment ago may not have reached the history yet.
+        if (!journal.snapshot()[redo ? 'future' : 'past'].length && (redo || !hasPendingMoves())) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!event.repeat) quick({ detail: { action: 'history', direction: redo ? 'redo' : 'undo' } });
@@ -270,7 +276,7 @@ export function SceneTools({ session, onPlay, inspecting, canCopy }) {
       canvas.removeEventListener('sage-quick-tool', quick);
       window.removeEventListener('keydown', key, true);
     };
-  }, [session, inspecting, onPlay, canvas, zone, actors, tool, switching, target, select, spawns, dialogState, closeDialogs, toggleDialog, journal]);
+  }, [session, inspecting, onPlay, canvas, zone, actors, tool, switching, target, select, spawns, dialogState, closeDialogs, toggleDialog, journal, hasPendingMoves]);
 
   useEffect(() => {
     if (tool?.kind !== 'pick' || !zone.scene) {

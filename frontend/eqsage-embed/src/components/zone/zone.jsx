@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { Box, Button, Stack } from '@mui/material';
 import { useMainContext } from '../main/context';
@@ -22,6 +22,7 @@ export const BabylonZone = () => {
     selectedZone,
     setSelectedZone,
     setZoneDialogOpen,
+    setCancelLoad,
     rootFileSystemHandle,
     canvasState,
     setCanvasState,
@@ -40,6 +41,29 @@ export const BabylonZone = () => {
   const playArrival = useRef(null);
   const settingsView = useRef(null);
   const [retry, setRetry] = useState(0);
+
+  // Turning a rebuild on converts the zone once. Turning it off, by hand or on
+  // the way out, must not load the zone again.
+  const { setOption } = settings;
+  const rebuild = useRef({ on: settings.forceReload, count: 0 });
+  if (rebuild.current.on !== settings.forceReload) {
+    rebuild.current = { on: settings.forceReload, count: rebuild.current.count + (settings.forceReload ? 1 : 0) };
+  }
+  useEffect(() => () => {
+    if (latestSettings.current.forceReload) setOption('forceReload', false);
+  }, [setOption]);
+
+  const backToMap = useCallback(() => {
+    atlas.current.arrival = null;
+    setSelectedZone(null);
+    setZoneDialogOpen(true);
+  }, [atlas, setSelectedZone, setZoneDialogOpen]);
+  const opening = !viewerReady && !viewerError;
+  useEffect(() => {
+    if (!opening) return;
+    setCancelLoad(() => backToMap);
+    return () => setCancelLoad(null);
+  }, [opening, backToMap, setCancelLoad]);
 
   useEffect(() => {
     if (!selectedZone || !gameController) {
@@ -230,7 +254,7 @@ export const BabylonZone = () => {
     selectedZone,
     retry,
     settings?.webgpu,
-    settings?.forceReload,
+    rebuild.current.count,
     settings?.loadStaticObjects,
   ]);
 
@@ -244,10 +268,7 @@ export const BabylonZone = () => {
       {!viewerReady && (
         <LoadingOverlay label={`Opening ${selectedZone.long_name || selectedZone.short_name}`} error={viewerError}>
           <Stack direction="row" spacing={1} justifyContent="center" sx={{ mt: 2 }}>
-            <Button onClick={() => {
-              atlas.current.arrival = null;
-              setSelectedZone(null); setZoneDialogOpen(true);
-            }}>Back to map</Button>
+            <Button onClick={backToMap}>Back to map</Button>
             <Button variant="outlined" onClick={() => setRetry(value => value + 1)}>Retry</Button>
           </Stack>
         </LoadingOverlay>

@@ -45,6 +45,8 @@ export default function SpawnNavBar({ loadingRecords, onLock, onInspect, minimiz
   const { dialogState, closeDialogs } = useOverlayContext();
   const { spawns, loadCallback, changeSpawn, flushSpawn, trackEdit, revision } = useZoneContext();
   const spawn = spawns.find((s) => s.id === selectedId);
+  const current = useRef(selectedId);
+  current.current = selectedId;
   const entries = useMemo(() => spawn?.spawnentries?.filter(Boolean) ?? emptyEntries, [spawn?.spawnentries]);
   const confirm = useConfirm();
   const controller = gameController.SpawnController;
@@ -218,7 +220,8 @@ export default function SpawnNavBar({ loadingRecords, onLock, onInspect, minimiz
     try {
       await trackEdit(deleteSpawn(Spire, spawn, flushSpawn));
       await loadCallback({ type: 'deleteSpawn', spawn });
-      close();
+      // The request may outlast this selection. Leave a newer one open.
+      if (current.current === spawn.id) close();
       openAlert(`Deleted spawn #${spawn.id}`);
     } catch (error) {
       if (error instanceof PositionSaveFailed) {

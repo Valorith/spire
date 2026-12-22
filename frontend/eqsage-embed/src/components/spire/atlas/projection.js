@@ -46,7 +46,7 @@ export function minimapFrame(p, sheet, size) {
   const { minX, minY, maxX, maxY } = sheet.bounds;
   const nearest = Math.hypot(p.x - clamp(p.x, minX, maxX), p.y - clamp(p.y, minY, maxY));
   const farthest = Math.hypot(Math.max(p.x - minX, maxX - p.x), Math.max(p.y - minY, maxY - p.y));
-  const ground = sheet.terrain?.elevation(p.x, p.y) ?? sheet.safe?.z ?? p.z;
+  const ground = sheet.terrain?.elevation?.(p.x, p.y) ?? sheet.safe?.z ?? p.z;
   const local = clamp(Math.max(maxX - minX, maxY - minY) * 0.2, 115, 550);
   // Start measuring the visible terrain at the map edge. Counting the
   // empty space before it as part of the view can hide most of a dungeon.

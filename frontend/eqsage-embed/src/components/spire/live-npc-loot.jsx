@@ -417,7 +417,10 @@ export function LiveNpcLoot({ actor, api, zone, manage, renewing, revoke, onClos
                   ))}
                 </div>
                 {editable && !mode && (
-                  <button type="button" className="live-inv-btn-subtle" disabled={pending} onClick={() => setEditingCoin(true)}>
+                  <button type="button" className="live-inv-btn-subtle" disabled={pending} onClick={() => {
+                    setCoinDraft(coin);
+                    setEditingCoin(true);
+                  }}>
                     <EditOutlined /> Coin
                   </button>
                 )}

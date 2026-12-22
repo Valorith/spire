@@ -1,7 +1,8 @@
 import React, { Suspense, useEffect, useState } from 'react';
-import { Box, Stack, ThemeProvider, createTheme } from '@mui/material';
+import { Box, Button, Stack, ThemeProvider, createTheme } from '@mui/material';
 import { ConfirmProvider } from 'material-ui-confirm';
 import { useMainContext } from './context';
+import { GlobalStore } from '../../state';
 import { LoadingOverlay } from '../spire/sage-loading';
 import { LoadingDialog } from '../spire/dialogs/loading-dialog';
 import { assetUrl } from '../../embed-config';
@@ -68,11 +69,46 @@ const ModelReviewWorkspace = React.lazy(() =>
   }))
 );
 
+// The editor runs inside Spire. Without this, one failed render would unmount
+// everything and leave a black page with no way out.
+class EditorBoundary extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('[SageMain] editor crashed', error, info?.componentStack);
+    GlobalStore.actions.setLoading(false);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    const { onMap, goHome } = this.props;
+    return (
+      <div className="sage-loading-overlay">
+        <div className="sage-loading-window" role="alert">
+          <div>Game Editor hit an error and had to stop. Changes you already saved are safe.</div>
+          <Stack direction="row" spacing={1} justifyContent="center" flexWrap="wrap" sx={{ mt: 2 }}>
+            {goHome && <Button onClick={goHome}>Spire home</Button>}
+            <Button onClick={() => { onMap(); this.setState({ failed: false }); }}>Back to map</Button>
+            <Button variant="outlined" onClick={() => window.location.reload()}>Reload</Button>
+          </Stack>
+        </div>
+      </div>
+    );
+  }
+}
+
 export const Main = ({ onBootStateChange } = {}) => {
   markStage('main:render');
   debugSageLog('[SageMainRender]');
   const {
     selectedZone,
+    setSelectedZone,
+    setZoneDialogOpen,
+    Spire,
     modelExporter,
     zoneDialogOpen,
     statusDialogOpen,
@@ -253,6 +289,8 @@ export const Main = ({ onBootStateChange } = {}) => {
       {!unsupported ? (
         <ThemeProvider theme={sageTheme}>
           <ConfirmProvider defaultOptions={confirmDefaultOptions}>
+            <EditorBoundary goHome={Spire?.goHome}
+              onMap={() => { setSelectedZone(null); setZoneDialogOpen(true); }}>
             {(auditHarnesses.validation || auditHarnesses.raceArchive || auditHarnesses.raceFace) && (
               <Suspense fallback={null}>
                 {auditHarnesses.validation && <SageValidationHarness />}
@@ -322,6 +360,7 @@ export const Main = ({ onBootStateChange } = {}) => {
                 )}
               </>
             )}
+            </EditorBoundary>
           </ConfirmProvider>
         </ThemeProvider>
       ) : (

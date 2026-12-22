@@ -815,7 +815,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
         </div>
       </header>
 
-      {movingFrom && (
+      {movingFrom && !movingFrom.drag && (
         <div className="live-move-banner" role="status">
           <span>
             <OpenWith /> Click a highlighted slot to move or swap <b>{movingFrom.item.name}</b>
@@ -1142,7 +1142,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                           if (!item) return;
                           e.dataTransfer.setData('text/plain', String(slotId));
                           e.dataTransfer.effectAllowed = 'move';
-                          setMovingFrom({ slotId, item, parentSlot: null });
+                          setMovingFrom({ slotId, item, parentSlot: null, drag: true });
                         }}
                         onDragEnd={() => setMovingFrom(null)}
                         onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, slotId, null)) e.preventDefault(); }}
@@ -1206,7 +1206,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                       type="button"
                       className={`eq-btn ${editingCoin ? 'is-active' : ''}`}
                       disabled={pending}
-                      onClick={() => setEditingCoin(v => !v)}
+                      onClick={() => { setCoinDraft(formatCoin(data?.coin)); setEditingCoin(v => !v); }}
                     >
                       {editingCoin ? 'Cancel Coin' : 'Edit Coin'}
                     </button>
@@ -1289,7 +1289,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                           if (!item) return;
                           e.dataTransfer.setData('text/plain', String(g.id));
                           e.dataTransfer.effectAllowed = 'move';
-                          setMovingFrom({ slotId: g.id, item, parentSlot: null });
+                          setMovingFrom({ slotId: g.id, item, parentSlot: null, drag: true });
                         }}
                         onDragEnd={() => setMovingFrom(null)}
                         onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, g.id, null)) e.preventDefault(); }}
@@ -1392,7 +1392,7 @@ export function LivePlayerInventory({ actor, api, zone, manage, renewing, revoke
                     if (!childItem) return;
                     e.dataTransfer.setData('text/plain', String(childSlotId));
                     e.dataTransfer.effectAllowed = 'move';
-                    setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId });
+                    setMovingFrom({ slotId: childSlotId, item: childItem, parentSlot: parentSlotId, drag: true });
                   }}
                   onDragEnd={() => setMovingFrom(null)}
                   onDragOver={(e) => { if (movingFrom && canDropInto(movingFrom, childSlotId, bag)) e.preventDefault(); }}

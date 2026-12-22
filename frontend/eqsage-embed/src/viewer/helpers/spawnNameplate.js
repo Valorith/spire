@@ -1,5 +1,6 @@
 import BABYLON from '@bjs';
 
+import { configureNewMaterial } from '../util/new-material';
 import { spawnPreviewEntry } from './spawnPlacement';
 import { FONT_SIZE, HEIGHT, PLANE_HEIGHT, LABEL_DISTANCE } from './spawnNameplateLayout';
 export { focusNameplate, nameplateZoom, sizeWorldNameplate, separateNameplates, zoomNameplate } from './spawnNameplateLayout';
@@ -86,17 +87,20 @@ const drawLabel = (scene, measure, line, group, level) => {
     texture.update();
   }
 
-  const material = new StandardMaterial('nameplate', scene);
-  material.diffuseTexture = texture;
-  material.emissiveTexture = texture;
-  material.useAlphaFromDiffuseTexture = true;
-  material.diffuseColor = Color3.White();
-  material.emissiveColor = Color3.White();
-  material.specularColor = Color3.Black();
-  material.backFaceCulling = false;
-  material.disableLighting = true;
-  material.fogEnabled = false;
-  material.freeze();
+  const material = configureNewMaterial(scene, () => {
+    const label = new StandardMaterial('nameplate', scene);
+    label.diffuseTexture = texture;
+    label.emissiveTexture = texture;
+    label.useAlphaFromDiffuseTexture = true;
+    label.diffuseColor = Color3.White();
+    label.emissiveColor = Color3.White();
+    label.specularColor = Color3.Black();
+    label.backFaceCulling = false;
+    label.disableLighting = true;
+    label.fogEnabled = false;
+    label.freeze();
+    return label;
+  });
   return {
     material, texture, users: 0, icon, drawLevel,
     groupU    : group ? iconX / textureWidth : null,

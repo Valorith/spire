@@ -40,6 +40,29 @@
   color: #ffc0b4;
 }
 
+.sage-loading-cancel {
+  align-self: center;
+  margin-top: 16px;
+  padding: 5px 16px;
+  color: #ffe194;
+  background: #0b1420;
+  border: 1px solid #81959c;
+  border-radius: 4px;
+  font: 14px/1.4 Arial, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.sage-loading-cancel:hover {
+  background: #1b2a3c;
+  border-color: #ffe194;
+}
+
+.sage-loading-cancel:focus-visible {
+  outline: 2px solid #ffe194;
+  outline-offset: 2px;
+}
+
 .sage-loading-label {
   display: flex;
   align-items: baseline;

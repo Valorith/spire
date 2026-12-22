@@ -114,6 +114,7 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, ad
     const updated = (row) => ({ ...row, spawnentries: draft });
     setSpawns((rows) => rows.map((row) => sameGroup(row) ? updated(row) : row));
     const controller = window.gameController.SpawnController;
+    let stale = false;
     for (const member of latest.current.filter(sameGroup)) {
       const row = member.id === spawn.id ? committed : latest.current.find((s) => s.id === member.id);
       if (!row || !sameGroup(row)) {
@@ -124,11 +125,11 @@ export const AddEditSpawnDialog = ({ onClose, entries, spawn, assign = false, ad
         const keep = draft.some((entry) => entry.npc_id === previewId && entry.npc_type);
         await controller.updateSpawn(updated(row), keep ? previewId : undefined);
       } catch {
-        openAlert('Entries saved. Reload the zone to refresh the model.', 'warning');
-        return;
+        stale = true;
       }
     }
-    openAlert('Updated spawn entries');
+    if (stale) openAlert('Entries saved. Reload the zone to refresh the model.', 'warning');
+    else openAlert('Updated spawn entries');
   };
 
   const finish = async (commit) => {

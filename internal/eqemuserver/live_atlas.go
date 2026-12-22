@@ -25,7 +25,7 @@ type liveAtlasZone struct {
 // The content and rules databases can be separate. Resolve all overrides in
 // one game query and match them to configured zone versions in one content
 // query, before even consulting the shared World cache.
-func (conn *liveConnection) atlasZones(ctx context.Context) map[liveZone]bool {
+func (conn *liveConnection) atlasZones(ctx context.Context) (map[liveZone]bool, error) {
 	var rules []liveAtlasRule
 	err := conn.game.WithContext(ctx).Table("rule_sets").
 		Select(`rule_sets.ruleset_id, rule_sets.name = 'default' AS is_default,
@@ -33,7 +33,7 @@ func (conn *liveConnection) atlasZones(ctx context.Context) map[liveZone]bool {
 		Joins("LEFT JOIN rule_values AS v ON v.ruleset_id = rule_sets.ruleset_id AND v.rule_name = ?", liveRule).
 		Order("is_default DESC").Find(&rules).Error
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// A known set with no override inherits the default. Only an unknown
 	// zone ruleset falls back to the server's selected RuleSet.
@@ -54,7 +54,7 @@ func (conn *liveConnection) atlasZones(ctx context.Context) map[liveZone]bool {
 		anyEnabled = anyEnabled || on
 	}
 	if !anyEnabled {
-		return nil
+		return nil, nil
 	}
 
 	var zones []liveAtlasZone
@@ -62,7 +62,7 @@ func (conn *liveConnection) atlasZones(ctx context.Context) map[liveZone]bool {
 		Where("zoneidnumber BETWEEN 1 AND 4294967295 AND version BETWEEN 0 AND 255 AND ruleset >= 0").
 		Find(&zones).Error
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	enabled := make(map[liveZone]bool)
 	for _, z := range zones {
@@ -80,7 +80,7 @@ func (conn *liveConnection) atlasZones(ctx context.Context) map[liveZone]bool {
 			delete(enabled, key)
 		}
 	}
-	return enabled
+	return enabled, nil
 }
 
 type liveAtlasCount struct {
@@ -179,10 +179,14 @@ func (a *Controller) liveAtlas(c echo.Context) error {
 	// to these same totals via eqemuserver/zone-list before any discovery.
 	conn := a.authorizeLive(c, true)
 	if conn == nil {
-		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
+		return liveDenied(c)
 	}
 	ctx := c.Request().Context()
-	enabled := conn.atlasZones(ctx)
+	enabled, err := conn.atlasZones(ctx)
+	if err != nil {
+		c.Set(liveAccessFailed, true)
+		return liveDenied(c)
+	}
 	if len(enabled) == 0 {
 		return c.JSON(http.StatusOK, echo.Map{"status": "disabled"})
 	}

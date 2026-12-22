@@ -1205,9 +1205,14 @@ export const ZoneProvider = ({ children }) => {
           reconcilePlacements('door', generation);
         }
         setDoors(doorPoints);
+        const gridPathPoints = reuseSpawns?.gridPathPoints ?? gridPoints.length;
+        const loadedRecords = { generation, gridPathPoints, waypointsLoaded };
         if (!reuseSpawns) {
           linkSpawnGrids(spawnPoints, gridPoints);
           setSpawns(spawnPoints);
+          // Every record is known. Open the tools now, while a large
+          // population is still being converted and drawn.
+          setRecordLoad({ ...loadedRecords, failures: [...failures], loadingSpawns: true });
           try {
             await gameController.SpawnController.addSpawns(spawnPoints);
           } catch (error) {
@@ -1221,8 +1226,7 @@ export const ZoneProvider = ({ children }) => {
         if (!isCurrent()) {
           return;
         }
-        const gridPathPoints = reuseSpawns?.gridPathPoints ?? gridPoints.length;
-        setRecordLoad({ generation: zoneController.loadGeneration, failures, gridPathPoints, waypointsLoaded });
+        setRecordLoad({ ...loadedRecords, failures });
         await emitZoneValidation({
           isCurrent,
           selectedZone,

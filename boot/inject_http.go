@@ -7,6 +7,7 @@ import (
 	"github.com/EQEmuTools/spire/internal/auth"
 	"github.com/EQEmuTools/spire/internal/backup"
 	"github.com/EQEmuTools/spire/internal/clientfiles"
+	"github.com/EQEmuTools/spire/internal/env"
 	"github.com/EQEmuTools/spire/internal/eqemuanalytics"
 	"github.com/EQEmuTools/spire/internal/eqemuchangelog"
 	"github.com/EQEmuTools/spire/internal/eqemuserver"
@@ -14,6 +15,7 @@ import (
 	apphttp "github.com/EQEmuTools/spire/internal/http"
 	"github.com/EQEmuTools/spire/internal/http/controllers"
 	appmiddleware "github.com/EQEmuTools/spire/internal/http/middleware"
+	"github.com/EQEmuTools/spire/internal/http/request"
 	"github.com/EQEmuTools/spire/internal/http/routes"
 	"github.com/EQEmuTools/spire/internal/http/staticmaps"
 	"github.com/EQEmuTools/spire/internal/models"
@@ -289,6 +291,12 @@ func v1RateLimit() echo.MiddlewareFunc {
 	return appmiddleware.RateLimiterWithConfig(
 		appmiddleware.RateLimiterConfig{
 			Skipper: func(c echo.Context) bool {
+
+				// The Game Editor reads thousands of client files through a local
+				// Spire while a zone opens. The limit protects shared hosts.
+				if env.IsAppEnvLocal() && request.DirectLoopback(c.Request()) {
+					return true
+				}
 
 				// if there is a valid user - skip the middleware
 				user, ok := c.Get("user").(models.User)

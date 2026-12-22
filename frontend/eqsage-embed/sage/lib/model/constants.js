@@ -749,7 +749,7 @@ export const modelDefinitions = {
 };
 export const VERSION = 2.05;
 export const ZONE_VERSION = 2.08;
-export const PREVIEW_ZONE_OBJECT_CACHE_VERSION = 4;
+export const PREVIEW_ZONE_OBJECT_CACHE_VERSION = 5;
 // Keep preview character cache markers in one dependency-free module. Both the
 // archive writer and the zone loader must agree or a cache can be marked ready
 // while still containing model/texture output from an older exporter.

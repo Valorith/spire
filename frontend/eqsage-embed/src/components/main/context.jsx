@@ -66,6 +66,8 @@ export const MainProvider = ({
     requestPermissions,
     rootFileSystemHandle,
     onFolderSelected,
+    , ,
+    verifyPermission,
   ] = usePermissions();
   const { remoteUrl } = useSettingsContext();
   const [selectedZone, setSelectedZone] = useState(null);
@@ -86,6 +88,8 @@ export const MainProvider = ({
   const [zones, setZones] = useState([]);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [canvasState, setCanvasState] = useState(false);
+  // Set only while a zone is opening, so its progress can offer a way back.
+  const [cancelLoad, setCancelLoad] = useState(null);
   const [modelExporterLoaded, setModelExporterLoaded] = useState(false);
   const [gameController, setGameController] = useState(() => window.gameController ?? null);
   const [gameControllerLoading, setGameControllerLoading] = useState(false);
@@ -337,6 +341,9 @@ export const MainProvider = ({
       requestPermissions,
       permissionStatus,
       onFolderSelected,
+      verifyPermission,
+      cancelLoad,
+      setCancelLoad,
       recentList,
       setRecentList,
       reset,
@@ -368,6 +375,8 @@ export const MainProvider = ({
       requestPermissions,
       permissionStatus,
       onFolderSelected,
+      verifyPermission,
+      cancelLoad,
       recentList,
       reset,
       gameController,

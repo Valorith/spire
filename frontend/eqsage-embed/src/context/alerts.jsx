@@ -1,4 +1,4 @@
-import React, { createContext, useState, useCallback, useContext, useEffect, useMemo } from 'react';
+import React, { createContext, useState, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
 import Portal from '@mui/material/Portal';
@@ -6,9 +6,15 @@ import Portal from '@mui/material/Portal';
 export const AlertContext = createContext({});
 export const useAlertContext = () => useContext(AlertContext);
 const OPEN_ALERT_KEY = '__spireSageOpenAlert';
+const DURATIONS = { error: 12000, warning: 7000 };
+const isProblem = ({ severity }) => severity === 'error' || severity === 'warning';
 
 export const AlertProvider = ({ children }) => {
   const [notice, setNotice] = useState({ id: 0, open: false, message: '', severity: 'success' });
+  const waiting = useRef([]);
+
+  const latest = useRef(notice);
+  useLayoutEffect(() => { latest.current = notice; }, [notice]);
 
   const handleClose = (_event, reason) => {
     if (reason === 'clickaway') {
@@ -18,8 +24,22 @@ export const AlertProvider = ({ children }) => {
     setNotice((current) => current.id === notice.id ? { ...current, open: false } : current);
   };
 
+  // Shown one at a time, after the previous notice has slid away.
+  const handleExited = () => {
+    const next = waiting.current.shift();
+    if (next) setNotice((current) => ({ id: current.id + 1, open: true, ...next }));
+  };
+
   const openAlert = useCallback((message, severity = 'success') => {
-    setNotice((current) => ({ id: current.id + 1, open: true, message, severity }));
+    const next = { message, severity };
+    const { current } = latest;
+    // A routine confirmation must not wipe out a problem before it is read.
+    if (current.open && isProblem(current) && !isProblem(next)) {
+      if (!waiting.current.some(notice => notice.message === message)) waiting.current.push(next);
+      return;
+    }
+    latest.current = { ...next, open: true };
+    setNotice((current) => ({ id: current.id + 1, open: true, ...next }));
   }, []);
 
   useEffect(() => {
@@ -45,7 +65,8 @@ export const AlertProvider = ({ children }) => {
           key={notice.id}
           className="sage-notice"
           open={notice.open}
-          autoHideDuration={3000}
+          autoHideDuration={DURATIONS[notice.severity] ?? 3000}
+          TransitionProps={{ onExited: handleExited }}
           onClose={handleClose}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
           sx={{

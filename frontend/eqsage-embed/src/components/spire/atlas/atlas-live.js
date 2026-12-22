@@ -168,6 +168,7 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
   let instances = [], selected = null;
   let controls, canPlay = false;
   let streamStatus = 'connecting', retries = 0;
+  let counts = null;
   const playing = () => selected === 0 && canPlay && controls?.held === true;
 
   function get(action, signal) {
@@ -202,6 +203,14 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
       publish({ ...empty, status });
       if (report) controls?.onDiscovery?.({ status });
     }
+  }
+
+  // One lost poll must not take established totals off the world map. Keep
+  // them for a few cycles at the normal rate, then say Live is offline.
+  function overviewUnavailable() {
+    if (!counts || retries === reconnectMs.length) return stop('offline');
+    retries++;
+    run(overview);
   }
 
   function unavailable(report = true, stale = false) {
@@ -250,6 +259,7 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
       const code = error?.response?.status;
       if ([400, 401, 403, 404, 405, 422].includes(code)) return stop('disabled');
       if (error instanceof InvalidSnapshot || error instanceof SyntaxError) return stop('offline');
+      if (zone === null) return overviewUnavailable();
       unavailable();
     });
   }
@@ -269,9 +279,10 @@ function observeAtlas({ Spire, api, zone, version, preference, epoch }, publish)
     if (data?.status !== 'enabled' || !Array.isArray(data.zones)) {
       return stop('disabled');
     }
-    const counts = data.zones.filter(row => row && validZone(row.zone, row.version) &&
+    counts = data.zones.filter(row => row && validZone(row.zone, row.version) &&
       validInstance(row.instance) && unsigned(row.players))
       .map(({ zone, version, instance, players }) => ({ zone, version, instance, players }));
+    retries = 0;
     publish({ ...empty, status: 'connected', counts });
     timer = setTimeout(() => run(overview), refreshMs);
   }

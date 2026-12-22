@@ -54,6 +54,21 @@ export function prewarmBundledManifest() {
   void loadBundledManifest().catch(() => null);
 }
 
+// The terrain worker allows its pigments a few seconds. Put them in the
+// browser cache while the user is still choosing a zone.
+let texturesWarmed = false;
+export function prewarmTextures(linked) {
+  if (!linked || texturesWarmed || typeof fetch !== 'function') {
+    return;
+  }
+  texturesWarmed = true;
+  for (const file of ['terrain', 'stone']) {
+    fetch(assetUrl(`static/atlas/${file}.webp`), { priority: 'low' })
+      .then(response => response.blob())
+      .catch(() => { texturesWarmed = false; });
+  }
+}
+
 export async function loadBundledManifest(signal) {
   signal?.throwIfAborted();
   if (typeof fetch !== 'function') {

@@ -9,7 +9,7 @@ async function swatches(url) {
     return null;
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1700);
+  const timer = setTimeout(() => controller.abort(), 3500);
   let image;
   try {
     const response = await fetch(url, { signal: controller.signal, redirect: 'error' });

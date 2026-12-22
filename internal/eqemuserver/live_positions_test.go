@@ -248,7 +248,7 @@ func TestLiveRuleOn(t *testing.T) {
 }
 
 func TestLiveGate(t *testing.T) {
-	if observe, manage := liveRules(context.Background(), nil, nil, liveZone{}); observe || manage {
+	if observe, manage, _ := liveRules(context.Background(), nil, nil, liveZone{}); observe || manage {
 		t.Fatal("missing DB enabled tracking")
 	}
 	// All actions, including a direct stream request, must stop before
@@ -464,18 +464,18 @@ func TestLivePersistedRule(t *testing.T) {
 	check("1", "check", "enabled")
 	check("2", "check", "disabled")
 	exec("INSERT INTO rule_values VALUES (1,'Zone:EnableSpireLiveActions','true'),(2,'Zone:EnableSpireLiveActions','false')")
-	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || !manage {
+	if observe, manage, _ := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || !manage {
 		t.Fatal("expected both default rules")
 	}
 	t.Run("hosted read-only still permits viewing", func(t *testing.T) {
 		t.Setenv("APP_ENV", "production")
 		t.Setenv("IS_HOSTED_READ_ONLY_MODE", "1")
 		t.Setenv("SPIRE_LIVE_CONNECTION_ID", "7")
-		if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || manage {
+		if observe, manage, _ := liveRules(context.Background(), db, db, liveZone{Zone: 4, Version: 1}); !observe || manage {
 			t.Fatal("hosted read-only must keep Live view-only even with a pin and both rules")
 		}
 	})
-	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4}); observe || manage {
+	if observe, manage, _ := liveRules(context.Background(), db, db, liveZone{Zone: 4}); observe || manage {
 		t.Fatal("zone overrides did not disable both rules")
 	}
 	// The zone reads these saved overrides case-sensitively. Neither
@@ -523,7 +523,7 @@ func TestLivePersistedRule(t *testing.T) {
 	}
 	instances(1, 9)
 	exec("UPDATE rule_values SET rule_value='true' WHERE ruleset_id=2 AND rule_name='Zone:EnableSpireLivePositions'")
-	if observe, manage := liveRules(context.Background(), db, db, liveZone{Zone: 4}); !observe || manage {
+	if observe, manage, _ := liveRules(context.Background(), db, db, liveZone{Zone: 4}); !observe || manage {
 		t.Fatal("observation must not enable GM actions")
 	}
 	w := httptest.NewRecorder()

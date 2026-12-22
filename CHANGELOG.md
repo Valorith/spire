@@ -1,3 +1,25 @@
+## [Unreleased] (Beta) 12/22/2026
+
+**Game Editor performance**
+* Zone tools are usable as soon as the terrain and records are ready. NPC models now load in the background with a small counter instead of a blocking dialog.
+* Crowded zones load their NPCs faster, with far shorter pauses while they arrive. Distant and off-screen NPCs no longer cost animation time.
+* High-density displays above 4K are drawn at up to 4K so the scene stays responsive.
+
+**Game Editor reliability**
+* A long zone load offers **Back to map**. An editor error shows a recovery screen instead of a black page.
+* Local Spire no longer rate limits its own zone loading, which could stop a first visit part way or ask for the EverQuest folder again.
+* Converted files that could not be saved are reported and converted again on the next visit. Large and flat-shaded S3D models keep their geometry and texture coordinates.
+* Zones with more than 1,000 spawns load all of them.
+* A click made just after closing a panel no longer misses the NPC under it.
+* The camera keeps responding after using a slider, checkbox or button. **Escape** closes only the menu in front, and a mouse look that ends over a panel no longer opens the browser menu.
+* Undo includes a move made a moment earlier and names the edit it reversed. Editing an NPC type rebuilds only the models whose appearance changed.
+* Placed objects stay in the scene when switching between Edit and Play. Adding a door no longer blinks the others.
+
+**Live Mode**
+* Renewing access no longer interrupts the actors on screen, and an open Live view reconnects by itself after World restarts.
+* A slow or failed database lookup no longer turns Live off.
+* The notice about an unlinked EverQuest folder no longer covers a selected player's panel.
+
 ## [6.0.0] (Beta) 12/21/2026
 
 **Game Editor & Norrath map**

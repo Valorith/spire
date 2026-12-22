@@ -87,7 +87,9 @@ export function useLayoutWrites(locations) {
     },
     async replay(redo) {
       await drain();
-      return trackEdit(journal.replay(redo, async rows => {
+      // Saving a pending edit can add the entry that is now undone.
+      const entry = journal.snapshot()[redo ? 'future' : 'past'].at(-1);
+      await trackEdit(journal.replay(redo, async rows => {
         if (rows.length === 1 && rows[0].resource === 'placement') {
           const { id, expected } = rows[0];
           const { spawn, token } = expected.placement;
@@ -145,6 +147,7 @@ export function useLayoutWrites(locations) {
           if (reset) reset();
         }
       }));
+      return entry;
     },
   };
 }

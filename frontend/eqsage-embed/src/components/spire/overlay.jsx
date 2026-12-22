@@ -46,13 +46,16 @@ const Drawer = React.lazy(() =>
   import('./drawer').then((module) => ({ default: module.Drawer }))
 );
 
-function RecordProgress({ doorsOnly }) {
-  // The blocking spawn dialog takes over once the database reads finish.
+function RecordProgress({ stage }) {
   const loading = useSelector(UiState.loading);
+  const spawns = useSelector(UiState.spawnProgress);
+  const actors = stage === 'spawns' && spawns?.total ? spawns : null;
   return loading ? null : <Delayed>
-    <span className="sage-inline-wait sage-record-wait" role="status">
+    <span className="sage-inline-wait sage-record-wait" role="status"
+      aria-label={stage === 'spawns' ? 'Loading NPCs' : undefined}>
       <span className="sage-wait" aria-hidden="true" />
-      {doorsOnly ? 'Loading doors' : 'Loading zone data'}
+      {stage === 'doors' ? 'Loading doors' : stage === 'spawns' ? 'Loading NPCs' : 'Loading zone data'}
+      {actors && <span className="sage-record-count" aria-hidden="true">{actors.loaded} / {actors.total}</span>}
     </span>
   </Delayed>;
 }
@@ -152,13 +155,17 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
   useEffect(() => {
     if (!navigation) return;
     const dismiss = event => {
-      if (event.key === 'Escape' || event.target === window.gameController?.canvas ||
+      if (event.key === 'Escape') {
+        // One press closes one thing. Keep the selection behind the menu.
+        event.preventDefault();
+        setNavigation(false);
+      } else if (event.target === window.gameController?.canvas ||
           event.target.closest?.('.sage-play-controls')) setNavigation(false);
     };
-    window.addEventListener('keydown', dismiss);
+    window.addEventListener('keydown', dismiss, true);
     window.addEventListener('pointerdown', dismiss);
     return () => {
-      window.removeEventListener('keydown', dismiss);
+      window.removeEventListener('keydown', dismiss, true);
       window.removeEventListener('pointerdown', dismiss);
     };
   }, [navigation]);
@@ -394,7 +401,9 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
       {feedback.notice}
       <ZoneDialog controls={controls} title={ribbon.zone} instance={sceneInstance} session={session} />
       {editing && !session && <SageRibbon {...ribbon}>
-        {(loadingRecords || recordLoad?.loadingDoors) && <RecordProgress doorsOnly={!loadingRecords} />}
+        {(loadingRecords || recordLoad?.loadingDoors || recordLoad?.loadingSpawns) && (
+          <RecordProgress stage={loadingRecords ? 'records' : recordLoad.loadingDoors ? 'doors' : 'spawns'} />
+        )}
         {launch && <PlayLauncher key={recordLoad.generation} start={play.start} onLive={enterLive} />}
       </SageRibbon>}
       {inZone && session && !panelOpen && <PlayToolbar session={session} ribbon={ribbon} onLive={enterLive} />}
@@ -594,7 +603,7 @@ export const SpireOverlay = ({ inZone, playArrival }) => {
         onInspect={setInspecting} minimizedPanels={minimizedPanels}
         togglePanel={key => setMinimizedPanels(prev => ({ ...prev, [key]: !prev[key] }))} />}
       {inZone && !loadingRecords && <DoorKeyPicker session={session} />}
-      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}-${session ? 'play' : 'edit'}`}
+      {inZone && !loadingRecords && <SceneTools key={`scene-${recordLoad.generation}`}
         session={session} inspecting={inspecting}
         canCopy={!locked && !navigation && !placement && !panelOpen && !modal}
         onPlay={!session && !locked && !panelOpen && !placement ? play.start : null} />}

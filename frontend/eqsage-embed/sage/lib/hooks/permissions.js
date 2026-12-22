@@ -100,7 +100,9 @@ export const usePermissions = (name = 'eqdir') => {
 
   const checkHandlePermissions = useCallback(
     async (h) => {
-      const handle = fsHandle || h;
+      // A click handler passes its event here. Prefer a newly chosen folder
+      // over the one it replaces.
+      const handle = typeof h?.requestPermission === 'function' ? h : fsHandle;
       if (!handle) {
         return false;
       }
@@ -280,6 +282,17 @@ export const usePermissions = (name = 'eqdir') => {
     }
   }, [name, checkHandlePermissions]);
 
+  // The browser can withdraw access while the tab stays open. Ask only
+  // between zones, since a change of status closes the open editor.
+  const verifyPermission = useCallback(async () => {
+    if (hasElectronFileBridge() || typeof fsHandle?.queryPermission !== 'function') return true;
+    const permission = await fsHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+    if (permission === 'granted') return true;
+    setPermissionStatus((status) => status === PermissionStatusTypes.Ready
+      ? PermissionStatusTypes.NeedRefresh : status);
+    return false;
+  }, [fsHandle]);
+
   const informFsHandle = useCallback(async handle => {
     await setStoredDirectory(name, handle);
     setFsHandle(handle);
@@ -297,6 +310,7 @@ export const usePermissions = (name = 'eqdir') => {
     fsHandle,
     onFolderSelected,
     unlink,
-    informFsHandle
+    informFsHandle,
+    verifyPermission
   ];
 };

@@ -11,6 +11,9 @@ export const actions = {
   setLoading: createAction('SET_LOADING', loading => {
     return { payload: loading };
   }),
+  setSpawnProgress: createAction('SET_SPAWN_PROGRESS', progress => {
+    return { payload: progress };
+  }),
   setLoadingText: createAction('SET_LOADING_TEXT', loading => {
     return { payload: loading };
   }),
@@ -39,12 +42,19 @@ export const reducer = createReducer(defaultState, builder => {
     return state;
   });
 
+  builder.addCase(actions.setSpawnProgress, (state, action) => {
+    state.ui.spawnProgress = action.payload;
+    return state;
+  });
+
   builder.addCase(actions.setLoadingText, (state, action) => {
     state.ui.loadingText = action.payload;
     return state;
   });
 
   builder.addCase(actions.setLoadingTitle, (state, action) => {
+    // Progress of the previous step does not describe this one.
+    if (state.ui.loadingTitle !== action.payload) state.ui.loadingText = '';
     state.ui.loadingTitle = action.payload;
     return state;
   });
